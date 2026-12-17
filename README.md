@@ -3,6 +3,9 @@
 폴더 기반의 Winamp 감성 오디오 플레이어.
 **Rust + Tauri 2 + Svelte 5** — 화면(Svelte)과 오디오/상태(Rust)를 분리한 구조.
 
+> 공개 저장소: <https://github.com/zagk/momsory> · 최신 릴리스: <https://github.com/zagk/momsory/releases/latest>
+> (Windows 설치 파일과 자동 업데이트용 `latest.json`이 GitHub Releases에 게시됩니다)
+
 ## 현재 구현
 
 ### Rust — `crates/audio-core` (Tauri를 모르는 순수 오디오 엔진)
@@ -341,7 +344,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-release.ps1
   3. `TAURI_SIGNING_PRIVATE_KEY`(+`_PASSWORD`) Secret으로 서명 빌드,
   4. `scripts/make-latest-json.ps1`로 `latest.json` 생성(커밋 메시지를 릴리스 노트로 사용),
   5. `gh release create`로 설치 exe·`.exe.sig`·`latest.json`을 정식 릴리스로 게시(→ `latest` 대상).
-  - 저장소 Settings → Secrets and variables → Actions에 `TAURI_SIGNING_PRIVATE_KEY`(키 파일 내용)와 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`를 등록해야 합니다.
+  - 저장소 Settings → Secrets and variables → Actions에 `TAURI_SIGNING_PRIVATE_KEY`(키 파일 내용)와 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`를 등록해야 합니다. (이 저장소에는 `TAURI_SIGNING_PRIVATE_KEY` 등록 완료, 비밀 키 파일 `keys/`는 저장소에 커밋되지 않음)
+  - **공개 릴리스 현황**: <https://github.com/zagk/momsory> 공개 저장소, `v0.1.0` 태그 푸시로 GitHub Actions가 서명 빌드·릴리스 게시 완료 — 자산 `latest.json`(1,066B)·`momsory_0.1.0_x64-setup.exe`(8,353,377B ≈ 7.97MiB)·`momsory_0.1.0_x64-setup.exe.sig`(436B). `https://github.com/zagk/momsory/releases/latest/download/latest.json`이 HTTPS로 제공되며 매니페스트의 `signature`가 게시된 `.exe.sig` 내용과 일치합니다. 이 엔드포인트를 내장한 릴리스 실행 파일에서 **업데이트 확인 → `최신 버전을 사용 중입니다` · `현재 버전 v0.1.0`** 응답을 확인했습니다(실제 GitHub HTTPS 경로). 새 버전 배포는 `version`을 올리고 `v<버전>` 태그를 푸시하면 됩니다.
   - 수동 배포(로컬): `powershell -File scripts\build-release.ps1` → `powershell -File scripts\make-latest-json.ps1 -Version 0.1.1 -Repo <owner>/<repo> -ArtifactPath target\release\bundle\nsis\momsory_0.1.1_x64-setup.exe -NotesFile notes.md` → `gh release create v0.1.1 <exe> <exe.sig> <latest.json> --title "momsory 0.1.1" --notes-file notes.md`
   - `make-latest-json.ps1`는 `-BaseUrl <HTTPS 정적 호스트 기준 URL>`도 지원합니다(`<BaseUrl>/<tag>/<파일명>`).
 
@@ -408,7 +412,11 @@ target\debug\skin.exe validate skins\classic-demo
     - **스캔 진행률/취소/재개**: 3000 WAV(30×100) 콜드 실행 → 첫 진행 스냅샷 `294 / 3000곡 · 10%`, 사이드바 `불러오는 중… 10%`·`294 / 3000곡`, Now Playing `294 / 3000곡 (10%)`, 진행률 바 `width:10%`·determinate, `스캔 취소` 버튼 확인·스크린샷 → 294에서 취소 클릭 → 스캔이 1484/3000에서 중단(`queue=1484`, `scanning=false`, `scanProgress=null`), 사이드바 `1484곡`, 목록 26행, 토스트 `스캔을 취소했습니다 (1484곡 불러옴)`, stderr `[scan] 초기 스캔 취소: 1484/3000곡 (+1484 -0 ~0)`·스크린샷 → 재실행(부분 인덱스 유지) 시 진행 `444 / 3000곡 · 15%` 표시 후 `3000/3000곡` 완료, 사이드바 `3000곡`, stderr `[scan] 초기 스캔 완료: 3000/3000곡 (+3000 -0 ~0)`·스크린샷. (취소 클릭 후 1484까지 진행된 것은 테스트 스크린샷 캡처 지연 동안 워커가 계속 태그를 읽었기 때문이며, 취소는 다음 파일 경계에서 즉시 반영됨)
     - **사용자 템플릿(심볼)**: responsive-tools 편집기에서 `target-box` 선택 → `컨테이너를 템플릿으로 저장` 클릭 시 인라인 행이 열리고 이름이 `target-box`로 채워짐 → `Drop Box`로 변경·저장 → 템플릿 셀렉트에 `사용자 템플릿 (심볼)` 그룹과 `★ Drop Box`(`custom:Drop Box`) 추가·선택, 상태 노트 `사용자 템플릿 'Drop Box' 저장됨…`, `get_state`/`settings.json`의 `customTemplates` 1개(`Container`, rect `280,96,100,64`, children `target-bg,target-label`) 확인 → `background` 선택 후 커스텀 템플릿 삽입: 레이어 12→15, 루트 중앙 `[160,78,100,64]`, 새 id `target-box-copy`·자식 `target-bg-copy`/`target-label-copy`, 들여쓰기 6px/18px, Undo 1회로 레이어 12·복제본 제거, Redo로 복원 → 템플릿 선택 후 `템플릿 삭제`: 옵션 4개·선택 `track-card`·삭제 버튼 숨김·노트 `삭제됨`, state/settings `customTemplates` 0개, 삽입된 복제본은 유지 → 저장·적용 시 편집기 닫힘, 메인 렌더러 `.sk-container` 4개, 저장된 `skin.json` 루트 `[background, frame, root-status, target-box-copy]`·복제본 rect `[160,78,100,64]`·자식 `[target-bg-copy, target-label-copy]`, `skin validate` valid=true(elementCount 15) 확인·스크린샷(편집기/메인) 확인
     - **SMTC 버튼·썸네일 캐시**: Alpha/Beta 5초 WAV 2곡(같은 폴더, 커버 없음) 대기열 → Alpha 재생: `[smtc] 커버 로드: …smtc-cover.png` 1회, `트랙: Alpha — 알 수 없음 | 커버: 대체 아이콘`, `버튼 play=0 pause=1 stop=1 next/prev=1 seek=1` → 다음 곡(Beta): `커버 캐시 재사용` 로그, `트랙: Beta — 알 수 없음 | 커버: 대체 아이콘`, 커버 로드 여전히 1회 → 정지: 메타데이터 유지(`트랙: Beta`), `버튼 play=1 pause=0 stop=0 next/prev=1 seek=0` → `remove_track`으로 대기열을 비우면 `트랙 없음 (메타데이터 지움)`·`버튼 play=0 pause=0 stop=0 next/prev=0 seek=0`. 스크린샷으로 Beta 재생·목록 확인
-    - **릴리스 매니페스트 도구**: 실제 릴리스 산출물(`momsory_0.1.0_x64-setup.exe` + `.exe.sig`)로 `scripts/make-latest-json.ps1 -Version 0.1.0 -Tag v0.1.0 -Repo test-owner/momsory …` 실행 → `version/notes/pub_date/platforms.windows-x86_64.{signature,url}` JSON 생성 확인(signature 436자가 `.exe.sig` 내용과 일치, URL `https://github.com/test-owner/momsory/releases/download/v0.1.0/momsory_0.1.0_x64-setup.exe`). `.github/workflows/release.yml`은 저장소 Secrets가 필요해 실제 Actions 실행은 미검증(워크플로 단계·치환 로직은 로컬 스크립트로 검증)
+    - **릴리스 매니페스트 도구**: 실제 릴리스 산출물(`momsory_0.1.0_x64-setup.exe` + `.exe.sig`)로 `scripts/make-latest-json.ps1 -Version 0.1.0 -Tag v0.1.0 -Repo test-owner/momsory …` 실행 → `version/notes/pub_date/platforms.windows-x86_64.{signature,url}` JSON 생성 확인(signature 436자가 `.exe.sig` 내용과 일치, URL `https://github.com/test-owner/momsory/releases/download/v0.1.0/momsory_0.1.0_x64-setup.exe`). 실제 GitHub Actions 실행은 11차에서 검증
+  - 11차(GitHub 공개 배포 + 실 HTTPS 업데이트 확인):
+    - `gh repo create zagk/momsory --public` → 첫 커밋 `cad92c7`(100개 파일, 1.20MB, `keys/`·`node_modules`·`target`·`dist` 미포함 확인, 원격 `contents/keys` 404) 푸시 → `gh secret set TAURI_SIGNING_PRIVATE_KEY`(키 파일 리다이렉트 입력) 등록 → `v0.1.0` 태그 푸시로 Release 워크플로 실행(러너에서 태그↔버전 일치·엔드포인트 치환·`npm ci`·서명 빌드·`latest.json` 생성·`gh release create` 모두 성공, 약 19분 45초; `actions/checkout@v4`·`setup-node@v4` Node 20 deprecation 경고만 존재)
+    - 공개 릴리스 `v0.1.0`(draft=false, prerelease=false, <https://github.com/zagk/momsory/releases/tag/v0.1.0>): 자산 `latest.json` 1,066B·`momsory_0.1.0_x64-setup.exe` 8,353,377B·`.exe.sig` 436B. `Invoke-RestMethod https://github.com/zagk/momsory/releases/latest/download/latest.json` → `version=0.1.0`, 플랫폼 URL `https://github.com/zagk/momsory/releases/download/v0.1.0/momsory_0.1.0_x64-setup.exe`, 서명 436자가 릴리스 `.exe.sig`와 일치
+    - 실제 엔드포인트가 내장된 릴리스 빌드(`target\release\momsory.exe`, 31.08MB, 바이너리에서 `https://github.com/zagk/momsory/releases/latest/download/latest.json`·공개 키 문자열 확인) 실행 → CDP로 **업데이트** 버튼 클릭 → 모달 `최신 버전을 사용 중입니다`·`현재 버전 v0.1.0`·오류 없음·버튼 `다시 확인`/`닫기` 확인(실제 GitHub HTTPS 응답), Esc·`Ctrl+Q` 정상 종료. 릴리스 모달 스크린샷은 디버그 E2E(9차)에서 확인
 
 > Windows PowerShell에서 `npm` 실행 정책 오류가 나면 `npm.cmd`를 사용하세요.
 
