@@ -1,0 +1,1565 @@
+<script lang="ts">
+  import { onDestroy, tick } from "svelte";
+  import { player } from "../lib/player.svelte";
+  import { formatTime } from "../lib/format";
+  import CoverImage from "./CoverImage.svelte";
+  import type { SmartPlaylist, SortKey, Track } from "../lib/ipc/types";
+
+  let filter = $state("");
+  /** Queue indices matching the advanced search (null when no filter is active). */
+  let matchedIndices = $state<number[] | null>(null);
+  let searchToken = 0;
+  let lastSearchKey = "";
+
+  let sortKey = $state<SortKey>("title");
+  let sortDesc = $state(false);
+
+  function onSortSelect(event: Event) {
+    sortKey = (event.currentTarget as HTMLSelectElement).value as SortKey;
+    void player.sortQueue(sortKey, sortDesc);
+  }
+
+  function toggleSortDirection() {
+    sortDesc = !sortDesc;
+    void player.sortQueue(sortKey, sortDesc);
+  }
+
+  // ---- Smart playlists (saved search queries) ----
+  let smartOpen = $state(false);
+  let smartName = $state("");
+  let smartPopoverEl: HTMLDivElement | undefined = $state();
+  let smartButtonEl: HTMLButtonElement | undefined = $state();
+  let smartInputEl: HTMLInputElement | undefined = $state();
+
+  const smartPlaylists = $derived(player.state.smartPlaylists);
+  /** Saved playlist whose query equals the current filter (highlights the bookmark). */
+  const activeSmart = $derived.by(() => {
+    const query = filter.trim();
+    if (!query) return null;
+    return smartPlaylists.find((item) => item.query.trim() === query) ?? null;
+  });
+
+  async function toggleSmartPopover() {
+    smartOpen = !smartOpen;
+    if (smartOpen) {
+      smartName = activeSmart?.name ?? "";
+      await tick();
+      smartInputEl?.focus();
+      smartInputEl?.select();
+    }
+  }
+
+  function closeSmartPopover() {
+    smartOpen = false;
+  }
+
+  function applySmartPlaylist(item: SmartPlaylist) {
+    filter = item.query;
+    closeSmartPopover();
+  }
+
+  async function submitSmartPlaylist() {
+    const query = filter.trim();
+    const name = smartName.trim();
+    if (!query || !name) return;
+    const ok = await player.saveSmartPlaylist(name, query);
+    if (ok) closeSmartPopover();
+  }
+
+  function onWindowKeydown(event: KeyboardEvent) {
+    if (!smartOpen) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeSmartPopover();
+    } else if (event.key === "Enter" && event.target === smartInputEl) {
+      event.preventDefault();
+      void submitSmartPlaylist();
+    }
+  }
+
+  function onWindowPointerDown(event: PointerEvent) {
+    if (!smartOpen) return;
+    const target = event.target as Node | null;
+    if (!target) return;
+    if (smartPopoverEl?.contains(target) || smartButtonEl?.contains(target)) return;
+    closeSmartPopover();
+  }
+
+  // ---- List / gallery view ----
+  const filtered = $derived.by(() => {
+    const queue = player.state.queue;
+    if (!filter.trim()) return queue.map((track, index) => ({ track, index }));
+    const indices = matchedIndices;
+    if (!indices) return [];
+    const rows: { track: Track; index: number }[] = [];
+    for (const index of indices) {
+      const track = queue[index];
+      if (track) rows.push({ track, index });
+    }
+    return rows;
+  });
+
+  // Advanced search runs in Rust (field filters, "phrases", -negation, AND terms).
+  // Re-run when the query or the queue content changes; stale responses are dropped.
+  $effect(() => {
+    const query = filter.trim();
+    if (!query) {
+      matchedIndices = null;
+      lastSearchKey = "";
+      searchToken++;
+      return;
+    }
+    const signature = player.state.queue
+      .map(
+        (track) =>
+          `${track.id}\u0001${track.title}\u0001${track.artist ?? ""}\u0001${track.album ?? ""}\u0001${track.relativePath}\u0001${track.folderLabel}`,
+      )
+      .join("\u0002");
+    const key = `${query}\u0000${signature}`;
+    if (key === lastSearchKey) return;
+    lastSearchKey = key;
+    const token = ++searchToken;
+    void player.searchQueue(query).then((indices) => {
+      if (token !== searchToken) return;
+      matchedIndices = indices;
+    });
+  });
+
+  type GalleryGroup = {
+    key: string;
+    title: string;
+    coverPath: string | null;
+    totalMs: number;
+    items: { track: Track; index: number }[];
+  };
+
+  function leafName(path: string): string {
+    const parts = path.split(/[\\/]/).filter(Boolean);
+    return parts.length > 0 ? parts[parts.length - 1] : path;
+  }
+
+  function folderTitle(track: Track): string {
+    return track.folderLabel === "." ? leafName(track.folderKey) : track.folderLabel;
+  }
+
+  // Gallery view: one card per folder (with music), using the auto-detected folder cover.
+  const galleryGroups: GalleryGroup[] = $derived.by(() => {
+    const map = new Map<string, GalleryGroup>();
+    for (const row of filtered) {
+      let group = map.get(row.track.folderKey);
+      if (!group) {
+        group = {
+          key: row.track.folderKey,
+          title: folderTitle(row.track),
+          coverPath: row.track.coverPath,
+          totalMs: 0,
+          items: [],
+        };
+        map.set(row.track.folderKey, group);
+      }
+      if (!group.coverPath && row.track.coverPath) {
+        group.coverPath = row.track.coverPath;
+      }
+      group.totalMs += row.track.durationMs;
+      group.items.push(row);
+    }
+    return [...map.values()];
+  });
+
+  const isGallery = $derived(player.state.playlistView === "gallery");
+
+  // ---- Virtual scrolling for large lists (list view only) ----
+  // Row height is fixed in CSS (.track-row height: 46px) and the sticky header is
+  // 32px, so the visible window can be computed from scrollTop without measuring rows.
+  const ROW_HEIGHT = 46;
+  const HEADER_HEIGHT = 32;
+  const VIRTUAL_THRESHOLD = 80;
+  const OVERSCAN = 8;
+
+  let tableEl: HTMLDivElement | undefined = $state();
+  let tableHeight = $state(0);
+  let scrollTop = $state(0);
+
+  const virtual = $derived(filtered.length > VIRTUAL_THRESHOLD);
+  const windowStart = $derived.by(() => {
+    if (!virtual) return 0;
+    const first = Math.floor(Math.max(0, scrollTop - HEADER_HEIGHT) / ROW_HEIGHT);
+    return Math.max(0, Math.min(filtered.length, first - OVERSCAN));
+  });
+  const windowEnd = $derived.by(() => {
+    if (!virtual) return filtered.length;
+    const height = tableHeight > 0 ? tableHeight : 600;
+    const visible = Math.ceil(height / ROW_HEIGHT) + 1;
+    return Math.min(filtered.length, windowStart + visible + OVERSCAN * 2);
+  });
+  const visibleRows = $derived(virtual ? filtered.slice(windowStart, windowEnd) : filtered);
+  const topSpacer = $derived(virtual ? windowStart * ROW_HEIGHT : 0);
+  const bottomSpacer = $derived(virtual ? (filtered.length - windowEnd) * ROW_HEIGHT : 0);
+
+  function onTableScroll(event: Event) {
+    scrollTop = (event.currentTarget as HTMLDivElement).scrollTop;
+  }
+
+  // A new filter starts at the top of the list.
+  let lastResetQuery = "";
+  $effect(() => {
+    const query = filter.trim();
+    if (query === lastResetQuery) return;
+    lastResetQuery = query;
+    scrollTop = 0;
+    if (tableEl) tableEl.scrollTop = 0;
+  });
+
+  // ---- Pointer-based reordering (HTML5 DnD is reserved by Tauri for file drops) ----
+  let draggingIndex = $state<number | null>(null);
+  let dragTarget = $state<{ index: number; after: boolean } | null>(null);
+  let dragFrom: number | null = null;
+  let dragMoved = false;
+
+  const canReorder = $derived(filter.trim() === "" && player.state.queue.length > 1);
+
+  // Initial background scan progress / cancel.
+  let cancelBusy = $state(false);
+  const scanPercent = $derived.by(() => {
+    const progress = player.state.scanProgress;
+    if (!progress || progress.total <= 0) return null;
+    return Math.max(0, Math.min(100, Math.round((progress.scanned / progress.total) * 100)));
+  });
+
+  async function cancelScan() {
+    cancelBusy = true;
+    try {
+      await player.cancelScan();
+    } finally {
+      cancelBusy = false;
+    }
+  }
+
+  function startDrag(event: PointerEvent, index: number) {
+    if (!canReorder) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const handle = event.currentTarget as HTMLElement;
+    try {
+      handle.setPointerCapture(event.pointerId);
+    } catch {
+      // Pointer capture is best-effort; window listeners still receive moves.
+    }
+    dragFrom = index;
+    dragMoved = false;
+    dragTarget = null;
+    draggingIndex = index;
+    window.addEventListener("pointermove", onDragMove);
+    window.addEventListener("pointerup", onDragEnd);
+    window.addEventListener("pointercancel", onDragEnd);
+  }
+
+  // Target row is derived from the pointer position inside the scrolling table.
+  // This works for both full rendering and the virtualized window (fixed row height).
+  function onDragMove(event: PointerEvent) {
+    if (dragFrom === null || !tableEl) return;
+    dragMoved = true;
+    const total = filtered.length;
+    if (total === 0) return;
+    const rect = tableEl.getBoundingClientRect();
+    const y = event.clientY - rect.top + tableEl.scrollTop - HEADER_HEIGHT;
+    let position: number;
+    let within: number;
+    if (y < 0) {
+      position = 0;
+      within = 0;
+    } else if (y >= total * ROW_HEIGHT) {
+      position = total - 1;
+      within = ROW_HEIGHT;
+    } else {
+      position = Math.floor(y / ROW_HEIGHT);
+      within = y - position * ROW_HEIGHT;
+    }
+    const row = filtered[position];
+    if (!row) return;
+    dragTarget = { index: row.index, after: within > ROW_HEIGHT / 2 };
+  }
+
+  async function onDragEnd() {
+    window.removeEventListener("pointermove", onDragMove);
+    window.removeEventListener("pointerup", onDragEnd);
+    window.removeEventListener("pointercancel", onDragEnd);
+    const from = dragFrom;
+    const target = dragTarget;
+    const moved = dragMoved;
+    dragFrom = null;
+    dragMoved = false;
+    draggingIndex = null;
+    dragTarget = null;
+    if (from === null || !moved || !target) return;
+    let to = target.index + (target.after ? 1 : 0);
+    if (from < to) to -= 1;
+    to = Math.max(0, Math.min(player.state.queue.length - 1, to));
+    if (to !== from) {
+      await player.moveTrack(from, to);
+    }
+  }
+
+  onDestroy(() => {
+    window.removeEventListener("pointermove", onDragMove);
+    window.removeEventListener("pointerup", onDragEnd);
+    window.removeEventListener("pointercancel", onDragEnd);
+  });
+</script>
+
+<svelte:window onkeydown={onWindowKeydown} onpointerdown={onWindowPointerDown} />
+
+<section class="playlist panel">
+  <header class="playlist-head">
+    <div class="pl-title">
+      <span class="pl-icon" aria-hidden="true">≡</span>
+      재생목록
+      <span class="count">
+        {filter.trim() ? `${filtered.length}/${player.state.queue.length}` : player.state.queue.length}
+      </span>
+      {#if isGallery && player.state.queue.length > 0}
+        <span class="sub-count">{galleryGroups.length}개 폴더</span>
+      {/if}
+    </div>
+
+    <div class="head-tools">
+      <div class="sort-tools" role="group" aria-label="재생목록 정렬">
+        <select
+          value={sortKey}
+          onchange={onSortSelect}
+          aria-label="정렬 기준"
+          title="정렬 기준 (선택하면 바로 정렬)"
+        >
+          <option value="title">제목순</option>
+          <option value="artist">아티스트순</option>
+          <option value="album">앨범순</option>
+          <option value="duration">시간순</option>
+          <option value="fileName">파일명순</option>
+          <option value="folder">폴더순</option>
+        </select>
+        <button
+          class="sort-dir"
+          onclick={toggleSortDirection}
+          aria-label={sortDesc ? "내림차순 (클릭하면 오름차순)" : "오름차순 (클릭하면 내림차순)"}
+          title={sortDesc ? "내림차순 ↓ (클릭: 오름차순)" : "오름차순 ↑ (클릭: 내림차순)"}
+        >{sortDesc ? "↓" : "↑"}</button>
+      </div>
+
+      <button
+        class="text-btn"
+        onclick={() => player.saveM3u()}
+        disabled={player.state.queue.length === 0}
+        title="현재 재생목록을 M3U 파일로 저장"
+      >
+        M3U 저장
+      </button>
+      <button
+        class="text-btn"
+        onclick={() => player.importM3u()}
+        title="M3U 파일을 재생목록에 추가"
+      >
+        M3U 열기
+      </button>
+
+      <div class="view-toggle" role="group" aria-label="재생목록 보기 방식">
+        <button
+          class:active={!isGallery}
+          onclick={() => player.setPlaylistView("list")}
+          aria-pressed={!isGallery}
+          aria-label="리스트 보기"
+          title="리스트 보기"
+        >
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01" />
+          </svg>
+        </button>
+        <button
+          class:active={isGallery}
+          onclick={() => player.setPlaylistView("gallery")}
+          aria-pressed={isGallery}
+          aria-label="갤러리 보기"
+          title="갤러리 보기 (폴더 커버)"
+        >
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="7" height="7" rx="1.6" />
+            <rect x="14" y="3" width="7" height="7" rx="1.6" />
+            <rect x="3" y="14" width="7" height="7" rx="1.6" />
+            <rect x="14" y="14" width="7" height="7" rx="1.6" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="search">
+        <button
+          type="button"
+          class="smart-btn"
+          class:open={smartOpen}
+          class:saved={activeSmart !== null}
+          bind:this={smartButtonEl}
+          onclick={() => void toggleSmartPopover()}
+          aria-label="스마트 재생목록"
+          aria-expanded={smartOpen}
+          title="스마트 재생목록 (저장된 검색식 불러오기 / 현재 검색 저장)"
+        >
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true">
+            <path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z" />
+          </svg>
+        </button>
+        <input
+          type="search"
+          placeholder={'검색 · artist:값 -제외'}
+          title={'고급 검색: 공백으로 여러 단어(AND), "문구", -단어(제외), 필드 지정 title: artist: album: file: path: folder: ext:'}
+          bind:value={filter}
+          aria-label="재생목록 검색"
+        />
+        {#if filter}
+          <button class="search-clear" onclick={() => (filter = "")} aria-label="검색 지우기">✕</button>
+        {/if}
+
+        {#if smartOpen}
+          <div class="smart-pop" bind:this={smartPopoverEl} role="dialog" aria-label="스마트 재생목록">
+            <div class="smart-pop-title">스마트 재생목록</div>
+            {#if smartPlaylists.length === 0}
+              <div class="smart-empty">저장된 스마트 재생목록이 없습니다.</div>
+            {:else}
+              <div class="smart-list">
+                {#each smartPlaylists as item (item.name)}
+                  <div class="smart-item-row" class:active={activeSmart?.name === item.name}>
+                    <button
+                      type="button"
+                      class="smart-item"
+                      onclick={() => applySmartPlaylist(item)}
+                      title={`검색식 적용: ${item.query}`}
+                    >
+                      <span class="smart-item-name">{item.name}</span>
+                      <span class="smart-item-query">{item.query}</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="smart-item-delete"
+                      onclick={() => void player.deleteSmartPlaylist(item.name)}
+                      aria-label={`${item.name} 스마트 재생목록 삭제`}
+                      title="스마트 재생목록 삭제"
+                    >✕</button>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+            <div class="smart-save">
+              {#if filter.trim()}
+                <input
+                  type="text"
+                  placeholder="이름 (예: Rock 90s)"
+                  maxlength="40"
+                  bind:this={smartInputEl}
+                  bind:value={smartName}
+                  aria-label="스마트 재생목록 이름"
+                />
+                <button
+                  type="button"
+                  class="smart-save-btn"
+                  onclick={() => void submitSmartPlaylist()}
+                  disabled={!smartName.trim()}
+                  title="현재 검색식을 이 이름으로 저장 (같은 이름은 덮어쓰기)"
+                >저장</button>
+              {:else}
+                <div class="smart-empty">검색식을 입력하면 현재 검색을 스마트 재생목록으로 저장할 수 있습니다.</div>
+              {/if}
+            </div>
+          </div>
+        {/if}
+      </div>
+    </div>
+  </header>
+
+  {#if player.state.queue.length === 0}
+    {#if player.state.scanning}
+      {@const progress = player.state.scanProgress}
+      <div class="playlist-empty scanning" role="status" aria-live="polite">
+        <span class="scan-bar" class:determinate={scanPercent !== null}>
+          <i style={scanPercent !== null ? `width:${scanPercent}%` : undefined}></i>
+        </span>
+        <div class="scan-title">음악 라이브러리를 불러오는 중…</div>
+        {#if progress && progress.total > 0}
+          <div class="scan-detail">{progress.scanned} / {progress.total}곡 · {scanPercent}%</div>
+        {/if}
+        <button
+          type="button"
+          class="scan-cancel"
+          onclick={() => void cancelScan()}
+          disabled={cancelBusy}
+          title="스캔을 멈추고 지금까지 읽은 곡만 유지합니다"
+        >{cancelBusy ? "취소 중…" : "스캔 취소"}</button>
+      </div>
+    {:else}
+      <div class="playlist-empty">
+        표시할 곡이 없습니다. 왼쪽에서 음악 폴더를 추가하거나<br />
+        창으로 폴더를 끌어다 놓으세요.
+      </div>
+    {/if}
+  {:else if filtered.length === 0}
+    <div class="playlist-empty">
+      “{filter}” 검색 결과가 없습니다.<br />
+      <span class="search-hint">
+        필드 검색: title: artist: album: file: path: folder: ext: · 제외: -단어 · 문구: "여러 단어"
+      </span>
+    </div>
+  {:else if isGallery}
+    <div class="gallery">
+      {#each galleryGroups as group (group.key)}
+        {@const currentInGroup = group.items.some(
+          (item) => item.index === player.state.currentIndex,
+        )}
+        <article class="g-card" class:has-current={currentInGroup}>
+          <button
+            class="g-cover"
+            onclick={() => player.playIndex(group.items[0].index)}
+            aria-label={`${group.title} 첫 곡 재생`}
+            title={`${group.title} · 첫 곡 재생`}
+          >
+            <CoverImage path={group.coverPath} alt={`${group.title} 커버`} />
+            <span class="g-play" aria-hidden="true">
+              <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M8 5.6v12.8a.9.9 0 0 0 1.4.75l9.5-6.4a.9.9 0 0 0 0-1.5l-9.5-6.4A.9.9 0 0 0 8 5.6z" />
+              </svg>
+            </span>
+            <span class="g-count">{group.items.length}곡</span>
+          </button>
+
+          <div class="g-meta">
+            <div class="g-title" title={group.key}>{group.title}</div>
+            <div class="g-sub">
+              {group.totalMs > 0 ? formatTime(group.totalMs) : "--:--"} · {group.items.length}곡
+            </div>
+            <button
+              class="g-remove"
+              onclick={() => player.removeFolder(group.key)}
+              aria-label={`${group.title} 폴더 제거`}
+              title="이 폴더를 재생목록에서 제거"
+            >✕</button>
+          </div>
+
+          <div class="g-tracks">
+            {#each group.items as item (item.track.id)}
+              <button
+                class="g-track"
+                class:active={player.state.currentIndex === item.index}
+                onclick={() => player.playIndex(item.index)}
+                title={`${item.track.title}${item.track.artist ? ` — ${item.track.artist}` : ""}`}
+              >
+                <span class="g-marker">
+                  {#if player.state.currentIndex === item.index}
+                    <span
+                      class="eq"
+                      class:running={player.state.status === "playing"}
+                      aria-hidden="true"
+                    ><i></i><i></i><i></i></span>
+                  {:else}
+                    <span class="g-dot" aria-hidden="true">•</span>
+                  {/if}
+                </span>
+                <span class="g-track-title">{item.track.title}</span>
+                <span class="g-track-time">
+                  {item.track.durationMs > 0 ? formatTime(item.track.durationMs) : "--:--"}
+                </span>
+              </button>
+            {/each}
+          </div>
+        </article>
+      {/each}
+    </div>
+  {:else}
+    <div
+      class="pl-table"
+      class:reorderable={canReorder}
+      bind:this={tableEl}
+      bind:clientHeight={tableHeight}
+      onscroll={onTableScroll}
+    >
+      <div class="pl-row header-row" aria-hidden="true">
+        <span class="col-idx">#</span>
+        <span class="col-title">제목</span>
+        <span class="col-artist">아티스트</span>
+        <span class="col-album">앨범</span>
+        <span class="col-time">시간</span>
+      </div>
+
+      {#if virtual && topSpacer > 0}
+        <div class="v-spacer" style={`height:${topSpacer}px`} aria-hidden="true"></div>
+      {/if}
+
+      {#each visibleRows as row (row.track.id)}
+        <div
+          class="row-wrap"
+          class:dragging={draggingIndex === row.index}
+          class:drop-before={dragTarget?.index === row.index && !dragTarget.after}
+          class:drop-after={dragTarget?.index === row.index && dragTarget.after}
+          data-index={row.index}
+        >
+          <button
+            class="pl-row track-row"
+            class:current={player.state.currentIndex === row.index}
+            onclick={() => player.playIndex(row.index)}
+            title={`${row.track.title} — ${row.track.relativePath}`}
+          >
+            <span class="col-idx">
+              {#if player.state.currentIndex === row.index}
+                <span
+                  class="eq"
+                  class:running={player.state.status === "playing"}
+                  aria-hidden="true"
+                ><i></i><i></i><i></i></span>
+              {:else}
+                {row.index + 1}
+              {/if}
+            </span>
+            <span class="col-title">
+              <span class="cell-title">{row.track.title}</span>
+              <span class="cell-file">{row.track.relativePath}</span>
+            </span>
+            <span class="col-artist">{row.track.artist ?? "—"}</span>
+            <span class="col-album">{row.track.album ?? "—"}</span>
+            <span class="col-time">
+              {row.track.durationMs > 0 ? formatTime(row.track.durationMs) : "--:--"}
+            </span>
+          </button>
+
+          {#if canReorder}
+            <button
+              class="drag-handle"
+              onpointerdown={(event) => startDrag(event, row.index)}
+              aria-label={`${row.track.title} 순서 변경`}
+              title="끌어서 순서 변경"
+              tabindex="-1"
+            >⋮⋮</button>
+          {/if}
+
+          <button
+            class="row-remove"
+            onclick={() => player.removeTrack(row.index)}
+            aria-label={`${row.track.title} 재생목록에서 제거`}
+            title="재생목록에서 제거"
+          >✕</button>
+        </div>
+      {/each}
+
+      {#if virtual && bottomSpacer > 0}
+        <div class="v-spacer" style={`height:${bottomSpacer}px`} aria-hidden="true"></div>
+      {/if}
+    </div>
+  {/if}
+</section>
+
+<style>
+  .panel {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+  }
+
+  .playlist-head {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border-soft);
+  }
+
+  .pl-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+  }
+
+  .pl-icon {
+    color: var(--accent);
+    font-size: 15px;
+    line-height: 1;
+  }
+
+  .count {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    font-weight: 500;
+    color: var(--dim);
+    background: #1a232e;
+    border-radius: 999px;
+    padding: 1px 7px;
+  }
+
+  .sub-count {
+    font-family: var(--mono);
+    font-size: 10px;
+    font-weight: 500;
+    color: var(--dim);
+  }
+
+  .head-tools {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+
+  .text-btn {
+    height: 30px;
+    padding: 0 8px;
+    border-radius: 8px;
+    background: #0d1217;
+    border: 1px solid #202b37;
+    color: #93a4b8;
+    font-size: 10.5px;
+    font-weight: 600;
+    white-space: nowrap;
+    transition: color 0.12s, border-color 0.12s, background 0.12s;
+  }
+
+  .text-btn:hover:not(:disabled) {
+    color: #ffd08a;
+    border-color: rgba(255, 164, 43, 0.4);
+    background: rgba(255, 164, 43, 0.06);
+  }
+
+  .view-toggle {
+    display: flex;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 8px;
+    background: #0d1217;
+    border: 1px solid #202b37;
+    flex: none;
+  }
+
+  .view-toggle button {
+    width: 28px;
+    height: 26px;
+    display: grid;
+    place-items: center;
+    border-radius: 6px;
+    color: var(--dim);
+    transition: background 0.12s, color 0.12s;
+  }
+
+  .view-toggle button:hover {
+    color: var(--text);
+  }
+
+  .view-toggle button.active {
+    background: #1e2a37;
+    color: var(--accent);
+  }
+
+  .sort-tools {
+    display: flex;
+    align-items: center;
+    gap: 1px;
+    flex: none;
+    padding: 2px;
+    border-radius: 8px;
+    background: #0d1217;
+    border: 1px solid #202b37;
+  }
+
+  .sort-tools select {
+    height: 26px;
+    padding: 0 2px 0 4px;
+    border: none;
+    background: transparent;
+    color: #93a4b8;
+    font-size: 10.5px;
+    font-weight: 600;
+    outline: none;
+    cursor: pointer;
+  }
+
+  .sort-tools select:hover {
+    color: #ffd08a;
+  }
+
+  .sort-tools select option {
+    background: #0f151c;
+    color: #e6edf5;
+  }
+
+  .sort-tools .sort-dir {
+    width: 24px;
+    height: 26px;
+    display: grid;
+    place-items: center;
+    border-radius: 6px;
+    color: var(--accent);
+    font-size: 12px;
+    font-weight: 700;
+    transition: background 0.12s, color 0.12s;
+  }
+
+  .sort-tools .sort-dir:hover {
+    background: #1a2431;
+    color: #ffd08a;
+  }
+
+  .search {
+    position: relative;
+    display: flex;
+    align-items: center;
+    min-width: 0;
+  }
+
+  .search > input {
+    width: 176px;
+    max-width: 100%;
+    background: #0d1217;
+    border: 1px solid #202b37;
+    border-radius: 8px;
+    padding: 7px 28px 7px 30px;
+    font-size: 12px;
+    color: var(--text);
+    outline: none;
+    transition: border-color 0.15s;
+  }
+
+  .search > input::placeholder {
+    color: var(--dim);
+  }
+
+  .search > input:focus {
+    border-color: rgba(255, 164, 43, 0.55);
+  }
+
+  .search > input::-webkit-search-cancel-button {
+    display: none;
+  }
+
+  .search > .search-clear {
+    position: absolute;
+    right: 7px;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--dim);
+    font-size: 10.5px;
+    padding: 2px;
+    z-index: 2;
+  }
+
+  .search > .search-clear:hover {
+    color: var(--text);
+  }
+
+  .smart-btn {
+    position: absolute;
+    left: 4px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 22px;
+    height: 22px;
+    display: grid;
+    place-items: center;
+    border-radius: 6px;
+    color: #6b7c90;
+    z-index: 2;
+    transition: color 0.12s, background 0.12s;
+  }
+
+  .smart-btn:hover,
+  .smart-btn.open {
+    color: #ffd08a;
+    background: #182330;
+  }
+
+  .smart-btn.saved {
+    color: var(--accent);
+  }
+
+  .smart-pop {
+    position: absolute;
+    top: calc(100% + 8px);
+    right: 0;
+    z-index: 40;
+    width: 312px;
+    max-width: min(312px, calc(100vw - 40px));
+    padding: 10px;
+    border-radius: 12px;
+    border: 1px solid #263445;
+    background: #101821;
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+    color: #cbd7e4;
+    font-size: 12px;
+    text-align: left;
+  }
+
+  .smart-pop-title {
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin-bottom: 6px;
+  }
+
+  .smart-empty {
+    color: var(--dim);
+    font-size: 11px;
+    line-height: 1.55;
+    padding: 4px 2px;
+  }
+
+  .smart-list {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    max-height: 210px;
+    overflow-y: auto;
+    margin-bottom: 8px;
+  }
+
+  .smart-item-row {
+    display: flex;
+    align-items: stretch;
+    gap: 3px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+  }
+
+  .smart-item-row:hover {
+    background: #15202b;
+  }
+
+  .smart-item-row.active {
+    border-color: rgba(255, 164, 43, 0.45);
+    background: rgba(255, 164, 43, 0.08);
+  }
+
+  .smart-item {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    padding: 6px 8px;
+    text-align: left;
+    border-radius: 7px;
+  }
+
+  .smart-item-name {
+    font-size: 12px;
+    font-weight: 600;
+    color: #e6edf5;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .smart-item-query {
+    font-family: var(--mono);
+    font-size: 9.5px;
+    color: var(--dim);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .smart-item-delete {
+    flex: none;
+    width: 26px;
+    border-radius: 7px;
+    color: #5b6878;
+    font-size: 10px;
+  }
+
+  .smart-item-delete:hover {
+    color: #ff9b9b;
+    background: rgba(255, 112, 112, 0.12);
+  }
+
+  .smart-save {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border-soft);
+  }
+
+  .smart-save input {
+    flex: 1;
+    min-width: 0;
+    height: 30px;
+    padding: 0 8px;
+    border-radius: 8px;
+    background: #0b1117;
+    border: 1px solid #24303e;
+    color: var(--text);
+    font-size: 12px;
+    outline: none;
+  }
+
+  .smart-save input:focus {
+    border-color: rgba(255, 164, 43, 0.55);
+  }
+
+  .smart-save-btn {
+    flex: none;
+    height: 30px;
+    padding: 0 11px;
+    border-radius: 8px;
+    background: var(--accent);
+    color: #1a1208;
+    font-size: 11.5px;
+    font-weight: 700;
+  }
+
+  .smart-save-btn:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+
+  .smart-save .smart-empty {
+    padding: 0;
+  }
+
+  .v-spacer {
+    flex: none;
+    pointer-events: none;
+  }
+
+  .search-hint {
+    display: inline-block;
+    margin-top: 6px;
+    font-size: 11px;
+    color: var(--dim);
+    opacity: 0.85;
+  }
+
+  .playlist-empty {
+    padding: 32px 20px;
+    text-align: center;
+    color: var(--dim);
+    font-size: 13px;
+    line-height: 1.7;
+  }
+
+  .playlist-empty.scanning {
+    color: #b9c6d6;
+  }
+
+  .playlist-empty.scanning .scan-bar {
+    margin-bottom: 12px;
+  }
+
+  .scan-title {
+    color: #c6d2e0;
+    font-weight: 600;
+  }
+
+  .scan-detail {
+    margin-top: 4px;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: #93a4b8;
+  }
+
+  .scan-cancel {
+    margin-top: 12px;
+    height: 28px;
+    padding: 0 14px;
+    border-radius: 8px;
+    background: #1a2430;
+    border: 1px solid #2a3747;
+    color: #c6d2e0;
+    font-size: 11.5px;
+    font-weight: 600;
+  }
+
+  .scan-cancel:hover:not(:disabled) {
+    background: #223040;
+    color: #fff;
+  }
+
+  /* ---------------- List view ---------------- */
+  .pl-table {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+  }
+
+  .pl-row {
+    display: grid;
+    grid-template-columns: 34px minmax(0, 1.7fr) minmax(0, 1fr) minmax(0, 1fr) 56px;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    padding: 0 30px 0 16px;
+    text-align: left;
+  }
+
+  .reorderable .pl-row {
+    padding-left: 28px;
+  }
+
+  .header-row {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    height: 32px;
+    background: #121820;
+    border-bottom: 1px solid var(--border-soft);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: var(--dim);
+  }
+
+  .row-wrap {
+    position: relative;
+  }
+
+  .row-wrap.dragging {
+    opacity: 0.4;
+  }
+
+  .row-wrap.drop-before::before,
+  .row-wrap.drop-after::after {
+    content: "";
+    position: absolute;
+    left: 10px;
+    right: 10px;
+    height: 2px;
+    border-radius: 2px;
+    background: var(--accent);
+    box-shadow: 0 0 8px rgba(255, 164, 43, 0.8);
+    z-index: 3;
+    pointer-events: none;
+  }
+
+  .row-wrap.drop-before::before {
+    top: -1px;
+  }
+
+  .row-wrap.drop-after::after {
+    bottom: -1px;
+  }
+
+  .track-row {
+    height: 46px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.035);
+    color: #c4d0de;
+    font-size: 12.5px;
+    transition: background 0.12s;
+  }
+
+  .track-row:hover {
+    background: rgba(255, 255, 255, 0.035);
+  }
+
+  .track-row.current {
+    background: var(--accent-soft);
+  }
+
+  .track-row.current .cell-title {
+    color: #ffd08a;
+  }
+
+  .drag-handle {
+    position: absolute;
+    left: 3px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 20px;
+    height: 32px;
+    display: grid;
+    place-items: center;
+    color: #3f4c5d;
+    font-size: 11px;
+    letter-spacing: -2px;
+    cursor: grab;
+    touch-action: none;
+    opacity: 0;
+    transition: opacity 0.12s, color 0.12s;
+    z-index: 2;
+  }
+
+  .row-wrap:hover .drag-handle,
+  .row-wrap:focus-within .drag-handle {
+    opacity: 1;
+  }
+
+  .drag-handle:hover {
+    color: #c7d3e0;
+  }
+
+  .drag-handle:active {
+    cursor: grabbing;
+  }
+
+  .row-remove {
+    position: absolute;
+    right: 3px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 24px;
+    height: 24px;
+    display: grid;
+    place-items: center;
+    border-radius: 6px;
+    color: #5b6878;
+    font-size: 10px;
+    opacity: 0;
+    transition: opacity 0.12s, color 0.12s, background 0.12s;
+    z-index: 2;
+  }
+
+  .row-wrap:hover .row-remove,
+  .row-wrap:focus-within .row-remove {
+    opacity: 1;
+  }
+
+  .row-remove:hover {
+    color: #ff9b9b;
+    background: rgba(255, 112, 112, 0.12);
+  }
+
+  .col-idx {
+    display: flex;
+    align-items: center;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--dim);
+  }
+
+  .track-row.current .col-idx {
+    color: var(--accent);
+  }
+
+  .col-title {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+  }
+
+  .cell-title {
+    color: #e3eaf2;
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .cell-file {
+    font-family: var(--mono);
+    font-size: 9.5px;
+    color: var(--dim);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .col-artist,
+  .col-album {
+    color: #94a3b6;
+    font-size: 12px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .col-time {
+    justify-self: end;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  /* ---------------- Gallery view ---------------- */
+  .gallery {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 14px;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(204px, 1fr));
+    gap: 14px;
+    align-content: start;
+  }
+
+  .g-card {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    border-radius: 12px;
+    background: #0f151c;
+    border: 1px solid #1f2a36;
+    overflow: hidden;
+    transition: border-color 0.15s, transform 0.15s, box-shadow 0.15s;
+  }
+
+  .g-card:hover {
+    border-color: #2e3d4e;
+    transform: translateY(-1px);
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.35);
+  }
+
+  .g-card.has-current {
+    border-color: rgba(255, 164, 43, 0.5);
+    box-shadow: 0 0 0 1px rgba(255, 164, 43, 0.15);
+  }
+
+  .g-cover {
+    position: relative;
+    display: block;
+    width: 100%;
+    aspect-ratio: 1 / 1;
+    overflow: hidden;
+    background: #0c1116;
+  }
+
+  .g-cover :global(.cover) {
+    transition: transform 0.25s ease;
+  }
+
+  .g-cover:hover :global(.cover),
+  .g-cover:focus-visible :global(.cover) {
+    transform: scale(1.04);
+  }
+
+  .g-play {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    background: rgba(6, 9, 12, 0.38);
+    color: #fff;
+    opacity: 0;
+    transition: opacity 0.15s;
+    filter: drop-shadow(0 2px 10px rgba(0, 0, 0, 0.6));
+  }
+
+  .g-cover:hover .g-play,
+  .g-cover:focus-visible .g-play {
+    opacity: 1;
+  }
+
+  .g-count {
+    position: absolute;
+    left: 8px;
+    bottom: 8px;
+    background: rgba(8, 11, 15, 0.78);
+    color: #ffd08a;
+    font-family: var(--mono);
+    font-size: 10px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 164, 43, 0.25);
+  }
+
+  .g-meta {
+    position: relative;
+    padding: 10px 34px 8px 12px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+  }
+
+  .g-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .g-sub {
+    margin-top: 2px;
+    font-family: var(--mono);
+    font-size: 10px;
+    color: var(--dim);
+  }
+
+  .g-remove {
+    position: absolute;
+    right: 6px;
+    top: 8px;
+    width: 24px;
+    height: 24px;
+    display: grid;
+    place-items: center;
+    border-radius: 6px;
+    color: #5b6878;
+    font-size: 10px;
+    opacity: 0;
+    transition: opacity 0.12s, color 0.12s, background 0.12s;
+  }
+
+  .g-card:hover .g-remove,
+  .g-card:focus-within .g-remove {
+    opacity: 1;
+  }
+
+  .g-remove:hover {
+    color: #ff9b9b;
+    background: rgba(255, 112, 112, 0.12);
+  }
+
+  .g-tracks {
+    padding: 5px;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    max-height: 152px;
+    overflow-y: auto;
+  }
+
+  .g-track {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    width: 100%;
+    padding: 5px 7px;
+    border-radius: 6px;
+    color: #b3c0cf;
+    font-size: 12px;
+    text-align: left;
+    transition: background 0.12s, color 0.12s;
+  }
+
+  .g-track:hover {
+    background: rgba(255, 255, 255, 0.045);
+    color: #fff;
+  }
+
+  .g-track.active {
+    background: var(--accent-soft);
+    color: #ffd08a;
+  }
+
+  .g-marker {
+    width: 14px;
+    flex: none;
+    display: grid;
+    place-items: center;
+    font-size: 10px;
+    color: var(--dim);
+  }
+
+  .g-track.active .g-marker {
+    color: var(--accent);
+  }
+
+  .g-track-title {
+    flex: 1;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .g-track-time {
+    font-family: var(--mono);
+    font-size: 10px;
+    color: var(--dim);
+    flex: none;
+  }
+
+  /* ---------------- Equalizer mini bars ---------------- */
+  .eq {
+    display: inline-flex;
+    align-items: flex-end;
+    gap: 2px;
+    height: 12px;
+  }
+
+  .eq i {
+    width: 3px;
+    height: 5px;
+    border-radius: 1px;
+    background: var(--accent);
+  }
+
+  .eq i:nth-child(2) {
+    height: 9px;
+  }
+
+  .eq i:nth-child(3) {
+    height: 6px;
+  }
+
+  .eq.running i {
+    animation: eq-bounce 0.9s ease-in-out infinite;
+  }
+
+  .eq.running i:nth-child(2) {
+    animation-delay: 0.2s;
+  }
+
+  .eq.running i:nth-child(3) {
+    animation-delay: 0.4s;
+  }
+
+  .g-marker .eq {
+    height: 10px;
+  }
+
+  @keyframes eq-bounce {
+    0%,
+    100% {
+      height: 4px;
+    }
+    50% {
+      height: 12px;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .eq.running i {
+      animation: none;
+    }
+
+    .g-cover :global(.cover) {
+      transition: none;
+    }
+  }
+
+  @media (max-width: 1160px) {
+    .search > input {
+      width: 132px;
+    }
+  }
+
+  @media (max-width: 1040px) {
+    .pl-row {
+      grid-template-columns: 30px minmax(0, 1.6fr) minmax(0, 1fr) 52px;
+    }
+
+    .col-album {
+      display: none;
+    }
+
+    .search > input {
+      width: 112px;
+    }
+
+    .sort-tools select {
+      max-width: 74px;
+      font-size: 10px;
+    }
+
+    .sub-count {
+      display: none;
+    }
+
+    .text-btn {
+      padding: 0 6px;
+      font-size: 10px;
+    }
+  }
+</style>

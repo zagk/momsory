@@ -1,0 +1,51 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "momsory",
+  "version": "0.1.0",
+  "identifier": "com.momsory.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "momsory",
+        "width": 1120,
+        "height": 720,
+        "minWidth": 860,
+        "minHeight": 560,
+        "resizable": true,
+        "center": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "createUpdaterArtifacts": true,
+    "category": "Music",
+    "publisher": "momsory",
+    "shortDescription": "momsory - folder-based audio player",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/icon.png",
+      "icons/icon.ico"
+    ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEJCMUIzQ0U5Njk3QUVENUEKUldSYTdYcHA2VHdidTVidWowMmNFc3BIZXRkL2pFd2QyRndLMGhSaVYwd21DeVlPeHdWWldtWk4K",
+      "endpoints": [
+        "https://github.com/zagk/momsory/releases/latest/download/latest.json"
+      ]
+    }
+  }
+}

@@ -1,0 +1,165 @@
+<script lang="ts">
+  import { player } from "../../lib/player.svelte";
+  import {
+    evalNumberBinding,
+    rectStyle,
+    resolveColor,
+    runAction,
+  } from "../../lib/skin/runtime";
+  import type { SkinBundle, SliderElement } from "../../lib/skin/types";
+
+  let { element, bundle }: { element: SliderElement; bundle: SkinBundle } = $props();
+
+  let barEl: HTMLDivElement | undefined = $state();
+  let dragging = $state(false);
+  let dragValue = $state(0);
+
+  const currentValue = $derived(evalNumberBinding(element.bind));
+  const maxValue = $derived(element.maxBind ? evalNumberBinding(element.maxBind) : 1);
+  const isSeek = $derived(element.action === "player.seek");
+  const inactive = $derived(isSeek && maxValue <= 0);
+
+  const ratio = $derived.by(() => {
+    if (maxValue <= 0) return 0;
+    const source = dragging && isSeek ? dragValue : currentValue;
+    return Math.min(1, Math.max(0, source / maxValue));
+  });
+
+  const trackColor = $derived(resolveColor(bundle, element.style?.trackColor, "#2a3644"));
+  const fillColor = $derived(resolveColor(bundle, element.style?.fillColor, "#ffa42b"));
+  const thumbColor = $derived(resolveColor(bundle, element.style?.thumbColor, "#ffffff"));
+  const trackHeight = $derived(element.style?.trackHeight ?? Math.min(6, element.rect[3]));
+  const thumbSize = $derived(element.style?.thumbSize ?? 0);
+
+  function valueAt(event: PointerEvent): number {
+    const el = barEl;
+    if (!el) return 0;
+    const rect = el.getBoundingClientRect();
+    const position = Math.min(1, Math.max(0, (event.clientX - rect.left) / Math.max(1, rect.width)));
+    return position * maxValue;
+  }
+
+  function apply(event: PointerEvent) {
+    if (inactive) return;
+    const value = valueAt(event);
+    if (isSeek) {
+      dragValue = value;
+    } else {
+      // Volume updates are debounced in the store, so live updates are cheap.
+      runAction(element.action, value);
+    }
+  }
+
+  function onPointerDown(event: PointerEvent) {
+    if (inactive) return;
+    event.preventDefault();
+    barEl?.focus();
+    try {
+      barEl?.setPointerCapture(event.pointerId);
+    } catch {
+      // Pointer capture is best-effort.
+    }
+    dragging = true;
+    apply(event);
+  }
+
+  function onPointerMove(event: PointerEvent) {
+    if (!dragging) return;
+    apply(event);
+  }
+
+  function finishDrag(event?: PointerEvent) {
+    if (!dragging) return;
+    dragging = false;
+    try {
+      if (event) barEl?.releasePointerCapture(event.pointerId);
+    } catch {
+      // Ignore release errors.
+    }
+    // Seeking re-opens the decoder, so commit once on release instead of every move.
+    if (isSeek) runAction(element.action, dragValue);
+  }
+
+  function onKeydown(event: KeyboardEvent) {
+    if (inactive) return;
+    const step = isSeek ? Math.max(1000, maxValue * 0.02) : 0.05;
+    let delta = 0;
+    if (event.key === "ArrowRight" || event.key === "ArrowUp") delta = step;
+    else if (event.key === "ArrowLeft" || event.key === "ArrowDown") delta = -step;
+    else return;
+    event.preventDefault();
+    const next = Math.min(maxValue, Math.max(0, currentValue + delta));
+    if (isSeek) void player.seek(next);
+    else runAction(element.action, next);
+  }
+</script>
+
+<div
+  class="sk-slider"
+  class:inactive
+  bind:this={barEl}
+  style={`${rectStyle(element.rect)}opacity:${inactive ? 0.45 : 1};`}
+  role="slider"
+  tabindex="0"
+  aria-label={element.id}
+  aria-valuemin={0}
+  aria-valuemax={Math.max(0, maxValue)}
+  aria-valuenow={Math.round(currentValue)}
+  onpointerdown={onPointerDown}
+  onpointermove={onPointerMove}
+  onpointerup={finishDrag}
+  onpointercancel={finishDrag}
+  onkeydown={onKeydown}
+>
+  <div class="track" style={`height:${trackHeight}px;background:${trackColor};`}>
+    <div class="fill" style={`width:${ratio * 100}%;background:${fillColor};`}></div>
+    {#if thumbSize > 0}
+      <span
+        class="thumb"
+        style={`left:${ratio * 100}%;width:${thumbSize}px;height:${thumbSize}px;background:${thumbColor};`}
+      ></span>
+    {/if}
+  </div>
+</div>
+
+<style>
+  .sk-slider {
+    position: absolute;
+    display: flex;
+    align-items: center;
+    cursor: pointer;
+    touch-action: none;
+    outline: none;
+    border-radius: 999px;
+  }
+
+  .sk-slider:focus-visible {
+    box-shadow: 0 0 0 2px rgba(255, 164, 43, 0.45);
+  }
+
+  .sk-slider.inactive {
+    cursor: default;
+    pointer-events: none;
+  }
+
+  .track {
+    position: relative;
+    width: 100%;
+    border-radius: 999px;
+  }
+
+  .fill {
+    height: 100%;
+    border-radius: 999px;
+    pointer-events: none;
+  }
+
+  .thumb {
+    position: absolute;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    border-radius: 50%;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+    pointer-events: none;
+  }
+</style>

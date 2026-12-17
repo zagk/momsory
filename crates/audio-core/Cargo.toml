@@ -1,0 +1,15 @@
+[package]
+name = "audio-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "momsory audio engine: decode with Symphonia, resample with Rubato, output with cpal."
+
+[dependencies]
+cpal = "0.15.3"
+symphonia = { version = "0.5.5", features = ["mp3", "aac", "flac", "isomp4", "ogg", "vorbis", "wav", "pcm"] }
+rubato = "0.16.2"
+ringbuf = "0.4.8"
+crossbeam-queue = "0.3.14"
+rustfft = "6"
+plugin-host = { path = "../plugin-host" }

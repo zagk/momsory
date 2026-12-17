@@ -1,0 +1,123 @@
+name: Release
+
+# Push a version tag (e.g. `v0.1.1`) to build the signed Windows installer,
+# generate latest.json and publish a GitHub release. Installed apps pointing
+# at `https://github.com/<owner>/<repo>/releases/latest/download/latest.json`
+# will then offer the update.
+#
+# Repository setup (one time):
+# - Add the minisign signing key as the secret TAURI_SIGNING_PRIVATE_KEY
+#   (contents of keys/momsory.key, not the file path).
+# - Add TAURI_SIGNING_PRIVATE_KEY_PASSWORD (may be empty for a key without password).
+# - Keep src-tauri/tauri.conf.json `version` and Cargo.toml workspace version in sync
+#   with the tag being pushed (v<version>).
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (must match src-tauri/tauri.conf.json version, e.g. v0.1.1)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve version and tag
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "${{ inputs.tag }}" }
+          $tag = $tag.Trim()
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw -Encoding UTF8 | ConvertFrom-Json).version
+          if ($tag -ne "v$version") {
+            throw "Tag '$tag' does not match src-tauri/tauri.conf.json version '$version' (expected v$version)"
+          }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "version=$version" >> $env:GITHUB_OUTPUT
+          Write-Host "Releasing momsory $version ($tag)"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Point updater endpoint at this repository
+        shell: pwsh
+        run: |
+          # The update endpoint is baked into the app: rewrite the placeholder
+          # to this repository's latest release manifest before building.
+          $path = (Resolve-Path "src-tauri/tauri.conf.json").Path
+          $json = [System.IO.File]::ReadAllText($path)
+          $repo = "${{ github.repository }}"
+          $endpoint = "https://github.com/$repo/releases/latest/download/latest.json"
+          $json = $json -replace 'https://github\.com/[^"]+/releases/latest/download/latest\.json', $endpoint
+          [System.IO.File]::WriteAllText($path, $json, (New-Object System.Text.UTF8Encoding($false)))
+          Select-String -Path $path -Pattern 'releases/latest/download' | ForEach-Object { $_.Line.Trim() }
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Build signed release + updater artifacts
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
+            throw "Missing repository secret TAURI_SIGNING_PRIVATE_KEY (contents of keys/momsory.key)"
+          }
+          npm run tauri build
+          if ($LASTEXITCODE -ne 0) { throw "tauri build failed ($LASTEXITCODE)" }
+
+      - name: Generate update manifest (latest.json)
+        shell: pwsh
+        run: |
+          $version = "${{ steps.meta.outputs.version }}"
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $dir = "target/release/bundle/nsis"
+          $artifact = Join-Path $dir "momsory_${version}_x64-setup.exe"
+          if (-not (Test-Path $artifact)) { throw "Missing installer: $artifact" }
+          $notes = (git log -1 --pretty=%B | Out-String).Trim()
+          if (-not $notes) { $notes = "momsory $tag" }
+          & ./scripts/make-latest-json.ps1 -Version $version -Tag $tag -Repo "${{ github.repository }}" `
+            -ArtifactPath $artifact -SignaturePath "$artifact.sig" -Notes $notes `
+            -OutFile (Join-Path $dir "latest.json")
+          if ($LASTEXITCODE -ne 0) { throw "make-latest-json failed" }
+          Get-Content (Join-Path $dir "latest.json") -Raw
+
+      - name: Publish GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = "${{ steps.meta.outputs.version }}"
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $dir = "target/release/bundle/nsis"
+          $notes = (git log -1 --pretty=%B | Out-String).Trim()
+          if (-not $notes) { $notes = "momsory $tag" }
+          gh release create $tag `
+            (Join-Path $dir "momsory_${version}_x64-setup.exe") `
+            (Join-Path $dir "momsory_${version}_x64-setup.exe.sig") `
+            (Join-Path $dir "latest.json") `
+            --title "momsory $version" `
+            --notes $notes `
+            --verify-tag

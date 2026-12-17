@@ -1,0 +1,10 @@
+{
+  "abiVersion": 1,
+  "id": "example-rings",
+  "name": "Pulse Rings (예제 시각화)",
+  "version": "0.1.0",
+  "author": "momsory",
+  "description": "예제 시각화 플러그인: 저역/중역/고역 에너지에 반응하는 맥동 링과 궤도 점. Web Worker 샌드박스에서 실행되며 Canvas 명령 목록만 반환합니다.",
+  "kind": "visualizer",
+  "entry": "visualizer.js"
+}

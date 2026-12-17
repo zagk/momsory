@@ -1,0 +1,80 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type {
+  PlayerState,
+  PlaylistView,
+  PositionUpdate,
+  RepeatMode,
+  ReplayGainMode,
+  SortKey,
+  SmartPlaylist,
+  Track,
+  UpdateInfo,
+  UpdateProgress,
+  CustomTemplate,
+} from "./types";
+import type { SkinBundle, SkinInfo } from "../skin/types";
+
+// UI -> Rust: commands only. Rust -> UI: state snapshot, position anchors, spectrum frames.
+export const api = {
+  getState: () => invoke<PlayerState>("get_state"),
+  addPaths: (paths: string[]) => invoke<Track[]>("add_paths", { paths }),
+  readCover: (path: string) => invoke<ArrayBuffer | number[]>("read_cover", { path }),
+  playIndex: (index: number) => invoke<void>("play_index", { index }),
+  togglePause: () => invoke<void>("toggle_pause"),
+  nextTrack: () => invoke<void>("next_track"),
+  prevTrack: () => invoke<void>("prev_track"),
+  stop: () => invoke<void>("stop"),
+  seek: (positionMs: number) => invoke<void>("seek", { positionMs }),
+  setVolume: (volume: number) => invoke<void>("set_volume", { volume }),
+  setRepeatMode: (mode: RepeatMode) => invoke<void>("set_repeat_mode", { mode }),
+  setShuffle: (enabled: boolean) => invoke<void>("set_shuffle", { enabled }),
+  setEqEnabled: (enabled: boolean) => invoke<void>("set_eq_enabled", { enabled }),
+  setEqGains: (gains: number[]) => invoke<void>("set_eq_gains", { gains }),
+  setPlaylistView: (view: PlaylistView) => invoke<void>("set_playlist_view", { view }),
+  setSpectrumActive: (active: boolean) => invoke<void>("set_spectrum_active", { active }),
+  clearError: () => invoke<void>("clear_error"),
+  removeTrack: (index: number) => invoke<void>("remove_track", { index }),
+  removeFolder: (folderKey: string) => invoke<void>("remove_folder", { folderKey }),
+  moveTrack: (from: number, to: number) => invoke<void>("move_track", { from, to }),
+  sortQueue: (key: SortKey, descending: boolean) =>
+    invoke<void>("sort_queue", { key, descending }),
+  searchTracks: (query: string) => invoke<number[]>("search_tracks", { query }),
+  saveSmartPlaylist: (name: string, query: string) =>
+    invoke<SmartPlaylist[]>("save_smart_playlist", { name, query }),
+  deleteSmartPlaylist: (name: string) => invoke<void>("delete_smart_playlist", { name }),
+  saveCustomTemplate: (name: string, elementJson: string) =>
+    invoke<CustomTemplate[]>("save_custom_template", { name, elementJson }),
+  deleteCustomTemplate: (name: string) =>
+    invoke<CustomTemplate[]>("delete_custom_template", { name }),
+  exportM3u: (path: string) => invoke<number>("export_m3u", { path }),
+  importM3u: (path: string) => invoke<Track[]>("import_m3u", { path }),
+  getSkinBundle: () => invoke<SkinBundle | null>("get_skin_bundle"),
+  setSkin: (id: string) => invoke<void>("set_skin", { id }),
+  getSkinBundleFor: (id: string) => invoke<SkinBundle | null>("get_skin_bundle_for", { id }),
+  saveSkin: (skinJson: string, assets: Record<string, string>) =>
+    invoke<SkinInfo>("save_skin", { skinJson, assets }),
+  setPluginEnabled: (id: string, enabled: boolean) =>
+    invoke<void>("set_plugin_enabled", { id, enabled }),
+  setPluginParam: (pluginId: string, paramId: string, value: number) =>
+    invoke<void>("set_plugin_param", { pluginId, paramId, value }),
+  getVisualizerScript: (id: string) => invoke<string>("get_visualizer_script", { id }),
+  setReplayGainMode: (mode: ReplayGainMode) =>
+    invoke<void>("set_replay_gain_mode", { mode }),
+  quitApp: () => invoke<void>("quit_app"),
+  setWatchFolders: (enabled: boolean) => invoke<void>("set_watch_folders", { enabled }),
+  cancelScan: () => invoke<boolean>("cancel_scan"),
+  getAutostart: () => invoke<boolean>("get_autostart"),
+  setAutostart: (enabled: boolean) => invoke<boolean>("set_autostart", { enabled }),
+  appVersion: () => invoke<string>("app_version"),
+  checkUpdate: () => invoke<UpdateInfo | null>("check_update"),
+  installUpdate: () => invoke<void>("install_update"),
+  onUpdaterProgress: (callback: (progress: UpdateProgress) => void): Promise<UnlistenFn> =>
+    listen<UpdateProgress>("updater:progress", (event) => callback(event.payload)),
+  onState: (callback: (state: PlayerState) => void): Promise<UnlistenFn> =>
+    listen<PlayerState>("player:state", (event) => callback(event.payload)),
+  onPosition: (callback: (position: PositionUpdate) => void): Promise<UnlistenFn> =>
+    listen<PositionUpdate>("player:position", (event) => callback(event.payload)),
+  onSpectrum: (callback: (bands: number[]) => void): Promise<UnlistenFn> =>
+    listen<number[]>("player:spectrum", (event) => callback(event.payload)),
+};

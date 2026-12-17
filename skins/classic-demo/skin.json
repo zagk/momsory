@@ -1,0 +1,231 @@
+{
+  "$schema": "https://momsory.app/schema/skin-v1.json",
+  "formatVersion": 1,
+  "id": "classic-demo",
+  "name": "Classic Demo",
+  "author": "momsory",
+  "description": "Winamp-inspired amber player panel: cover art, live spectrum, seek bar, transport and volume.",
+  "size": {
+    "width": 560,
+    "height": 236
+  },
+  "theme": {
+    "colors": {
+      "accent": "#ffa42b",
+      "accent-hot": "#ff6a00",
+      "bg": "#0b1016",
+      "dim": "#5c6a7b",
+      "muted": "#8795a7",
+      "panel": "#121a23",
+      "text": "#e9eef5",
+      "track": "#263140"
+    },
+    "fonts": {
+      "body": "500 13px 'Segoe UI', 'Malgun Gothic', sans-serif",
+      "mono": "600 11px 'Cascadia Mono', Consolas, monospace",
+      "title": "700 22px 'Segoe UI', 'Malgun Gothic', sans-serif"
+    }
+  },
+  "resources": {
+    "bg": {
+      "src": "assets/bg.svg"
+    },
+    "next": {
+      "src": "assets/next.svg"
+    },
+    "pause": {
+      "src": "assets/pause.svg"
+    },
+    "play": {
+      "src": "assets/play.svg"
+    },
+    "prev": {
+      "src": "assets/prev.svg"
+    },
+    "signal-bars": {
+      "src": "assets/signal-bars.svg"
+    },
+    "stop": {
+      "src": "assets/stop.svg"
+    }
+  },
+  "elements": [
+    {
+      "type": "Image",
+      "id": "background",
+      "rect": [0, 0, 560, 236],
+      "resource": "bg"
+    },
+    {
+      "type": "CoverArt",
+      "id": "cover",
+      "rect": [20, 20, 104, 104],
+      "radius": 10
+    },
+    {
+      "type": "Spectrum",
+      "id": "spectrum",
+      "rect": [20, 136, 104, 74],
+      "bars": 20,
+      "style": {
+        "lowColor": "accent",
+        "highColor": "text",
+        "gap": 2
+      }
+    },
+    {
+      "type": "Text",
+      "id": "status",
+      "rect": [144, 18, 240, 14],
+      "text": "NOW PLAYING",
+      "style": {
+        "font": "mono",
+        "color": "accent",
+        "letterSpacing": "0.12em"
+      }
+    },
+    {
+      "type": "Text",
+      "id": "title",
+      "rect": [144, 34, 396, 30],
+      "bind": "track.title",
+      "fallback": "재생할 곡을 선택하세요",
+      "style": {
+        "font": "title",
+        "color": "text"
+      }
+    },
+    {
+      "type": "Text",
+      "id": "artist",
+      "rect": [144, 68, 396, 18],
+      "bind": "track.artist",
+      "fallback": "아티스트 정보 없음",
+      "style": {
+        "font": "body",
+        "color": "muted"
+      }
+    },
+    {
+      "type": "Text",
+      "id": "album",
+      "rect": [144, 88, 396, 14],
+      "bind": "track.album",
+      "style": {
+        "font": "body",
+        "color": "dim"
+      }
+    },
+    {
+      "type": "Text",
+      "id": "time-current",
+      "rect": [144, 104, 46, 16],
+      "bind": "player.positionText",
+      "style": {
+        "font": "mono",
+        "color": "muted",
+        "align": "left"
+      }
+    },
+    {
+      "type": "Slider",
+      "id": "seek",
+      "rect": [196, 109, 290, 10],
+      "bind": "player.positionMs",
+      "maxBind": "player.durationMs",
+      "action": "player.seek",
+      "style": {
+        "trackColor": "track",
+        "fillColor": "accent",
+        "thumbColor": "text",
+        "thumbSize": 12,
+        "trackHeight": 5
+      }
+    },
+    {
+      "type": "Text",
+      "id": "time-total",
+      "rect": [492, 104, 48, 16],
+      "bind": "player.durationText",
+      "style": {
+        "font": "mono",
+        "color": "muted",
+        "align": "right"
+      }
+    },
+    {
+      "type": "Button",
+      "id": "prev",
+      "rect": [238, 132, 40, 40],
+      "resource": "prev",
+      "action": "player.previous",
+      "tooltip": "이전 곡",
+      "disabledWhen": "player.queueEmpty"
+    },
+    {
+      "type": "Button",
+      "id": "play",
+      "rect": [286, 124, 56, 56],
+      "resource": "play",
+      "alternate": {
+        "when": "player.playing",
+        "resource": "pause"
+      },
+      "action": "player.togglePlay",
+      "tooltip": "재생/일시정지",
+      "disabledWhen": "player.queueEmpty"
+    },
+    {
+      "type": "Button",
+      "id": "next",
+      "rect": [350, 132, 40, 40],
+      "resource": "next",
+      "action": "player.next",
+      "tooltip": "다음 곡",
+      "disabledWhen": "player.queueEmpty"
+    },
+    {
+      "type": "Button",
+      "id": "stop",
+      "rect": [398, 132, 40, 40],
+      "resource": "stop",
+      "action": "player.stop",
+      "tooltip": "정지",
+      "disabledWhen": "player.stopped"
+    },
+    {
+      "type": "Slider",
+      "id": "volume",
+      "rect": [456, 140, 84, 10],
+      "bind": "player.volume",
+      "action": "player.setVolume",
+      "style": {
+        "trackColor": "track",
+        "fillColor": "accent-hot",
+        "thumbColor": "text",
+        "thumbSize": 10,
+        "trackHeight": 4
+      }
+    },
+    {
+      "type": "Text",
+      "id": "file",
+      "rect": [144, 204, 396, 16],
+      "bind": "track.fileName",
+      "style": {
+        "font": "mono",
+        "color": "dim"
+      }
+    },
+    {
+      "type": "Animator",
+      "id": "signal-bars",
+      "rect": [502, 15, 28, 14],
+      "resource": "signal-bars",
+      "frames": 6,
+      "fps": 10,
+      "loop": true,
+      "playWhen": "player.playing"
+    }
+  ]
+}

@@ -1,0 +1,128 @@
+// Mirror of the Rust IPC contract in crates/app-core/src/lib.rs.
+// Keep in sync with serde(rename_all = "camelCase") types.
+
+import type { SkinInfo } from "../skin/types";
+
+export type PlaybackStatus = "stopped" | "playing" | "paused";
+export type RepeatMode = "off" | "all" | "one";
+export type PlaylistView = "list" | "gallery";
+export type ReplayGainMode = "off" | "track" | "album";
+
+export const EQ_BANDS = 10;
+export const SPECTRUM_BANDS = 32;
+
+export interface Track {
+  id: string;
+  path: string;
+  fileName: string;
+  relativePath: string;
+  folderKey: string;
+  folderLabel: string;
+  coverPath: string | null;
+  title: string;
+  artist: string | null;
+  album: string | null;
+  durationMs: number;
+  trackNumber: number | null;
+  replaygainTrackGain?: number | null;
+  replaygainTrackPeak?: number | null;
+  replaygainAlbumGain?: number | null;
+  replaygainAlbumPeak?: number | null;
+}
+
+export type SortKey = "title" | "artist" | "album" | "duration" | "fileName" | "folder";
+
+/** Named search query saved as a reusable "smart playlist". */
+export interface SmartPlaylist {
+  name: string;
+  query: string;
+}
+
+/** User-defined container template ("symbol") captured from the skin maker. */
+export interface CustomTemplate {
+  name: string;
+  /** Normalized skin-core Container element JSON. */
+  element: Record<string, unknown>;
+}
+
+export interface ScanProgress {
+  scanned: number;
+  total: number;
+}
+
+export interface PlayerState {
+  /** Monotonic snapshot sequence; older snapshots are ignored by the store. */
+  stateSeq: number;
+  /** Initial background library scan is still running (queue fills in when done). */
+  scanning: boolean;
+  /** Progress of the running background scan (null outside the initial scan). */
+  scanProgress: ScanProgress | null;
+  status: PlaybackStatus;
+  currentTrack: Track | null;
+  currentIndex: number | null;
+  queue: Track[];
+  volume: number;
+  sources: string[];
+  error: string | null;
+  repeatMode: RepeatMode;
+  shuffle: boolean;
+  eqEnabled: boolean;
+  eqGains: number[];
+  playlistView: PlaylistView;
+  smartPlaylists: SmartPlaylist[];
+  /** User-defined container templates ("symbols"). */
+  customTemplates: CustomTemplate[];
+  activeSkin: string;
+  skins: SkinInfo[];
+  plugins: PluginInfo[];
+  activeVisualizer: string | null;
+  replayGain: ReplayGainMode;
+  /** Configured source folders are watched for filesystem changes. */
+  watchFolders: boolean;
+}
+
+export interface PluginParamInfo {
+  id: string;
+  name: string;
+  min: number;
+  max: number;
+  default: number;
+  step: number;
+  unit: string | null;
+  value: number;
+}
+
+export interface PluginInfo {
+  id: string;
+  name: string;
+  version: string;
+  author: string | null;
+  description: string | null;
+  kind: string;
+  builtIn: boolean;
+  /** DSP: in the audio chain. Visualizer: currently active visualizer. */
+  enabled: boolean;
+  params: PluginParamInfo[];
+}
+
+export interface PositionUpdate {
+  positionMs: number;
+  durationMs: number;
+}
+
+/** Release announced by the update manifest (when newer than the current app). */
+export interface UpdateInfo {
+  currentVersion: string;
+  version: string;
+  notes: string | null;
+  /** Publish time as Unix seconds, when present in the manifest. */
+  date: number | null;
+  target: string;
+}
+
+/** Progress event for `install_update` (`updater:progress`). */
+export interface UpdateProgress {
+  phase: "downloading" | "installing";
+  downloaded: number;
+  total: number | null;
+}

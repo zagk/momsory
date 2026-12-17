@@ -1,0 +1,474 @@
+# momsory
+
+폴더 기반의 Winamp 감성 오디오 플레이어.
+**Rust + Tauri 2 + Svelte 5** — 화면(Svelte)과 오디오/상태(Rust)를 분리한 구조.
+
+## 현재 구현
+
+### Rust — `crates/audio-core` (Tauri를 모르는 순수 오디오 엔진)
+- 디코딩: `symphonia` (mp3, flac, wav, ogg/vorbis, m4a/aac)
+- 리샘플링: `rubato` (트랙 레이트 → 출력 장치 레이트, sinc 보간)
+- 출력: `cpal` (f32/i16/u16/i32 지원)
+- 실시간 콜백: 락·할당 없는 ring buffer 소비 + 볼륨 게인만 적용
+- 디코더 워커 스레드: 명령 처리 → 디코딩 → 리샘플 → **10밴드 EQ** → **스펙트럼 FFT** → ring 채우기
+- 트랙/시크마다 새 ring + consumer를 콜백에 전달해 이전 버퍼 오디오가 새지 않음
+- **WASM DSP 체인**: 디코드 → 리샘플 → **WASM 플러그인들** → EQ → 스펙트럼 → ring. 플러그인 출력은 유한값·±1로 클램프, 트랩 시 자동 우회 후 오류 보고
+- **ReplayGain** (`replaygain.rs`): 태그의 트랙/앨범 gain(dB)·peak를 선형 게인으로 변환. 감쇠는 10^(dB/20), **부스트는 peak가 있을 때만** 적용하며 1/peak로 리미팅(peak 없으면 부스트 무시), 범위 0.01~4.0. 디코드/리샘플 단계에서 스트림별 적용, `set_stream_gain`으로 모드 전환 즉시 반영
+- **갭리스 재생**: `set_next_track`으로 다음 곡을 미리 예약 → 현재 스트림 EOF 시 **같은 ring buffer에 다음 스트림을 연속으로 append**(별도 consumer 교체 없음). `TrackAdvanced { from_serial, to_serial, boundary_frames }` 이벤트로 경계 프레임을 알리고, `played_frames`/`track_offset_frames`로 경계 이후 위치를 새 트랙 기준으로 계산. 시크 시 예약 유지, 미예약/실패 시 기존 `TrackEnded` 폴백
+- 재생 / 일시정지 / 시크 / 볼륨 / 정지, 트랙 종료·오류 이벤트
+- **10밴드 그래픽 EQ** (`eq.rs`): 31Hz~16kHz 피킹 biquad(±12dB), ON/OFF 바이패스
+- **스펙트럼 분석** (`spectrum.rs`): 최종 출력(리샘플+EQ 후)을 2048 FFT → 32개 로그 밴드(30Hz~16kHz, 0..1)로 변환. 활성화 중일 때만 계산
+
+### Rust — `crates/app-core` (상태의 단일 진실 원천)
+- 재생 상태, 대기열, 현재 인덱스, 볼륨, 오류
+- **폴더/파일 추가**: 재귀 스캔, 중복 제거, 여러 소스 누적. 트랙·폴더 라벨·커버 경로 포함
+- **폴더 커버 자동 인식**: 폴더 내 이미지(jpg/jpeg/png/webp/bmp/gif)에서 `cover` → `folder` → `front` → `album` → `artwork` → `thumb` → 이름순 우선 선택. 하위 폴더에 이미지가 없으면 상위(소스 루트까지) 커버 상속
+- 커버 바이트 제공(`read_cover_bytes`): 이미지 확장자 검증 + 12MB 제한
+- **재생 모드**: 반복(off/all/one), 셔플(Fisher-Yates, 현재 곡 기준 순서)
+- **ReplayGain 모드**: `off`/`track`/`album` (설정 저장). 태그에서 `ReplayGainTrackGain/Peak`, `ReplayGainAlbumGain/Peak` 파싱(`"-7.13 dB"` 등), 앨범 모드는 앨범 태그가 없으면 트랙 태그로 폴백. 재생 시작·모드 변경·갭리스 다음 곡 예약 시 각 트랙의 선형 게인을 계산해 엔진에 전달
+- **갭리스 예약/핸드오프**: 현재 곡 재생 시 다음 곡(반복/셔플 규칙 반영: 한 곡 반복은 같은 곡, 전체 반복은 순환)의 경로·게인·serial을 미리 예약. `TrackAdvanced` 이벤트로 받은 경계 프레임에 재생이 도달하면 UI의 현재 곡/셔플 위치를 전환하고 그 다음 곡을 이어서 예약. 시크·큐 변경·반복/셔플 변경 시 예약을 갱신
+- **EQ 상태**: enabled, 10밴드 게인
+- **재생목록 보기 방식**: `list` / `gallery` (설정에 저장)
+- **재생목록 관리**: 곡 제거(제외 목록에 기록 → 재시작 후에도 유지, 해당 폴더를 다시 추가하면 복원), 폴더 단위 제거, 수동 드래그 순서 저장, M3U 저장·불러오기(절대경로·`file://` URL·상대경로 지원, UTF-8 확장 M3U)
+- **재생목록 정렬**: `sort_queue(key, descending)` — `title` / `artist` / `album` / `duration` / `fileName` / `folder`. 대소문자 무시 비교, 2차 기준(아티스트→제목, 앨범→아티스트→제목 등)으로 안정 정렬, 아티스트·앨범이 없는 곡은 방향과 무관하게 뒤로. 현재 곡은 `current_index`가 따라가 재생/일시정지가 유지되고, 셔플 순서 재구성·갭리스 다음 곡 재예약 후 `trackOrder` 저장
+- **고급 검색** (`search.rs`): 공백 구분 다중어(AND), `"문구"`, `-단어`(제외), 필드 지정 `title:` `artist:` `album:` `file:`(파일명+상대경로) `path:`(절대+상대경로) `folder:`(폴더 라벨+절대 폴더) `ext:`(확장자 정확 일치), 필드에 큰따옴표 값(`artist:"Pink Floyd"`), 알 수 없는 접두사(`foo:bar`)는 일반 텍스트로 검색. `search_queue(query)`가 대기열 순서의 일치 인덱스 목록 반환
+- **스마트 재생목록**: `SmartPlaylist { name, query }`를 설정(`smartPlaylists`)에 저장하고 `PlayerState.smartPlaylists`로 UI에 전달. `save_smart_playlist(name, query)` — 이름(공백 제거, 1~40자)·검색식(파싱 가능한 항목 1개 이상) 검증, 같은 이름(대소문자 무시)은 덮어쓰기, 최대 20개. `delete_smart_playlist(name)` — 대소문자 무시 삭제(없으면 무동작). 설정 저장으로 재시작 후에도 유지
+- **스냅샷 시퀀스**: 모든 `PlayerState`에 단조 증가 `stateSeq`를 부여해 이벤트(`player:state`)와 명령 응답(`get_state`)이 엇갈려 도착해도 UI가 오래된 스냅샷을 무시하도록 함
+- 트랙 종료 시 반복/셔플 규칙에 따라 자동 다음 곡
+- **SQLite 메타데이터 인덱스** (`index.rs`, `rusqlite` 0.44 bundled): `<config>/library-index.sqlite3`의 `tracks(path_key PK, mtime_ns, size_bytes, meta_json)`에 파일별 태그 파싱 결과(제목·아티스트·앨범·길이·트랙번호·ReplayGain…)를 캐시
+  - 스캔 시 파일의 `mtime_ns`와 `size`가 캐시와 같으면 lofty 태그 읽기를 생략하고 캐시 사용, 바뀐/새 파일만 태그를 읽어 **한 트랜잭션으로 일괄 upsert**
+  - 전체 스캔 후 현재 대기열에 없는 행은 정리(`retain`). DB가 없거나 손상·스키마 불일치(`PRAGMA user_version`)면 태그에서 조용히 재구축(캐시는 best-effort — 인덱스 오류가 스캔을 실패시키지 않음). 설정 경로가 없는 코어(테스트 등)는 인덱스 없이 동작
+- **이벤트 기반 증분 스캔** (`apply_fs_changes(changed: &[PathBuf])`): 감시자가 모은 변경 경로만 반영
+  - 오디오 추가/수정/삭제, 파일·폴더 이름 변경(구 경로 제거 + 새 경로 추가). 새 폴더는 재귀 스캔하고, 이미 알려진 폴더의 디렉터리 이벤트는 직계 파일만 확인(큰 폴더에서 파일 변경 시 전체 재순회 방지)
+  - 이미지(커버) 추가·삭제 시 해당 폴더와 하위 폴더 트랙의 커버를 상위 폴더까지 고려해 재해석(가까운 폴더 우선, 삭제 시 상위 커버로 폴백). 단일 파일 소스와 그 부모 폴더의 커버 변경도 처리
+  - 기존 순서 유지, 새 파일은 경로순으로 뒤에 추가. 재생 중인 곡이 남아 있으면 재생 유지(인덱스 추적 + 갭리스 예약 갱신), 사라지면 정지. `excludedTracks` 유지, 삭제된 파일/폴더의 인덱스 행 제거, `trackOrder` 저장
+- **전체 재스캔**: `rescan_sources()` — 시작 시 복원, 감시 재설정·백엔드 오버플로(`need_rescan`) 시 사용. 시작 복원과 같은 `scan_sources` 로직 공유, `added`/`removed`/`updated`/`changed` 반환
+- **백그라운드 초기 스캔**: `new_deferred(config)`는 대기열이 빈 상태 + `PlayerState.scanning=true`로 시작. 호스트가 `begin_scan()`(소스·제외 목록·수동 순서 스냅샷, `scanProgress={0,0}`) → `run_background_scan(request, &cancel, &mut on_progress)`(워커 스레드, 자체 SQLite 연결로 락 밖에서 태그/인덱스 읽기·정리) → `finish_background_scan(request, BackgroundScan { tracks, cancelled, scanned, total })`로 대기열을 반영. `on_progress(0,total)`로 시작해 오디오 파일마다 `(scanned,total)`을 보고하고, `cancel`(AtomicBool)이 켜지면 다음 파일 경계에서 중단(부분 트랙 반환, 인덱스 `retain` 생략). 취소된 스캔은 부분 대기열만 반영하고 전체 재스캔을 하지 않으며, 완료 스캔이 중간에 소스·제외·순서가 바뀌었으면 `rescan_sources()`로 재조정. 결과가 그대로여도 `state_dirty`로 `scanning=false`·`scanProgress=None` 스냅샷을 UI에 보냄(빈 라이브러리 포함). `set_scan_progress(scanned,total)`은 스캔 중에만 `PlayerState.scanProgress`를 갱신. `new()`는 기존처럼 동기 복원(테스트/도구용). 큐 조정 로직은 `reconcile_queue`로 공유
+- **사용자 템플릿(심볼)**: `CustomTemplate { name, element }`를 설정(`customTemplates`)에 저장하고 `PlayerState.customTemplates`로 UI에 전달. `save_custom_template(name, element)` — 이름(공백 제거 1~40자, 제어 문자 금지), `skin-core` `Element` 역직렬화로 **Container만** 허용(크기 8~4000px), 정규화된 요소 JSON으로 저장, 이름 대소문자 무시 덮어쓰기, 최대 20개. `delete_custom_template(name)` — 대소문자 무시 삭제(없으면 무동작). 설정 저장으로 재시작 후에도 유지
+- **폴더 감시 설정**: `watchFolders`(기본 켜짐, 이전 설정 파일에 없으면 켜짐으로 간주) — 변경 시 설정 저장 + 상태 스냅샷으로 호스트에 전달
+- **스킨 상태**: 활성 스킨 id, 사용 가능한 스킨 목록. 내장 "Modern (기본)" + 내장 `classic-demo` + `<app config>/skins/<id>/` 사용자 스킨. 저장된 스킨이 없어지면 기본 UI로 폴백
+- **스킨 저장(메이커용)**: `save_user_skin` — 스킨 JSON을 `skin-core`로 검증(진단 메시지 반환)하고 에셋 data URL을 디코드·경로 검증 후 `<config>/skins/<id>/`에 기록, 다시 로드해 무결성 확인. 내장 id(`classic-demo`)와 `default`는 예약되어 거부, 실패 시 새로 만든 폴더 롤백
+- **플러그인 관리**: `<config>/plugins/<id>/plugin.json` + `.wasm`(DSP) / `.js`(시각화) 사용자 플러그인과 내장 예제(DSP 1 + 시각화 1). `pluginsEnabled` 순서대로 엔진 체인을 재구성하며, 활성화는 실제 로드·ABI 검증·파라미터 초기화를 통과해야만 적용. 런타임 트랩은 오류 배너로 알리고 엔진이 해당 플러그인을 우회. 재시작 시 사라진 플러그인 id/시각화 id는 종류별로 정리
+- **플러그인 파라미터**: `pluginParams`(플러그인 id → 파라미터 id → 값)에 저장, 범위 클램프, 체인 인스턴스 생성 시 `set_param`으로 초기화하고 활성 중 변경은 `set_plugin_param`으로 **재생성 없이 라이브 반영**
+- **시각화 플러그인**: `activeVisualizer`(최대 1개 활성) 설정 저장, `get_visualizer_script`로 JS 소스 제공. 활성 시 DSP 체인과 독립적으로 동작
+- 설정 저장(JSON): 볼륨, 추가한 소스 목록, 반복/셔플, EQ, 재생목록 보기 방식, 활성 스킨, 폴더 감시(`watchFolders`), 스마트 재생목록(`smartPlaylists`), 사용자 컨테이너 템플릿(`customTemplates`) → 재시작 시 복원
+- `tick()`은 dirty 플래그로 상태 변경 시에만 전체 스냅샷을 만들고, 위치/스펙트럼은 별도로 반환
+
+### Rust — `crates/skin-core` (선언형 스킨 포맷 v1 + AI 친화 툴링)
+- `model.rs`: 엄격한 타입 모델(camelCase, 알 수 없는 필드 거부). 요소 트리: 최상위 `rect`는 스킨 기준, `Container` 자식은 컨테이너 좌상단 기준 상대좌표. 형제 순서 = z-order(나중 요소가 위), 컨테이너는 자식보다 먼저(아래) 그려짐. 최대 중첩 8단계·전체 512요소
+- **반응형 스킨(`responsive`)**: 스킨 루트의 선택 불리언(기본 false, false면 직렬화 생략). true면 앱이 스킨 루트를 가용 스테이지 박스에 맞춰 늘리고(선언한 `size.width`×`size.height` 미만으로 줄이지 않음) 최상위 요소를 앵커 규칙으로 재배치(중첩 컨테이너는 자기 크기 변화에 따라 재귀 재배치). 메인 화면에서는 **가로**(스테이지 폭)와 **세로**(스테이지 여유 높이를 재생목록과 절반씩 나눠 선언 높이 이상으로 성장) 모두 늘어나며, 편집 캔버스·오프라인 프리뷰는 선언 크기 유지. `skin preview --size WxH`로 임의 크기 결과를 미리 확인 가능(`layout.rs`의 `resize_skin` = `resolvedElements`와 동일 규칙, 높이도 함께 재배치)
+- 위젯 9종: `Image`, `Text`, `Button`, `Slider`, `SeekBar`, `CoverArt`, `Spectrum`, `Animator`, `Container`
+  - **`Container`**: `children`(필수, 모든 위젯·중첩 컨테이너 가능, 자식 rect는 컨테이너 안에 있어야 함), `clip`(기본 true — 넘치는 자식 자르기, false면 밖으로 그리기), `radius`(클립 모서리 px)
+  - **`anchor`(모든 요소 공통, 선택)**: `["left","top","right","bottom"]` 중 배열, 기본 `["left","top"]`(생략 시 기본으로 직렬화 생략), `[]`는 양축 가운데. 부모(스킨 루트/컨테이너) 크기가 바뀌면 축마다: 한쪽만 → 그 가장자리 고정(크기 유지) / `left`+`right`(또는 `top`+`bottom`) → 늘이기·줄이기 / 둘 다 없음 → 가운데 유지
+  - **레이아웃 재계산** (`layout.rs`): `anchored_rect`, `resize_children`, `resize_skin` — 부모 크기 변경 시 자식을 앵커 규칙으로 재배치하고, 크기가 변한 중첩 컨테이너는 자기 자식까지 재귀적으로 재배치
+  - `Image.inset`: `[left, top, right, bottom]`(소스 픽셀) **9-slice** — 모서리는 픽셀 크기 유지, 가장자리·중앙은 늘어남 (리소스 필요, `left+right < rect.width`, `top+bottom < rect.height` 검증). Svelte 렌더러는 CSS `border-image`, 프리뷰는 9개 클립 조각으로 렌더
+  - `Animator`: 가로 스프라이트 스트립(`resource`)을 `frames`(2~64) 프레임으로 잘라 `fps`(1~60, 기본 12)로 재생. `loop`(기본 true), `playWhen`(불리언 바인딩 — false면 0번 프레임 표시)
+  - `Button.disabledResource`: 비활성 상태에서 흐리게 대신 교체 표시할 리소스
+- **오프라인 프리뷰 렌더러** (`preview.rs`, resvg 0.51): `render_preview`(기본: 재생 중·프레임 0·기본 픽스처) / `render_preview_with(PreviewOptions { state, frame, fixture })`
+  - `state`: `PreviewState` `playing`/`paused`/`stopped` — 트랙 텍스트, `player.status`/`playing`/`paused`/`stopped`, 버튼 alternate 아이콘, 슬라이더 값, `positionText`/`durationText` 변화(stopped는 트랙 없음 → 폴백 텍스트·`0:00`)
+  - `frame`: 각 `Animator`의 `frames`로 나눈 나머지로 스프라이트 스트립을 왼쪽으로 이동해 그 프레임 표시
+  - `fixture: Option<PreviewFixture>` — 기본값은 제목 "Midnight Drive"·아티스트 "momsory"·앨범 "Demo Album"·파일명 "midnight-drive.mp3"·경로 "C:/Music/midnight-drive.mp3"·225000ms·67000ms·볼륨 0.7·대기열 12곡. 제목·아티스트·앨범·파일명·경로·시간·볼륨·대기열 수를 바꿔 렌더하며 시간은 `PreviewFixture::format_time`으로 `m:ss` 표기(`format_time(225000) == "3:45"`), 슬라이더 채움 비율도 픽스처 시간 기준
+  - 중첩 컨테이너는 `<g transform>`+`clipPath`(clip/radius), SVG 에셋은 미리 PNG로 변환해 임베드, 텍스트는 시스템 폰트(fontdb)로 렌더(한글 포함)
+- 색/폰트는 반드시 `theme.colors` / `theme.fonts` **토큰 이름** 참조 (원시 CSS 금지)
+- 바인딩/액션 카탈로그: 텍스트 8종(`track.*`, `player.positionText` …), 불리언 8종(`player.playing`, `player.queueEmpty`, `player.shuffle` …), 숫자 4종(`player.positionMs`, `player.durationMs`, `player.volume` …), 액션 11종(`player.togglePlay`, `player.next`, `player.seek` …)
+- `validate.rs`: 경로·힌트가 붙은 진단 코드(예: `UNKNOWN_BINDING`, `UNKNOWN_COLOR_TOKEN`, `DUPLICATE_ELEMENT_ID` — 트리 전체에서 고유, `RECT_OUT_OF_BOUNDS` — 부모(스킨/컨테이너) 경계 기준, `DUPLICATE_ANCHOR`, `CONTAINER_TOO_DEEP`, `TOO_MANY_ELEMENTS`, `MISSING_ASSET`, `ACTION_KIND_MISMATCH`, `SLIDER_BINDING_MISMATCH`) + 에셋 존재/경로 안전성 검사
+- `format_skin`: 결정적 정규 포맷(2스페이스, 키 정렬, 후행 개행, 기본 앵커 생략)
+- 내장 데모 `skins/classic-demo/`(560×236, SVG 6개)를 `include_str!`로 앱에 임베드
+- CLI `skin`:
+  - `skin inspect` — 위젯/바인딩/액션/앵커 규칙 카탈로그 JSON
+  - `skin validate <path>` — JSON 진단 리포트(종료 코드 1 = 실패, `elementCount`는 중첩 자식 포함)
+  - `skin fmt <path> [--check] [--stdout]` — 정규화/검사
+  - `skin preview <path> [--out <png>] [--scale <n>] [--size <W>x<H>] [--state playing|paused|stopped] [--frame <n>] [--title <text>] [--artist <text>] [--album <text>] [--duration <sec|m:ss>] [--position <sec|m:ss>] [--volume <0..1>]` — 픽스처 상태·애니메이터 프레임·트랙/시간/볼륨을 골라 PNG 미리보기 생성 (기본 playing·frame 0, 출력 `<skin dir>/<id>-preview.png`, JSON에 `state`/`frame`/`fixture`/크기/바이트 수). 시간은 초(`240`) 또는 `m:ss`(`4:00`) 형식, 잘못된 값은 종료 코드 2. `--size`는 다른 루트 크기로 앵커를 재배치해 렌더
+  - `skin init <dir> [--force]` — 데모 스킨 복사 생성
+- `data_url`: SVG/PNG 등을 `data:` URL로 변환
+
+### Rust — `crates/plugin-host` (WASM 플러그인 호스트, ABI v1)
+- `wasmtime` 51 최소 기능(`std`, `runtime`, `cranelift`, `wat`), **코어 WASM 모듈 전용**
+- 샌드박스: 플러그인 imports 0개 — WASI·파일·네트워크 불가. `consume_fuel(true)`로 블록마다 연료 5,000,000 지급 → 무한 루프/과도 연산은 트랩
+- ABI v1 exports: `memory`, `plugin_abi_version() -> i32`(=1), `alloc(size) -> ptr`(16B 정렬), `process(in_ptr, out_ptr, frames, channels, sample_rate) -> i32`, optional `set_param(index: i32, value: f32) -> i32`(매니페스트에 `params`가 있으면 필수, index = `params` 순서)
+- 호스트: `PluginManifest`(plugin.json, 엄격 파싱·kebab id·경로 안전성), `PluginParamSpec`(id/name/min/max/default/step/unit 검증, 최대 16개), `PluginHost::{compile, instantiate}`, `PluginInstance::{process, set_param, apply_params}`(1024프레임 청크, f32 LE, NaN/과대값 클램프, 실패 시 인스턴스 영구 비활성)
+- 매니페스트 `kind`: `dsp`(WASM, `wasm` 경로) / `visualizer`(JS, `entry` 경로, 파라미터 불가)
+- 내장 예제 DSP `plugins-src/example-dsp`(Rust → `wasm32-unknown-unknown`, 1.5KB): 파라미터 `drive`(0.25~4.0, 기본 1.8)·`mix`(0~1, 기본 1)를 가진 tanh 소프트 새추레이션. `plugins/example-dsp/plugin.wasm`으로 컴파일해 `include_bytes!`로 임베드
+- 테스트: 매니페스트/파라미터/종류 검증, 청크 처리, 파라미터 반영·dry 패스스루·누락 export 오류, 불량 ABI/쓰레기 모듈 거부, 무한 루프 연료 트랩 확인
+
+### Tauri — `src-tauri` (얇은 어댑터)
+- 호스트 루프 ~30Hz: `tick()` 호출 → `player:state`(변경 시), `player:position`(~10Hz 앵커), `player:spectrum`(재생 중 32밴드)
+- 커맨드 44개:
+  `get_state`, `add_paths`, `read_cover`, `play_index`, `toggle_pause`, `next_track`, `prev_track`,
+  `stop`, `seek`, `set_volume`, `set_repeat_mode`, `set_shuffle`, `set_eq_enabled`, `set_eq_gains`,
+  `set_playlist_view`, `set_spectrum_active`, `clear_error`, `remove_track`, `remove_folder`,
+  `move_track`, `sort_queue`, `search_tracks`, `save_smart_playlist`, `delete_smart_playlist`,
+  `export_m3u`, `import_m3u`, `get_skin_bundle`, `set_skin`, `get_skin_bundle_for`, `save_skin`,
+  `set_plugin_enabled`, `set_plugin_param`, `get_visualizer_script`, `set_replay_gain_mode`,
+  `quit_app`, `set_watch_folders`, `get_autostart`, `set_autostart`,
+  `app_version`, `check_update`, `install_update`, `cancel_scan`, `save_custom_template`,
+  `delete_custom_template`
+- `read_cover`은 `tauri::ipc::Response`로 원시 이미지 바이트를 반환 → JS에서 `ArrayBuffer`/Blob URL
+- `get_skin_bundle`은 활성 스킨의 매니페스트와 에셋(data URL)을 돌려줌 → WebView는 파일시스템 접근 없음
+- **시스템 트레이** (`tray-icon`): 아이콘 좌클릭 → 창 복원·포커스, 메뉴(열기 / 재생·일시정지 / 다음 곡 / 이전 곡 / 종료). 창 닫기(Alt+F4 포함)는 종료하지 않고 **트레이로 숨김**, 종료는 트레이 "종료" 메뉴 또는 `Ctrl+Q`
+- **Windows SMTC** (`smtc.rs`, `windows` 0.62 WinRT 직접 구현 — 기존 `souvlaki` 대체): OS 미디어 오버레이(Win+G·잠금 화면·빠른 설정)에 곡 제목/아티스트/앨범/커버(없으면 앱 아이콘)/재생 상태/타임라인 표시. 하드웨어 미디어 키(재생·일시정지 / 다음 / 이전 / 정지 / 앞으로·뒤로 감기)와 오버레이의 재생 제어·시크가 코어로 전달됨
+  - **버튼 활성 상태**: `SetIsPlayEnabled`/`Pause`/`Stop`/`Next`/`Previous`/`FastForward`/`Rewind`를 큐 길이·반복 모드·재생 상태·트랙 유/무·길이에 따라 갱신(빈 큐는 모두 비활성, 한 곡·반복 off면 다음/이전 비활성, 정지 중에는 정지·시크 비활성). 상태가 바뀔 때만 호출하고 `[smtc] 버튼 …` 로그로 남김
+  - **썸네일 캐시**: 커버 식별자(`경로+mtime+크기`, 없으면 대체 아이콘 `fallback:…`, 둘 다 없으면 `none`)를 추적해 **커버가 바뀔 때만** 파일을 로드하고 `RandomAccessStreamReference`를 재사용(같은 폴더 커버를 쓰는 다음 곡은 로드 없이 `커버 캐시 재사용`, `[smtc] 커버 로드`/`커버 캐시 재사용` 로그). 같은 텍스트 메타데이터에서 커버 파일이 바뀌면 다시 로드하고, 로드 실패 시 대체 아이콘 → 썸네일 없음 순으로 폴백
+  - 트랙이 없어지면 `DisplayUpdater.ClearAll()`+`Update()`로 OS 메타데이터를 지우고, 정지(트랙 유지) 시에는 메타데이터를 유지한 채 버튼/상태만 갱신. WinRT 호출은 메인 스레드에서만 수행(호스트 루프는 `run_on_main_thread`로 전달), `[smtc] 트랙: …`/`버튼 …` 로그로 상태 전이 확인 가능
+  - WinRT 호출은 메인 스레드에서만 수행하고, 30Hz 호스트 루프는 트랙/상태가 바뀔 때만 간단한 업데이트 페이로드를 `run_on_main_thread`로 전달. 재생 중에는 ~1초마다 타임라인을 동기화
+  - 폴더 커버 경로(`\\?\` verbatim)는 WinRT용으로 정규화하고, 커버 로드 실패 시 앱 아이콘 → 아트워크 없음 순으로 폴백
+  - 세션 생성/연결 실패는 로그만 남기고 앱은 정상 실행
+- **자동 시작** (`tauri-plugin-autostart`): 사이드바 **로그인 시 자동 시작** 토글 → Windows `HKCU\...\Run`에 `"<exe 경로>" --hidden` 등록/해제. `--hidden`으로 시작하면 창을 띄우지 않고 **트레이에 상주**하며, 이후 트레이 클릭·두 번째 실행(단일 인스턴스)으로 창을 엽니다
+- **폴더 변경 감시** (`watcher.rs`, `notify` 9): 추가한 소스 폴더(하위 폴더 포함)를 감시하고, 이벤트 경로를 모아 ~0.9초 디바운스 후 `AppCore::apply_fs_changes(&paths)`로 **영향받은 파일/폴더만 증분 반영**
+  - 시작 직후 첫 감시는 `watch_initial`로 **전체 재스캔을 예약하지 않음**(백그라운드 초기 스캔이 초기 스캔을 담당하고, 스캔 중 발생한 이벤트는 큐에 쌓여 디바운스 후 증분 반영). 감시 재설정(소스 변경·감시 다시 켜기), 백엔드 오버플로(`need_rescan`), 이벤트 오류 시에는 전체 `rescan_sources()`로 누락을 보정
+  - 현재 재생 중인 곡이 남아 있으면 **끊김 없이 계속 재생**(인덱스만 이동, 갭리스 예약 갱신), 재생 중인 파일이 사라지면 정지
+  - 기존 순서·수동 정렬(`trackOrder`) 유지, 새 파일은 뒤에 추가, 삭제·이름 변경·커버 변경 반영(제거한 곡은 `excludedTracks` 규칙 유지). 사이드바 **폴더 변경 감시** 토글(설정 `watchFolders`, 기본 켜짐, 이전 설정 파일과 호환)
+- **단일 인스턴스** (`tauri-plugin-single-instance`): 두 번째 실행은 인자를 첫 인스턴스에 넘기고 즉시 종료 → 기존 창 복원·포커스 (숨김 실행 중이어도 창이 나타남)
+- **창 상태 저장** (`tauri-plugin-window-state`): 크기·위치·최대화만 `<app config>/.window-state.json`에 저장/복원 (보이는 상태는 제외 — 트레이 숨김 후에도 다음 실행에서 정상 표시). 트레이 종료·`Ctrl+Q`는 상태를 명시적으로 플러시한 뒤 종료
+- **릴리스 패키징**: `bundle.targets = ["nsis"]`, publisher `momsory` (설치 프로그램은 `momsory_0.1.0_x64-setup.exe`), `bundle.createUpdaterArtifacts = true`(설치 exe 서명 `momsory_0.1.0_x64-setup.exe.sig` 생성)
+- **자동 업데이터** (`updater.rs`, `tauri-plugin-updater` 2.14): `tauri.conf.json`의 `plugins.updater.pubkey`에 minisign 공개 키(Ed25519), `plugins.updater.endpoints`에 정적 매니페스트 URL(기본값: 이 저장소의 `https://github.com/zagk/momsory/releases/latest/download/latest.json`, 포크 시 워크플로가 저장소 주소로 자동 치환)
+  - `MOMSORY_UPDATER_ENDPOINT`(쉼표 구분 URL 목록) 환경 변수로 실행 시 엔드포인트를 덮어씀(로컬 테스트·사내 미러). 릴리스 빌드는 https만 허용(디버그 빌드는 http 경고 후 허용)
+  - `app_version` → 현재 버전 문자열, `check_update` → 최신이면 `null`, 새 버전이면 `{ currentVersion, version, notes, date(Unix 초), target }`(서버 버전 > 현재 버전일 때만), `install_update` → 다시 확인 후 다운로드·서명 검증·설치기 실행. 진행 상황은 `updater:progress` 이벤트(`downloading` `{downloaded,total}` → `installing`)로 전송
+  - 서명 키: `keys/momsory.key` + `keys/momsory.key.pub`(`.gitignore`에 `keys/` 등록, 암호 없음). 릴리스 빌드에는 `TAURI_SIGNING_PRIVATE_KEY`(키 내용/경로)와 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`가 필요하며 `scripts/build-release.ps1`이 `keys/momsory.key`를 읽어 빌드
+  - Windows에서 `install_update`는 서명 검증 후 NSIS 설치기를 실행하고 프로세스를 종료(설치기가 새 버전을 재시작). 서명 불일치·네트워크 오류·매니페스트 404 등은 한국어 메시지로 반환
+- **백그라운드 초기 스캔**: `AppCore::new_deferred`로 코어를 만든 뒤 `momsory-scan` 워커 스레드에서 `begin_scan` → `run_background_scan(request, &cancel, &mut report)` → `finish_background_scan` 수행. 창이 즉시 뜨고 스캔 중에는 `PlayerState.scanning=true`·`scanProgress`이며, 스레드 생성 실패 시 동기 스캔으로 폴백
+  - 진행률 콜백은 첫/마지막 틱과 ~90ms 간격으로 스로틀해 `AppCore::set_scan_progress`로 반영(상태 dirty → 호스트 루프가 `player:state` 송신)
+  - `cancel_scan` 커맨드는 스캔 중일 때 `ScanState`의 취소 플래그를 세우고 `true` 반환. 워커는 다음 파일 경계에서 중단하고 stderr에 `[scan] 초기 스캔 취소: n/total곡 (+a -r ~u)`, 완료 시 `[scan] 초기 스캔 완료: n/total곡 (...)` 기록
+
+### Svelte 5 — `src/`
+- **라이브러리 사이드바**: 실제 폴더별 그룹, 접기/펼치기, 클릭 재생
+- **환경 설정 토글**(사이드바 하단): **로그인 시 자동 시작**, **폴더 변경 감시** 스위치 — 낙관적 반영·실패 시 롤백, 성공 시 토스트 표시. 풋터에 `Space` 힌트와 **업데이트** 버튼
+- **백그라운드 스캔 진행률/취소 표시**: `PlayerState.scanning`이면 사이드바(`불러오는 중… N%` + 진행률 바 + `n / total곡`), 재생목록(`n / total곡 · N%` + 결정적 진행률 바 + **스캔 취소** 버튼), Now Playing(`n / total곡 (N%)`)이 로딩 상태를 표시하고 완료 스냅샷이 오면 실제 목록으로 교체. `scanProgress`가 없으면 인디터미닛 바로 폴백, `player.cancelScan()`은 `cancel_scan` 호출 후 스캔이 끝나면 `스캔을 취소했습니다 (N곡 불러옴)` 토스트 표시
+- **자동 업데이트 UI** (`UpdateDialog.svelte`): 사이드바 **업데이트** 버튼 → 모달에서 `확인 중` / `최신 버전(vX)` / `새 버전 vY 사용 가능`(현재 버전·게시일·릴리스 노트·`지금 설치`) / `다운로드 중`(진행률 바 `role="progressbar"`·`aria-valuenow`·MB) / `설치 프로그램을 실행하는 중` / `완료` / `오류`(한국어 메시지 + `다시 확인`)를 표시. `updater:progress` 이벤트 구독, Esc·✕ 닫기(다운로드·설치 중에는 잠금), 오류 화면에 엔드포인트 설정·`MOMSORY_UPDATER_ENDPOINT` 안내 표시
+- **폴더 추가**: "음악 폴더 추가" 버튼(다중 선택) 또는 **창으로 폴더/파일 드래그&드롭** → 대기열에 추가(기존 재생 유지). 드래그 중 오버레이 표시
+- **Now Playing**: 커버 아트(자동 인식) 또는 회전 바이닐, 메타데이터, 형식 배지, 실시간 스펙트럼 캔버스(기본 바 또는 **활성 시각화 플러그인**)
+- **Transport**: 이전/재생·일시정지/다음/정지, 시크, 볼륨(뮤트), **셔플·반복(off→all→one)·EQ 토글·ReplayGain 전환(끔→트랙 `T`→앨범 `A`)**
+- **이퀄라이저 패널**: 10밴드 세로 슬라이더(±12dB, 실시간 반영), 프리셋 8종 + 초기화, ON/OFF
+- **재생목록**:
+  - **리스트 보기**: 표 형태, 현재 곡 이퀄라이저 애니메이션
+    - 행 왼쪽 핸들(⋮⋮)을 **포인터로 끌어 순서 변경**(HTML5 DnD는 Tauri 파일 드롭이 사용하므로 포인터 이벤트로 구현, 낙관적 반영, 검색 필터가 없을 때만)
+    - 행 오른쪽 ✕로 **곡 제거**
+    - **가상 스크롤**: 목록이 80곡을 넘으면 화면에 보이는 창(+overscan 8행)만 렌더하고 위/아래 스페이서로 전체 높이 유지(고정 행 높이 46px·헤더 32px 기준, `scrollTop`으로 창 계산). 대용량 목록에서도 DOM 행 수가 화면 크기에 비례
+    - 드래그 재정렬은 표의 스크롤 위치와 포인터 좌표로 대상 행을 계산해 가상 목록에서도 동작
+  - **고급 검색**(헤더 검색창): 입력한 검색식을 Rust `search_tracks`로 보내 일치하는 **대기열 인덱스**를 받아 리스트·갤러리 모두에 적용(입력/대기열 내용 변경 시 재검색, 오래된 응답 무시). 결과 개수 `3/4` 표시, 결과 없음 안내에 검색 문법 힌트 표시
+  - **스마트 재생목록**(검색창 왼쪽 북마크 버튼): 저장된 검색식 목록 팝업 — 항목 클릭으로 필터 적용, 현재 검색식을 이름으로 저장(같은 이름 덮어쓰기, 최대 20개), 항목별 삭제. 현재 필터와 같은 검색식은 북마크 강조·이름 입력 자동 채움. Esc·바깥 클릭으로 닫기, 저장/삭제는 토스트와 `smartPlaylists` 상태로 반영
+  - **정렬 도구**(헤더): 기준 선택(`제목순`/`아티스트순`/`앨범순`/`시간순`/`파일명순`/`폴더순`) 시 즉시 정렬, ↑/↓ 버튼으로 방향 전환(기준 유지). 현재 곡·재생 상태 유지, 정렬 결과는 토스트로 알리고 순서는 Rust 설정에 저장. 필터 중에도 전체 대기열이 정렬되며 결과 순서도 함께 갱신
+  - **갤러리 보기**: 폴더별 카드 그리드. 카드 커버(자동 인식, 없으면 플레이스홀더), 폴더 내 곡 목록, 커버 클릭 시 폴더 첫 곡 재생, 카드의 ✕로 **폴더 제거**
+  - 헤더의 리스트/갤러리 토글(선택은 Rust 설정에 저장)
+  - 헤더의 **M3U 저장 / M3U 열기** 버튼(네이티브 저장/열기 다이얼로그, 결과는 토스트로 표시)
+- **스킨 선택**: 사이드바 하단 `Skin` 드롭다운 (Modern(기본) / Classic Demo / 사용자 스킨)
+- **스킨 렌더러** (`components/skin/`): 활성 스킨이 있으면 Now Playing + Transport 대신 선언형 스킨 패널을 렌더
+  - `SkinRenderer`가 요소 트리를 재귀 렌더링(최상위는 절대좌표, `Container`는 자식 좌표의 기준이 되는 `position:absolute` 래퍼 — `clip` 기본 true, `radius`로 둥근 클리핑), `SkinImage`(일반 이미지/단색/9-slice 프레임), `SkinButton`(disabled/누름/hover/alternate 리소스 전환, disabled/active 바인딩), `SkinSlider`(드래그 중 미리보기 후 놓을 때 시크 커밋, 볼륨은 실시간), `SkinSpectrum`(캔버스), `SkinAnimator`(스프라이트 스트립 rAF 애니메이션, `playWhen` 불리언 바인딩), `CoverArt`
+  - **반응형 렌더링**: `SkinRenderer`는 래퍼를 자체 `ResizeObserver`(`content-box` — 스크롤바 표시/숨김에도 콜백)로 측정해 `responsive: true`이면 목표 크기 = `max(선언 크기, floor(측정값) - 안전 여백 1px)`(가로·세로)로 `resolvedElements`(tree.ts — 요소를 클론하고 앵커 규칙으로 재배치)를 계산해 렌더. 래퍼는 `flex: 1 1 0` + `min-height: 선언 높이+2px`로 재생목록과 스테이지 세로 여유를 절반씩 나눠 성장하고 가로는 스테이지 폭을 채우며, `overflow-y: hidden`으로 스크롤바 발생을 억제(좁은 창에서는 `overflow-x: auto`로 가로 스크롤). 일반 스킨·편집 캔버스 미리보기·오프라인 프리뷰는 선언 크기 고정
+  - 바인딩 평가·액션 실행·토큰 해석은 `src/lib/skin/runtime.ts`, 트리 탐색·절대좌표·앵커 재배치(`anchoredRect`, `resizeChildren`, `resolvedElements`, `clampTree`, `flattenTree`)는 `src/lib/skin/tree.ts` (Rust `layout.rs`와 동일 규칙)
+- **스킨 메이커** (`components/skin/SkinEditor.svelte`): 사이드바 스킨 옆 **편집** 버튼으로 전체화면 편집기 열기
+  - **Undo/Redo**: 헤더 ↶/↷ 버튼, `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y` (텍스트 입력 중에는 네이티브 동작 유지). 최대 50단계 스냅샷(스킨+에셋+선택 요소), 드래그/리사이즈는 한 제스처당 1회 기록, 다른 스킨을 불러오면 이력 초기화
+  - 중앙 캔버스: 현재 편집 중인 스킨을 실제 `SkinRenderer`로 실시간 미리보기(inert) + 요소 트리의 모든 요소를 절대좌표로 덮는 선택/이동/크기조절 오버레이(중첩 요소는 부모 위치를 더해 표시), 줌 50~150%
+  - 요소 선택: 캔버스 클릭 또는 레이어 목록. 드래그로 이동, 오른쪽 아래 핸들로 크기 조절(부모 컨테이너/스킨 경계 자동 클램프). 중첩 요소는 부모 기준 로컬 좌표로 편집
+  - **컨테이너로 이동(인스펙터 + 캔버스 드래그)**: 인스펙터 셀렉트로 최상위(스킨) 또는 다른 컨테이너로 이동(자기 자신·하위 컨테이너는 대상에서 제외). 캔버스에서 요소를 끌어 **다른 컨테이너(포인터 아래 가장 깊은 컨테이너) 위에 놓으면 그 안으로 이동** — 드래그 중 대상 컨테이너를 청록색으로 강조하고 툴바에 `놓으면 '<id>' 컨테이너로 이동` 칩을 표시하며, 자기 부모 컨테이너나 빈 최상위 위에서는 재부모화하지 않아 일반 이동이 안전. 이동은 절대 위치를 유지한 채 새 부모 로컬 좌표로 변환하고 경계 안으로 클램프, 컨테이너를 옮기면 자식도 함께 이동. 드래그+드롭은 **Undo 1회**로 원래 부모·위치 복원(`pointercancel`은 재부모화 없이 취소)
+  - **컨테이너 템플릿(내장 + 사용자 정의·심볼)**: 레이어 패널의 템플릿 셀렉트 + `+ 템플릿` 버튼으로 미리 구성된 컨테이너를 선택한 컨테이너(없으면 최상위) 중앙에 추가 — 내장 `track-card`(커버+제목+아티스트 260×76), `mini-player`(커버+제목+아티스트+볼륨 300×64), `seek-bar`(시크 슬라이더+현재/전체 시간 300×40), `cover-frame`(둥근 커버 프레임 140×140). 현재 스킨에 존재하는 테마 토큰만 참조하고 새 id를 발급하며, 부모가 작으면 컨테이너를 클램프한 뒤 자식 rect를 앵커 규칙으로 재배치. 추가 1회도 Undo 1단계
+  - **사용자 템플릿 저장/삭제(심볼)**: 컨테이너를 선택하고 `컨테이너를 템플릿으로 저장` → 인라인 이름 입력(기본값=컨테이너 id, 최대 40자, Enter 저장·Esc 취소)으로 `save_custom_template` 호출·설정 저장. 템플릿 셀렉트에 `사용자 템플릿 (심볼)` 그룹(`★ 이름`, 값 `custom:<이름>`)으로 표시되고, 삽입 시 **전체 하위 트리를 복제**해 모든 id를 새로 발급(`<id>-copy`)하고 대상 스킨에 없는 색/폰트 토큰은 존재하는 토큰으로 리매핑(토큰이 없으면 해당 참조 제거)한다. 사용자 템플릿을 선택하면 나타나는 `템플릿 삭제` 버튼으로 `delete_custom_template` 호출(선택은 `track-card`로 복귀). 두 동작 모두 캔버스 하단 상태 노트로 결과 표시
+  - 요소 추가/삭제/복제/앞뒤 순서 변경(형제 사이). **컨테이너를 선택했거나 그 자식을 선택한 상태에서 추가하면 해당 컨테이너 안에** 들어가고, 아니면 최상위에 추가. 컨테이너 복제 시 하위 id를 모두 새로 발급
+  - **컨테이너 크기 조절/스킨 크기 변경 시 앵커 재배치**: 컨테이너 핸들·W/H 입력·스킨 너비/높이를 바꾸면 자식들의 `anchor` 규칙(고정·이동·늘이기·가운데)으로 재배치하고 경계 안으로 클램프(드래그 중에는 시작 시점 스냅샷에서 매번 계산해 누적 오차 없음)
+  - 요소별 속성 편집(타입별 폼: 바인딩·액션·리소스·상태 조건·스타일 토큰·수치). 모든 요소에 **앵커 버튼(왼쪽/위/오른쪽/아래)** + 현재 규칙 요약, 선택 요소의 부모 컨테이너 배지·기준 좌표 표시. `Container`는 `clip`·`radius`·자식 수 표시. `Animator`(스트립/프레임 수/FPS/재생 조건/반복), 버튼 비활성 리소스, Image 9-slice 인셋(L/T/R/B) 포함
+  - 레이어 목록은 트리를 그려지는 순서의 역순(앞이 위)으로 표시하며, 컨테이너 자식은 깊이만큼 들여쓰기
+  - 스킨 정보(id/이름/작성자/설명/크기, **스테이지에 맞춰 늘리기(가로·세로 responsive)** 체크박스 — 켜면 메인 화면이 스테이지 폭과 세로 여유 공간에 맞춰 늘어나고 앵커로 재배치, 편집 캔버스·오프라인 프리뷰는 선언 크기 유지), 테마 색상·폰트 토큰 추가/수정/삭제, 리소스 추가(이미지 파일 선택 → data URL)/삭제, 리소스 목록 **썸네일 미리보기**(data URL 이미지, 없으면 `?`)
+  - "스킨 불러오기"(기존 사용자 스킨 편집 / 내장 스킨은 자동 복사), "템플릿으로 새로 만들기", "저장 후 적용"(Rust 검증 → 저장 → 활성화, 오류는 편집기 상단 배너에 표시). **활성 스킨을 편집해 저장해도 메인 렌더러가 즉시 새 번들로 갱신**
+- **플러그인 관리자** (`components/PluginPanel.svelte`): 사이드바 **플러그인** 버튼(사용/전체 개수 표시) → 모달
+  - 플러그인 목록(이름·버전·내장/사용자·DSP/VIS 배지·설명·id·작성자), 스위치로 활성화/비활성화(즉시 반영, 설정 저장)
+  - **DSP 파라미터 슬라이더**: 매니페스트 파라미터를 모달 안에서 실시간 조절(낙관적 UI + 60ms 디바운스, 값은 Rust 설정에 저장)
+  - 시각화 플러그인은 스위치 ON 시 활성 시각화로 교체(다른 시각화 자동 해제), OFF면 기본 스펙트럼으로 복귀
+  - 활성화 시 wasmtime 로드·ABI 검증 실패하면 오류 배너 표시, 하단에 사용자 플러그인 경로와 샌드박스 설명
+- **시각화 플러그인 호스트** (`VisualizerHost.svelte` / `VisualizerCanvas.svelte`)
+  - 활성 시각화가 있으면 Now Playing 스펙트럼 자리를 대체, 없으면 기존 캔버스 바 렌더
+  - 플러그인 JS를 **전용 Web Worker**(Blob URL)에서 실행: DOM/`window`/Tauri IPC 접근 불가. 워커는 30fps로 `bars`/`time`/`width`를 받아 **Canvas 명령 배열**(`rect`, `vgradient`, `circle`, `ring`, `line`, `polyline`, `text`)만 반환하고 메인 스레드가 검증·실행
+  - 워커 생성 실패・런타임 오류(첫 오류 시 통지) · 800ms 응답 타임아웃 시 **기본 스펙트럼으로 자동 폴백**
+- 위치 보간: Rust 앵커 + `requestAnimationFrame` 로컬 시계
+- `Space`: 재생/일시정지 (창이 보일 때)
+- `Ctrl+Q`: 앱 완전 종료 (트레이 메뉴 "종료"와 동일, 창 상태 저장 후 종료)
+- **시스템 통합**: 트레이 상주(창 닫기는 숨김), Windows SMTC 미디어 오버레이·하드웨어 미디어 키, 단일 인스턴스, 창 크기/위치 복원
+
+## 스킨 만들기
+
+포맷 예시는 `skins/classic-demo/skin.json`, 스키마 카탈로그는 아래 명령으로 확인:
+
+```powershell
+target\debug\skin.exe inspect
+target\debug\skin.exe init my-skin            # 데모 복사로 시작
+# my-skin\skin.json 수정 (id를 폴더 이름과 동일하게)
+target\debug\skin.exe validate my-skin
+target\debug\skin.exe fmt my-skin
+target\debug\skin.exe preview my-skin            # my-skin\my-skin-preview.png 생성
+target\debug\skin.exe preview skins\classic-demo --out preview.png --scale 2
+target\debug\skin.exe preview my-skin --size 760x300 --out wide.png   # 앵커 재배치 확인
+target\debug\skin.exe preview my-skin --state paused --frame 3 --out paused.png
+target\debug\skin.exe preview my-skin --title "Custom Track" --artist "Test Artist" --album "Test Album" `
+  --duration 4:00 --position 2:05 --volume 0.3 --state paused --out custom.png   # 커스텀 픽스처
+```
+
+**Container / 앵커 예시** (자세한 규칙은 `skin inspect`의 `conventions.anchor`·`widgets.Container`):
+
+```json
+{
+  "type": "Container", "id": "transport", "rect": [24, 132, 480, 56],
+  "anchor": ["left", "bottom", "right"], "radius": 12, "clip": true,
+  "children": [
+    { "type": "Image", "id": "transport-bg", "rect": [0, 0, 480, 56], "color": "raised",
+      "anchor": ["left", "top", "right", "bottom"] },
+    { "type": "Button", "id": "play", "rect": [216, 4, 48, 48], "resource": "play",
+      "action": "player.togglePlay", "anchor": [] },
+    { "type": "Button", "id": "next", "rect": [420, 10, 36, 36], "resource": "next",
+      "action": "player.next", "anchor": ["right", "top"] }
+  ]
+}
+```
+
+위 컨테이너의 폭을 680으로 늘리면: `transport-bg`는 가로로 늘어나고(왼쪽+오른쪽), `play`는 가운데 유지(`[]`), `next`는 오른쪽 끝에서 24px 간격을 유지한 채 함께 이동합니다.
+
+사용자 스킨 설치 위치: `%APPDATA%\com.momsory.desktop\skins\<id>\skin.json` + `assets/` (폴더 이름 = skin id).
+다음 실행부터 사이드바 스킨 목록에 나타납니다. (잘못된 스킨은 목록에서 조용히 제외되며, `skin validate`로 이유를 확인)
+
+**앱 안에서 만들기**: 사이드바 `Skin` 옆 **편집** → 스킨 메이커.
+- 내장/사용자 스킨 불러오기(내장은 `*-copy` id로 복사), 또는 템플릿으로 새로 만들기
+- 캔버스에서 요소 끌어 이동·모서리 핸들로 크기 조절, 레이어 추가/삭제/복제/순서 변경
+- **다른 컨테이너 위에 끌어다 놓으면 그 안으로 이동**(대상 강조·툴바 칩 표시, Undo 1회로 원복) 또는 인스펙터의 `컨테이너로 이동` 셀렉트 사용
+- `Container` 추가 → 선택한 뒤 `+ 추가`로 자식을 넣고, 오른쪽 **앵커** 버튼으로 고정·늘이기·가운데 규칙 설정
+- 레이어 패널의 **컨테이너 템플릿**(`트랙 정보 카드` / `미니 플레이어 바` / `진행 바 + 시간` / `커버 프레임`)을 선택한 컨테이너나 최상위에 추가
+- 스킨 너비/높이를 바꾸면 최상위 요소와 중첩 컨테이너 자식이 앵커 규칙대로 즉시 재배치
+- 스킨 정보의 **스테이지에 맞춰 늘리기(가로·세로 responsive)** 를 켜면 메인 화면에서 스테이지 폭과 세로 여유 공간에 맞춰 늘어남(앵커 규칙 적용, 선언 크기 미만으로 줄지 않음)
+- 리소스 목록에서 이미지 **썸네일** 확인, 요소 추가 시 선택한 컨테이너 안에 들어감
+- 오른쪽에서 선택 요소 속성, 스킨 정보·테마 토큰·리소스 이미지 편집
+- **저장 후 적용** → Rust가 검증 후 `<config>/skins/<id>/`에 저장하고 즉시 활성화(메인 화면도 새 번들로 갱신)
+
+## 프로젝트 구조
+
+```
+momsory/
+├─ Cargo.toml                  # Rust workspace
+├─ package.json / vite.config.ts / svelte.config.js / tsconfig.json
+├─ crates/
+│  ├─ audio-core/              # 디코딩·리샘플·EQ·스펙트럼·ReplayGain·갭리스·출력 (Tauri 비의존)
+│  │  ├─ src/{lib,engine,resampler,eq,spectrum,replaygain}.rs
+│  │  └─ tests/playback.rs     # 재생/시크/EQ/스펙트럼/플러그인/갭리스 E2E
+│  ├─ app-core/                # 재생 상태, 대기열, 스캔/커버, SQLite 메타데이터 인덱스, 모드, EQ, 스킨 로딩, 설정
+│  │  ├─ src/{lib,index,search,skins}.rs
+│  │  └─ tests/app_core.rs     # 폴더/커버/재생/관리/M3U/스킨 로딩/인덱스/증분 스캔/정렬·검색 검증
+│  ├─ skin-core/               # 스킨 포맷 v1 모델·검증·앵커 레이아웃·카탈로그·포매터·프리뷰·내장 데모
+│  │  ├─ src/{lib,model,validate,layout,builtin,preview}.rs
+│  │  └─ src/bin/skin.rs       # `skin` CLI (inspect/validate/fmt/preview/init)
+│  └─ plugin-host/             # wasmtime 기반 WASM DSP 호스트 (ABI v1, 샌드박스)
+│     └─ src/lib.rs
+├─ plugins/
+│  ├─ example-dsp/             # 내장 예제 DSP (plugin.json + 컴파일된 plugin.wasm)
+│  └─ example-visualizer/      # 내장 예제 시각화 (plugin.json + visualizer.js)
+├─ plugins-src/example-dsp/    # 예제 DSP 소스 (독립 crate, wasm32 타깃으로 빌드)
+├─ skins/classic-demo/         # 레퍼런스 스킨 (skin.json + assets/*.svg, 앱에 임베드)
+├─ src-tauri/                  # Tauri 2 앱 (커맨드/호스트 루프/트레이/SMTC/폴더 감시/자동 업데이터/자동 시작·단일 인스턴스·창 상태)
+│  └─ src/{lib,watcher,smtc,updater}.rs
+├─ src/                        # Svelte 5
+│  ├─ App.svelte
+│  ├─ lib/{ipc/{types,api}.ts, player.svelte.ts, covers.ts, eq-presets.ts, format.ts}
+│  ├─ lib/skin/{types.ts, runtime.ts, tree.ts, catalog.ts}
+│  └─ components/
+│     ├─ Sidebar.svelte        # 폴더 추가, 라이브러리 트리, 스킨 선택/편집
+│     ├─ NowPlaying.svelte     # 커버/바이닐, 메타, 스펙트럼
+│     ├─ Equalizer.svelte      # 10밴드 EQ 패널
+│     ├─ Transport.svelte      # 재생 제어 + 모드 + 볼륨
+│     ├─ Playlist.svelte       # 리스트/갤러리 뷰
+│     ├─ CoverImage.svelte     # 커버 로더(Blob URL 캐시)
+│     ├─ Spectrum.svelte       # 캔버스 스펙트럼 렌더(기본)
+│     ├─ VisualizerHost.svelte # 활성 시각화 플러그인 ↔ 기본 스펙트럼 폴백
+│     ├─ VisualizerCanvas.svelte # Worker + Canvas 명령 실행기
+│     ├─ PluginPanel.svelte    # 플러그인 관리 모달(파라미터 슬라이더·시각화 선택)
+│     ├─ UpdateDialog.svelte   # 자동 업데이트 확인·다운로드 진행률·설치 모달
+│     └─ skin/{SkinRenderer,SkinImage,SkinButton,SkinSlider,SkinSpectrum,SkinAnimator,SkinEditor}.svelte
+├─ .github/workflows/release.yml  # v* 태그 → 서명 빌드·latest.json 생성·GitHub Release 게시
+├─ scripts/gen-icons.mjs       # 의존성 없이 PNG/ICO 아이콘 생성
+├─ scripts/build-release.ps1   # 서명 키(keys\momsory.key)로 릴리스 + 업데이터 아티팩트 빌드
+├─ scripts/make-latest-json.ps1 # 릴리스 산출물 + .sig로 latest.json 매니페스트 생성
+├─ keys/                       # (gitignore) minisign 서명 키 쌍 — 배포 시 안전하게 보관
+└─ src-tauri/icons/
+```
+
+## 실행 / 검증
+
+```powershell
+cd "G:\Default Project\momsory"
+npm install
+npm run tauri dev
+```
+
+릴리스 빌드 + NSIS 설치 프로그램:
+
+```powershell
+# 서명 키(keys\momsory.key)를 읽어 업데이터 아티팩트까지 서명 빌드:
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-release.ps1
+# 같은 명령을 직접 실행하려면:
+#   $env:TAURI_SIGNING_PRIVATE_KEY = Get-Content keys\momsory.key -Raw
+#   $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
+#   npm.cmd run tauri build
+# 결과물:
+#   target\release\momsory.exe                              (포터블 실행 파일, 약 31 MB)
+#   target\release\bundle\nsis\momsory_0.1.0_x64-setup.exe (설치 프로그램, 약 7.9 MiB)
+#   target\release\bundle\nsis\momsory_0.1.0_x64-setup.exe.sig (업데이터 서명, 약 436바이트)
+```
+
+> 트레이 상주 앱이라 창을 닫아도 프로세스가 남습니다. 완전히 종료하려면 트레이 아이콘 우클릭 → **종료** 또는 `Ctrl+Q`.
+
+### 자동 업데이터 배포
+
+- **서명 키**: `keys\momsory.key`(비밀, `.gitignore` 처리) + `keys\momsory.key.pub`. 공개 키는 `src-tauri/tauri.conf.json`의 `plugins.updater.pubkey`에 이미 들어 있습니다. 키를 잃으면 새 버전을 서명할 수 없고(기존 설치본은 새 키를 신뢰하지 않음), 키가 유출되면 누구나 업데이트를 서명할 수 있으니 배포 시 키 파일은 안전한 곳에 보관하세요. 키를 교체하려면 `npm.cmd run tauri -- signer generate --ci -w <새 키>` 후 `.key.pub` 내용을 `pubkey`에 넣고 앱을 다시 배포해야 합니다(기존 설치본은 자동 업데이트 불가 → 재설치).
+- **버전 올리기**: `src-tauri/tauri.conf.json`의 `version`(앱 버전·비교 기준)과 `Cargo.toml` 워크스페이스 버전을 함께 올립니다(예: `0.1.1`).
+- **빌드**: `scripts\build-release.ps1` → `target\release\bundle\nsis\` 아래 `momsory_<버전>_x64-setup.exe` 와 서명 `momsory_<버전>_x64-setup.exe.sig` 생성. (Tauri 2.14 NSIS 업데이터는 설치 `.exe`를 직접 서명·배포합니다 — zip 불필요, 업데이터가 raw PE `.exe`도 설치기로 인식)
+- **매니페스트**(`latest.json`) 예:
+
+```json
+{
+  "version": "0.1.1",
+  "notes": "버그 수정\n- 폴더 감시 안정화",
+  "pub_date": "2026-12-18T09:00:00Z",
+  "platforms": {
+    "windows-x86_64": {
+      "signature": "<momsory_0.1.1_x64-setup.exe.sig 파일의 내용 전체>",
+      "url": "https://github.com/zagk/momsory/releases/download/v0.1.1/momsory_0.1.1_x64-setup.exe"
+    }
+  }
+}
+```
+
+  `signature`에는 `.exe.sig` 파일 내용(한 줄 base64 문자열)을 그대로 넣습니다. 플랫폼 키는 `windows-x86_64`(우선 조회: `windows-x86_64-nsis`).
+- **호스팅**: 설치 `.exe`(서명 대상)와 `latest.json`을 HTTPS 정적 서버/GitHub Releases 등에 업로드하고, `src-tauri/tauri.conf.json`의 `plugins.updater.endpoints`를 실제 `latest.json` URL로 설정합니다. 기본값은 이 저장소의 `https://github.com/zagk/momsory/releases/latest/download/latest.json`이며, 엔드포인트는 공개 키와 함께 앱에 내장되므로 다른 저장소/포크에서는 반드시 교체해야 합니다(워크플로가 현재 저장소 주소로 자동 치환).
+- **테스트/사내 미러**: `MOMSORY_UPDATER_ENDPOINT` 환경 변수(쉼표 구분 URL 목록)로 실행 시 엔드포인트를 덮어쓸 수 있습니다. 릴리스 빌드는 https만 허용하며 로컬 HTTP 테스트는 디버그 빌드에서 가능합니다.
+- **앱에서**: 사이드바 하단 **업데이트** → 확인 → 새 버전이면 `지금 설치` → 다운로드·서명 검증 후 NSIS 설치기가 실행되고 앱이 종료되며, 설치 완료 후 새 버전이 시작됩니다.
+- **GitHub Actions 자동 릴리스** (`.github/workflows/release.yml`): `v*` 태그 푸시(또는 수동 `workflow_dispatch`) 시 Windows 러너에서
+  1. 태그와 `src-tauri/tauri.conf.json`의 `version` 일치 검증,
+  2. `plugins.updater.endpoints`를 이 저장소의 `.../releases/latest/download/latest.json`으로 자동 치환,
+  3. `TAURI_SIGNING_PRIVATE_KEY`(+`_PASSWORD`) Secret으로 서명 빌드,
+  4. `scripts/make-latest-json.ps1`로 `latest.json` 생성(커밋 메시지를 릴리스 노트로 사용),
+  5. `gh release create`로 설치 exe·`.exe.sig`·`latest.json`을 정식 릴리스로 게시(→ `latest` 대상).
+  - 저장소 Settings → Secrets and variables → Actions에 `TAURI_SIGNING_PRIVATE_KEY`(키 파일 내용)와 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`를 등록해야 합니다.
+  - 수동 배포(로컬): `powershell -File scripts\build-release.ps1` → `powershell -File scripts\make-latest-json.ps1 -Version 0.1.1 -Repo <owner>/<repo> -ArtifactPath target\release\bundle\nsis\momsory_0.1.1_x64-setup.exe -NotesFile notes.md` → `gh release create v0.1.1 <exe> <exe.sig> <latest.json> --title "momsory 0.1.1" --notes-file notes.md`
+  - `make-latest-json.ps1`는 `-BaseUrl <HTTPS 정적 호스트 기준 URL>`도 지원합니다(`<BaseUrl>/<tag>/<파일명>`).
+
+프론트엔드를 내장한 독립 실행용 디버그 빌드(개발 서버 없이 실행):
+
+```powershell
+npm.cmd run build
+cargo build -p momsory --features custom-protocol
+target\debug\momsory.exe
+```
+
+> `cargo build -p momsory`만 실행하면 Tauri 개발 모드로 빌드되어 `http://localhost:1420`(Vite 개발 서버)을 바라봅니다. Vite 없이 실행하려면 `custom-protocol` 기능을 켜세요. (`npm run tauri dev`는 Vite를 함께 띄우므로 그대로 동작)
+
+```powershell
+npm run check                                   # svelte-check
+npm run build                                   # Vite 프로덕션 빌드
+cargo test -p audio-core -p app-core -p skin-core -p plugin-host -- --test-threads=1
+cargo test -p momsory --lib
+target\debug\skin.exe validate skins\classic-demo
+```
+
+> 현재 자동 테스트 **59개 통과**: `app-core` 24(단위 6 + 통합 18), `audio-core` 11, `skin-core` 16, `plugin-host` 6, `momsory` 라이브러리 2(SMTC). `npm run check` 0 errors / 0 warnings.
+- `audio-core` 테스트는 실제 출력 장치가 필요하며, 볼륨 0으로 생성한 WAV를 재생해
+  디코딩→리샘플→EQ→스펙트럼→출력→종료→일시정지→시크를 검증합니다.
+- `audio-core`의 ReplayGain 단위 테스트(감쇠 변환·피크 리미팅·부스트 무시), 갭리스 E2E(예약한 다음 WAV가 같은 ring에서 이어지고 `TrackAdvanced` 경계가 맞으며 첫 스트림에 `TrackEnded`가 오지 않음, 경계 후 위치 리셋), 플러그인 체인 E2E를 포함합니다.
+- `app-core` 테스트는 임시 폴더에 WAV/이미지를 만들어 다중 폴더 추가, 커버 인식(하위 폴더 상속 포함),
+  중복 제거, 자동 다음 곡, 순서 변경, 곡/폴더 제거 후 재시작 복원, M3U 저장, 상대경로 M3U 불러오기,
+  모드/EQ/뷰 설정 저장, ReplayGain 모드 선택·저장·재시작 복원, 갭리스 자동 진행(경계 전환 후 최종 종료), 스킨 로딩(내장/사용자/폴백), 스킨 메이커 저장(검증·에셋 기록·예약 id 거부·덮어쓰기)을 검증합니다.
+- `skin-core` 테스트는 내장 스킨 검증, 포맷 왕복/멱등성, 오류 진단 코드·경로·힌트, Animator/disabledResource 검증, **Image 9-slice 인셋 검증·프리뷰 렌더**(너무 큰 인셋/음수/리소스 없음 오류), 에셋 누락 검사, 카탈로그를 검증합니다. 컨테이너/앵커 관련으로는 **중첩 Container·anchor 검증**(자식 경계 초과 경로, 트리 전체 id 중복, 중복 앵커 엣지, 음수 radius, 잘못된 엣지/누락 children 파싱 오류, 기본 앵커 생략·포맷 왕복/멱등성), **중첩 깊이 제한**(`CONTAINER_TOO_DEEP`), **앵커 레이아웃 재계산**(늘이기·우하단 고정·가운데·기본 고정·최소 1px, `resize_skin` 시 중첩 컨테이너 자식까지 재귀, 재계산 후 검증 통과), **중첩 컨테이너 프리뷰 렌더**(기본 400×240 및 `resize_skin` 후 520×300 PNG 치수·변화 확인), **프리뷰 상태/프레임 픽스처**(`preview_state_and_animator_frame_fixtures`: playing/paused/stopped와 frame 0/2/5%4에 따른 Animator 프레임 색 픽셀, playing일 때 alternate 아이콘 픽셀, 상태별 PNG 차이, `PreviewState::parse`)를 포함합니다.
+- `skin-core`의 `responsive_flag_roundtrips_and_is_omitted_when_false`는 `responsive` 미지정 스킨은 포맷에 키가 생략되고, `responsive: true`는 검증·포맷 왕복/멱등성 유지, 루트 확장 시 앵커 요소가 늘어나는지 검증합니다.
+- `skin-core`의 `custom_fixture_controls_bound_text_and_numbers`·`fixture_time_formatting`은 기본 픽스처("Midnight Drive"/`1:07`/`3:45`), 커스텀 픽스처의 텍스트 바인딩(XML 이스케이프 포함)·`paused` 상태·`2:05`/`4:00` 시간·시크 슬라이더 채움(125/240 → `width="156.25"`)·볼륨/대기열 수, stopped에서 트랙 바인딩 숨김·`0:00`, `PreviewFixture::format_time`(`0:00`/`1:07`/`2:05`/`60:00`)을 검증합니다.
+- `app-core`의 `background_initial_scan_fills_queue_after_worker_scan`·`background_scan_applies_library_changes_made_while_scanning`·`background_scan_of_empty_library_clears_scanning`은 `new_deferred`의 초기 `scanning=true`·빈 대기열·`scanProgress={0,0}`, 락 밖 `run_background_scan` 결과를 `finish_background_scan`으로 반영했을 때 `tick()` 스냅샷의 `scanning=false`·`scanProgress=None`·대기열 채움·`stateSeq` 증가, 진행 틱 `[(0,2),(1,2),(2,2)]`와 `set_scan_progress` 스냅샷, 스캔 중 새 폴더 추가 시 오래된 워커 결과가 새 폴더를 지우지 않고 `rescan_sources`로 재조정, 빈 라이브러리에서도 `state_dirty`로 `scanning=false` 스냅샷을 내보내는지 검증합니다.
+- `app-core`의 `background_scan_reports_progress_and_honors_cancel`은 12곡(3폴더×4) 소스에서 진행 틱 `(0,12)…(5,12)` 중 5번째에서 취소 플래그를 세워 `BackgroundScan { cancelled:true, scanned:5, total:12, tracks:5 }`와 `skip retain`(부분 큐만 반영)을 확인하고, `finish_background_scan` 후 `scanning=false`·`scanProgress=None`·대기열 5곡, 이어서 다시 전체 스캔하면 `added=7`로 총 12곡이 채워지는지 검증합니다.
+- `app-core`의 `custom_templates_save_overwrite_delete_and_persist`는 Container 템플릿 저장(이름 trim, 기본 anchor 생략 정규화, state·tick 스냅샷 반영), 이름 대소문자 무시 덮어쓰기, 빈 이름·40자 초과·제어 문자·비 Container·알 수 없는 type·크기 4px/5000px 거부, 재시작 복원, 최대 20개 제한(제한에서도 기존 이름 덮어쓰기 허용), 대소문자 무시 삭제·없는 이름 무동작, 설정 파일 `customTemplates` 저장을 검증합니다.
+- `momsory` 라이브러리 테스트 `smtc::imp::tests::{button_state_follows_queue_and_playback, thumbnail_key_tracks_cover_identity}`는 큐 길이·반복 모드·재생 상태별 SMTC 버튼 활성 상태(빈 큐 전부 비활성, 한 곡·반복 off에서 다음/이전 비활성, 반복 시 활성, 재생/일시정지/정지)와 썸네일 식별자(커버 없음/사라진 커버 → 대체 아이콘, 같은 커버를 쓰는 다른 곡은 동일 키=캐시 히트, 커버 파일 내용 변경 시 키 변경)를 검증합니다.
+- **반응형 스킨 수동 E2E**(디버그 standalone + WebView2 CDP + 스크린샷): `responsive: true` 중첩 컨테이너 스킨(560×236, main/transport 앵커)으로 기본 창(1120)에서 `wrap=768` → 뷰포트 `768×236`, `main=736px`, `transport=688px`, `prev.left=24` / `play.left=320`(가운데) / `next.left=628`(우측 고정) 확인 → 창을 1440으로 키우면 `wrap=1072` → 뷰포트 `1072×236`, `main=1040`, `transport=992`, `play.left=472`, `next.left=932` → 900으로 줄이면(컴팩트 사이드바) `wrap=604` → 뷰포트 `604×236`, `main=572`, `transport=524`, `play.left=238`, `next.left=464` → 내장 `classic-demo`(비반응형)는 `wrap=1072`에서도 뷰포트 `560×236` 유지 → 스킨 메이커의 `responsive` 체크박스가 켜짐으로 표시되고 편집 미리보기는 `560×236` → 체크 해제 후 저장 시 메인 뷰포트가 `560×236`으로 고정되고 저장된 `skin.json`에 `responsive` 키가 없음 확인. 스크린샷(1120/1440)을 직접 열어 확장 레이아웃 확인
+- **스킨 통합 수동 E2E**(디버그 standalone 빌드 + WebView2 CDP + 스크린샷 확인): 중첩 컨테이너 사용자 스킨을 활성화해 메인 렌더러의 `.sk-container` 2개·560×236 렌더 확인 → 스킨 메이커에서 레이어 15개(중첩 13, 들여쓰기 6/18/30px) 확인 → `main` 컨테이너 선택 시 앵커 4개 활성·clip·자식 수 표시 → `play`(transport 자식) 선택 시 부모 배지·로컬 좌표 표시, 오른쪽 앵커 On/Off에 따라 요약 문구 변경 → 스킨 크기를 760×300으로 키우면 `title` 폭 620·`accent-line` 폭 696(높이 2 유지)·`transport` 680×56·우측 고정 `volume`/`signal-bars`/`next` 이동·`play` 가운데 유지 확인 → `transport` W를 600으로 줄이면 `next` 우측 고정 이동·`play` 중앙 이동·`file` 폭 축소, **Undo로 원복** 확인 → 선택한 컨테이너 안에 새 Text(`text-16`, 로컬 102,8,180×24) 추가 → 저장 후 편집기 닫힘, **메인 렌더러가 760×300 새 번들로 즉시 갱신**, 저장된 `skin.json`의 재배치된 rect·anchor·중첩 `text-16` 확인. 별도로 `skin preview --size 760x300` PNG를 직접 열어 클리핑·둥근 모서리·앵커 재배치를 시각 확인했습니다.
+- `plugin-host` 테스트는 매니페스트/파라미터/종류 검증, 예제 WASM의 청크 처리, 파라미터 반영(dry 패스스루·drive 차이·잘못된 인덱스·set_param 누락), 불량 모듈/ABI 거부, 무한 루프의 연료 트랩을 검증합니다.
+- `audio-core`의 플러그인 E2E는 실제 재생 경로(디코드→리샘플→WASM DSP→EQ→스펙트럼)에서 오류 없이 완주하는지 확인합니다.
+- `app-core`의 플러그인 테스트는 DSP 파라미터 클램프·라이브 반영·저장, 내장/사용자 시각화 목록·단일 활성·스크립트 조회·비활성화, DSP 체인 독립성을 검증합니다.
+- `app-core`의 `host_accessors_reflect_playback_status_and_position`은 SMTC/트레이가 쓰는 `playback_status()`·`current_position_ms()`가 정지/재생/일시정지/정지 상태에서 올바른지 검증합니다.
+- `app-core`의 `rescan_sources_reconciles_files_and_playback`은 변화 없음(no-op), 재생 중 파일 추가·삭제·커버 추가 시 순서 유지·재생 지속·커버 갱신·`trackOrder` 저장, 재생 중인 파일 삭제 시 정지를 검증합니다.
+- `app-core`의 `watch_folders_setting_defaults_on_and_persists`는 이전 설정 파일에 `watchFolders`가 없을 때 기본 켜짐, 끄기 저장, 재시작 후 복원을 검증합니다.
+- `app-core`의 `sqlite_index_caches_metadata_and_invalidates_on_change`는 첫 스캔 후 `<config>/library-index.sqlite3` 생성과 파일당 1행 저장, 캐시 행을 변조(같은 mtime/size)한 뒤 재시작 시 **태그를 다시 읽지 않고 캐시 값을 사용**하는지, 파일을 다시 쓰면(크기·mtime 변경) 캐시가 무효화되어 태그 재읽기·행 갱신이 일어나는지, 전체 재스캔이 삭제된 파일의 행을 정리하는지 검증합니다.
+- `app-core`의 `apply_fs_changes_handles_add_modify_delete_covers`는 관련 없는 파일·소스 밖 이벤트 무시, 새 오디오 추가(뒤에 추가·재생 유지), 루트 커버 추가(하위 상속 포함 전체 갱신), 하위 폴더 커버 추가(그 하위 트리만 가까운 커버로 교체), 하위 커버 삭제(상위 커버로 폴백), 오디오 수정(제자리 갱신·길이 재읽기), 비재생 곡 삭제(재생 유지·인덱스 이동), 이름 변경(제거+추가), 단일 파일 소스의 부모 폴더 커버 변경, 재생 중인 파일 삭제(정지), `trackOrder` 저장을 검증합니다.
+- `app-core`의 `folder_add_and_rename_keep_current_index`는 새 하위 폴더+파일 이벤트의 재귀 스캔과 폴더 이름 변경(구 디렉터리/자식 제거 + 새 디렉터리/자식 추가) 중 현재 재생 곡의 인덱스가 유지되는지 검증합니다.
+- `app-core` 단위 테스트 `search::tests::{parse_handles_fields_quotes_negation_and_unknown_prefixes, matching_respects_fields_phrases_negation_and_extensions}`는 검색식 토큰화(필드·문구·부정·미지 접두사·닫히지 않은 따옴표·빈 값 무시·`filename` 별칭)와 매칭(필드별 하이테이스트, `ext` 정확 일치, 대소문자 무시, 제외, 일반 검색 범위)을 검증합니다.
+- `app-core`의 `search_queue_and_sort_queue_work_together`는 실제 WAV 대기열에서 고급 검색 인덱스(필드·제외·확장자·빈 결과), 제목/시간/파일명 정렬 오름·내림차순(동점 안정성·아티스트 없는 곡 뒤로), 정렬 중 재생/일시정지 유지와 `current_index` 추적, 정렬 후 검색 인덱스 갱신, `trackOrder` 저장을 검증합니다.
+- `app-core`의 `smart_playlists_save_overwrite_delete_and_persist`는 빈 이름/빈 검색식/40자 초과 이름 거부, 이름 대소문자 무시 덮어쓰기, 설정 저장·재시작 복원, 대소문자 무시 삭제·없는 이름 무동작, 최대 20개 제한(제한 상태에서 기존 항목 덮어쓰기는 허용), 저장한 검색식의 `search_queue` 사용을 검증합니다. `host_accessors_reflect_playback_status_and_position`은 `state()` 호출마다 `stateSeq`가 증가하는지도 확인합니다.
+- **플랫폼 통합 수동 E2E**(디버그 standalone 빌드 + WebView2 CDP + WinRT SMTC + 레지스트리 확인):
+  - 1차: 창 상태 복원(`900x600@100,80` → 이동/리사이즈 `1000x700@200,150` → `Ctrl+Q` 종료 시 `984x661@200,150` 저장 → 재실행 시 동일 복원), 단일 인스턴스, SMTC 세션 생성과 `Space` 재생 → SMTC 일시정지/재개/다음/이전/시크/정지·제목·커버 썸네일 갱신
+  - 2차: 자동 시작 UI 토글 → `HKCU\...\Run`에 `[momsory] = "<exe>" --hidden` 등록, 해제 시 제거. `--hidden` 실행 시 `Tauri Window visible=False` → 두 번째 실행이 즉시 종료되며 첫 인스턴스 창 `visible=True`로 복원. 폴더 감시로 재생 중 `Gamma` 추가(+1, 재생 유지) → `cover.png` 추가(~3) → `Beta` 삭제(-1, 재생 유지) → 재생 중 `Alpha` 삭제(-1, 정지·SMTC `Stopped`) → 감시 끄고 `Delta` 추가(무시) → 감시 켜면 누락분 자동 반영(+1) 및 `settings.json`의 `trackOrder`·`watchFolders` 저장 확인
+  - 3차(스킨): 중첩 Container·앵커 편집 E2E는 위 스킨 통합 E2E 항목 참고
+  - 4차(SQLite 인덱스 + 증분 감시): 앱 시작 전체 스캔으로 `<config>/library-index.sqlite3`(12KB) 생성 확인 → `Space`로 `Alpha`(120초) 재생(`idx=0`) → `Gamma`(120초) 추가(`+1`, `idx=0` 재생 유지) → `cover.png` 추가(`~3`, 3곡 커버) → `Beta` 삭제(`-1`, 재생 유지) → `Gamma`를 3초로 다시 쓰기(`~1`, 길이 120000→3000ms) → `Sub/Sub Song.wav`(새 폴더) 추가(`+1`, `Sub/Sub Song.wav`) → `Sub`→`Renamed` 폴더 이름 변경(`+1 -1`, `Renamed/Sub Song.wav`, `idx=0` 유지) → 재생 중 `Alpha` 삭제(`-1`, 목록 `[Gamma, Renamed/Sub Song.wav]`, `stopped`, `idx=null`). stderr 로그 `+1 / ~3 / -1 / ~1 / +1 / +1 -1 / -1`, 인덱스 DB 잔존 확인 후 정리
+  - 5차(반응형 스킨): `responsive` 스킨·중첩 컨테이너 E2E는 위 스킨 항목들 참고
+  - 6차(고급 검색·정렬): 4곡(`album/beta.wav` 20초, `alpha.wav` 10초, `rock/delta.wav` 15초, `zeta.wav` 30초) 초기 순서 `[beta, alpha, delta, zeta]` → 제목 오름차순 `[alpha, beta, delta, zeta]` → ↓ 토글 `[zeta, delta, beta, alpha]` → 시간(내림) `[zeta, beta, delta, alpha]` → ↑ `[alpha, delta, beta, zeta]` → `delta` 행 클릭 재생(`idx=1, playing`) → 파일명 오름차순 정렬 시 `[alpha, beta, delta, zeta]`, `idx=2`로 이동해도 `current=delta, playing` 유지·토스트 표시 → 검색 `ext:wav -folder:album` → `[alpha, delta, zeta]`(`3/4`), `folder:album` → `[beta]`(`1/4`), `title:alpha album:album` → 결과 없음+문법 힌트, `"eta" -file:zeta` → `[beta]`, `artist:pink` → 없음, `delta` → `[delta]` → 갤러리 보기에서 `folder:album` 필터 시 카드 1개 → 필터 지우면 4곡 복원 → 종료 후 `settings.json` `trackOrder`가 `[alpha.wav, beta.wav, delta.wav, zeta.wav]`로 저장됨. 스크린샷으로 정렬·검색 UI 배치 확인
+  - 7차(가상 스크롤 + 스마트 재생목록): 260곡(160 jazz/100 rock, 0.4초 WAV) 대기열 → 목록 DOM은 25행만 렌더(`count=260`, 하단 스페이서 10810px, `scrollHeight=11992`) → 맨 아래로 스크롤 시 16행·마지막 `rock-100` → 행 130 부근으로 스크롤 시 첫 렌더 `jazz-123`(예상 `jazz-123`, 표시 번호 123)·스페이서 5612/5198px → 첫 행 핸들을 둘째 행 아래 절반으로 합성 드래그 시 `[jazz-002, jazz-001, jazz-003]`로 교체(가상 목록에서 좌표 기반 드래그 동작) → 파일명 정렬 오름 `jazz-001…`·내림 `rock-100, rock-099, …, rock-076`(하단 `jazz-001`) → `folder:rock` 필터 시 DOM 25행·`100/260`·첫 행 `rock-001` → 북마크 팝오버: 빈 이름은 저장 버튼 비활성 → "Rock Only" 입력 후 저장 시 팝오버 닫힘·토스트·`smartPlaylists=[{Rock Only, folder:rock}]` → 재열기 시 활성 항목 강조·이름 자동 채움, Esc 닫기 → 필터 비우고(260곡) 팝오버에서 항목 클릭 → `folder:rock` 적용(`100/260`) → 삭제 클릭 시 목록 비움·상태 0개 → `ext:wav -folder:jazz`로 "Wav Only" 저장 후 종료, `settings.json`의 `smartPlaylists`·`trackOrder` 확인. 스크린샷으로 가상 목록(스크롤바 포함)·팝오버 UI 확인
+  - 8차(스킨 도구 마감): `skin preview --state paused --frame 3`·`--state stopped` PNG를 직접 열어 일시정지(재생 아이콘 전환·`paused` 텍스트·애니메이터 frame 3)·정지(폴백 텍스트·`stopped`·정지 아이콘) 픽스처 확인, JSON `state`/`frame` 출력 확인 → 앱: container-tools 사용자 스킨에서 리소스 3개 썸네일(`IMG`, `src=data:image/svg+xml;base64,…`, 로드 완료) 확인 → `play-btn`(inner 소속 로컬 196,16·절대 226,126)을 인스펙터 셀렉트로 `frame`에 이동(로컬 216,116·절대 유지·레이어 들여쓰기 30→18px) → Undo(inner 복귀)/Redo(frame) → 최상위(226,126) → 다시 inner(196,16) → 컨테이너 `inner`를 frame→최상위(절대 30,110 유지, 자식 play-btn은 `↳ inner`·절대 위치 유지)→frame 복귀(로컬 20,100) → 저장 후 `frame.children=[frame-bg, bars, inner]`, `inner.children=[inner-bg, label, play-btn]`, play-btn rect `196,16,40,40`·anchor `right,top`·alternate `pause`, `skin validate` valid=true 확인. 스크린샷으로 인스펙터 '컨테이너로 이동' UI·레이어 들여쓰기·메인 렌더 확인
+  - 9차(백그라운드 스캔 + 자동 업데이트 + 스킨 도구):
+    - **백그라운드 초기 스캔**: 3000 WAV(30폴더×100개, 0.25초) 소스 + 인덱스 삭제 후 실행 → 첫 DOM 스냅샷(1.70초)에서 `scanningEl=true`, `.scan-bar` 2개(사이드바·재생목록), 사이드바 `불러오는 중…`·`저장된 음악 폴더의 라이브러리를 불러오는 중…`, 재생목록 `음악 라이브러리를 불러오는 중…`, Now Playing `라이브러리를 불러오는 중…`, `get_state`: `scanning=true, queue=0` 확인·로딩 스크린샷 → 완료(4.75초, 런치 후 5.4초) 시 `scanningEl=false`, `3000곡`, DOM 행 26개(가상 스크롤), `get_state`: `scanning=false, queue=3000`, stderr `[scan] 초기 스캔 완료: 3000곡`, 인덱스 DB 1,290,240바이트 → 인덱스 유지 재실행은 로딩 UI 확인 후 런치 후 1.62초에 3000곡 완료. 스크린샷(로딩/완료) 직접 확인
+    - **자동 업데이트**(디버그 빌드 + 로컬 Node HTTP 서버 + `MOMSORY_UPDATER_ENDPOINT=http://127.0.0.1:9261/latest.json`): 최신(0.1.0) 매니페스트 → 모달 `최신 버전을 사용 중입니다`·`현재 버전 v0.1.0`·버튼 `다시 확인`/`닫기` → 0.2.0 매니페스트(한글 노트)로 바꾸고 `다시 확인` → `새 버전 v0.2.0 사용 가능`·`현재 버전 v0.1.0 · 게시 …`·노트 표시 → `지금 설치` → 진행률 10%…90%(`aria-valuenow`, 바 폭 20% 스크린샷) → `설치 프로그램을 실행하는 중…` → 다른 파일(`other.bin`)용 유효 서명을 제시 → `업데이트 파일의 서명이 올바르지 않아 설치를 중단했습니다.`(모의 아티팩트 GET 확인) → 매니페스트 제거 후 `다시 확인` → `릴리스 정보를 찾을 수 없습니다` → Esc로 모달 닫힘. 서버 요청 로그에서 `latest.json` 여러 회·`momsory_0.2.0_x64-setup.nsis.zip` 1회 확인, 스크린샷(최신/새 버전/다운로드/오류) 직접 확인. 실제 서명된 새 버전 NSIS 덮어쓰기 설치·재시작은 설치된 사본이 필요해 미실행
+    - **스킨 도구**(디버그 + CDP + 스크린샷): responsive-tools 스킨(420×220, frame·inner·target-box·bars·root-status 앵커, `responsive: true`) → 기본 창에서 뷰포트 `767×336`(wrap `768×339`, 스크롤바 0), frame `10,10,747,296`, frame-bg 동일, 하단 고정 inner `30,226,240,64`, play-btn `226,242,40,40`, 우하단 고정 target-box `637,222,100,64`·라벨 `645,244,84,20`, root-status `12,312,300,16`, 재생목록 높이 339(=wrap 높이, 스테이지 692) 확인 → 창 외곽 1136×759 → 1440×900로 키우면 뷰포트 `1071×407`(wrap `1072×409.5`, 스크롤바 0), frame `10,10,1051,367`, inner `30,297,240,64`(y +71), play-btn `226,313`, target-box `941,293`, root-status `12,383`, 재생목록 409.5 → 원래 외곽 크기로 되돌리면 `767×336`·inner `30,226` 복원(스크롤바 0) → 스킨 메이커: 편집 미리보기 `420×220` 고정, 리소스 썸네일 3개(IMG·data:image·로드 완료), 템플릿 4종 목록 → `play-btn`을 캔버스에서 `target-box` 위로 합성 드래그: 드래그 중 칩 `놓으면 'target-box' 컨테이너로 이동`·target-box만 `.drop-target`(1개) → 드롭 시 부모 `↳ target-box`, 로컬 `[0,12,40,40]`, 절대 `[290,118,40,40]`, 들여쓰기 30px → Undo 1회로 `inner`·`[196,16,40,40]`·절대 `[226,126]` 복원, Redo로 재적용, 다시 Undo → 같은 컨테이너 안에서 (-30,-12) 드래그: 드롭 칩·강조 없음, `inner` 유지·`[166,4,40,40]` → `inner` 선택 후 템플릿 `seek-bar` 추가: 레이어 12→17, 컨테이너 `[0,12,240,40]`(300×40을 부모 240 폭으로 클램프·중앙), bg `[0,0,240,40]`, slider `[12,8,216,14]`(anchor left,top,right), position `[12,24,72,12]`, duration `[156,24,72,12]`(anchor right,top·align right), 들여쓰기 30/42px, Undo 1회로 제거·Redo 복원 → 저장 후 편집기 닫힘·토스트, 메인 렌더러 `.sk-container` 4개·`767×336` 유지, `skin.json`의 `responsive=true`·frame children `[frame-bg, inner, target-box, bars]`·inner children `[inner-bg, label, play-btn, seek-bar]`·seek-bar 자식 rect/바인딩·`skin validate` valid=true(elementCount 17) 확인 → 프리뷰 CLI 커스텀 픽스처(`--title "Custom <Track> & Co" --artist "테스트 아티스트" --album "Fixture Album" --duration 240 --position 2:05 --volume 0.3 --state paused`) PNG를 직접 열어 제목(이스케이프 포함)·한글 아티스트·`paused`·`2:05`/`4:00`·시크 52%·낮아진 볼륨 확인, JSON `fixture` 출력·잘못된 `--duration 1:75`/`--volume 1.5` 종료 코드 2. 스크린샷으로 편집기 드래그 강조·템플릿·반응형(1120/1440)·저장 후 메인 확인
+  - 10차(스캔 진행률/취소 + 사용자 템플릿 + SMTC + 릴리스 매니페스트):
+    - **스캔 진행률/취소/재개**: 3000 WAV(30×100) 콜드 실행 → 첫 진행 스냅샷 `294 / 3000곡 · 10%`, 사이드바 `불러오는 중… 10%`·`294 / 3000곡`, Now Playing `294 / 3000곡 (10%)`, 진행률 바 `width:10%`·determinate, `스캔 취소` 버튼 확인·스크린샷 → 294에서 취소 클릭 → 스캔이 1484/3000에서 중단(`queue=1484`, `scanning=false`, `scanProgress=null`), 사이드바 `1484곡`, 목록 26행, 토스트 `스캔을 취소했습니다 (1484곡 불러옴)`, stderr `[scan] 초기 스캔 취소: 1484/3000곡 (+1484 -0 ~0)`·스크린샷 → 재실행(부분 인덱스 유지) 시 진행 `444 / 3000곡 · 15%` 표시 후 `3000/3000곡` 완료, 사이드바 `3000곡`, stderr `[scan] 초기 스캔 완료: 3000/3000곡 (+3000 -0 ~0)`·스크린샷. (취소 클릭 후 1484까지 진행된 것은 테스트 스크린샷 캡처 지연 동안 워커가 계속 태그를 읽었기 때문이며, 취소는 다음 파일 경계에서 즉시 반영됨)
+    - **사용자 템플릿(심볼)**: responsive-tools 편집기에서 `target-box` 선택 → `컨테이너를 템플릿으로 저장` 클릭 시 인라인 행이 열리고 이름이 `target-box`로 채워짐 → `Drop Box`로 변경·저장 → 템플릿 셀렉트에 `사용자 템플릿 (심볼)` 그룹과 `★ Drop Box`(`custom:Drop Box`) 추가·선택, 상태 노트 `사용자 템플릿 'Drop Box' 저장됨…`, `get_state`/`settings.json`의 `customTemplates` 1개(`Container`, rect `280,96,100,64`, children `target-bg,target-label`) 확인 → `background` 선택 후 커스텀 템플릿 삽입: 레이어 12→15, 루트 중앙 `[160,78,100,64]`, 새 id `target-box-copy`·자식 `target-bg-copy`/`target-label-copy`, 들여쓰기 6px/18px, Undo 1회로 레이어 12·복제본 제거, Redo로 복원 → 템플릿 선택 후 `템플릿 삭제`: 옵션 4개·선택 `track-card`·삭제 버튼 숨김·노트 `삭제됨`, state/settings `customTemplates` 0개, 삽입된 복제본은 유지 → 저장·적용 시 편집기 닫힘, 메인 렌더러 `.sk-container` 4개, 저장된 `skin.json` 루트 `[background, frame, root-status, target-box-copy]`·복제본 rect `[160,78,100,64]`·자식 `[target-bg-copy, target-label-copy]`, `skin validate` valid=true(elementCount 15) 확인·스크린샷(편집기/메인) 확인
+    - **SMTC 버튼·썸네일 캐시**: Alpha/Beta 5초 WAV 2곡(같은 폴더, 커버 없음) 대기열 → Alpha 재생: `[smtc] 커버 로드: …smtc-cover.png` 1회, `트랙: Alpha — 알 수 없음 | 커버: 대체 아이콘`, `버튼 play=0 pause=1 stop=1 next/prev=1 seek=1` → 다음 곡(Beta): `커버 캐시 재사용` 로그, `트랙: Beta — 알 수 없음 | 커버: 대체 아이콘`, 커버 로드 여전히 1회 → 정지: 메타데이터 유지(`트랙: Beta`), `버튼 play=1 pause=0 stop=0 next/prev=1 seek=0` → `remove_track`으로 대기열을 비우면 `트랙 없음 (메타데이터 지움)`·`버튼 play=0 pause=0 stop=0 next/prev=0 seek=0`. 스크린샷으로 Beta 재생·목록 확인
+    - **릴리스 매니페스트 도구**: 실제 릴리스 산출물(`momsory_0.1.0_x64-setup.exe` + `.exe.sig`)로 `scripts/make-latest-json.ps1 -Version 0.1.0 -Tag v0.1.0 -Repo test-owner/momsory …` 실행 → `version/notes/pub_date/platforms.windows-x86_64.{signature,url}` JSON 생성 확인(signature 436자가 `.exe.sig` 내용과 일치, URL `https://github.com/test-owner/momsory/releases/download/v0.1.0/momsory_0.1.0_x64-setup.exe`). `.github/workflows/release.yml`은 저장소 Secrets가 필요해 실제 Actions 실행은 미검증(워크플로 단계·치환 로직은 로컬 스크립트로 검증)
+
+> Windows PowerShell에서 `npm` 실행 정책 오류가 나면 `npm.cmd`를 사용하세요.
+
+## IPC 계약
+
+| 방향 | 이름 | 내용 |
+|---|---|---|
+| UI → Rust | `invoke("add_paths")` | 폴더/오디오 파일 경로 배열 추가 |
+| UI → Rust | `invoke("read_cover")` | 이미지 경로 → ArrayBuffer |
+| UI → Rust | `invoke("play_index" / "toggle_pause" / "next_track" / "prev_track" / "stop" / "seek(positionMs)" / "set_volume(volume)")` | 재생 제어 |
+| UI → Rust | `invoke("set_repeat_mode" / "set_shuffle" / "set_eq_enabled" / "set_eq_gains" / "set_playlist_view" / "set_spectrum_active" / "clear_error")` | 모드·EQ·뷰·시각화·오류 |
+| UI → Rust | `invoke("remove_track(index)" / "remove_folder(folderKey)" / "move_track(from, to)")` | 재생목록 관리 |
+| UI → Rust | `invoke("sort_queue(key, descending)")` | 대기열 정렬(제목/아티스트/앨범/시간/파일명/폴더) — 현재 곡 유지, 순서 저장 |
+| UI → Rust | `invoke("search_tracks(query)")` | 고급 검색식(필드·문구·제외) → 일치하는 대기열 인덱스 배열 |
+| UI → Rust | `invoke("save_smart_playlist(name, query)")` | 스마트 재생목록 저장/덮어쓰기(검증 후) → 전체 목록 반환 |
+| UI → Rust | `invoke("delete_smart_playlist(name)")` | 스마트 재생목록 삭제(대소문자 무시) |
+| UI → Rust | `invoke("export_m3u(path)" / "import_m3u(path)")` | M3U 저장 / 불러오기 |
+| UI → Rust | `invoke("set_skin(id)")` / `invoke("get_skin_bundle")` / `invoke("get_skin_bundle_for(id)")` | 스킨 선택 / 활성·임의 스킨+에셋 로드 |
+| UI → Rust | `invoke("save_skin(skinJson, assets)")` | 스킨 메이커 저장(검증 후 사용자 스킨 폴더에 기록) |
+| UI → Rust | `invoke("set_plugin_enabled(id, enabled)")` | DSP 활성/비활성(로드·검증 후 체인 재구성) 또는 시각화 활성/비활성 |
+| UI → Rust | `invoke("set_plugin_param(pluginId, paramId, value)")` | DSP 파라미터 저장 + 라이브 체인 반영 |
+| UI → Rust | `invoke("get_visualizer_script(id)")` | 시각화 플러그인 JS 소스 |
+| UI → Rust | `invoke("set_replay_gain_mode(mode)")` | ReplayGain 모드(off/track/album) |
+| UI → Rust | `invoke("quit_app")` | 창 상태 저장 후 앱 완전 종료 (`Ctrl+Q`) |
+| UI → Rust | `invoke("set_watch_folders(enabled)")` | 폴더 변경 감시 on/off (설정 저장, 호스트 루프가 감시자 동기화) |
+| UI → Rust | `invoke("cancel_scan")` | 진행 중인 초기 백그라운드 스캔 취소 요청 → 스캔 중이었는지 `bool` 반환(부분 트랙 유지) |
+| UI → Rust | `invoke("save_custom_template(name, elementJson)")` | 사용자 컨테이너 템플릿(심볼) 저장/덮어쓰기(검증 후) → 전체 목록 반환 |
+| UI → Rust | `invoke("delete_custom_template(name)")` | 사용자 컨테이너 템플릿 삭제(대소문자 무시) → 남은 목록 반환 |
+| UI → Rust | `invoke("get_autostart")` / `invoke("set_autostart(enabled)")` | 로그인 시 자동 시작 조회 / 등록·해제(실제 OS 상태 반환) |
+| UI → Rust | `invoke("app_version")` | 현재 앱 버전 문자열 |
+| UI → Rust | `invoke("check_update")` | 업데이트 확인 → 최신이면 `null`, 새 버전이면 `UpdateInfo { currentVersion, version, notes, date, target }` |
+| UI → Rust | `invoke("install_update")` | 업데이트 재확인 → 다운로드·서명 검증·설치기 실행(Windows는 설치기 실행 후 종료) |
+| Rust → UI | `updater:progress` | `{ phase: "downloading", downloaded, total }` / `{ phase: "installing", downloaded: 0, total: null }` |
+| Rust → UI | `player:state` | `PlayerState` (stateSeq, scanning, scanProgress, status, currentTrack, queue, sources, repeatMode, shuffle, eqEnabled, eqGains, playlistView, smartPlaylists, customTemplates, activeSkin, skins, plugins, activeVisualizer, replayGain …) |
+| Rust → UI | `player:position` | `{ positionMs, durationMs }` (~10Hz 앵커) |
+| Rust → UI | `player:spectrum` | 32개 밴드 값 배열 (재생 중 ~30Hz) |
+
+타입은 `crates/app-core/src/lib.rs`와 `src/lib/ipc/types.ts`를 수동 동기화합니다.
+
+## 플러그인 만들기 (WASM · ABI v1)
+
+- 예제 소스: `plugins-src/example-dsp/` (독립 crate, std 사용, `#[no_mangle] extern "C"` exports)
+- 빌드:
+  ```powershell
+  rustup target add wasm32-unknown-unknown
+  cargo build --manifest-path plugins-src\example-dsp\Cargo.toml --target wasm32-unknown-unknown --release
+  # 산출물을 plugins\example-dsp\plugin.wasm 으로 복사 (내장 예제는 여기서 include_bytes)
+  ```
+- 사용자 플러그인: `%APPDATA%\com.momsory.desktop\plugins\<id>\plugin.json` + 파일 (폴더명 = manifest `id`).
+  - DSP: `plugins/example-dsp/plugin.json` 참고 — `kind:"dsp"`, `wasm:"plugin.wasm"`, 선택 `params:[{id,name,min,max,default,step,unit?}]`
+  - 시각화: `plugins/example-visualizer/plugin.json` 참고 — `kind:"visualizer"`, `entry:"visualizer.js"` (파라미터 없음)
+  - 사이드바 **플러그인** → 스위치 ON, DSP는 슬라이더로 파라미터 조절
+- DSP ABI v1: imports **0개** (WASI 없음). exports는 `memory`, `plugin_abi_version`, `alloc`, `process`, (파라미터 사용 시) `set_param(i32, f32) -> i32`. 샘플은 인터리브 f32(LE), 입출력 버퍼 분리, 0 반환 시 성공. 연료 초과·트랩·비정상 반환 시 자동 우회됩니다.
+- 시각화 API: Web Worker에서 `function onFrame(data)` 정의. `data = { bars: number[32], width, height, dpr, playing, time }` (CSS px 기준).
+  반환값은 Canvas 명령 배열: `["rect",x,y,w,h,fill,radius?]`, `["vgradient",x,y,w,h,top,bottom,radius?]`, `["circle",x,y,r,fill]`, `["ring",x,y,r,stroke,lineWidth]`, `["line",x1,y1,x2,y2,stroke,lineWidth]`, `["polyline",[x,y,...],stroke,lineWidth]`, `["text",text,x,y,font,fill,align?]` (프레임당 최대 512개, 좌표/색상은 검증 후 실행).
+
+## 다음 단계 (로드맵)
+
+1. **플러그인 확장**: Component Model(WIT)로의 이행, 데이터소스/UI 플러그인 타입, 시각화 파라미터, 플러그인 Reload/폴더 열기 버튼
+2. **스킨 고도화**: 사용자 템플릿(심볼) 라이브러리 파일 export/import, 컨테이너 템플릿 편집 UI(토큰 매핑 미리보기), 캔버스 스냅 가이드·정렬, 에디터에서 프리뷰 상태/커스텀 픽스처 미리보기, 세로 반응형 비율(가중치) 설정
+3. **오디오 (다음 최우선)**: **WASAPI 배타 모드**(전용 출력 백엔드·포맷 협상), **크로스페이드**(엔진 2스트림 페이드 믹싱·경계 핸드오프 확장), 피치·템포, ReplayGain 프리앰프/클리핑 방지 옵션
+4. **플랫폼 고도화**: GitHub Actions 실제 릴리스 푸시 검증(저장소 Secrets 등록 후), 설치된 사본에서 NSIS 자동 업데이트 실측, 업데이트 자동 확인 주기 설정, 사용자 지정 전역 단축키, MPRIS(Linux)/macOS Now Playing
+5. **라이브러리/검색**: 스캔 일시정지/재개, 워커 기반 증분 인덱싱, 스마트 재생목록 이름 변경·정렬 규칙 저장·순서 편집, 검색 히스토리

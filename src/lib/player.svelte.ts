@@ -1,0 +1,766 @@
+import { open, save } from "@tauri-apps/plugin-dialog";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { api } from "./ipc/api";
+import {
+  EQ_BANDS,
+  SPECTRUM_BANDS,
+  type PlayerState,
+  type PlaylistView,
+  type PositionUpdate,
+  type RepeatMode,
+  type ReplayGainMode,
+  type SortKey,
+} from "./ipc/types";
+import type { SkinBundle } from "./skin/types";
+
+const SORT_LABELS: Record<SortKey, string> = {
+  title: "제목",
+  artist: "아티스트",
+  album: "앨범",
+  duration: "시간",
+  fileName: "파일명",
+  folder: "폴더",
+};
+
+function emptyState(): PlayerState {
+  return {
+    stateSeq: 0,
+    scanning: false,
+    scanProgress: null,
+    status: "stopped",
+    currentTrack: null,
+    currentIndex: null,
+    queue: [],
+    volume: 0.7,
+    sources: [],
+    error: null,
+    repeatMode: "off",
+    shuffle: false,
+    eqEnabled: false,
+    eqGains: new Array(EQ_BANDS).fill(0),
+    playlistView: "list",
+    smartPlaylists: [],
+    customTemplates: [],
+    activeSkin: "default",
+    skins: [
+      {
+        id: "default",
+        name: "Modern (기본)",
+        author: "momsory",
+        description: null,
+        builtIn: true,
+      },
+    ],
+    plugins: [],
+    activeVisualizer: null,
+    replayGain: "off",
+    watchFolders: true,
+  };
+}
+
+class PlayerStore {
+  state = $state<PlayerState>(emptyState());
+  /** Position anchor sent by Rust: positionMs was valid at anchorAt (performance.now()). */
+  position = $state<PositionUpdate>({ positionMs: 0, durationMs: 0 });
+  anchorAt = $state(0);
+  /** Local clock, ticked by requestAnimationFrame in App.svelte. */
+  now = $state(0);
+  /** Latest 32 spectrum band levels (0..1) streamed from Rust while playing. */
+  spectrum = $state<number[]>(new Array(SPECTRUM_BANDS).fill(0));
+  ready = $state(false);
+  scanning = $state(false);
+  dragActive = $state(false);
+  eqOpen = $state(false);
+  /** Transient success notice (e.g. "M3U 저장 완료"). */
+  notice = $state<string | null>(null);
+  /** Active declarative skin bundle; null means the built-in Modern UI. */
+  skin = $state<SkinBundle | null>(null);
+  /** Skin maker overlay visibility. */
+  editorOpen = $state(false);
+  /** Plugin manager overlay visibility. */
+  pluginPanelOpen = $state(false);
+  /** Auto-updater dialog visibility. */
+  updaterOpen = $state(false);
+  /** JS source of the active visualizer plugin (null = built-in spectrum bars). */
+  visualizerScript = $state<{ id: string; source: string } | null>(null);
+  /** OS login autostart registration (fetched from Rust; not part of PlayerState). */
+  autostart = $state(false);
+
+  private volumeTimer: ReturnType<typeof setTimeout> | undefined;
+  private eqTimer: ReturnType<typeof setTimeout> | undefined;
+  private noticeTimer: ReturnType<typeof setTimeout> | undefined;
+  private loadedSkinId: string | null = null;
+  private skinRequest = 0;
+  private loadedVisualizerId: string | null = null;
+  private visualizerRequest = 0;
+  private pluginParamsUntil = 0;
+  private pluginParamTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Highest stateSeq applied; guards against stale snapshots from interleaved replies/events. */
+  private lastStateSeq = 0;
+  /** True after the user asked to cancel the initial scan (drives the notice). */
+  private scanCancelRequested = false;
+  /** Ignore stale backend EQ echoes while the user is dragging / just changed gains. */
+  private eqLocalUntil = 0;
+
+  get durationMs(): number {
+    const fromTrack = this.state.currentTrack?.durationMs ?? 0;
+    return fromTrack > 0 ? fromTrack : this.position.durationMs;
+  }
+
+  get positionMs(): number {
+    if (this.state.status === "playing") {
+      const elapsed = Math.max(0, this.now - this.anchorAt);
+      const target = this.position.positionMs + elapsed;
+      const duration = this.durationMs;
+      return duration > 0 ? Math.min(target, duration) : target;
+    }
+    return this.position.positionMs;
+  }
+
+  get progress(): number {
+    const duration = this.durationMs;
+    if (duration <= 0) return 0;
+    return Math.min(1, Math.max(0, this.positionMs / duration));
+  }
+
+  applyState(next: PlayerState) {
+    let incoming = next;
+    // Events (tick loop) and command replies (get_state) can interleave: never let
+    // an older snapshot overwrite a newer one (e.g. a drag event arriving after a sort).
+    if (incoming.stateSeq > 0) {
+      if (incoming.stateSeq < this.lastStateSeq) return;
+      this.lastStateSeq = incoming.stateSeq;
+    }
+    // Optimistic EQ edits: keep local values until the backend has surely caught up.
+    if (performance.now() < this.eqLocalUntil) {
+      incoming = {
+        ...incoming,
+        eqGains: this.state.eqGains.slice(),
+        eqEnabled: this.state.eqEnabled,
+      };
+    }
+    // Optimistic plugin parameter edits: keep local slider values until echoed.
+    if (performance.now() < this.pluginParamsUntil) {
+      const localValues = new Map<string, Map<string, number>>();
+      for (const plugin of this.state.plugins) {
+        localValues.set(
+          plugin.id,
+          new Map(plugin.params.map((param) => [param.id, param.value])),
+        );
+      }
+      incoming = {
+        ...incoming,
+        plugins: incoming.plugins.map((plugin) => {
+          const local = localValues.get(plugin.id);
+          if (!local || plugin.params.length === 0) return plugin;
+          return {
+            ...plugin,
+            params: plugin.params.map((param) => ({
+              ...param,
+              value: local.get(param.id) ?? param.value,
+            })),
+          };
+        }),
+      };
+    }
+
+    const previous = this.state;
+    const trackChanged = previous.currentTrack?.id !== incoming.currentTrack?.id;
+
+    if (incoming.currentTrack === null) {
+      this.position = { positionMs: 0, durationMs: 0 };
+      this.anchorAt = performance.now();
+      this.now = this.anchorAt;
+    } else if (trackChanged) {
+      this.position = { positionMs: 0, durationMs: incoming.currentTrack.durationMs };
+      this.anchorAt = performance.now();
+      this.now = this.anchorAt;
+    } else if (previous.status !== incoming.status) {
+      // Keep the visible position continuous across pause / resume.
+      const current = this.positionMs;
+      this.position = { ...this.position, positionMs: current };
+      this.anchorAt = performance.now();
+      this.now = this.anchorAt;
+    }
+
+    this.state = incoming;
+    // The user cancelled the initial scan: report how many tracks were kept.
+    if (this.scanCancelRequested && !incoming.scanning) {
+      this.scanCancelRequested = false;
+      this.showNotice(
+        incoming.queue.length > 0
+          ? `스캔을 취소했습니다 (${incoming.queue.length}곡 불러옴)`
+          : "스캔을 취소했습니다",
+      );
+    } else if (!incoming.scanning) {
+      this.scanCancelRequested = false;
+    }
+    if (incoming.activeSkin !== this.loadedSkinId) {
+      void this.loadActiveSkin(incoming.activeSkin);
+    }
+    if (incoming.activeVisualizer !== this.loadedVisualizerId) {
+      void this.loadVisualizer(incoming.activeVisualizer);
+    }
+  }
+
+  private async loadVisualizer(id: string | null) {
+    this.loadedVisualizerId = id;
+    const request = ++this.visualizerRequest;
+    if (!id) {
+      this.visualizerScript = null;
+      return;
+    }
+    try {
+      const source = await api.getVisualizerScript(id);
+      if (request !== this.visualizerRequest) return;
+      this.visualizerScript = { id, source };
+    } catch (error) {
+      if (request !== this.visualizerRequest) return;
+      this.visualizerScript = null;
+      this.reportError(error);
+    }
+  }
+
+  setPluginParam(pluginId: string, paramId: string, value: number) {
+    this.pluginParamsUntil = performance.now() + 600;
+    this.state.plugins = this.state.plugins.map((plugin) =>
+      plugin.id !== pluginId
+        ? plugin
+        : {
+            ...plugin,
+            params: plugin.params.map((param) =>
+              param.id === paramId
+                ? { ...param, value: Math.min(param.max, Math.max(param.min, value)) }
+                : param,
+            ),
+          },
+    );
+    const key = `${pluginId}\u0000${paramId}`;
+    const existing = this.pluginParamTimers.get(key);
+    if (existing) clearTimeout(existing);
+    this.pluginParamTimers.set(
+      key,
+      setTimeout(() => {
+        this.pluginParamTimers.delete(key);
+        api.setPluginParam(pluginId, paramId, value).catch((error) => this.reportError(error));
+      }, 60),
+    );
+  }
+
+  private async loadActiveSkin(id: string) {
+    this.loadedSkinId = id;
+    const request = ++this.skinRequest;
+    if (id === "default") {
+      this.skin = null;
+      return;
+    }
+    try {
+      const bundle = await api.getSkinBundle();
+      if (request !== this.skinRequest) return;
+      this.skin = bundle && bundle.id === id ? bundle : null;
+    } catch (error) {
+      if (request !== this.skinRequest) return;
+      this.skin = null;
+      this.reportError(error);
+    }
+  }
+
+  async setSkin(id: string) {
+    if (this.state.activeSkin !== id) {
+      try {
+        await api.setSkin(id);
+      } catch (error) {
+        this.reportError(error);
+      }
+      await this.refreshState();
+      return;
+    }
+    // Same id: re-fetch the bundle so edits saved in the skin maker (size,
+    // containers, anchors, ...) show up immediately in the main renderer.
+    await this.loadActiveSkin(id);
+  }
+
+  openSkinEditor() {
+    this.editorOpen = true;
+  }
+
+  closeSkinEditor() {
+    this.editorOpen = false;
+  }
+
+  openPluginPanel() {
+    this.pluginPanelOpen = true;
+  }
+
+  closePluginPanel() {
+    this.pluginPanelOpen = false;
+  }
+
+  openUpdater() {
+    this.updaterOpen = true;
+  }
+
+  closeUpdater() {
+    this.updaterOpen = false;
+  }
+
+  async setPluginEnabled(id: string, enabled: boolean) {
+    this.state.plugins = this.state.plugins.map((plugin) =>
+      plugin.id === id ? { ...plugin, enabled } : plugin,
+    );
+    try {
+      await api.setPluginEnabled(id, enabled);
+    } catch (error) {
+      this.reportError(error);
+    }
+    await this.refreshState();
+  }
+
+  applyPosition(update: PositionUpdate) {
+    this.position = update;
+    this.anchorAt = performance.now();
+    this.now = this.anchorAt;
+  }
+
+  async init() {
+    try {
+      await api.onState((state) => this.applyState(state));
+      await api.onPosition((update) => this.applyPosition(update));
+      await api.onSpectrum((bands) => {
+        if (Array.isArray(bands) && bands.length === SPECTRUM_BANDS) {
+          this.spectrum = bands;
+        }
+      });
+
+      // Native folder/file drag & drop onto the window appends to the queue.
+      await getCurrentWebview().onDragDropEvent((event) => {
+        const payload = event.payload;
+        if (payload.type === "enter" || payload.type === "over") {
+          this.dragActive = true;
+        } else if (payload.type === "drop") {
+          this.dragActive = false;
+          if (payload.paths.length > 0) {
+            void this.addPaths(payload.paths);
+          }
+        } else if (payload.type === "leave") {
+          this.dragActive = false;
+        }
+      });
+
+      const state = await api.getState();
+      this.applyState(state);
+      try {
+        this.autostart = await api.getAutostart();
+      } catch {
+        // OS autostart integration is optional; keep the toggle off on failure.
+        this.autostart = false;
+      }
+      this.ready = true;
+    } catch (error) {
+      this.reportError(error);
+    }
+  }
+
+  /** Cancels the running initial background scan (partial tracks are kept). */
+  async cancelScan() {
+    if (!this.state.scanning) return;
+    this.scanCancelRequested = true;
+    try {
+      const cancelled = await api.cancelScan();
+      if (!cancelled) this.scanCancelRequested = false;
+    } catch (error) {
+      this.scanCancelRequested = false;
+      this.reportError(error);
+    }
+  }
+
+  /** Enables/disables launch at login (starts hidden in the tray). */
+  async setAutostart(enabled: boolean) {
+    const previous = this.autostart;
+    this.autostart = enabled;
+    try {
+      this.autostart = await api.setAutostart(enabled);
+      this.showNotice(
+        this.autostart
+          ? "로그인 시 자동 시작을 켰습니다 (트레이에서 시작)"
+          : "로그인 시 자동 시작을 껐습니다",
+      );
+    } catch (error) {
+      this.autostart = previous;
+      this.reportError(error);
+    }
+  }
+
+  /** Enables/disables watching source folders for added/removed files. */
+  async setWatchFolders(enabled: boolean) {
+    if (this.state.watchFolders === enabled) return;
+    const previous = this.state.watchFolders;
+    this.state.watchFolders = enabled;
+    try {
+      await api.setWatchFolders(enabled);
+      this.showNotice(
+        enabled ? "폴더 변경 감시를 켰습니다" : "폴더 변경 감시를 껐습니다",
+      );
+    } catch (error) {
+      this.state.watchFolders = previous;
+      this.reportError(error);
+    }
+  }
+
+  async chooseFolder() {
+    try {
+      const selected = await open({
+        directory: true,
+        multiple: true,
+        title: "음악 폴더 추가",
+      });
+      const paths =
+        typeof selected === "string"
+          ? [selected]
+          : Array.isArray(selected)
+            ? selected
+            : [];
+      if (paths.length > 0) {
+        await this.addPaths(paths);
+      }
+    } catch (error) {
+      this.reportError(error);
+    }
+  }
+
+  async addPaths(paths: string[]) {
+    if (paths.length === 0) return;
+    this.scanning = true;
+    try {
+      await api.addPaths(paths);
+      const state = await api.getState();
+      this.applyState(state);
+    } catch (error) {
+      this.reportError(error);
+    } finally {
+      this.scanning = false;
+    }
+  }
+
+  async playIndex(index: number) {
+    try {
+      await api.playIndex(index);
+    } catch (error) {
+      this.reportError(error);
+    }
+  }
+
+  async togglePlay() {
+    try {
+      await api.togglePause();
+    } catch (error) {
+      this.reportError(error);
+    }
+  }
+
+  async next() {
+    try {
+      await api.nextTrack();
+    } catch (error) {
+      this.reportError(error);
+    }
+  }
+
+  async prev() {
+    try {
+      await api.prevTrack();
+    } catch (error) {
+      this.reportError(error);
+    }
+  }
+
+  async stop() {
+    try {
+      await api.stop();
+    } catch (error) {
+      this.reportError(error);
+    }
+  }
+
+  async seek(positionMs: number) {
+    const duration = this.durationMs;
+    const target = Math.max(
+      0,
+      Math.round(duration > 0 ? Math.min(positionMs, duration) : positionMs),
+    );
+    // Optimistic anchor; Rust echoes the authoritative position right after the seek.
+    this.position = { positionMs: target, durationMs: duration };
+    this.anchorAt = performance.now();
+    this.now = this.anchorAt;
+    try {
+      await api.seek(target);
+    } catch (error) {
+      this.reportError(error);
+    }
+  }
+
+  setVolume(next: number) {
+    const volume = Math.min(1, Math.max(0, next));
+    this.state.volume = volume;
+    clearTimeout(this.volumeTimer);
+    this.volumeTimer = setTimeout(() => {
+      api.setVolume(volume).catch((error) => this.reportError(error));
+    }, 120);
+  }
+
+  async cycleRepeat() {
+    const order: RepeatMode[] = ["off", "all", "one"];
+    const next = order[(order.indexOf(this.state.repeatMode) + 1) % order.length];
+    this.state.repeatMode = next;
+    try {
+      await api.setRepeatMode(next);
+    } catch (error) {
+      this.reportError(error);
+    }
+  }
+
+  async toggleShuffle() {
+    const next = !this.state.shuffle;
+    this.state.shuffle = next;
+    try {
+      await api.setShuffle(next);
+    } catch (error) {
+      this.reportError(error);
+    }
+  }
+
+  async cycleReplayGain() {
+    const order: ReplayGainMode[] = ["off", "track", "album"];
+    const next = order[(order.indexOf(this.state.replayGain) + 1) % order.length];
+    this.state.replayGain = next;
+    try {
+      await api.setReplayGainMode(next);
+    } catch (error) {
+      this.reportError(error);
+    }
+  }
+
+  toggleEqPanel() {
+    this.eqOpen = !this.eqOpen;
+  }
+
+  async setEqEnabled(enabled: boolean) {
+    this.state.eqEnabled = enabled;
+    this.eqLocalUntil = performance.now() + 500;
+    try {
+      await api.setEqEnabled(enabled);
+    } catch (error) {
+      this.reportError(error);
+    }
+  }
+
+  setEqBand(index: number, gainDb: number) {
+    if (index < 0 || index >= EQ_BANDS) return;
+    const gains = this.state.eqGains.slice();
+    gains[index] = Math.min(12, Math.max(-12, gainDb));
+    this.state.eqGains = gains;
+    this.eqLocalUntil = performance.now() + 700;
+    this.queueEqSend(120);
+  }
+
+  applyEqPreset(gains: number[]) {
+    this.state.eqGains = Array.from({ length: EQ_BANDS }, (_, index) =>
+      Math.min(12, Math.max(-12, gains[index] ?? 0)),
+    );
+    this.eqLocalUntil = performance.now() + 700;
+    this.queueEqSend(30);
+  }
+
+  async setPlaylistView(view: PlaylistView) {
+    if (this.state.playlistView === view) return;
+    this.state.playlistView = view;
+    try {
+      await api.setPlaylistView(view);
+    } catch (error) {
+      this.reportError(error);
+    }
+  }
+
+  dismissError() {
+    this.state.error = null;
+    api.clearError().catch(() => {});
+  }
+
+  async removeTrack(index: number) {
+    try {
+      await api.removeTrack(index);
+      await this.refreshState();
+    } catch (error) {
+      this.reportError(error);
+    }
+  }
+
+  async removeFolder(folderKey: string) {
+    try {
+      await api.removeFolder(folderKey);
+      await this.refreshState();
+    } catch (error) {
+      this.reportError(error);
+    }
+  }
+
+  /**
+   * Moves a queue entry (from -> to, both final queue indices).
+   * Applied optimistically so drag & drop feels instant; Rust confirms via state event.
+   */
+  async moveTrack(from: number, to: number) {
+    const queue = this.state.queue.slice();
+    if (
+      from === to ||
+      from < 0 ||
+      to < 0 ||
+      from >= queue.length ||
+      to >= queue.length
+    ) {
+      return;
+    }
+    const [moved] = queue.splice(from, 1);
+    queue.splice(to, 0, moved);
+
+    let current = this.state.currentIndex;
+    if (current !== null) {
+      if (current === from) current = to;
+      else if (from < current && to >= current) current -= 1;
+      else if (from > current && to <= current) current += 1;
+    }
+    this.state = {
+      ...this.state,
+      queue,
+      currentIndex: current,
+      currentTrack: current !== null ? (queue[current] ?? null) : null,
+    };
+
+    try {
+      await api.moveTrack(from, to);
+    } catch (error) {
+      this.reportError(error);
+      await this.refreshState();
+    }
+  }
+
+  /** Sorts the whole queue in Rust and shows a confirmation toast. */
+  async sortQueue(key: SortKey, descending: boolean) {
+    try {
+      await api.sortQueue(key, descending);
+      await this.refreshState();
+      this.showNotice(
+        `재생목록 정렬: ${SORT_LABELS[key]} ${descending ? "내림차순 ↓" : "오름차순 ↑"}`,
+      );
+    } catch (error) {
+      this.reportError(error);
+    }
+  }
+
+  /** Runs the advanced search query in Rust; resolves to matching queue indices. */
+  async searchQueue(query: string): Promise<number[]> {
+    try {
+      return await api.searchTracks(query);
+    } catch (error) {
+      this.reportError(error);
+      return [];
+    }
+  }
+
+  /** Saves (or overwrites) the current search query as a named smart playlist. */
+  async saveSmartPlaylist(name: string, query: string): Promise<boolean> {
+    try {
+      const updated = await api.saveSmartPlaylist(name, query);
+      this.state = { ...this.state, smartPlaylists: updated };
+      this.showNotice(`스마트 재생목록 저장: ${name.trim()}`);
+      return true;
+    } catch (error) {
+      this.reportError(error);
+      return false;
+    }
+  }
+
+  async deleteSmartPlaylist(name: string) {
+    try {
+      await api.deleteSmartPlaylist(name);
+      this.state = {
+        ...this.state,
+        smartPlaylists: this.state.smartPlaylists.filter(
+          (item) => item.name.toLowerCase() !== name.toLowerCase(),
+        ),
+      };
+      this.showNotice(`스마트 재생목록 삭제: ${name}`);
+    } catch (error) {
+      this.reportError(error);
+    }
+  }
+
+  async saveM3u() {
+    if (this.state.queue.length === 0) {
+      this.showNotice("저장할 곡이 없습니다");
+      return;
+    }
+    try {
+      const path = await save({
+        title: "M3U로 재생목록 저장",
+        defaultPath: "momsory-playlist.m3u",
+        filters: [{ name: "M3U 재생목록", extensions: ["m3u", "m3u8"] }],
+      });
+      if (!path) return;
+      const count = await api.exportM3u(path);
+      this.showNotice(`M3U 저장 완료 · ${count}곡`);
+    } catch (error) {
+      this.reportError(error);
+    }
+  }
+
+  async importM3u() {
+    try {
+      const path = await open({
+        title: "M3U 파일 불러오기",
+        multiple: false,
+        filters: [{ name: "M3U 재생목록", extensions: ["m3u", "m3u8"] }],
+      });
+      if (typeof path !== "string" || path.length === 0) return;
+      const added = await api.importM3u(path);
+      await this.refreshState();
+      this.showNotice(
+        added.length > 0
+          ? `M3U에서 ${added.length}곡 추가`
+          : "추가할 곡이 없습니다 (이미 재생목록에 있거나 파일을 찾을 수 없음)",
+      );
+    } catch (error) {
+      this.reportError(error);
+    }
+  }
+
+  async refreshState() {
+    try {
+      const state = await api.getState();
+      this.applyState(state);
+    } catch (error) {
+      this.reportError(error);
+    }
+  }
+
+  showNotice(text: string) {
+    this.notice = text;
+    clearTimeout(this.noticeTimer);
+    this.noticeTimer = setTimeout(() => {
+      this.notice = null;
+    }, 2800);
+  }
+
+  private queueEqSend(delay: number) {
+    clearTimeout(this.eqTimer);
+    this.eqTimer = setTimeout(() => {
+      const gains = this.state.eqGains.slice();
+      api.setEqGains(gains).catch((error) => this.reportError(error));
+    }, delay);
+  }
+
+  private reportError(error: unknown) {
+    this.state.error = error instanceof Error ? error.message : String(error);
+  }
+}
+
+export const player = new PlayerStore();

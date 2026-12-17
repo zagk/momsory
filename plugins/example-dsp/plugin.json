@@ -1,0 +1,29 @@
+{
+  "abiVersion": 1,
+  "id": "example-warmth",
+  "name": "Warm Sat (예제 DSP)",
+  "version": "0.2.0",
+  "author": "momsory",
+  "description": "예제 WASM DSP: 입력을 구동해 부드럽게 포화(tanh)시키는 새추레이션. Drive와 Mix를 조절할 수 있습니다. 샌드박스(가져오기 없음, 연료 제한)에서 실행됩니다.",
+  "kind": "dsp",
+  "wasm": "plugin.wasm",
+  "params": [
+    {
+      "id": "drive",
+      "name": "Drive",
+      "min": 0.25,
+      "max": 4.0,
+      "default": 1.8,
+      "step": 0.05,
+      "unit": "×"
+    },
+    {
+      "id": "mix",
+      "name": "Mix (Dry/Wet)",
+      "min": 0.0,
+      "max": 1.0,
+      "default": 1.0,
+      "step": 0.05
+    }
+  ]
+}

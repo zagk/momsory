@@ -1,0 +1,167 @@
+// Mirror of skin-core's Skin model (crates/skin-core/src/model.rs) and the
+// SkinBundle returned by the `get_skin_bundle` Tauri command.
+
+export type Rect = [number, number, number, number];
+
+export interface SkinSize {
+  width: number;
+  height: number;
+}
+
+export interface SkinTheme {
+  colors: Record<string, string>;
+  fonts: Record<string, string>;
+}
+
+export interface SkinResource {
+  src: string;
+}
+
+export interface Skin {
+  $schema?: string;
+  formatVersion: number;
+  id: string;
+  name: string;
+  author?: string;
+  description?: string;
+  size: SkinSize;
+  /** Stretch the root width to the available stage width using anchor rules (default false). */
+  responsive?: boolean;
+  theme: SkinTheme;
+  resources: Record<string, SkinResource>;
+  elements: SkinElement[];
+}
+
+export interface SkinBundle {
+  id: string;
+  skin: Skin;
+  /** resource src path (as written in skin.json) -> data URL */
+  assets: Record<string, string>;
+}
+
+export interface SkinInfo {
+  id: string;
+  name: string;
+  author: string | null;
+  description: string | null;
+  builtIn: boolean;
+}
+
+export type AnchorEdge = "left" | "top" | "right" | "bottom";
+
+interface ElementBase {
+  id: string;
+  rect: Rect;
+  /** Parent edges this element is pinned to; default ["left", "top"], [] = centered. */
+  anchor?: AnchorEdge[];
+}
+
+export interface ImageElement extends ElementBase {
+  type: "Image";
+  resource?: string;
+  color?: string;
+  opacity?: number;
+  radius?: number;
+  /** 9-slice insets [left, top, right, bottom] in source pixels. */
+  inset?: [number, number, number, number];
+}
+
+export type TextAlign = "left" | "center" | "right";
+
+export interface TextStyle {
+  font?: string;
+  color?: string;
+  align?: TextAlign;
+  letterSpacing?: string;
+  uppercase?: boolean;
+  opacity?: number;
+}
+
+export interface TextElement extends ElementBase {
+  type: "Text";
+  bind?: string;
+  text?: string;
+  fallback?: string;
+  style?: TextStyle;
+}
+
+export interface Alternate {
+  when: string;
+  resource: string;
+}
+
+export interface ButtonElement extends ElementBase {
+  type: "Button";
+  resource: string;
+  action: string;
+  hoverResource?: string;
+  pressedResource?: string;
+  disabledResource?: string;
+  alternate?: Alternate;
+  tooltip?: string;
+  disabledWhen?: string;
+  activeWhen?: string;
+}
+
+export interface SliderStyle {
+  trackColor?: string;
+  fillColor?: string;
+  thumbColor?: string;
+  thumbSize?: number;
+  trackHeight?: number;
+}
+
+export interface SliderElement extends ElementBase {
+  type: "Slider" | "SeekBar";
+  bind: string;
+  maxBind?: string;
+  action: string;
+  style?: SliderStyle;
+}
+
+export interface CoverArtElement extends ElementBase {
+  type: "CoverArt";
+  radius?: number;
+}
+
+export interface SpectrumStyle {
+  lowColor?: string;
+  highColor?: string;
+  gap?: number;
+}
+
+export interface SpectrumElement extends ElementBase {
+  type: "Spectrum";
+  bars?: number;
+  style?: SpectrumStyle;
+}
+
+export interface AnimatorElement extends ElementBase {
+  type: "Animator";
+  /** Resource key of a horizontal strip of `frames` equal-width frames. */
+  resource: string;
+  frames: number;
+  fps?: number;
+  loop?: boolean;
+  playWhen?: string;
+}
+
+/** Layout group: children use coordinates relative to the container's top-left. */
+export interface ContainerElement extends ElementBase {
+  type: "Container";
+  /** Clip children to the container bounds (default true). */
+  clip?: boolean;
+  /** Clip corner radius in pixels. */
+  radius?: number;
+  children: SkinElement[];
+}
+
+export type SkinElement =
+  | ImageElement
+  | TextElement
+  | ButtonElement
+  | SliderElement
+  | CoverArtElement
+  | SpectrumElement
+  | AnimatorElement
+  | ContainerElement;

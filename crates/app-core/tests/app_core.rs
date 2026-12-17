@@ -1,0 +1,1741 @@
+use std::f32::consts::TAU;
+use std::fs;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use app_core::{
+    read_cover_bytes, AppCore, PlaybackStatus, PlaylistView, RepeatMode, ReplayGainMode,
+    ScanProgress, SmartPlaylist, SortKey,
+};
+
+fn write_wav(path: &Path, sample_rate: u32, duration_ms: u32, freq: f32) {
+    let frames = sample_rate * duration_ms / 1000;
+    let mut data = Vec::with_capacity(frames as usize * 2);
+    for i in 0..frames {
+        let t = i as f32 / sample_rate as f32;
+        let sample = (t * freq * TAU).sin() * 0.2;
+        let value = (sample * i16::MAX as f32) as i16;
+        data.extend_from_slice(&value.to_le_bytes());
+    }
+
+    let data_len = data.len() as u32;
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    wav.extend_from_slice(&data);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("create parent dir");
+    }
+    fs::write(path, wav).expect("write wav");
+}
+
+#[test]
+fn add_folders_with_covers_and_auto_advance_through_queue() {
+    let root = std::env::temp_dir().join(format!("momsory-app-core-test-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let music = root.join("music");
+    let extra = root.join("extra");
+    write_wav(&music.join("a-first.wav"), 44_100, 400, 440.0);
+    write_wav(&music.join("sub").join("b-second.wav"), 44_100, 400, 550.0);
+    write_wav(&extra.join("c-third.wav"), 44_100, 400, 660.0);
+    fs::write(music.join("cover.png"), b"\x89PNG\r\n\x1a\nfake-cover").expect("write cover");
+    fs::write(extra.join("folder.jpg"), b"fake-jpg").expect("write folder image");
+    fs::write(music.join("notes.txt"), b"not audio").expect("write non-audio file");
+
+    let config = root.join("config").join("settings.json");
+    let mut core = AppCore::new(Some(config.clone())).expect("audio device is required for this test");
+    core.set_volume(0.0).expect("mute");
+
+    // First source: recursive scan, relative paths, auto-detected folder cover.
+    let added = core
+        .add_paths(&[music.to_string_lossy().to_string()])
+        .expect("add music folder");
+    assert_eq!(added.len(), 2, "only audio files should be queued");
+    assert_eq!(added[0].relative_path, "a-first.wav");
+    assert_eq!(added[0].folder_label, ".");
+    assert!(added[0].duration_ms >= 300, "duration: {}", added[0].duration_ms);
+    assert_eq!(added[1].relative_path, "sub/b-second.wav");
+    assert_eq!(added[1].folder_label, "sub");
+    let cover = added[0]
+        .cover_path
+        .as_ref()
+        .expect("cover.png should be detected");
+    assert!(cover.ends_with("cover.png"), "cover path: {cover}");
+    assert_eq!(
+        added[1].cover_path.as_deref(),
+        Some(cover.as_str()),
+        "nested folder without its own image inherits the ancestor cover"
+    );
+
+    // Duplicate add is a no-op.
+    let again = core
+        .add_paths(&[music.to_string_lossy().to_string()])
+        .expect("re-add same folder");
+    assert!(again.is_empty());
+    assert_eq!(core.state().queue.len(), 2);
+
+    // Second source is appended, keeping existing tracks; its own cover is used.
+    let added_extra = core
+        .add_paths(&[extra.to_string_lossy().to_string()])
+        .expect("add extra folder");
+    assert_eq!(added_extra.len(), 1);
+    assert_eq!(added_extra[0].folder_label, ".");
+    assert!(added_extra[0]
+        .cover_path
+        .as_deref()
+        .is_some_and(|path| path.ends_with("folder.jpg")));
+    let state = core.state();
+    assert_eq!(state.queue.len(), 3);
+    assert_eq!(state.sources.len(), 2);
+    assert_eq!(state.status, PlaybackStatus::Stopped);
+    assert!(config.exists(), "settings should be persisted");
+    let saved = fs::read_to_string(&config).expect("read settings");
+    assert!(saved.contains("sources"), "settings content: {saved}");
+
+    // Cover bytes endpoint validation.
+    let bytes = read_cover_bytes(added[0].cover_path.as_ref().unwrap()).expect("read cover");
+    assert_eq!(bytes, b"\x89PNG\r\n\x1a\nfake-cover");
+    assert!(read_cover_bytes(music.join("notes.txt").to_str().unwrap()).is_err());
+
+    // Playback: all three tracks auto-advance and stop after the last one.
+    core.play_index(0).expect("play first track");
+    let start = Instant::now();
+    let mut seen = [false; 3];
+    let mut finished = false;
+    while start.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(30));
+        let tick = core.tick();
+        if let Some(error) = &core.state().error {
+            panic!("unexpected core error: {error}");
+        }
+        if let Some(update) = tick.state {
+            if update.status == PlaybackStatus::Playing {
+                if let Some(index) = update.current_index {
+                    seen[index] = true;
+                }
+            }
+            if update.current_index == Some(2) && update.status == PlaybackStatus::Stopped {
+                finished = true;
+                break;
+            }
+        }
+    }
+    assert!(seen[0], "first track never reported as playing");
+    assert!(seen[1], "queue did not auto-advance to second track");
+    assert!(seen[2], "queue did not auto-advance to third track");
+    assert!(finished, "queue did not stop after the last track");
+
+    // ---- Playlist management: reorder, remove track, remove folder, M3U ----
+    core.move_track(2, 0).expect("move to front");
+    let reordered = core.state();
+    assert_eq!(reordered.queue[0].file_name, "c-third.wav");
+    assert_eq!(
+        reordered.current_index,
+        Some(0),
+        "current index follows the moved track"
+    );
+    core.move_track(0, 2).expect("move back");
+    assert_eq!(core.state().queue[1].relative_path, "sub/b-second.wav");
+    assert_eq!(core.state().current_index, Some(2));
+
+    // M3U export.
+    let m3u_path = root.join("lists").join("export.m3u");
+    let exported = core
+        .export_m3u(m3u_path.to_str().unwrap())
+        .expect("export m3u");
+    assert_eq!(exported, 3);
+    let m3u_text = fs::read_to_string(&m3u_path).expect("read exported m3u");
+    assert!(m3u_text.starts_with("#EXTM3U\n"), "{m3u_text}");
+    assert!(m3u_text.contains("a-first.wav") && m3u_text.contains("#EXTINF:"));
+
+    // Remove one track: the current index shifts; removal is remembered.
+    core.remove_track(1).expect("remove second track");
+    let after_remove = core.state();
+    assert_eq!(after_remove.queue.len(), 2);
+    assert_eq!(after_remove.queue[0].file_name, "a-first.wav");
+    assert_eq!(after_remove.queue[1].file_name, "c-third.wav");
+    assert_eq!(after_remove.current_index, Some(1));
+
+    // Explicitly re-adding the folder restores the removed track (appended at the end).
+    let restored = core
+        .add_paths(&[music.to_string_lossy().to_string()])
+        .expect("re-add music");
+    assert_eq!(restored.len(), 1, "only the previously removed track comes back");
+    assert_eq!(core.state().queue.len(), 3);
+    assert_eq!(core.state().queue[2].relative_path, "sub/b-second.wav");
+
+    // Remove the whole "extra" folder (its direct tracks); it held the current track.
+    let extra_key = added_extra[0].folder_key.clone();
+    core.remove_folder(&extra_key).expect("remove folder");
+    let after_folder_remove = core.state();
+    assert_eq!(after_folder_remove.queue.len(), 2);
+    assert!(after_folder_remove
+        .queue
+        .iter()
+        .all(|track| track.file_name != "c-third.wav"));
+    assert_eq!(after_folder_remove.current_index, None);
+    assert_eq!(after_folder_remove.status, PlaybackStatus::Stopped);
+
+    // Reopening restores the filtered queue in the saved manual order.
+    drop(core);
+    let mut reopened = AppCore::new(Some(config.clone())).expect("reopen core");
+    let restored_state = reopened.state();
+    assert_eq!(
+        restored_state.queue.len(),
+        2,
+        "removed tracks stay removed after restart"
+    );
+    assert_eq!(restored_state.queue[0].file_name, "a-first.wav");
+    assert_eq!(restored_state.queue[1].file_name, "b-second.wav");
+
+    // M3U import with a relative entry brings the removed extra track back.
+    let import_path = root.join("lists").join("import.m3u");
+    fs::write(
+        &import_path,
+        "#EXTM3U\r\n#EXTINF:1,Third\r\n..\\extra\\c-third.wav\r\n",
+    )
+    .expect("write import m3u");
+    let imported = reopened
+        .import_m3u(import_path.to_str().unwrap())
+        .expect("import m3u");
+    assert_eq!(imported.len(), 1);
+    assert_eq!(imported[0].file_name, "c-third.wav");
+    assert_eq!(reopened.state().queue.len(), 3);
+    core = reopened;
+
+    // Mode / EQ / view toggles are reflected in state and persisted.
+    core.set_repeat_mode(RepeatMode::All).expect("repeat");
+    core.set_shuffle(true).expect("shuffle");
+    core.set_eq_enabled(true).expect("eq on");
+    let mut gains = [0.0f32; 10];
+    gains[0] = 6.0;
+    gains[9] = -3.0;
+    core.set_eq_gains(gains).expect("eq gains");
+    core.set_playlist_view(PlaylistView::Gallery).expect("view");
+    let state = core.state();
+    assert_eq!(state.repeat_mode, RepeatMode::All);
+    assert!(state.shuffle);
+    assert!(state.eq_enabled);
+    assert_eq!(state.eq_gains[0], 6.0);
+    assert_eq!(state.eq_gains[9], -3.0);
+    assert_eq!(state.playlist_view, PlaylistView::Gallery);
+    core.set_replay_gain_mode(ReplayGainMode::Track).expect("replaygain mode");
+    let saved = fs::read_to_string(&config).expect("read settings after toggles");
+    assert!(saved.contains("\"playlistView\": \"gallery\""), "{saved}");
+    assert!(saved.contains("\"replayGain\": \"track\""), "{saved}");
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn replay_gain_mode_persists_across_restart() {
+    let root = std::env::temp_dir().join(format!(
+        "momsory-replaygain-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    ));
+    let config = root.join("config").join("settings.json");
+    let mut core =
+        AppCore::new(Some(config.clone())).expect("audio device is required for this test");
+    assert_eq!(core.state().replay_gain, ReplayGainMode::Off);
+    core.set_replay_gain_mode(ReplayGainMode::Album).expect("set album mode");
+    assert_eq!(core.state().replay_gain, ReplayGainMode::Album);
+    drop(core);
+
+    let mut reopened = AppCore::new(Some(config.clone())).expect("reopen with replaygain mode");
+    assert_eq!(reopened.state().replay_gain, ReplayGainMode::Album);
+    // Switching modes while stopped is allowed and persists.
+    reopened
+        .set_replay_gain_mode(ReplayGainMode::Off)
+        .expect("set off mode");
+    let saved = fs::read_to_string(&config).expect("read settings");
+    assert!(saved.contains("\"replayGain\": \"off\""), "{saved}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn builtin_and_user_skin_loading() {
+    let root = std::env::temp_dir().join(format!(
+        "momsory-skin-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    ));
+    let config = root.join("config").join("settings.json");
+
+    let mut core = AppCore::new(Some(config.clone())).expect("audio device is required for this test");
+    let state = core.state();
+    assert_eq!(state.active_skin, "default");
+    assert!(state.skins.iter().any(|skin| skin.id == "default" && skin.built_in));
+    assert!(state
+        .skins
+        .iter()
+        .any(|skin| skin.id == "classic-demo" && skin.built_in));
+    assert!(core.get_skin_bundle().expect("bundle query").is_none());
+
+    // Unknown skin ids are rejected and leave the active skin untouched.
+    assert!(core.set_skin("does-not-exist").is_err());
+    assert_eq!(core.state().active_skin, "default");
+
+    // Built-in declarative skin loads with every asset embedded as a data URL.
+    core.set_skin("classic-demo").expect("activate builtin skin");
+    let bundle = core
+        .get_skin_bundle()
+        .expect("builtin bundle")
+        .expect("classic-demo present");
+    assert_eq!(bundle.id, "classic-demo");
+    assert_eq!(bundle.skin.elements.len(), 17);
+    assert_eq!(bundle.assets.len(), 7);
+    assert!(bundle.assets.contains_key("assets/signal-bars.svg"));
+    assert!(bundle.assets.values().all(|value| value.starts_with("data:")));
+    assert!(bundle.assets["assets/bg.svg"].starts_with("data:image/svg+xml;base64,"));
+    assert_eq!(core.state().active_skin, "classic-demo");
+
+    // Active skin persists across restart.
+    drop(core);
+    let mut reopened = AppCore::new(Some(config.clone())).expect("reopen with builtin skin");
+    assert_eq!(reopened.state().active_skin, "classic-demo");
+
+    // User skin in <config>/skins/<id>/ is discovered and selectable.
+    let user_dir = root.join("config").join("skins").join("my-skin");
+    fs::create_dir_all(user_dir.join("assets")).expect("create user skin dir");
+    let skin_json = include_str!("../../../skins/classic-demo/skin.json")
+        .replace("\"id\": \"classic-demo\"", "\"id\": \"my-skin\"")
+        .replace("\"name\": \"Classic Demo\"", "\"name\": \"My Skin\"");
+    fs::write(user_dir.join("skin.json"), skin_json).expect("write user skin.json");
+    for asset in [
+        "bg.svg",
+        "play.svg",
+        "pause.svg",
+        "prev.svg",
+        "next.svg",
+        "stop.svg",
+        "signal-bars.svg",
+    ] {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../skins/classic-demo/assets")
+            .join(asset);
+        fs::copy(source, user_dir.join("assets").join(asset)).expect("copy skin asset");
+    }
+
+    let skins = reopened.state().skins;
+    let user_info = skins
+        .iter()
+        .find(|skin| skin.id == "my-skin")
+        .expect("user skin should be listed");
+    assert_eq!(user_info.name, "My Skin");
+    assert!(!user_info.built_in);
+
+    reopened.set_skin("my-skin").expect("activate user skin");
+    let user_bundle = reopened
+        .get_skin_bundle()
+        .expect("user bundle")
+        .expect("my-skin present");
+    assert_eq!(user_bundle.id, "my-skin");
+    assert!(user_bundle.assets["assets/bg.svg"].starts_with("data:image/svg+xml;base64,"));
+    drop(reopened);
+
+    // If the stored skin folder disappears, startup falls back to the Modern UI.
+    fs::remove_dir_all(&user_dir).expect("remove user skin dir");
+    let fallback = AppCore::new(Some(config)).expect("reopen with removed skin");
+    assert_eq!(fallback.state().active_skin, "default");
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn plugin_listing_toggling_and_user_plugins() {
+    let root = std::env::temp_dir().join(format!(
+        "momsory-plugin-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    ));
+    let config = root.join("config").join("settings.json");
+
+    // A valid user plugin reusing the built-in WASM blob, plus a broken folder that must be ignored.
+    let user_plugin_dir = root.join("config").join("plugins").join("my-plugin");
+    fs::create_dir_all(&user_plugin_dir).expect("create user plugin dir");
+    fs::write(
+        user_plugin_dir.join("plugin.json"),
+        r#"{
+          "abiVersion": 1,
+          "id": "my-plugin",
+          "name": "My Plugin",
+          "version": "1.0.0",
+          "author": "tester",
+          "description": "test plugin",
+          "kind": "dsp",
+          "wasm": "plugin.wasm"
+        }"#,
+    )
+    .expect("write plugin.json");
+    fs::write(user_plugin_dir.join("plugin.wasm"), plugin_host::BUILTIN_EXAMPLE_WASM)
+        .expect("write plugin.wasm");
+    let broken_dir = root.join("config").join("plugins").join("broken-plugin");
+    fs::create_dir_all(&broken_dir).expect("create broken plugin dir");
+    fs::write(broken_dir.join("plugin.json"), "{ not valid json").expect("write broken manifest");
+
+    let mut core =
+        AppCore::new(Some(config.clone())).expect("audio device is required for this test");
+    let plugins = core.state().plugins;
+    let builtin = plugins
+        .iter()
+        .find(|plugin| plugin.id == "example-warmth")
+        .expect("builtin plugin listed");
+    assert!(builtin.built_in);
+    assert!(!builtin.enabled);
+    assert_eq!(builtin.kind, "dsp");
+    let user = plugins
+        .iter()
+        .find(|plugin| plugin.id == "my-plugin")
+        .expect("user plugin listed");
+    assert!(!user.built_in);
+    assert_eq!(user.name, "My Plugin");
+    assert!(!plugins.iter().any(|plugin| plugin.id == "broken-plugin"));
+
+    // Unknown ids are rejected.
+    assert!(core.set_plugin_enabled("no-such-plugin", true).is_err());
+
+    // Enabling validates the module through wasmtime and records it in settings.
+    core.set_plugin_enabled("my-plugin", true).expect("enable user plugin");
+    let state = core.state();
+    assert!(state
+        .plugins
+        .iter()
+        .find(|plugin| plugin.id == "my-plugin")
+        .is_some_and(|plugin| plugin.enabled));
+    let saved = fs::read_to_string(&config).expect("read settings");
+    assert!(saved.contains("my-plugin"), "settings: {saved}");
+
+    // Enabled state survives a restart.
+    drop(core);
+    let mut reopened = AppCore::new(Some(config.clone())).expect("reopen with plugin");
+    assert!(reopened
+        .state()
+        .plugins
+        .iter()
+        .find(|plugin| plugin.id == "my-plugin")
+        .is_some_and(|plugin| plugin.enabled));
+
+    // ---- DSP parameters: defaults, clamping, live update, persistence ----
+    let dsp = reopened
+        .state()
+        .plugins
+        .iter()
+        .find(|plugin| plugin.id == "example-warmth")
+        .cloned()
+        .expect("builtin dsp listed");
+    assert_eq!(dsp.params.len(), 2);
+    assert_eq!(dsp.params[0].id, "drive");
+    assert_eq!(dsp.params[0].value, 1.8);
+    assert_eq!(dsp.params[1].id, "mix");
+
+    // Out-of-range values are clamped to the manifest range and stored.
+    reopened
+        .set_plugin_param("example-warmth", "drive", 99.0)
+        .expect("clamp drive param");
+    let clamped = reopened
+        .state()
+        .plugins
+        .iter()
+        .find(|plugin| plugin.id == "example-warmth")
+        .and_then(|plugin| plugin.params.iter().find(|param| param.id == "drive"))
+        .map(|param| param.value)
+        .expect("drive param");
+    assert_eq!(clamped, 4.0, "drive clamped to max");
+
+    // Unknown param/plugin ids are rejected; visualizers have no params.
+    assert!(reopened.set_plugin_param("example-warmth", "nope", 1.0).is_err());
+    assert!(reopened.set_plugin_param("missing-plugin", "drive", 1.0).is_err());
+    assert!(reopened.set_plugin_param("example-rings", "drive", 1.0).is_err());
+
+    // Enable the builtin DSP and push a live parameter update into the chain.
+    reopened
+        .set_plugin_enabled("example-warmth", true)
+        .expect("enable builtin dsp");
+    reopened
+        .set_plugin_param("example-warmth", "mix", 0.25)
+        .expect("live param update");
+    let stereo = reopened
+        .state()
+        .plugins
+        .iter()
+        .find(|plugin| plugin.id == "example-warmth")
+        .cloned()
+        .expect("builtin dsp");
+    let mix = stereo
+        .params
+        .iter()
+        .find(|param| param.id == "mix")
+        .map(|param| param.value)
+        .unwrap_or(-1.0);
+    assert_eq!(mix, 0.25);
+    let saved = fs::read_to_string(&config).expect("read settings with params");
+    assert!(saved.contains("pluginParams"), "settings: {saved}");
+    assert!(saved.contains("\"example-warmth\""), "settings: {saved}");
+
+    // ---- Visualizer plugins: builtin + user, single active, script loading ----
+    let rings = reopened
+        .state()
+        .plugins
+        .iter()
+        .find(|plugin| plugin.id == "example-rings")
+        .cloned()
+        .expect("builtin visualizer listed");
+    assert_eq!(rings.kind, "visualizer");
+    assert!(!rings.enabled);
+
+    reopened
+        .set_plugin_enabled("example-rings", true)
+        .expect("activate builtin visualizer");
+    assert_eq!(
+        reopened.state().active_visualizer.as_deref(),
+        Some("example-rings")
+    );
+    assert!(reopened
+        .get_visualizer_script("example-rings")
+        .expect("visualizer script")
+        .contains("onFrame"));
+
+    let viz_dir = root.join("config").join("plugins").join("my-viz");
+    fs::create_dir_all(&viz_dir).expect("create user visualizer dir");
+    fs::write(
+        viz_dir.join("plugin.json"),
+        r#"{ "abiVersion": 1, "id": "my-viz", "name": "My Viz", "version": "1.0.0", "kind": "visualizer", "entry": "visualizer.js" }"#,
+    )
+    .expect("write visualizer manifest");
+    fs::write(
+        viz_dir.join("visualizer.js"),
+        "function onFrame(data) { return []; }",
+    )
+    .expect("write visualizer.js");
+
+    assert!(reopened
+        .state()
+        .plugins
+        .iter()
+        .any(|plugin| plugin.id == "my-viz" && plugin.kind == "visualizer"));
+    reopened
+        .set_plugin_enabled("my-viz", true)
+        .expect("activate user visualizer");
+    let state = reopened.state();
+    assert_eq!(state.active_visualizer.as_deref(), Some("my-viz"));
+    assert!(!state
+        .plugins
+        .iter()
+        .find(|plugin| plugin.id == "example-rings")
+        .is_some_and(|plugin| plugin.enabled));
+    assert_eq!(
+        reopened.get_visualizer_script("my-viz").expect("user script"),
+        "function onFrame(data) { return []; }"
+    );
+    reopened
+        .set_plugin_enabled("my-viz", false)
+        .expect("deactivate visualizer");
+    assert_eq!(reopened.state().active_visualizer, None);
+    // DSP chain is untouched by visualizer toggling and still enabled.
+    assert!(reopened
+        .state()
+        .plugins
+        .iter()
+        .find(|plugin| plugin.id == "example-warmth")
+        .is_some_and(|plugin| plugin.enabled));
+
+    // Disabling removes it from the chain and persists.
+    reopened
+        .set_plugin_enabled("my-plugin", false)
+        .expect("disable user plugin");
+    assert!(!reopened
+        .state()
+        .plugins
+        .iter()
+        .find(|plugin| plugin.id == "my-plugin")
+        .is_some_and(|plugin| plugin.enabled));
+    let saved = fs::read_to_string(&config).expect("read settings after disable");
+    assert!(!saved.contains("my-plugin"), "settings: {saved}");
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn save_user_skin_roundtrip_and_validation() {
+    let root = std::env::temp_dir().join(format!(
+        "momsory-skin-save-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    ));
+    let config = root.join("config").join("settings.json");
+    let mut core =
+        AppCore::new(Some(config.clone())).expect("audio device is required for this test");
+
+    // Start from the built-in demo, give it a fresh id, and save via the skin maker API.
+    let bundle = core
+        .get_skin_bundle_for("classic-demo")
+        .expect("builtin bundle")
+        .expect("classic-demo present");
+    let assets: std::collections::HashMap<String, String> = bundle.assets.into_iter().collect();
+    let mut value: serde_json::Value =
+        serde_json::from_str(skin_core::builtin::CLASSIC_DEMO_JSON).expect("demo json");
+    value["id"] = serde_json::json!("made-skin");
+    value["name"] = serde_json::json!("Made In Editor");
+    let skin_json = serde_json::to_string_pretty(&value).expect("serialize draft");
+
+    let saved = core
+        .save_user_skin(&skin_json, &assets)
+        .expect("save user skin");
+    assert_eq!(saved.id, "made-skin");
+    assert_eq!(saved.name, "Made In Editor");
+    assert!(!saved.built_in);
+
+    // Files landed in <config>/skins/made-skin/.
+    let dir = root.join("config").join("skins").join("made-skin");
+    assert!(dir.join("skin.json").is_file());
+    assert!(dir.join("assets").join("bg.svg").is_file());
+
+    // Listed, loadable and activatable.
+    let state = core.state();
+    assert!(state
+        .skins
+        .iter()
+        .any(|skin| skin.id == "made-skin" && !skin.built_in));
+    core.set_skin("made-skin").expect("activate saved skin");
+    let loaded = core
+        .get_skin_bundle()
+        .expect("bundle query")
+        .expect("saved bundle");
+    assert_eq!(loaded.id, "made-skin");
+    assert_eq!(loaded.skin.name, "Made In Editor");
+
+    // Reserved ids are rejected.
+    let reserved = skin_json.replace("\"made-skin\"", "\"classic-demo\"");
+    assert!(core.save_user_skin(&reserved, &assets).is_err());
+    let default_id = skin_json.replace("\"made-skin\"", "\"default\"");
+    assert!(core.save_user_skin(&default_id, &assets).is_err());
+
+    // Missing asset data is rejected before writing anything.
+    let missing_json = skin_json.replace("made-skin", "missing-asset-skin");
+    let empty_assets = std::collections::HashMap::new();
+    assert!(core.save_user_skin(&missing_json, &empty_assets).is_err());
+    assert!(!root
+        .join("config")
+        .join("skins")
+        .join("missing-asset-skin")
+        .exists());
+
+    // Invalid manifest (unknown binding) is rejected without creating files.
+    let bad_json = skin_json
+        .replace("made-skin", "bad-skin")
+        .replace("track.title", "track.nope");
+    assert!(core.save_user_skin(&bad_json, &assets).is_err());
+    assert!(!root.join("config").join("skins").join("bad-skin").exists());
+
+    // Overwriting an existing user skin updates it.
+    let renamed = skin_json.replace("Made In Editor", "Made In Editor v2");
+    let saved_again = core
+        .save_user_skin(&renamed, &assets)
+        .expect("overwrite user skin");
+    assert_eq!(saved_again.name, "Made In Editor v2");
+    assert_eq!(
+        core.get_skin_bundle_for("made-skin")
+            .expect("query")
+            .expect("present")
+            .skin
+            .name,
+        "Made In Editor v2"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn host_accessors_reflect_playback_status_and_position() {
+    let root = std::env::temp_dir().join(format!(
+        "momsory-host-accessors-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    ));
+    let music = root.join("music");
+    write_wav(&music.join("long.wav"), 44_100, 2500, 440.0);
+    let config = root.join("config").join("settings.json");
+    let mut core = AppCore::new(Some(config)).expect("audio device is required for this test");
+    core.set_volume(0.0).expect("mute");
+
+    // Every snapshot gets a strictly increasing sequence number (stale-snapshot guard).
+    let first_snapshot = core.state();
+    let second_snapshot = core.state();
+    assert!(second_snapshot.state_seq > first_snapshot.state_seq);
+    assert!(first_snapshot.state_seq > 0);
+
+    // Idle core: stopped and no position.
+    assert_eq!(core.playback_status(), PlaybackStatus::Stopped);
+    assert!(core.current_position_ms().is_none());
+
+    core.add_paths(&[music.to_string_lossy().to_string()])
+        .expect("add music");
+    assert_eq!(core.playback_status(), PlaybackStatus::Stopped);
+    assert!(
+        core.current_position_ms().is_none(),
+        "a queued but stopped track has no position"
+    );
+
+    core.play_index(0).expect("play");
+    assert_eq!(core.playback_status(), PlaybackStatus::Playing);
+    let started = Instant::now();
+    let mut progressed = false;
+    while started.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(40));
+        let _ = core.tick();
+        if core.current_position_ms().is_some_and(|position| position > 0) {
+            progressed = true;
+            break;
+        }
+    }
+    assert!(progressed, "position should advance while playing");
+
+    // Paused: status flips and the position stops advancing.
+    core.toggle_pause().expect("pause");
+    assert_eq!(core.playback_status(), PlaybackStatus::Paused);
+    let paused_at = core
+        .current_position_ms()
+        .expect("paused core keeps its position");
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(
+        core.current_position_ms(),
+        Some(paused_at),
+        "position should stay frozen while paused"
+    );
+
+    core.stop().expect("stop");
+    assert_eq!(core.playback_status(), PlaybackStatus::Stopped);
+    assert!(core.current_position_ms().is_none());
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn rescan_sources_reconciles_files_and_playback() {
+    let root = std::env::temp_dir().join(format!(
+        "momsory-rescan-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    ));
+    let music = root.join("music");
+    write_wav(&music.join("keep.wav"), 44_100, 3000, 440.0);
+    write_wav(&music.join("gone.wav"), 44_100, 500, 550.0);
+    let config = root.join("config").join("settings.json");
+    let mut core = AppCore::new(Some(config)).expect("audio device is required for this test");
+    core.set_volume(0.0).expect("mute");
+    core.add_paths(&[music.to_string_lossy().to_string()])
+        .expect("add music");
+    let initial = core.state();
+    assert_eq!(initial.queue.len(), 2);
+    assert_eq!(initial.queue[0].file_name, "gone.wav");
+    assert_eq!(initial.queue[1].file_name, "keep.wav");
+    assert!(initial.queue[1].cover_path.is_none());
+
+    // Play "keep.wav" (index 1); an unchanged folder is a no-op.
+    core.play_index(1).expect("play keep.wav");
+    assert_eq!(core.playback_status(), PlaybackStatus::Playing);
+    let unchanged = core.rescan_sources();
+    assert!(!unchanged.changed);
+    assert_eq!(unchanged.added, 0);
+    assert_eq!(unchanged.removed, 0);
+    assert_eq!(unchanged.updated, 0);
+    assert_eq!(core.state().current_index, Some(1));
+
+    // Remove "gone.wav", add "new.wav" and a folder cover while playing.
+    fs::remove_file(music.join("gone.wav")).expect("remove gone.wav");
+    write_wav(&music.join("new.wav"), 44_100, 400, 660.0);
+    fs::write(music.join("cover.png"), b"\x89PNG\r\n\x1a\nfake-cover").expect("write cover");
+    let summary = core.rescan_sources();
+    assert!(summary.changed);
+    assert_eq!(summary.added, 1);
+    assert_eq!(summary.removed, 1);
+    assert_eq!(summary.updated, 1, "keep.wav picked up the new folder cover");
+    let after = core.state();
+    assert_eq!(after.queue.len(), 2);
+    // Existing track keeps its slot, the new file is appended, order is saved.
+    assert_eq!(after.queue[0].file_name, "keep.wav");
+    assert_eq!(after.queue[1].file_name, "new.wav");
+    assert!(after.queue[0]
+        .cover_path
+        .as_deref()
+        .is_some_and(|path| path.ends_with("cover.png")));
+    assert_eq!(after.current_index, Some(0));
+    assert_eq!(
+        after.current_track.as_ref().map(|track| track.file_name.as_str()),
+        Some("keep.wav")
+    );
+    assert_eq!(
+        after.status,
+        PlaybackStatus::Playing,
+        "playback continues across the rescan"
+    );
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(root.join("config").join("settings.json")).expect("read settings"))
+            .expect("settings json");
+    let order = saved["trackOrder"].as_array().expect("trackOrder saved");
+    assert_eq!(order.len(), 2);
+    assert!(order[1].as_str().expect("path").ends_with("new.wav"));
+
+    // Removing the currently playing file stops playback and drops the track.
+    fs::remove_file(music.join("keep.wav")).expect("remove playing file");
+    let summary = core.rescan_sources();
+    assert!(summary.changed);
+    assert_eq!(summary.removed, 1);
+    let after = core.state();
+    assert_eq!(after.queue.len(), 1);
+    assert_eq!(after.queue[0].file_name, "new.wav");
+    assert_eq!(after.status, PlaybackStatus::Stopped);
+    assert!(after.current_index.is_none());
+    assert!(after.current_track.is_none());
+    let _ = core.tick();
+    assert_eq!(core.playback_status(), PlaybackStatus::Stopped);
+    assert!(core.current_position_ms().is_none());
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn watch_folders_setting_defaults_on_and_persists() {
+    let root = std::env::temp_dir().join(format!(
+        "momsory-watch-setting-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    ));
+    let config = root.join("config").join("settings.json");
+
+    // Older settings files without `watchFolders` default to watching enabled.
+    fs::create_dir_all(root.join("config")).expect("create config dir");
+    fs::write(&config, r#"{"volume":0.5,"skin":"default"}"#).expect("write legacy settings");
+    let mut core = AppCore::new(Some(config.clone())).expect("audio device is required for this test");
+    assert!(core.state().watch_folders);
+
+    core.set_watch_folders(false).expect("disable watching");
+    assert!(!core.state().watch_folders);
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("read settings"))
+            .expect("settings json");
+    assert_eq!(saved["watchFolders"], serde_json::json!(false));
+
+    let reopened = AppCore::new(Some(config)).expect("reopen core");
+    assert!(!reopened.state().watch_folders, "setting persists across restart");
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn sqlite_index_caches_metadata_and_invalidates_on_change() {
+    let root = std::env::temp_dir().join(format!(
+        "momsory-index-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    ));
+    let music = root.join("music");
+    write_wav(&music.join("alpha.wav"), 44_100, 1000, 440.0);
+    write_wav(&music.join("beta.wav"), 44_100, 1200, 550.0);
+    let config = root.join("config").join("settings.json");
+    let index_path = root.join("config").join("library-index.sqlite3");
+
+    // First run: scans tags and fills the SQLite index.
+    let mut core = AppCore::new(Some(config.clone())).expect("audio device is required for this test");
+    core.set_volume(0.0).expect("mute");
+    core.add_paths(&[music.to_string_lossy().to_string()])
+        .expect("add music");
+    assert!(index_path.is_file(), "index database should be created next to settings.json");
+    let state = core.state();
+    assert_eq!(state.queue.len(), 2);
+    let alpha = state
+        .queue
+        .iter()
+        .find(|track| track.file_name == "alpha.wav")
+        .expect("alpha")
+        .clone();
+    let original_title = alpha.title.clone();
+    let original_duration = alpha.duration_ms;
+    assert!(original_duration > 800, "duration: {original_duration}");
+    let alpha_key = alpha.path.to_lowercase();
+    drop(core);
+
+    // Tamper with the cached row (mtime/size untouched): the next start must be
+    // served from SQLite instead of re-reading tags.
+    {
+        let conn = rusqlite::Connection::open(&index_path).expect("open index");
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM tracks", [], |row| row.get(0))
+            .expect("count rows");
+        assert_eq!(count, 2, "one cache row per scanned track");
+        let meta_json: String = conn
+            .query_row(
+                "SELECT meta_json FROM tracks WHERE path_key = ?1",
+                [&alpha_key],
+                |row| row.get(0),
+            )
+            .expect("cached alpha row");
+        let mut meta: serde_json::Value = serde_json::from_str(&meta_json).expect("meta json");
+        assert_eq!(meta["title"], serde_json::json!(original_title));
+        meta["title"] = serde_json::json!("Cached Alpha");
+        conn.execute(
+            "UPDATE tracks SET meta_json = ?1 WHERE path_key = ?2",
+            rusqlite::params![meta.to_string(), &alpha_key],
+        )
+        .expect("tamper cache");
+    }
+    let reopened = AppCore::new(Some(config.clone())).expect("reopen core");
+    let cached = reopened
+        .state()
+        .queue
+        .iter()
+        .find(|track| track.file_name == "alpha.wav")
+        .expect("alpha restored from sources")
+        .clone();
+    assert_eq!(cached.title, "Cached Alpha", "unchanged file must come from the SQLite cache");
+    assert_eq!(cached.duration_ms, original_duration);
+
+    // Rewriting the file changes size and mtime -> cache miss -> tags re-read.
+    std::thread::sleep(Duration::from_millis(25));
+    write_wav(&music.join("alpha.wav"), 44_100, 1800, 440.0);
+    let mut refreshed = AppCore::new(Some(config.clone())).expect("reopen core");
+    let fresh = refreshed
+        .state()
+        .queue
+        .iter()
+        .find(|track| track.file_name == "alpha.wav")
+        .expect("alpha restored")
+        .clone();
+    assert_eq!(fresh.title, original_title, "changed file must be re-read from tags");
+    assert!(
+        fresh.duration_ms > original_duration + 500,
+        "duration should grow after rewrite: {} vs {}",
+        fresh.duration_ms,
+        original_duration
+    );
+    {
+        let conn = rusqlite::Connection::open(&index_path).expect("open index");
+        let cached_title: String = conn
+            .query_row(
+                "SELECT meta_json FROM tracks WHERE path_key = ?1",
+                [&alpha_key],
+                |row| {
+                    let json: String = row.get(0)?;
+                    let meta: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
+                    Ok(meta["title"].as_str().unwrap_or_default().to_string())
+                },
+            )
+            .expect("refreshed alpha row");
+        assert_eq!(cached_title, original_title, "cache row should be refreshed");
+    }
+
+    // A full rescan prunes rows for files that disappeared.
+    fs::remove_file(music.join("beta.wav")).expect("remove beta");
+    let summary = refreshed.rescan_sources();
+    assert!(summary.changed);
+    assert_eq!(summary.removed, 1);
+    assert_eq!(refreshed.state().queue.len(), 1);
+    let conn = rusqlite::Connection::open(&index_path).expect("open index");
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM tracks", [], |row| row.get(0))
+        .expect("count rows");
+    assert_eq!(count, 1, "stale index row should be pruned by rescan");
+    drop(conn);
+    drop(refreshed);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn apply_fs_changes_handles_add_modify_delete_covers() {
+    let root = std::env::temp_dir().join(format!(
+        "momsory-incremental-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    ));
+    let music = root.join("music");
+    let album = music.join("album");
+    write_wav(&music.join("alpha.wav"), 44_100, 20_000, 440.0);
+    write_wav(&music.join("beta.wav"), 44_100, 10_000, 550.0);
+    write_wav(&album.join("gamma.wav"), 44_100, 800, 660.0);
+    let config = root.join("config").join("settings.json");
+    let canon = |path: &std::path::Path| fs::canonicalize(path).expect("canonicalize");
+
+    let mut core = AppCore::new(Some(config.clone())).expect("audio device is required for this test");
+    core.set_volume(0.0).expect("mute");
+    core.add_paths(&[music.to_string_lossy().to_string()])
+        .expect("add music");
+    let names = |core: &AppCore| -> Vec<String> {
+        core.state().queue.iter().map(|track| track.relative_path.clone()).collect()
+    };
+    let initial = names(&core);
+    assert_eq!(initial, vec!["album/gamma.wav", "alpha.wav", "beta.wav"]);
+    let alpha_index = 1usize;
+    core.play_index(alpha_index).expect("play alpha");
+    assert_eq!(core.playback_status(), PlaybackStatus::Playing);
+
+    // Unrelated text file and an out-of-source event are ignored.
+    fs::write(music.join("notes.txt"), b"not audio").expect("write notes");
+    let summary = core.apply_fs_changes(&[canon(&music.join("notes.txt"))]);
+    assert!(!summary.changed, "unrelated file must be a no-op");
+    let outside = root.join("outside.wav");
+    write_wav(&outside, 44_100, 300, 300.0);
+    let summary = core.apply_fs_changes(&[canon(&outside)]);
+    assert!(!summary.changed, "events outside configured sources must be ignored");
+
+    // New audio file: appended in place, playback continues untouched.
+    let delta_file = music.join("delta.wav");
+    write_wav(&delta_file, 44_100, 500, 660.0);
+    let delta_path = canon(&delta_file);
+    let summary = core.apply_fs_changes(&[delta_path.clone()]);
+    assert_eq!((summary.added, summary.removed, summary.updated), (1, 0, 0));
+    assert_eq!(names(&core), vec!["album/gamma.wav", "alpha.wav", "beta.wav", "delta.wav"]);
+    assert_eq!(core.state().current_index, Some(alpha_index));
+    assert_eq!(core.playback_status(), PlaybackStatus::Playing);
+    let short_delta_ms = core
+        .state()
+        .queue
+        .iter()
+        .find(|track| track.file_name == "delta.wav")
+        .expect("delta")
+        .duration_ms;
+
+    // Cover added at the source root: every track (including inherited ones) refreshes.
+    let root_cover = music.join("cover.png");
+    fs::write(&root_cover, b"\x89PNG\r\n\x1a\nfake-cover").expect("write root cover");
+    let summary = core.apply_fs_changes(&[canon(&root_cover)]);
+    assert_eq!((summary.added, summary.removed, summary.updated), (0, 0, 4));
+    for track in core.state().queue {
+        let cover = track.cover_path.expect("root cover inherited");
+        assert!(cover.ends_with("cover.png"), "cover: {cover}");
+        assert!(!cover.contains("album"), "root cover expected, got {cover}");
+    }
+    assert_eq!(core.playback_status(), PlaybackStatus::Playing);
+
+    // Cover added in a subfolder: only that subtree switches to the nearer cover.
+    let album_cover = album.join("cover.png");
+    fs::write(&album_cover, b"\x89PNG\r\n\x1a\nfake-album-cover").expect("write album cover");
+    let summary = core.apply_fs_changes(&[canon(&album_cover)]);
+    assert_eq!((summary.added, summary.removed, summary.updated), (0, 0, 1));
+    let gamma_cover = core
+        .state()
+        .queue
+        .iter()
+        .find(|track| track.file_name == "gamma.wav")
+        .and_then(|track| track.cover_path.clone())
+        .expect("gamma cover");
+    assert!(gamma_cover.contains("album") && gamma_cover.ends_with("cover.png"), "{gamma_cover}");
+    let alpha_cover = core
+        .state()
+        .queue
+        .iter()
+        .find(|track| track.file_name == "alpha.wav")
+        .and_then(|track| track.cover_path.clone())
+        .expect("alpha cover");
+    assert!(!alpha_cover.contains("album"), "{alpha_cover}");
+
+    // Removing the album cover falls back to the inherited root cover.
+    let removed_cover = canon(&album_cover);
+    fs::remove_file(&album_cover).expect("remove album cover");
+    let summary = core.apply_fs_changes(&[removed_cover]);
+    assert_eq!((summary.added, summary.removed, summary.updated), (0, 0, 1));
+    let gamma_cover = core
+        .state()
+        .queue
+        .iter()
+        .find(|track| track.file_name == "gamma.wav")
+        .and_then(|track| track.cover_path.clone())
+        .expect("gamma fallback cover");
+    assert_eq!(
+        gamma_cover,
+        root_cover.canonicalize().unwrap().to_string_lossy().to_string()
+    );
+
+    // Modified audio file (new size/mtime): refreshed in place, same position.
+    std::thread::sleep(Duration::from_millis(25));
+    write_wav(&delta_file, 44_100, 2500, 660.0);
+    let summary = core.apply_fs_changes(&[delta_path.clone()]);
+    assert_eq!((summary.added, summary.removed, summary.updated), (0, 0, 1));
+    assert_eq!(names(&core), vec!["album/gamma.wav", "alpha.wav", "beta.wav", "delta.wav"]);
+    let long_delta_ms = core
+        .state()
+        .queue
+        .iter()
+        .find(|track| track.file_name == "delta.wav")
+        .expect("delta")
+        .duration_ms;
+    assert!(
+        long_delta_ms > short_delta_ms + 1000,
+        "modified file should be re-read: {short_delta_ms} -> {long_delta_ms}"
+    );
+    assert_eq!(core.state().current_index, Some(alpha_index));
+    assert_eq!(core.playback_status(), PlaybackStatus::Playing);
+
+    // Deleting a non-playing track keeps the current playback and shifts indices.
+    let beta_path = canon(&music.join("beta.wav"));
+    fs::remove_file(music.join("beta.wav")).expect("remove beta");
+    let summary = core.apply_fs_changes(&[beta_path]);
+    assert_eq!((summary.added, summary.removed, summary.updated), (0, 1, 0));
+    assert_eq!(names(&core), vec!["album/gamma.wav", "alpha.wav", "delta.wav"]);
+    assert_eq!(core.state().current_index, Some(alpha_index));
+    assert_eq!(core.playback_status(), PlaybackStatus::Playing);
+
+    // Rename (old missing path + new existing path in one batch): remove + append.
+    let epsilon_file = music.join("epsilon.wav");
+    fs::rename(&delta_file, &epsilon_file).expect("rename delta -> epsilon");
+    let summary = core.apply_fs_changes(&[delta_path.clone(), canon(&epsilon_file)]);
+    assert_eq!((summary.added, summary.removed, summary.updated), (1, 1, 0));
+    assert_eq!(names(&core), vec!["album/gamma.wav", "alpha.wav", "epsilon.wav"]);
+    assert_eq!(core.state().current_index, Some(alpha_index));
+    assert_eq!(core.playback_status(), PlaybackStatus::Playing);
+
+    // Single-file source: cover changes in its parent folder apply only to it.
+    let single_dir = root.join("single");
+    let one_file = single_dir.join("one.wav");
+    write_wav(&one_file, 44_100, 1500, 440.0);
+    core.add_paths(&[one_file.to_string_lossy().to_string()])
+        .expect("add single file source");
+    assert_eq!(
+        names(&core),
+        vec!["album/gamma.wav", "alpha.wav", "epsilon.wav", "one.wav"]
+    );
+    let single_cover = single_dir.join("cover.png");
+    fs::write(&single_cover, b"\x89PNG\r\n\x1a\nfake-single-cover").expect("write single cover");
+    let summary = core.apply_fs_changes(&[canon(&single_cover)]);
+    assert_eq!((summary.added, summary.removed, summary.updated), (0, 0, 1));
+    let one_cover = core
+        .state()
+        .queue
+        .iter()
+        .find(|track| track.file_name == "one.wav")
+        .and_then(|track| track.cover_path.clone())
+        .expect("single cover");
+    assert!(one_cover.contains("single") && one_cover.ends_with("cover.png"), "{one_cover}");
+    let alpha_cover = core
+        .state()
+        .queue
+        .iter()
+        .find(|track| track.file_name == "alpha.wav")
+        .and_then(|track| track.cover_path.clone())
+        .expect("alpha cover");
+    assert_eq!(
+        alpha_cover,
+        root_cover.canonicalize().unwrap().to_string_lossy().to_string(),
+        "unrelated tracks keep their cover"
+    );
+
+    // Deleting the currently playing file stops playback and drops the track.
+    let alpha_path = canon(&music.join("alpha.wav"));
+    fs::remove_file(music.join("alpha.wav")).expect("remove playing alpha");
+    let summary = core.apply_fs_changes(&[alpha_path.clone()]);
+    assert_eq!((summary.added, summary.removed, summary.updated), (0, 1, 0));
+    assert_eq!(names(&core), vec!["album/gamma.wav", "epsilon.wav", "one.wav"]);
+    assert_eq!(core.playback_status(), PlaybackStatus::Stopped);
+    assert!(core.state().current_index.is_none());
+    let _ = core.tick();
+    assert!(core.current_position_ms().is_none());
+
+    // Order is persisted so a restart restores the same queue.
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("read settings")).expect("settings json");
+    let order = saved["trackOrder"].as_array().expect("trackOrder");
+    assert_eq!(order.len(), 3);
+    assert!(order[1].as_str().expect("path").ends_with("epsilon.wav"));
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn folder_add_and_rename_keep_current_index() {
+    let root = std::env::temp_dir().join(format!(
+        "momsory-folder-rename-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    ));
+    let music = root.join("music");
+    write_wav(&music.join("alpha.wav"), 44_100, 20_000, 440.0);
+    write_wav(&music.join("gamma.wav"), 44_100, 20_000, 660.0);
+    let config = root.join("config").join("settings.json");
+    let canon = |path: &std::path::Path| fs::canonicalize(path).expect("canonicalize");
+
+    let mut core = AppCore::new(Some(config)).expect("audio device is required for this test");
+    core.set_volume(0.0).expect("mute");
+    core.add_paths(&[music.to_string_lossy().to_string()])
+        .expect("add music");
+    core.play_index(0).expect("play alpha");
+    let names = |core: &AppCore| -> Vec<String> {
+        core.state().queue.iter().map(|track| track.relative_path.clone()).collect()
+    };
+    assert_eq!(names(&core), vec!["alpha.wav", "gamma.wav"]);
+    assert_eq!(core.state().current_index, Some(0));
+
+    // New subfolder + audio file (dir event unknown -> recursive scan).
+    let sub = music.join("sub");
+    write_wav(&sub.join("song.wav"), 44_100, 20_000, 550.0);
+    let summary = core.apply_fs_changes(&[canon(&sub), canon(&sub.join("song.wav"))]);
+    assert_eq!((summary.added, summary.removed, summary.updated), (1, 0, 0));
+    assert_eq!(names(&core), vec!["alpha.wav", "gamma.wav", "sub/song.wav"]);
+    assert_eq!(core.state().current_index, Some(0), "playing track must not shift");
+
+    // Rename the folder: old dir/child missing, new dir/child present.
+    let renamed = music.join("renamed");
+    fs::rename(&sub, &renamed).expect("rename folder");
+    let old_song = canon(&music).join("sub").join("song.wav");
+    let new_song = canon(&renamed).join("song.wav");
+    let summary = core.apply_fs_changes(&[
+        canon(&music).join("sub"),
+        old_song,
+        canon(&renamed),
+        new_song,
+    ]);
+    assert_eq!((summary.added, summary.removed, summary.updated), (1, 1, 0));
+    assert_eq!(names(&core), vec!["alpha.wav", "gamma.wav", "renamed/song.wav"]);
+    assert_eq!(
+        core.state().current_index,
+        Some(0),
+        "current index must follow the playing track, got: {:?}",
+        core.state().current_track.map(|track| track.relative_path)
+    );
+    assert_eq!(core.state().status, PlaybackStatus::Playing);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn search_queue_and_sort_queue_work_together() {
+    let root = std::env::temp_dir().join(format!(
+        "momsory-sort-search-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    ));
+    let music = root.join("music");
+    write_wav(&music.join("zeta.wav"), 44_100, 30_000, 440.0);
+    write_wav(&music.join("alpha.wav"), 44_100, 10_000, 550.0);
+    write_wav(&music.join("album").join("beta.wav"), 44_100, 20_000, 660.0);
+    let config = root.join("config").join("settings.json");
+    let mut core = AppCore::new(Some(config.clone())).expect("audio device is required for this test");
+    core.set_volume(0.0).expect("mute");
+    core.add_paths(&[music.to_string_lossy().to_string()])
+        .expect("add music");
+    let names = |core: &AppCore| -> Vec<String> {
+        core.state().queue.iter().map(|track| track.file_name.clone()).collect()
+    };
+    let titles = |core: &AppCore| -> Vec<String> {
+        core.state().queue.iter().map(|track| track.title.clone()).collect()
+    };
+
+    // Initial scan order: album/beta.wav, alpha.wav, zeta.wav. Untagged WAV titles = file stems.
+    assert_eq!(names(&core), vec!["beta.wav", "alpha.wav", "zeta.wav"]);
+    assert_eq!(titles(&core), vec!["beta", "alpha", "zeta"]);
+
+    // Advanced search returns matching queue indices in queue order.
+    assert_eq!(core.search_queue("alpha"), vec![1]);
+    // Untagged WAVs have no album tag, so album: matches nothing while folder: matches the folder.
+    assert_eq!(core.search_queue("album:album"), Vec::<usize>::new());
+    assert_eq!(core.search_queue("folder:album"), vec![0]);
+    assert_eq!(core.search_queue("ext:wav -file:zeta"), vec![0, 1]);
+    assert_eq!(core.search_queue("ext:mp3"), Vec::<usize>::new());
+    assert_eq!(core.search_queue("file:alpha"), vec![1]);
+    assert_eq!(core.search_queue("artist:pink"), Vec::<usize>::new());
+    assert_eq!(core.search_queue("\"beta\" -folder:album"), Vec::<usize>::new());
+    assert_eq!(core.search_queue("\"beta\" -folder:other"), vec![0]);
+    assert_eq!(core.search_queue(""), vec![0, 1, 2]);
+
+    // Play alpha (index 1); sorting keeps playback on it and search follows the new order.
+    core.play_index(1).expect("play alpha");
+    core.sort_queue(SortKey::Title, false).expect("sort title asc");
+    assert_eq!(titles(&core), vec!["alpha", "beta", "zeta"]);
+    assert_eq!(core.state().current_index, Some(0));
+    assert_eq!(core.playback_status(), PlaybackStatus::Playing);
+    assert_eq!(core.search_queue("alpha"), vec![0]);
+    assert_eq!(core.search_queue("folder:album"), vec![1]);
+
+    core.sort_queue(SortKey::Title, true).expect("sort title desc");
+    assert_eq!(titles(&core), vec!["zeta", "beta", "alpha"]);
+    assert_eq!(core.state().current_index, Some(2));
+    assert_eq!(core.playback_status(), PlaybackStatus::Playing);
+
+    core.sort_queue(SortKey::Duration, false).expect("sort duration asc");
+    assert_eq!(titles(&core), vec!["alpha", "beta", "zeta"]);
+    assert_eq!(core.state().current_index, Some(0));
+    core.sort_queue(SortKey::Duration, true).expect("sort duration desc");
+    assert_eq!(titles(&core), vec!["zeta", "beta", "alpha"]);
+    assert_eq!(core.state().current_index, Some(2));
+
+    core.sort_queue(SortKey::FileName, false).expect("sort filename asc");
+    assert_eq!(names(&core), vec!["alpha.wav", "beta.wav", "zeta.wav"]);
+    assert_eq!(core.state().current_index, Some(0));
+
+    // All artists are missing: stable sort keeps the existing relative order.
+    core.sort_queue(SortKey::Artist, false).expect("sort artist");
+    assert_eq!(names(&core), vec!["alpha.wav", "beta.wav", "zeta.wav"]);
+
+    // Order is persisted so a restart restores the sorted queue.
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("read settings")).expect("json");
+    let order = saved["trackOrder"].as_array().expect("trackOrder");
+    assert_eq!(order.len(), 3);
+    assert!(order[0].as_str().expect("path").ends_with("alpha.wav"));
+    assert!(order[2].as_str().expect("path").ends_with("zeta.wav"));
+
+    // A paused current track also stays current across a sort.
+    core.toggle_pause().expect("pause");
+    core.sort_queue(SortKey::Title, true).expect("sort while paused");
+    assert_eq!(titles(&core), vec!["zeta", "beta", "alpha"]);
+    assert_eq!(core.playback_status(), PlaybackStatus::Paused);
+    assert_eq!(core.state().current_index, Some(2));
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn smart_playlists_save_overwrite_delete_and_persist() {
+    let root = std::env::temp_dir().join(format!(
+        "momsory-smart-playlist-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    ));
+    let config = root.join("config").join("settings.json");
+    let mut core = AppCore::new(Some(config.clone())).expect("audio device is required for this test");
+    assert!(core.state().smart_playlists.is_empty());
+
+    // Validation: empty/blank name or query (or a query with no search terms) is rejected.
+    assert!(core.save_smart_playlist("", "folder:rock").is_err());
+    assert!(core.save_smart_playlist("   ", "folder:rock").is_err());
+    assert!(core.save_smart_playlist("Empty", "   ").is_err());
+    assert!(core.save_smart_playlist("Empty", "\"\"").is_err());
+    assert!(core.save_smart_playlist(&"x".repeat(41), "folder:rock").is_err());
+    assert!(core.state().smart_playlists.is_empty());
+
+    let saved = core
+        .save_smart_playlist("Rock 90s", "  folder:rock -title:live  ")
+        .expect("save smart playlist");
+    assert_eq!(
+        saved,
+        vec![SmartPlaylist {
+            name: "Rock 90s".to_string(),
+            query: "folder:rock -title:live".to_string(),
+        }]
+    );
+    assert_eq!(core.state().smart_playlists, saved);
+
+    // Same name (case-insensitive) overwrites in place instead of duplicating.
+    let saved = core
+        .save_smart_playlist("rock 90s", "ext:flac")
+        .expect("overwrite by name");
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].name, "rock 90s");
+    assert_eq!(saved[0].query, "ext:flac");
+    let saved = core
+        .save_smart_playlist("Rock 90s", "folder:rock -title:live")
+        .expect("overwrite again");
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].name, "Rock 90s");
+
+    let saved = core
+        .save_smart_playlist("Chill", "artist:\"pink floyd\"")
+        .expect("second smart playlist");
+    assert_eq!(saved.len(), 2);
+    let settings_json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("read settings")).expect("json");
+    assert_eq!(settings_json["smartPlaylists"][0]["name"], "Rock 90s");
+    assert_eq!(settings_json["smartPlaylists"][1]["query"], "artist:\"pink floyd\"");
+
+    // Persists across restart.
+    let mut reopened = AppCore::new(Some(config.clone())).expect("reopen core");
+    assert_eq!(reopened.state().smart_playlists.len(), 2);
+    assert_eq!(reopened.state().smart_playlists[1].name, "Chill");
+
+    // Delete is case-insensitive; deleting an unknown name is a no-op.
+    reopened.delete_smart_playlist("chill").expect("delete");
+    assert_eq!(reopened.state().smart_playlists.len(), 1);
+    assert_eq!(reopened.state().smart_playlists[0].name, "Rock 90s");
+    reopened
+        .delete_smart_playlist("does-not-exist")
+        .expect("noop delete");
+    assert_eq!(reopened.state().smart_playlists.len(), 1);
+
+    // Limit: 20 entries total; overwriting an existing entry still works at the limit.
+    for n in 2..=20 {
+        reopened
+            .save_smart_playlist(&format!("Mix {n}"), &format!("folder:folder-{n}"))
+            .expect("within limit");
+    }
+    assert_eq!(reopened.state().smart_playlists.len(), 20);
+    assert!(reopened.save_smart_playlist("Overflow", "folder:x").is_err());
+    reopened
+        .save_smart_playlist("Mix 20", "folder:updated")
+        .expect("overwrite at limit");
+    assert_eq!(reopened.state().smart_playlists.len(), 20);
+    assert_eq!(reopened.state().smart_playlists[19].query, "folder:updated");
+
+    // Saved queries are usable with the search engine (empty queue -> no matches).
+    let query = reopened.state().smart_playlists[19].query.clone();
+    assert_eq!(reopened.search_queue(&query), Vec::<usize>::new());
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+fn unique_root(label: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!(
+        "momsory-{label}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    ))
+}
+
+#[test]
+fn background_initial_scan_fills_queue_after_worker_scan() {
+    let root = unique_root("bgscan-test");
+    let music = root.join("music");
+    write_wav(&music.join("one.wav"), 44_100, 300, 440.0);
+    write_wav(&music.join("two.wav"), 44_100, 300, 550.0);
+    let config = root.join("config").join("settings.json");
+    fs::create_dir_all(root.join("config")).expect("create config dir");
+    fs::write(
+        &config,
+        serde_json::json!({ "sources": [music.to_string_lossy()], "volume": 0.0 }).to_string(),
+    )
+    .expect("write settings");
+
+    let mut core = AppCore::new_deferred(Some(config.clone())).expect("deferred core");
+    let initial = core.state();
+    assert!(initial.scanning, "deferred core starts in scanning state");
+    assert!(initial.queue.is_empty(), "queue stays empty until the worker applies tracks");
+
+    // Off-lock scan (the host runs this on a worker thread).
+    let request = core.begin_scan();
+    assert_eq!(
+        core.state().scan_progress,
+        Some(ScanProgress { scanned: 0, total: 0 }),
+        "begin_scan resets progress"
+    );
+    let cancel = AtomicBool::new(false);
+    let mut progress: Vec<(usize, usize)> = Vec::new();
+    let outcome = app_core::run_background_scan(request.clone(), &cancel, &mut |scanned, total| {
+        progress.push((scanned, total));
+    });
+    assert!(!outcome.cancelled);
+    assert_eq!((outcome.scanned, outcome.total), (2, 2));
+    assert_eq!(progress, vec![(0, 2), (1, 2), (2, 2)]);
+    assert_eq!(outcome.tracks.len(), 2, "worker scanned the configured source");
+
+    // While the worker scans, state snapshots stay available and keep advancing.
+    let during = core.state();
+    assert!(during.scanning);
+    assert!(during.queue.is_empty());
+    assert!(during.state_seq > initial.state_seq, "snapshots advance while scanning");
+
+    // Progress updates from the worker are reflected in snapshots (and dirty the state).
+    core.set_scan_progress(1, 2);
+    let mid = core.state();
+    assert_eq!(mid.scan_progress, Some(ScanProgress { scanned: 1, total: 2 }));
+    let tick_mid = core.tick();
+    let mid_emitted = tick_mid.state.expect("progress update marks state dirty");
+    assert_eq!(mid_emitted.scan_progress, Some(ScanProgress { scanned: 1, total: 2 }));
+    assert_eq!(mid_emitted.queue.len(), 0, "queue still empty while scanning");
+
+    let summary = core.finish_background_scan(&request, outcome);
+    assert!(summary.changed);
+    assert_eq!(summary.added, 2);
+    let tick = core.tick();
+    let emitted = tick.state.expect("finish marks state dirty so the host emits it");
+    assert!(!emitted.scanning, "scanning clears in the emitted snapshot");
+    assert_eq!(emitted.scan_progress, None, "progress clears when the scan finishes");
+    assert_eq!(emitted.queue.len(), 2);
+    assert_eq!(emitted.queue[0].file_name, "one.wav");
+    assert_eq!(emitted.queue[1].file_name, "two.wav");
+    assert!(emitted.state_seq > during.state_seq);
+    assert_eq!(core.playback_status(), PlaybackStatus::Stopped);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn background_scan_applies_library_changes_made_while_scanning() {
+    let root = unique_root("bgscan-change-test");
+    let first = root.join("first");
+    let second = root.join("second");
+    write_wav(&first.join("a.wav"), 44_100, 300, 440.0);
+    write_wav(&second.join("b.wav"), 44_100, 300, 550.0);
+    let config = root.join("config").join("settings.json");
+    fs::create_dir_all(root.join("config")).expect("create config dir");
+    fs::write(
+        &config,
+        serde_json::json!({ "sources": [first.to_string_lossy()], "volume": 0.0 }).to_string(),
+    )
+    .expect("write settings");
+
+    let mut core = AppCore::new_deferred(Some(config)).expect("deferred core");
+    let request = core.begin_scan();
+    let cancel = AtomicBool::new(false);
+    let stale = app_core::run_background_scan(request.clone(), &cancel, &mut |_, _| {});
+    assert_eq!(stale.tracks.len(), 1);
+
+    // While the worker was scanning, the user added another folder.
+    core.add_paths(&[second.to_string_lossy().to_string()])
+        .expect("add second folder");
+    assert!(core.state().scanning, "still scanning until the worker reports back");
+    assert_eq!(
+        core.state().queue.len(),
+        1,
+        "interactive add only queues its own folder while the first source is still scanning"
+    );
+    assert_eq!(core.state().queue[0].file_name, "b.wav");
+
+    // Applying the stale worker result must not drop the new folder: the core
+    // notices the config changed and reconciles with a full rescan instead.
+    let summary = core.finish_background_scan(&request, stale);
+    assert!(summary.changed);
+    let ready = core.state();
+    assert!(!ready.scanning);
+    assert_eq!(ready.queue.len(), 2);
+    let names: Vec<&str> = ready.queue.iter().map(|track| track.file_name.as_str()).collect();
+    assert!(names.contains(&"a.wav") && names.contains(&"b.wav"), "names: {names:?}");
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn background_scan_of_empty_library_clears_scanning() {
+    let root = unique_root("bgscan-empty-test");
+    let config = root.join("config").join("settings.json");
+
+    let mut core = AppCore::new_deferred(Some(config)).expect("deferred core");
+    assert!(core.state().scanning);
+    let request = core.begin_scan();
+    let cancel = AtomicBool::new(false);
+    let mut progress: Vec<(usize, usize)> = Vec::new();
+    let outcome = app_core::run_background_scan(request.clone(), &cancel, &mut |scanned, total| {
+        progress.push((scanned, total));
+    });
+    assert_eq!(progress, vec![(0, 0)], "empty library reports only the initial tick");
+    assert!(outcome.tracks.is_empty());
+    let summary = core.finish_background_scan(&request, outcome);
+    assert!(!summary.changed, "empty queue stays empty");
+
+    // Even an unchanged (empty) library must emit a snapshot so the loading
+    // state clears in the UI.
+    let tick = core.tick();
+    let emitted = tick.state.expect("unchanged scan still emits state");
+    assert!(!emitted.scanning);
+    assert_eq!(emitted.scan_progress, None);
+    assert!(emitted.queue.is_empty());
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn background_scan_reports_progress_and_honors_cancel() {
+    let root = unique_root("bgscan-cancel-test");
+    let music = root.join("music");
+    for album in 0..3 {
+        for n in 0..4 {
+            write_wav(
+                &music.join(format!("album-{album}")).join(format!("track-{n}.wav")),
+                44_100,
+                200,
+                440.0,
+            );
+        }
+    }
+    let config = root.join("config").join("settings.json");
+    fs::create_dir_all(root.join("config")).expect("create config dir");
+    fs::write(
+        &config,
+        serde_json::json!({ "sources": [music.to_string_lossy()], "volume": 0.0 }).to_string(),
+    )
+    .expect("write settings");
+
+    let mut core = AppCore::new_deferred(Some(config)).expect("deferred core");
+    let request = core.begin_scan();
+    assert_eq!(core.state().scan_progress, Some(ScanProgress { scanned: 0, total: 0 }));
+
+    // The progress callback mirrors the host worker: it records progress on the
+    // core and requests cancellation once five files have been ticked.
+    let cancel = AtomicBool::new(false);
+    let mut ticks: Vec<(usize, usize)> = Vec::new();
+    let outcome = {
+        let mut report = |scanned: usize, total: usize| {
+            ticks.push((scanned, total));
+            core.set_scan_progress(scanned, total);
+            if scanned >= 5 {
+                cancel.store(true, Ordering::SeqCst);
+            }
+        };
+        app_core::run_background_scan(request.clone(), &cancel, &mut report)
+    };
+
+    assert!(outcome.cancelled, "scan stops after the cancel flag is set");
+    assert_eq!(outcome.total, 12, "total counts every audio file under the sources");
+    assert_eq!(outcome.scanned, 5, "cancellation is checked between files");
+    assert_eq!(outcome.tracks.len(), 5, "partial tracks up to cancellation are kept");
+    assert_eq!(ticks, (0..=5).map(|n| (n, 12)).collect::<Vec<_>>(), "progress ticks: {ticks:?}");
+    assert!(core.state().scan_progress.is_some(), "progress stays in state while scanning");
+    assert_eq!(
+        core.state().scan_progress,
+        Some(ScanProgress { scanned: 5, total: 12 }),
+        "last reported progress is visible in snapshots"
+    );
+
+    // Finishing a cancelled scan applies the partial tracks and clears the
+    // loading state without triggering a full rescan.
+    let summary = core.finish_background_scan(&request, outcome);
+    assert!(summary.changed);
+    assert_eq!(summary.added, 5);
+    let after_cancel = core.state();
+    assert!(!after_cancel.scanning);
+    assert_eq!(after_cancel.scan_progress, None);
+    assert_eq!(after_cancel.queue.len(), 5, "partial queue applied after cancel");
+    let tick = core.tick();
+    let emitted = tick.state.expect("cancelled scan emits a snapshot");
+    assert!(!emitted.scanning);
+    assert_eq!(emitted.queue.len(), 5);
+
+    // A later full scan still finds every track (cancel did not prune the cache).
+    let request = core.begin_scan();
+    let cancel = AtomicBool::new(false);
+    let mut ticks: Vec<(usize, usize)> = Vec::new();
+    let outcome = app_core::run_background_scan(request.clone(), &cancel, &mut |scanned, total| {
+        ticks.push((scanned, total));
+    });
+    assert!(!outcome.cancelled);
+    assert_eq!((outcome.scanned, outcome.total), (12, 12));
+    assert_eq!(ticks.first(), Some(&(0, 12)));
+    assert_eq!(ticks.last(), Some(&(12, 12)));
+    let summary = core.finish_background_scan(&request, outcome);
+    assert_eq!(summary.added, 7, "the remaining 7 tracks are appended");
+    let ready = core.state();
+    assert!(!ready.scanning);
+    assert_eq!(ready.scan_progress, None);
+    assert_eq!(ready.queue.len(), 12);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn custom_templates_save_overwrite_delete_and_persist() {
+    let root = unique_root("custom-template-test");
+    let config = root.join("config").join("settings.json");
+    let mut core = AppCore::new(Some(config.clone())).expect("audio device is required for this test");
+    assert!(core.state().custom_templates.is_empty());
+
+    let element = serde_json::json!({
+        "type": "Container", "id": "my-card", "rect": [5, 6, 200, 80], "radius": 10,
+        "children": [
+            { "type": "Image", "id": "my-card-bg", "rect": [0, 0, 200, 80], "color": "panel",
+              "anchor": ["left", "top", "right", "bottom"] },
+            { "type": "Text", "id": "my-card-title", "rect": [8, 8, 184, 20], "bind": "track.title",
+              "style": { "color": "text" } }
+        ]
+    });
+    let saved = core.save_custom_template("  My Card  ", &element).expect("save container");
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].name, "My Card", "name is trimmed");
+    assert_eq!(saved[0].element["type"], "Container");
+    assert_eq!(saved[0].element["rect"], serde_json::json!([5.0, 6.0, 200.0, 80.0]));
+    assert_eq!(saved[0].element["children"].as_array().map(Vec::len), Some(2));
+    assert!(saved[0].element.get("anchor").is_none(), "default anchor is omitted");
+    assert_eq!(core.state().custom_templates, saved);
+    let tick = core.tick();
+    assert!(tick.state.is_some_and(|state| state.custom_templates.len() == 1), "state snapshot carries templates");
+
+    // Overwrite by case-insensitive name with a changed size.
+    let updated = serde_json::json!({ "type": "Container", "id": "other", "rect": [0, 0, 220, 90], "children": [] });
+    let saved = core.save_custom_template("my card", &updated).expect("overwrite");
+    assert_eq!(saved.len(), 1, "case-insensitive overwrite");
+    assert_eq!(saved[0].name, "my card");
+    assert_eq!(saved[0].element["rect"], serde_json::json!([0.0, 0.0, 220.0, 90.0]));
+
+    // Validation: name, element type and size.
+    assert!(core.save_custom_template("   ", &element).is_err(), "empty name");
+    assert!(core.save_custom_template(&"가".repeat(41), &element).is_err(), "name over 40 chars");
+    assert!(core.save_custom_template("bad\u{0007}name", &element).is_err(), "control char in name");
+    let text_element = serde_json::json!({ "type": "Text", "id": "t", "rect": [0, 0, 40, 20] });
+    assert!(core.save_custom_template("Text Only", &text_element).is_err(), "non-container rejected");
+    assert!(core.save_custom_template("Unknown", &serde_json::json!({ "type": "Nope" })).is_err());
+    let tiny = serde_json::json!({ "type": "Container", "id": "c", "rect": [0, 0, 4, 20], "children": [] });
+    assert!(core.save_custom_template("Tiny", &tiny).is_err(), "too small");
+    let huge = serde_json::json!({ "type": "Container", "id": "c", "rect": [0, 0, 5000, 20], "children": [] });
+    assert!(core.save_custom_template("Huge", &huge).is_err(), "too large");
+    assert_eq!(core.state().custom_templates.len(), 1, "failed saves do not change the list");
+
+    // Persisted and restored on restart.
+    let reopened = AppCore::new(Some(config.clone())).expect("reopen core");
+    assert_eq!(reopened.state().custom_templates.len(), 1);
+    assert_eq!(reopened.state().custom_templates[0].name, "my card");
+    assert_eq!(reopened.state().custom_templates[0].element["rect"][2], serde_json::json!(220.0));
+
+    // Limit: 20 entries, overwriting an existing one still works at the limit.
+    let mut core = AppCore::new(Some(config.clone())).expect("reopen mutable core");
+    for n in 2..=20 {
+        let element = serde_json::json!({ "type": "Container", "id": format!("c-{n}"), "rect": [0, 0, 120, 40], "children": [] });
+        core.save_custom_template(&format!("Template {n}"), &element).expect("within limit");
+    }
+    assert_eq!(core.state().custom_templates.len(), 20);
+    let overflow = serde_json::json!({ "type": "Container", "id": "over", "rect": [0, 0, 100, 40], "children": [] });
+    assert!(core.save_custom_template("Overflow", &overflow).is_err(), "21st template rejected");
+    core.save_custom_template("Template 20", &updated).expect("overwrite at limit");
+    assert_eq!(core.state().custom_templates.len(), 20);
+    assert_eq!(core.state().custom_templates[19].name, "Template 20");
+    assert_eq!(core.state().custom_templates[19].element["rect"], serde_json::json!([0.0, 0.0, 220.0, 90.0]));
+
+    // Delete is case-insensitive; deleting a missing name is a no-op.
+    let remaining = core.delete_custom_template("MY CARD").expect("delete");
+    assert_eq!(remaining.len(), 19);
+    assert!(remaining.iter().all(|item| item.name.to_lowercase() != "my card"));
+    let remaining = core.delete_custom_template("does-not-exist").expect("noop delete");
+    assert_eq!(remaining.len(), 19);
+    let persisted: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("read settings")).expect("settings json");
+    assert_eq!(persisted["customTemplates"].as_array().map(Vec::len), Some(19));
+
+    let _ = fs::remove_dir_all(&root);
+}

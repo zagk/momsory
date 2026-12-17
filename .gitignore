@@ -1,0 +1,11 @@
+node_modules/
+dist/
+target/
+src-tauri/gen/
+src-tauri/target/
+*.log
+*-preview.png
+preview-check.png
+.DS_Store
+Thumbs.db
+keys/

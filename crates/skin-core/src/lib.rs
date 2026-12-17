@@ -1,0 +1,790 @@
+//! momsory skin format v1: typed model, binding/action catalog, semantic
+//! validation with actionable diagnostics, canonical formatting and the
+//! built-in demo skin. Everything here is AI-friendly: explicit JSON, stable
+//! ids, deterministic output, no scripts.
+
+pub mod bindings {
+    #[derive(Debug, Clone, Copy)]
+    pub struct BindingSpec {
+        pub name: &'static str,
+        /// For bindings: "text" | "boolean" | "number". For actions: "button" | "slider".
+        pub kind: &'static str,
+        pub description: &'static str,
+    }
+
+    pub const TEXT_BINDINGS: &[BindingSpec] = &[
+        BindingSpec { name: "track.title", kind: "text", description: "Current track title; empty when no track is loaded." },
+        BindingSpec { name: "track.artist", kind: "text", description: "Current track artist; empty when unknown." },
+        BindingSpec { name: "track.album", kind: "text", description: "Current track album; empty when unknown." },
+        BindingSpec { name: "track.fileName", kind: "text", description: "Current track file name including extension." },
+        BindingSpec { name: "track.path", kind: "text", description: "Absolute path of the current track." },
+        BindingSpec { name: "player.status", kind: "text", description: "\"playing\", \"paused\" or \"stopped\"." },
+        BindingSpec { name: "player.positionText", kind: "text", description: "Elapsed time formatted as m:ss (interpolated)." },
+        BindingSpec { name: "player.durationText", kind: "text", description: "Total time of the current track formatted as m:ss." },
+    ];
+
+    pub const BOOLEAN_BINDINGS: &[BindingSpec] = &[
+        BindingSpec { name: "player.playing", kind: "boolean", description: "True while a track is playing." },
+        BindingSpec { name: "player.paused", kind: "boolean", description: "True while playback is paused." },
+        BindingSpec { name: "player.stopped", kind: "boolean", description: "True when playback is stopped." },
+        BindingSpec { name: "player.queueEmpty", kind: "boolean", description: "True when the playlist contains no tracks." },
+        BindingSpec { name: "player.shuffle", kind: "boolean", description: "True when shuffle mode is enabled." },
+        BindingSpec { name: "player.eqEnabled", kind: "boolean", description: "True when the equalizer is enabled." },
+        BindingSpec { name: "player.repeatActive", kind: "boolean", description: "True when repeat mode is 'all' or 'one'." },
+        BindingSpec { name: "player.repeatOne", kind: "boolean", description: "True when repeat mode is 'one'." },
+    ];
+
+    pub const NUMBER_BINDINGS: &[BindingSpec] = &[
+        BindingSpec { name: "player.positionMs", kind: "number", description: "Elapsed playback position in milliseconds (interpolated)." },
+        BindingSpec { name: "player.durationMs", kind: "number", description: "Current track duration in milliseconds (0 without a track)." },
+        BindingSpec { name: "player.volume", kind: "number", description: "Volume between 0 and 1." },
+        BindingSpec { name: "player.queueLength", kind: "number", description: "Number of tracks in the playlist." },
+    ];
+
+    pub const ACTIONS: &[BindingSpec] = &[
+        BindingSpec { name: "player.togglePlay", kind: "button", description: "Toggle play/pause; starts playback when stopped." },
+        BindingSpec { name: "player.play", kind: "button", description: "Start or resume playback." },
+        BindingSpec { name: "player.pause", kind: "button", description: "Pause playback if currently playing." },
+        BindingSpec { name: "player.next", kind: "button", description: "Skip to the next track according to repeat/shuffle rules." },
+        BindingSpec { name: "player.previous", kind: "button", description: "Previous track (restarts the current track after 3 seconds)." },
+        BindingSpec { name: "player.stop", kind: "button", description: "Stop playback." },
+        BindingSpec { name: "player.toggleShuffle", kind: "button", description: "Toggle shuffle mode." },
+        BindingSpec { name: "player.cycleRepeat", kind: "button", description: "Cycle repeat mode: off -> all -> one." },
+        BindingSpec { name: "player.toggleEq", kind: "button", description: "Open or close the equalizer panel." },
+        BindingSpec { name: "player.seek", kind: "slider", description: "Slider value action: seek to the value in milliseconds." },
+        BindingSpec { name: "player.setVolume", kind: "slider", description: "Slider value action: set the volume (value 0..1)." },
+    ];
+}
+
+mod validate;
+
+pub mod builtin;
+pub mod layout;
+pub mod model;
+pub mod preview;
+
+pub use model::*;
+pub use validate::{validate, Diagnostic};
+
+use std::path::Path;
+
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+/// Parses skin JSON without semantic validation.
+pub fn parse_skin(source: &str) -> Result<Skin, Vec<Diagnostic>> {
+    serde_json::from_str::<Skin>(source).map_err(|error| {
+        vec![Diagnostic::with_hint(
+            "PARSE_ERROR",
+            format!("line {} column {}", error.line(), error.column()),
+            error.to_string(),
+            "Check JSON syntax, field names (camelCase) and value types. Run `skin inspect` for the widget/field catalog.",
+        )]
+    })
+}
+
+/// Parses and semantically validates skin JSON. When `base_dir` is provided
+/// (a skin folder), referenced asset files are checked on disk as well.
+pub fn validate_skin(source: &str, base_dir: Option<&Path>) -> Result<Skin, Vec<Diagnostic>> {
+    let skin = parse_skin(source)?;
+    let diagnostics = validate::validate(&skin, base_dir);
+    if diagnostics.is_empty() {
+        Ok(skin)
+    } else {
+        Err(diagnostics)
+    }
+}
+
+/// Counts all elements in the tree, including nested container children.
+pub fn count_elements(elements: &[Element]) -> usize {
+    elements
+        .iter()
+        .map(|element| 1 + element.children().map(count_elements).unwrap_or(0))
+        .sum()
+}
+
+/// Deterministic canonical formatting (2-space indentation, sorted maps,
+/// trailing newline).
+pub fn format_skin(skin: &Skin) -> String {
+    let mut text = serde_json::to_string_pretty(skin).unwrap_or_default();
+    text.push('\n');
+    text
+}
+
+/// Machine-readable catalog for AI agents and the skin editor.
+pub fn catalog() -> serde_json::Value {
+    use bindings::{ACTIONS, BOOLEAN_BINDINGS, NUMBER_BINDINGS, TEXT_BINDINGS};
+    use serde_json::json;
+
+    fn specs(list: &[bindings::BindingSpec]) -> Vec<serde_json::Value> {
+        list.iter()
+            .map(|spec| {
+                json!({
+                    "name": spec.name,
+                    "kind": spec.kind,
+                    "description": spec.description,
+                })
+            })
+            .collect()
+    }
+
+    json!({
+        "formatVersion": FORMAT_VERSION,
+        "idPattern": "^[a-z0-9][a-z0-9-]{1,63}$",
+        "elementIdPattern": "^[a-z0-9][a-z0-9-]{0,63}$",
+        "conventions": {
+            "json": "camelCase field names; unknown fields are rejected.",
+            "layout": "Tree of absolutely positioned elements: top-level rect = [x, y, width, height] in skin pixels; Container children use [x, y, width, height] relative to the container's top-left and must stay inside it. Sibling order is z-order (later siblings draw on top); a container draws before (under) its children. Max 8 nesting levels and 512 elements total.",
+            "anchor": "Every element accepts optional anchor: an array of edges from [\"left\", \"top\", \"right\", \"bottom\"] (default [\"left\", \"top\"]). When the parent (skin root or container) is resized: a single edge pins the element to that edge (size unchanged); left+right (or top+bottom) stretches the element along that axis; neither edge centers it on that axis ([] centers on both axes). rect values are authored for the parent's current size; `skin preview --size WxH` re-flows anchors for another root size.",
+            "responsive": "Optional skin-level boolean `responsive` (default false). When true the app stretches the skin root width to the available stage width (never below size.width; height stays size.height) and re-flows top-level elements with the anchor rules before drawing; nested containers then re-flow their own children. Preview any target size with `skin preview --size WxH`.",
+            "theme": "Every color/font field takes a token name from theme.colors / theme.fonts, never a raw CSS value.",
+            "resources": "resources maps kebab-case keys to { src } paths relative to the skin folder (svg, png, jpg, jpeg, webp, gif, bmp). No absolute paths or '..'.",
+            "skins": "User skins live in <app config>/skins/<id>/skin.json and assets; folder name must equal the skin id.",
+        },
+        "widgets": {
+            "Image": {
+                "purpose": "Static picture, 9-slice scalable frame, or flat color rectangle.",
+                "required": ["id", "rect"],
+                "optional": ["resource", "color", "opacity", "radius", "inset", "anchor"],
+                "notes": "Provide resource (resources key) or color (theme.colors token). inset: [left, top, right, bottom] in source pixels enables 9-slice scaling: corners stay pixel-sized, edges/center stretch (requires resource)."
+            },
+            "Text": {
+                "purpose": "Single-line text with ellipsis, either bound to live data or static.",
+                "required": ["id", "rect"],
+                "optional": ["bind", "text", "fallback", "style", "anchor"],
+                "styleFields": ["font", "color", "align", "letterSpacing", "uppercase", "opacity"],
+                "notes": "bind is a text binding; fallback is shown when the bound value is empty. align: left|center|right."
+            },
+            "Button": {
+                "purpose": "Clickable image button with optional resource swaps and binding-driven states.",
+                "required": ["id", "rect", "resource", "action"],
+                "optional": ["hoverResource", "pressedResource", "disabledResource", "alternate", "tooltip", "disabledWhen", "activeWhen", "anchor"],
+                "notes": "alternate = { when: <boolean binding>, resource: <resource key> } overrides the icon while `when` is true (e.g. play -> pause). When disabled and disabledResource is set it replaces the icon instead of dimming. action is a button action."
+            },
+            "Slider": {
+                "purpose": "Interactive value slider for seeking or volume.",
+                "required": ["id", "rect", "bind", "action"],
+                "optional": ["maxBind", "style", "anchor"],
+                "styleFields": ["trackColor", "fillColor", "thumbColor", "thumbSize", "trackHeight"],
+                "notes": "Seek: bind player.positionMs, maxBind player.durationMs, action player.seek. Volume: bind player.volume, action player.setVolume (no maxBind)."
+            },
+            "SeekBar": {
+                "purpose": "Alias of Slider restricted to seeking.",
+                "required": ["id", "rect", "bind", "maxBind", "action"],
+                "optional": ["style", "anchor"],
+                "notes": "Must use bind player.positionMs, maxBind player.durationMs, action player.seek."
+            },
+            "CoverArt": {
+                "purpose": "Album art of the current track's folder; built-in placeholder when no image exists.",
+                "required": ["id", "rect"],
+                "optional": ["radius", "anchor"],
+                "notes": "Automatically shows the current track's auto-detected folder cover."
+            },
+            "Spectrum": {
+                "purpose": "Live spectrum visualizer fed by the Rust FFT worker.",
+                "required": ["id", "rect"],
+                "optional": ["bars", "style", "anchor"],
+                "styleFields": ["lowColor", "highColor", "gap"],
+                "notes": "bars: 8..=64 (default 24). Only streams data while playing."
+            },
+            "Animator": {
+                "purpose": "Frame-by-frame sprite animation from a horizontal sprite strip resource (e.g. bouncing EQ bars).",
+                "required": ["id", "rect", "resource", "frames"],
+                "optional": ["fps", "loop", "playWhen", "anchor"],
+                "notes": "resource is a single image strip of `frames` (2..=64) equal-width frames laid out left to right. fps 1..=60 (default 12). loop defaults to true. playWhen is a boolean binding: frame 0 is shown while it is false."
+            },
+            "Container": {
+                "purpose": "Layout group: holds child elements in coordinates relative to the container's top-left; containers can nest.",
+                "required": ["id", "rect", "children"],
+                "optional": ["anchor", "clip", "radius"],
+                "notes": "children is an array of elements (all widget types, including Container). Child rects must stay inside the container. clip defaults to true (children are cut at the container bounds; radius > 0 rounds the clip); set clip: false to let children draw outside. Element ids must be unique across the whole skin, including nested children."
+            }
+        },
+        "textBindings": specs(TEXT_BINDINGS),
+        "booleanBindings": specs(BOOLEAN_BINDINGS),
+        "numberBindings": specs(NUMBER_BINDINGS),
+        "actions": specs(ACTIONS),
+    })
+}
+
+pub fn mime_for_path(path: &str) -> &'static str {
+    let extension = Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.to_ascii_lowercase())
+        .unwrap_or_default();
+    match extension.as_str() {
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "bmp" => "image/bmp",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Encodes asset bytes as a `data:` URL usable directly in the WebView.
+pub fn data_url(path: &str, bytes: &[u8]) -> String {
+    format!("data:{};base64,{}", mime_for_path(path), STANDARD.encode(bytes))
+}
+
+/// Decodes a base64 `data:` URL (as produced by `data_url`) back to bytes.
+pub fn decode_data_url(url: &str) -> Result<Vec<u8>, String> {
+    let rest = url
+        .strip_prefix("data:")
+        .ok_or_else(|| "not a data URL".to_string())?;
+    let (meta, payload) = rest
+        .split_once(',')
+        .ok_or_else(|| "malformed data URL".to_string())?;
+    if !meta.ends_with(";base64") {
+        return Err("only base64 data URLs are supported".to_string());
+    }
+    STANDARD
+        .decode(payload)
+        .map_err(|error| format!("invalid base64 payload: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtin_demo_is_valid_and_deterministic() {
+        let skin = validate_skin(builtin::CLASSIC_DEMO_JSON, None).expect("builtin skin must be valid");
+        assert_eq!(skin.id, "classic-demo");
+        let formatted = format_skin(&skin);
+        let reparsed = parse_skin(&formatted).expect("formatted skin must parse");
+        assert_eq!(skin, reparsed, "fmt -> parse must be lossless");
+        assert_eq!(formatted, format_skin(&reparsed), "fmt must be idempotent");
+    }
+
+    #[test]
+    fn invalid_skin_reports_actionable_diagnostics() {
+        let source = r##"{
+          "formatVersion": 1,
+          "id": "bad-skin",
+          "name": "Bad",
+          "size": { "width": 300, "height": 150 },
+          "theme": { "colors": { "accent": "#ffa42b" }, "fonts": { "title": "700 16px sans-serif" } },
+          "resources": {},
+          "elements": [
+            { "type": "Text", "id": "dup", "rect": [0, 0, 100, 20], "bind": "track.bogus",
+              "style": { "color": "nope", "font": "missing" } },
+            { "type": "Text", "id": "dup", "rect": [250, 140, 100, 20], "text": "hi",
+              "style": { "color": "accent" } },
+            { "type": "Button", "id": "play", "rect": [10, 10, 40, 40], "resource": "nope",
+              "action": "player.seek" },
+            { "type": "Slider", "id": "volume", "rect": [10, 60, 100, 10], "bind": "player.positionMs",
+              "maxBind": "player.durationMs", "action": "player.setVolume" }
+          ]
+        }"##;
+        let diagnostics = validate_skin(source, None).expect_err("must be invalid");
+        let codes: Vec<&str> = diagnostics.iter().map(|d| d.code.as_str()).collect();
+        for expected in [
+            "UNKNOWN_BINDING",
+            "UNKNOWN_COLOR_TOKEN",
+            "UNKNOWN_FONT_TOKEN",
+            "DUPLICATE_ELEMENT_ID",
+            "RECT_OUT_OF_BOUNDS",
+            "UNKNOWN_RESOURCE",
+            "ACTION_KIND_MISMATCH",
+            "SLIDER_BINDING_MISMATCH",
+        ] {
+            assert!(codes.contains(&expected), "missing {expected} in {codes:?}");
+        }
+        // Every diagnostic carries a JSON path and a hint.
+        for diagnostic in &diagnostics {
+            assert!(!diagnostic.path.is_empty(), "missing path: {diagnostic:?}");
+            assert!(diagnostic.hint.is_some(), "missing hint: {diagnostic:?}");
+        }
+    }
+
+    #[test]
+    fn unknown_fields_and_bad_json_are_parse_errors() {
+        let unknown = r#"{ "formatVersion": 1, "id": "x-skin", "name": "X", "size": {"width":300,"height":150}, "theme": {"colors": {}, "fonts": {}}, "elements": [], "surprise": true }"#;
+        let error = validate_skin(unknown, None).unwrap_err();
+        assert_eq!(error[0].code, "PARSE_ERROR");
+        assert!(error[0].message.contains("surprise"), "{}", error[0].message);
+
+        let bad_json = "{ not json";
+        let error = validate_skin(bad_json, None).unwrap_err();
+        assert_eq!(error[0].code, "PARSE_ERROR");
+    }
+
+    #[test]
+    fn missing_asset_is_reported_when_base_dir_is_given() {
+        let source = r##"{
+          "formatVersion": 1,
+          "id": "asset-skin",
+          "name": "Assets",
+          "size": { "width": 300, "height": 150 },
+          "theme": { "colors": { "accent": "#ffa42b" }, "fonts": {} },
+          "resources": { "bg": { "src": "assets/does-not-exist.svg" } },
+          "elements": [{ "type": "Image", "id": "bg", "rect": [0, 0, 300, 150], "resource": "bg" }]
+        }"##;
+        // Without a base dir only the structure is validated.
+        assert!(validate_skin(source, None).is_ok());
+        let diagnostics = validate_skin(source, Some(Path::new("."))).unwrap_err();
+        assert!(diagnostics.iter().any(|d| d.code == "MISSING_ASSET"));
+    }
+
+    #[test]
+    fn animator_and_disabled_resource_validate() {
+        let source = r##"{
+          "formatVersion": 1,
+          "id": "anim-skin",
+          "name": "Anim",
+          "size": { "width": 200, "height": 100 },
+          "theme": { "colors": { "accent": "#ffa42b" }, "fonts": {} },
+          "resources": { "strip": { "src": "assets/strip.svg" }, "idle": { "src": "assets/idle.svg" } },
+          "elements": [
+            { "type": "Animator", "id": "spin", "rect": [10, 10, 40, 20], "resource": "strip",
+              "frames": 6, "fps": 12, "loop": true, "playWhen": "player.playing" },
+            { "type": "Button", "id": "play", "rect": [60, 10, 40, 40], "resource": "strip",
+              "disabledResource": "idle", "action": "player.togglePlay", "disabledWhen": "player.queueEmpty" }
+          ]
+        }"##;
+        let skin = validate_skin(source, None).expect("animator skin should validate");
+        assert_eq!(skin.elements.len(), 2);
+        let formatted = format_skin(&skin);
+        assert!(formatted.contains("\"playWhen\": \"player.playing\""));
+
+        let bad = source
+            .replace("\"frames\": 6", "\"frames\": 1")
+            .replace("\"fps\": 12", "\"fps\": 200")
+            .replace("player.playing", "player.bogus")
+            .replace("\"disabledResource\": \"idle\"", "\"disabledResource\": \"missing\"");
+        let diagnostics = validate_skin(&bad, None).expect_err("must be invalid");
+        let codes: Vec<&str> = diagnostics.iter().map(|d| d.code.as_str()).collect();
+        for expected in [
+            "INVALID_ANIMATOR_FRAMES",
+            "INVALID_ANIMATOR_FPS",
+            "UNKNOWN_BINDING",
+            "UNKNOWN_RESOURCE",
+        ] {
+            assert!(codes.contains(&expected), "missing {expected} in {codes:?}");
+        }
+    }
+
+    #[test]
+    fn image_inset_validation_and_preview() {
+        let good = r##"{
+          "formatVersion": 1, "id": "frame-skin", "name": "Frame",
+          "size": { "width": 320, "height": 160 },
+          "theme": { "colors": { "accent": "#ffa42b" }, "fonts": {} },
+          "resources": { "frame": { "src": "assets/bg.svg" } },
+          "elements": [
+            { "type": "Image", "id": "frame", "rect": [10, 10, 300, 140], "resource": "frame", "inset": [20, 20, 20, 20] }
+          ]
+        }"##;
+        let skin = validate_skin(good, None).expect("9-slice skin should validate");
+        let builtin_assets: std::collections::BTreeMap<&str, &str> =
+            builtin::classic_demo_assets().into_iter().collect();
+        let mut assets = std::collections::BTreeMap::new();
+        assets.insert(
+            "assets/bg.svg".to_string(),
+            builtin_assets["assets/bg.svg"].as_bytes().to_vec(),
+        );
+        let png = preview::render_preview(&skin, &assets, 1.0).expect("render 9-slice preview");
+        assert_eq!(&png[..4], &[0x89, b'P', b'N', b'G']);
+
+        let too_large = good.replace("[20, 20, 20, 20]", "[200, 20, 200, 20]");
+        let diagnostics = validate_skin(&too_large, None).expect_err("inset too large");
+        assert!(diagnostics.iter().any(|d| d.code == "IMAGE_INSET_TOO_LARGE"));
+
+        let negative = good.replace("[20, 20, 20, 20]", "[-1, 20, 20, 20]");
+        let diagnostics = validate_skin(&negative, None).expect_err("negative inset");
+        assert!(diagnostics.iter().any(|d| d.code == "INVALID_IMAGE_INSET"));
+
+        let no_resource = good.replace("\"resource\": \"frame\", ", "");
+        let diagnostics = validate_skin(&no_resource, None).expect_err("inset without resource");
+        assert!(diagnostics.iter().any(|d| d.code == "IMAGE_INSET_NO_RESOURCE"));
+    }
+
+    #[test]
+    fn preview_renders_png_for_builtin_skin() {
+        let skin = validate_skin(builtin::CLASSIC_DEMO_JSON, None).expect("builtin skin");
+        let assets: std::collections::BTreeMap<String, Vec<u8>> = builtin::classic_demo_assets()
+            .into_iter()
+            .map(|(src, content)| (src.to_string(), content.as_bytes().to_vec()))
+            .collect();
+        let png = preview::render_preview(&skin, &assets, 1.0).expect("render preview");
+        assert_eq!(&png[..4], &[0x89, b'P', b'N', b'G']);
+        assert!(png.len() > 8000, "preview PNG unexpectedly small: {}", png.len());
+
+        let small = preview::render_preview(&skin, &assets, 0.5).expect("scaled preview");
+        assert_eq!(&small[..4], &[0x89, b'P', b'N', b'G']);
+        assert!(small.len() < png.len(), "half-scale PNG should be smaller");
+
+        // Missing asset data is reported as an error, not a panic.
+        let empty = std::collections::BTreeMap::new();
+        assert!(preview::render_preview(&skin, &empty, 1.0).is_err());
+    }
+
+    #[test]
+    fn catalog_lists_widgets_and_bindings() {
+        let value = catalog();
+        assert_eq!(value["formatVersion"], 1);
+        for widget in [
+            "Image", "Text", "Button", "Slider", "SeekBar", "CoverArt", "Spectrum", "Animator",
+            "Container",
+        ] {
+            assert!(value["widgets"].get(widget).is_some(), "missing widget {widget}");
+        }
+        let text = value["textBindings"].as_array().expect("array");
+        assert!(text.iter().any(|item| item["name"] == "track.title"));
+        let actions = value["actions"].as_array().expect("array");
+        assert!(actions.iter().any(|item| item["name"] == "player.seek" && item["kind"] == "slider"));
+        assert!(value["conventions"]["anchor"].is_string(), "anchor conventions documented");
+        let required = value["widgets"]["Container"]["required"].as_array().expect("array");
+        assert!(required.iter().any(|item| item == "children"));
+        let text_optional = value["widgets"]["Text"]["optional"].as_array().expect("array");
+        assert!(text_optional.iter().any(|item| item == "anchor"));
+    }
+
+    const NESTED_SKIN: &str = r##"{
+      "formatVersion": 1, "id": "nested-skin", "name": "Nested",
+      "size": { "width": 400, "height": 240 },
+      "theme": { "colors": { "accent": "#ffa42b", "panel": "#121a23" }, "fonts": { "body": "500 13px sans-serif" } },
+      "resources": { "go": { "src": "assets/go.svg" } },
+      "elements": [
+        { "type": "Image", "id": "bg", "rect": [0, 0, 400, 240], "color": "panel",
+          "anchor": ["left", "top", "right", "bottom"] },
+        { "type": "Container", "id": "panel", "rect": [20, 20, 360, 200],
+          "anchor": ["left", "top", "right", "bottom"], "clip": true, "radius": 12,
+          "children": [
+            { "type": "Text", "id": "heading", "rect": [12, 12, 200, 20], "text": "Hi" },
+            { "type": "Container", "id": "actions", "rect": [12, 140, 336, 48], "anchor": ["left", "bottom", "right"],
+              "children": [
+                { "type": "Button", "id": "go", "rect": [292, 4, 40, 40], "resource": "go", "action": "player.togglePlay", "anchor": ["right", "top"] }
+              ] }
+          ] }
+      ]
+    }"##;
+
+    #[test]
+    fn container_and_anchor_validate() {
+        let skin = validate_skin(NESTED_SKIN, None).expect("nested skin should validate");
+        assert_eq!(count_elements(&skin.elements), 5);
+        assert_eq!(skin.elements[0].anchor().0.len(), 4);
+        let panel = match &skin.elements[1] {
+            Element::Container(item) => item,
+            other => panic!("expected container, got {:?}", other.id()),
+        };
+        assert_eq!(panel.children.len(), 2);
+        assert_eq!(panel.clip, Some(true));
+        assert_eq!(panel.radius, Some(12.0));
+        let actions = match &panel.children[1] {
+            Element::Container(item) => item,
+            other => panic!("expected nested container, got {:?}", other.id()),
+        };
+        assert_eq!(actions.anchor.0.len(), 3);
+        assert_eq!(actions.children[0].id(), "go");
+
+        // Canonical formatting: default anchor (["left", "top"]) is omitted, others are kept.
+        let formatted = format_skin(&skin);
+        assert_eq!(formatted.matches("\"anchor\"").count(), 4, "{formatted}");
+        assert!(formatted.contains("\"children\""));
+        let reparsed = parse_skin(&formatted).expect("formatted nested skin must parse");
+        assert_eq!(skin, reparsed, "fmt -> parse must be lossless for containers");
+        assert_eq!(formatted, format_skin(&reparsed), "fmt must be idempotent");
+
+        // Child rects are checked against their container's bounds.
+        let outside = NESTED_SKIN.replace("[292, 4, 40, 40]", "[320, 4, 40, 40]");
+        let diagnostics = validate_skin(&outside, None).expect_err("child outside container");
+        let out_of_bounds = diagnostics
+            .iter()
+            .find(|d| d.code == "RECT_OUT_OF_BOUNDS")
+            .expect("RECT_OUT_OF_BOUNDS");
+        assert!(
+            out_of_bounds.path.contains("elements[1].children[1].children[0].rect"),
+            "path: {}",
+            out_of_bounds.path
+        );
+
+        // Element ids are unique across the whole tree, including container children.
+        let duplicate = NESTED_SKIN.replace("\"id\": \"heading\"", "\"id\": \"go\"");
+        let diagnostics = validate_skin(&duplicate, None).expect_err("duplicate nested id");
+        assert!(diagnostics.iter().any(|d| d.code == "DUPLICATE_ELEMENT_ID"));
+
+        // Duplicate anchor edges are reported with the nested path.
+        let dup_anchor = NESTED_SKIN.replace(
+            "\"anchor\": [\"right\", \"top\"]",
+            "\"anchor\": [\"right\", \"top\", \"right\"]",
+        );
+        let diagnostics = validate_skin(&dup_anchor, None).expect_err("duplicate anchor edge");
+        let dup = diagnostics
+            .iter()
+            .find(|d| d.code == "DUPLICATE_ANCHOR")
+            .expect("DUPLICATE_ANCHOR");
+        assert!(dup.path.ends_with(".anchor"), "path: {}", dup.path);
+
+        // Invalid radius, unknown anchor edge and missing children are rejected too.
+        let bad_radius = NESTED_SKIN.replace("\"radius\": 12", "\"radius\": -4");
+        let diagnostics = validate_skin(&bad_radius, None).expect_err("negative radius");
+        assert!(diagnostics.iter().any(|d| d.code == "INVALID_RADIUS"));
+
+        let bad_edge = NESTED_SKIN.replace("[\"right\", \"top\"]", "[\"right\", \"middle\"]");
+        let diagnostics = validate_skin(&bad_edge, None).expect_err("unknown anchor edge");
+        assert_eq!(diagnostics[0].code, "PARSE_ERROR");
+
+        let missing_children = r##"{
+          "formatVersion": 1, "id": "no-children", "name": "X",
+          "size": { "width": 200, "height": 100 },
+          "theme": { "colors": {}, "fonts": {} },
+          "elements": [{ "type": "Container", "id": "box", "rect": [0, 0, 50, 50] }]
+        }"##;
+        let diagnostics = validate_skin(missing_children, None).expect_err("children required");
+        assert_eq!(diagnostics[0].code, "PARSE_ERROR");
+    }
+
+    #[test]
+    fn container_depth_is_limited() {
+        let mut value = serde_json::json!({
+            "type": "Text", "id": "leaf", "rect": [0, 0, 20, 10], "text": "x"
+        });
+        for level in (0..10).rev() {
+            value = serde_json::json!({
+                "type": "Container",
+                "id": format!("level-{level}"),
+                "rect": [0, 0, 120, 60],
+                "children": [value]
+            });
+        }
+        let deep = serde_json::json!({
+            "formatVersion": 1, "id": "deep-skin", "name": "Deep",
+            "size": { "width": 120, "height": 60 },
+            "theme": { "colors": {}, "fonts": {} },
+            "elements": [value]
+        });
+        let diagnostics = validate_skin(&deep.to_string(), None).expect_err("too deep");
+        assert!(
+            diagnostics.iter().any(|d| d.code == "CONTAINER_TOO_DEEP"),
+            "{diagnostics:?}"
+        );
+    }
+
+    const ANCHOR_SKIN: &str = r##"{
+      "formatVersion": 1, "id": "anchor-skin", "name": "Anchors",
+      "size": { "width": 400, "height": 240 },
+      "theme": { "colors": { "c": "#ffffff" }, "fonts": {} },
+      "resources": { "dot": { "src": "assets/dot.svg" } },
+      "elements": [
+        { "type": "Image", "id": "bg", "rect": [0, 0, 400, 240], "color": "c",
+          "anchor": ["left", "top", "right", "bottom"] },
+        { "type": "Container", "id": "panel", "rect": [20, 20, 200, 100],
+          "anchor": ["left", "top", "right", "bottom"],
+          "children": [
+            { "type": "Image", "id": "fill", "rect": [0, 0, 200, 100], "color": "c",
+              "anchor": ["left", "top", "right", "bottom"] },
+            { "type": "Button", "id": "pin", "rect": [160, 70, 30, 20], "resource": "dot",
+              "action": "player.togglePlay", "anchor": ["right", "bottom"] },
+            { "type": "Text", "id": "center", "rect": [90, 40, 20, 20], "text": "c", "anchor": [] },
+            { "type": "Text", "id": "fixed", "rect": [5, 5, 40, 10], "text": "f" }
+          ] }
+      ]
+    }"##;
+
+    #[test]
+    fn anchor_layout_reflows_children() {
+        use crate::layout::{anchored_rect, resize_children, resize_skin};
+
+        // Pure anchor math: edges, stretch, centering and minimum size.
+        let all = Anchor(vec![
+            AnchorEdge::Left,
+            AnchorEdge::Right,
+            AnchorEdge::Top,
+            AnchorEdge::Bottom,
+        ]);
+        assert_eq!(
+            anchored_rect([10.0, 10.0, 20.0, 20.0], &all, (100.0, 100.0), (150.0, 120.0)),
+            [10.0, 10.0, 70.0, 40.0]
+        );
+        let right_top = Anchor(vec![AnchorEdge::Right, AnchorEdge::Top]);
+        assert_eq!(
+            anchored_rect([10.0, 10.0, 20.0, 20.0], &right_top, (100.0, 100.0), (150.0, 120.0)),
+            [60.0, 10.0, 20.0, 20.0]
+        );
+        let centered = Anchor(vec![]);
+        assert_eq!(
+            anchored_rect([10.0, 10.0, 20.0, 20.0], &centered, (100.0, 100.0), (150.0, 120.0)),
+            [35.0, 20.0, 20.0, 20.0]
+        );
+        // Shrinking below the element size keeps a positive size (min 1px).
+        assert_eq!(
+            anchored_rect([0.0, 0.0, 20.0, 20.0], &all, (100.0, 100.0), (50.0, 50.0)),
+            [0.0, 0.0, 1.0, 1.0]
+        );
+        // Default anchor (left/top) never moves.
+        let default = Anchor::default();
+        assert_eq!(
+            anchored_rect([10.0, 10.0, 20.0, 20.0], &default, (100.0, 100.0), (200.0, 200.0)),
+            [10.0, 10.0, 20.0, 20.0]
+        );
+
+        // Full root resize: top-level anchors re-flow, and nested containers
+        // propagate the size change to their own anchored children.
+        let mut skin = validate_skin(ANCHOR_SKIN, None).expect("anchor skin should validate");
+        resize_skin(&mut skin, 520.0, 300.0);
+        assert_eq!((skin.size.width, skin.size.height), (520.0, 300.0));
+        assert_eq!(skin.elements[0].rect(), [0.0, 0.0, 520.0, 300.0]);
+        assert_eq!(skin.elements[1].rect(), [20.0, 20.0, 320.0, 160.0]);
+        let children = skin.elements[1].children().expect("panel children");
+        assert_eq!(children[0].rect(), [0.0, 0.0, 320.0, 160.0], "stretch fill");
+        assert_eq!(children[1].rect(), [280.0, 130.0, 30.0, 20.0], "right/bottom pin");
+        assert_eq!(children[2].rect(), [150.0, 70.0, 20.0, 20.0], "centered");
+        assert_eq!(children[3].rect(), [5.0, 5.0, 40.0, 10.0], "default left/top stays");
+        assert!(validate(&skin, None).is_empty(), "resized layout must stay valid");
+
+        // resize_children is a no-op when sizes match.
+        let before = skin.clone();
+        let mut same = skin.elements[1].children().unwrap().to_vec();
+        resize_children(&mut same, (320.0, 160.0), (320.0, 160.0));
+        assert_eq!(same, skin.elements[1].children().unwrap());
+        assert_eq!(skin, before);
+    }
+
+    #[test]
+    fn responsive_flag_roundtrips_and_is_omitted_when_false() {
+        let base = r##"{
+          "formatVersion": 1, "id": "resp-skin", "name": "Responsive",
+          "size": { "width": 400, "height": 200 },
+          "theme": { "colors": { "bg": "#101010" }, "fonts": {} },
+          "elements": [
+            { "type": "Image", "id": "bg", "rect": [0, 0, 400, 200], "color": "bg",
+              "anchor": ["left", "top", "right", "bottom"] }
+          ]
+        }"##;
+        let fixed = parse_skin(base).expect("non-responsive skin parses");
+        assert!(!fixed.responsive);
+        assert!(!format_skin(&fixed).contains("responsive"));
+
+        let responsive_json = base.replace(
+            "\"size\": { \"width\": 400, \"height\": 200 },",
+            "\"size\": { \"width\": 400, \"height\": 200 }, \"responsive\": true,",
+        );
+        let responsive = validate_skin(&responsive_json, None).expect("responsive skin validates");
+        assert!(responsive.responsive);
+        let formatted = format_skin(&responsive);
+        assert!(formatted.contains("\"responsive\": true"), "{formatted}");
+        let reparsed = parse_skin(&formatted).expect("formatted responsive skin parses");
+        assert_eq!(responsive, reparsed);
+        assert_eq!(formatted, format_skin(&reparsed));
+
+        // Resizing the root re-flows anchored top-level elements.
+        let mut resized = responsive.clone();
+        layout::resize_skin(&mut resized, 720.0, 200.0);
+        assert_eq!(resized.elements[0].rect(), [0.0, 0.0, 720.0, 200.0]);
+    }
+
+    #[test]
+    fn preview_state_and_animator_frame_fixtures() {
+        use crate::preview::{render_preview_with, PreviewOptions, PreviewState};
+
+        let source = r##"{
+          "formatVersion": 1, "id": "fixture-skin", "name": "Fixture",
+          "size": { "width": 160, "height": 90 },
+          "theme": { "colors": { "bg": "#101010", "text": "#ffffff" }, "fonts": {} },
+          "resources": {
+            "strip": { "src": "assets/strip.svg" },
+            "play": { "src": "assets/play.svg" },
+            "pause": { "src": "assets/pause.svg" }
+          },
+          "elements": [
+            { "type": "Image", "id": "bg", "rect": [0, 0, 160, 90], "color": "bg" },
+            { "type": "Animator", "id": "anim", "rect": [10, 10, 20, 20], "resource": "strip", "frames": 4, "fps": 8 },
+            { "type": "Text", "id": "status", "rect": [10, 40, 140, 16], "bind": "player.status",
+              "style": { "color": "text" } },
+            { "type": "Button", "id": "play", "rect": [120, 60, 24, 24], "resource": "play",
+              "alternate": { "when": "player.playing", "resource": "pause" }, "action": "player.togglePlay" }
+          ]
+        }"##;
+        let skin = validate_skin(source, None).expect("fixture skin should validate");
+        let mut assets = std::collections::BTreeMap::new();
+        assets.insert(
+            "assets/strip.svg".to_string(),
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="20"><rect x="0" width="20" height="20" fill="#ff0000"/><rect x="20" width="20" height="20" fill="#00ff00"/><rect x="40" width="20" height="20" fill="#0000ff"/><rect x="60" width="20" height="20" fill="#ffff00"/></svg>"##
+                .to_vec(),
+        );
+        assets.insert(
+            "assets/play.svg".to_string(),
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="#ff0000"/></svg>"##
+                .to_vec(),
+        );
+        assets.insert(
+            "assets/pause.svg".to_string(),
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="#00ff00"/></svg>"##
+                .to_vec(),
+        );
+        let pixel = |png: &[u8], x: u32, y: u32| -> [u8; 4] {
+            let pixmap = resvg::tiny_skia::Pixmap::decode_png(png).expect("decode preview PNG");
+            let offset = ((y * pixmap.width() + x) * 4) as usize;
+            let data = pixmap.data();
+            [data[offset], data[offset + 1], data[offset + 2], data[offset + 3]]
+        };
+        let render = |state: PreviewState, frame: usize| {
+            render_preview_with(
+                &skin,
+                &assets,
+                1.0,
+                PreviewOptions {
+                    state,
+                    frame,
+                    fixture: None,
+                },
+            )
+            .expect("render fixture preview")
+        };
+
+        // Playing + frame 0: animator shows the first (red) strip frame and the
+        // button uses the alternate icon (green) while `player.playing` is true.
+        let playing = render(PreviewState::Playing, 0);
+        assert_eq!(pixel(&playing, 20, 20), [255, 0, 0, 255], "animator frame 0");
+        assert_eq!(pixel(&playing, 132, 72), [0, 255, 0, 255], "playing alternate icon");
+
+        // Frame selection shifts the sprite strip; the index wraps modulo frames.
+        let frame2 = render(PreviewState::Playing, 2);
+        assert_eq!(pixel(&frame2, 20, 20), [0, 0, 255, 255], "animator frame 2");
+        let frame5 = render(PreviewState::Playing, 5);
+        assert_eq!(pixel(&frame5, 20, 20), [0, 255, 0, 255], "frame 5 % 4 == 1");
+
+        // Paused: base (red) icon, different image from playing.
+        let paused = render(PreviewState::Paused, 0);
+        assert_eq!(pixel(&paused, 132, 72), [255, 0, 0, 255], "paused base icon");
+        assert_eq!(pixel(&paused, 20, 20), [255, 0, 0, 255], "animator still frame 0");
+        assert_ne!(playing, paused, "status bindings change the render");
+
+        // Stopped: base icon too, but status text and bound values differ from paused.
+        let stopped = render(PreviewState::Stopped, 0);
+        assert_eq!(pixel(&stopped, 132, 72), [255, 0, 0, 255]);
+        assert_ne!(paused, stopped, "stopped fixture differs from paused");
+
+        assert_eq!(PreviewState::parse("Paused"), Some(PreviewState::Paused));
+        assert_eq!(PreviewState::parse("stop"), Some(PreviewState::Stopped));
+        assert_eq!(PreviewState::parse("nope"), None);
+        assert_eq!(PreviewState::Playing.as_str(), "playing");
+    }
+
+    #[test]
+    fn preview_renders_nested_containers() {
+        let mut skin = validate_skin(ANCHOR_SKIN, None).expect("anchor skin");
+        let mut assets = std::collections::BTreeMap::new();
+        assets.insert(
+            "assets/dot.svg".to_string(),
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="#ffa42b"/></svg>"##.to_vec(),
+        );
+        let png = preview::render_preview(&skin, &assets, 1.0).expect("render nested preview");
+        assert_eq!(&png[..4], &[0x89, b'P', b'N', b'G']);
+        assert_eq!(u32::from_be_bytes([png[16], png[17], png[18], png[19]]), 400);
+        assert_eq!(u32::from_be_bytes([png[20], png[21], png[22], png[23]]), 240);
+
+        // Preview at another target size re-flows anchors (as `skin preview --size` does).
+        layout::resize_skin(&mut skin, 520.0, 300.0);
+        let wide = preview::render_preview(&skin, &assets, 1.0).expect("render resized preview");
+        assert_eq!(&wide[..4], &[0x89, b'P', b'N', b'G']);
+        assert_eq!(u32::from_be_bytes([wide[16], wide[17], wide[18], wide[19]]), 520);
+        assert_eq!(u32::from_be_bytes([wide[20], wide[21], wide[22], wide[23]]), 300);
+        assert_ne!(wide, png, "resized preview should differ from the original");
+        assert!(wide.len() > 200, "resized preview PNG unexpectedly small: {}", wide.len());
+    }
+}

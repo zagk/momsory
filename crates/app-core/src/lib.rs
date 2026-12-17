@@ -1,0 +1,3046 @@
+//! momsory application core.
+//!
+//! Single source of truth for playback state, the queue, folder scanning,
+//! repeat/shuffle, equalizer settings, playlist view and settings persistence.
+//! The Tauri layer is a thin adapter over this crate.
+
+use std::cell::Cell;
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use audio_core::{
+    replaygain, AudioEngine, AudioEvent, NextTrack, EQ_BANDS, EQ_GAIN_LIMIT_DB, SPECTRUM_BANDS,
+};
+use plugin_host::PluginHost;
+use serde::{Deserialize, Serialize};
+use walkdir::WalkDir;
+
+mod index;
+use index::{LibraryIndex, ScanContext, TrackMeta};
+mod search;
+mod plugins;
+pub use plugins::PluginInfo;
+mod skins;
+pub use skins::{SkinBundle, SkinInfo};
+
+const AUDIO_EXTENSIONS: &[&str] = &["mp3", "flac", "wav", "ogg", "oga", "m4a", "aac"];
+const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp", "bmp", "gif"];
+const MAX_COVER_BYTES: u64 = 12 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Track {
+    pub id: String,
+    pub path: String,
+    pub file_name: String,
+    /// Path relative to the source folder it was added from, using `/` separators.
+    pub relative_path: String,
+    /// Absolute containing folder, used as the gallery grouping key.
+    pub folder_key: String,
+    /// Folder relative to its source root (`.` for the source root itself).
+    pub folder_label: String,
+    /// Auto-detected folder artwork (cover/folder/front/album/artwork or first image).
+    pub cover_path: Option<String>,
+    pub title: String,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub duration_ms: u64,
+    pub track_number: Option<u32>,
+    /// ReplayGain track values from tags (gain in dB, peak as a linear ratio).
+    pub replaygain_track_gain: Option<f32>,
+    pub replaygain_track_peak: Option<f32>,
+    /// ReplayGain album values from tags (fallback to track values when absent).
+    pub replaygain_album_gain: Option<f32>,
+    pub replaygain_album_peak: Option<f32>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum PlaybackStatus {
+    Stopped,
+    Playing,
+    Paused,
+}
+
+/// Sort key for the playlist queue.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum SortKey {
+    Title,
+    Artist,
+    Album,
+    Duration,
+    FileName,
+    Folder,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum RepeatMode {
+    #[default]
+    Off,
+    All,
+    One,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum PlaylistView {
+    #[default]
+    List,
+    Gallery,
+}
+
+/// A named search query saved as a reusable "smart playlist".
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SmartPlaylist {
+    pub name: String,
+    pub query: String,
+}
+
+/// User-defined container template ("symbol"): a reusable `Container` subtree
+/// saved from the skin maker and persisted in settings.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomTemplate {
+    pub name: String,
+    /// Normalized skin-core `Element` JSON (always a Container).
+    pub element: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum ReplayGainMode {
+    #[default]
+    Off,
+    Track,
+    Album,
+}
+
+/// Files ticked so far by the background initial scan (`scanned` / `total`).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanProgress {
+    pub scanned: usize,
+    pub total: usize,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayerState {
+    /// Monotonic snapshot sequence; the UI ignores snapshots older than the last applied one.
+    pub state_seq: u64,
+    /// True while the initial background library scan is still running.
+    pub scanning: bool,
+    /// Progress of the running background scan (`None` outside the initial scan).
+    pub scan_progress: Option<ScanProgress>,
+    pub status: PlaybackStatus,
+    pub current_track: Option<Track>,
+    pub current_index: Option<usize>,
+    pub queue: Vec<Track>,
+    pub volume: f32,
+    pub sources: Vec<String>,
+    pub error: Option<String>,
+    pub repeat_mode: RepeatMode,
+    pub shuffle: bool,
+    pub eq_enabled: bool,
+    pub eq_gains: [f32; EQ_BANDS],
+    pub playlist_view: PlaylistView,
+    /// Saved smart playlists (named search queries); not active until applied in the UI.
+    pub smart_playlists: Vec<SmartPlaylist>,
+    /// User-defined container templates ("symbols") saved from the skin maker.
+    pub custom_templates: Vec<CustomTemplate>,
+    /// Active skin id: "default" (Modern UI) or a skin id such as "classic-demo".
+    pub active_skin: String,
+    /// All available skins (built-in + valid user skins).
+    pub skins: Vec<SkinInfo>,
+    /// Available plugins (DSP + visualizer, built-in + user) with enabled flags/params.
+    pub plugins: Vec<PluginInfo>,
+    /// Id of the active visualizer plugin, or None for the built-in spectrum bars.
+    pub active_visualizer: Option<String>,
+    /// ReplayGain loudness normalization mode.
+    pub replay_gain: ReplayGainMode,
+    /// Whether configured source folders are watched for filesystem changes.
+    pub watch_folders: bool,
+}
+
+/// Result of reconciling the queue with the configured sources on disk.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RescanSummary {
+    pub added: usize,
+    pub removed: usize,
+    pub updated: usize,
+    pub changed: bool,
+}
+
+/// Snapshot of the configured library needed to scan it off the core lock.
+#[derive(Debug, Clone)]
+pub struct ScanRequest {
+    config_path: Option<PathBuf>,
+    sources: Vec<String>,
+    excluded: HashSet<String>,
+    saved_order: Vec<String>,
+}
+
+/// Result of an off-lock background scan (`run_background_scan`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BackgroundScan {
+    /// Tracks read so far (complete list, or partial when `cancelled`).
+    pub tracks: Vec<Track>,
+    /// True when the scan stopped early because the cancel flag was set.
+    pub cancelled: bool,
+    pub scanned: usize,
+    pub total: usize,
+}
+
+impl BackgroundScan {
+    /// Completed result with no cancellation and no progress metadata.
+    pub fn complete(tracks: Vec<Track>) -> Self {
+        let count = tracks.len();
+        Self {
+            tracks,
+            cancelled: false,
+            scanned: count,
+            total: count,
+        }
+    }
+}
+
+/// Scans the library described by `request` on the current thread, using its own
+/// SQLite index connection. `on_progress` is called as files are ticked
+/// (starting with `0/total`) and `cancel` stops the scan at the next file
+/// boundary. A complete scan prunes stale index rows; a cancelled scan keeps
+/// index rows for unscanned files. Apply the result with
+/// `AppCore::finish_background_scan`.
+pub fn run_background_scan(
+    request: ScanRequest,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(usize, usize),
+) -> BackgroundScan {
+    let mut index = request
+        .config_path
+        .as_ref()
+        .and_then(|path| LibraryIndex::open_default(path));
+    let total = count_audio_files(&request.sources);
+    on_progress(0, total);
+
+    let mut ctx = ScanContext::with_progress(index.as_mut(), total, cancel, on_progress);
+    let tracks = scan_sources(
+        &request.sources,
+        &request.excluded,
+        &request.saved_order,
+        &mut ctx,
+    );
+    let cancelled = ctx.cancelled();
+    let scanned = ctx.scanned();
+    ctx.flush();
+    if !cancelled {
+        let keep: HashSet<String> = tracks
+            .iter()
+            .map(|track| track.path.to_lowercase())
+            .collect();
+        ctx.retain(&keep);
+    }
+    BackgroundScan {
+        tracks,
+        cancelled,
+        scanned,
+        total,
+    }
+}
+
+/// Counts the audio files a full scan will tick (sources are walked the same
+/// way as `scan_sources`, so excluded/duplicate sources count the same).
+fn count_audio_files(sources: &[String]) -> usize {
+    let mut total = 0usize;
+    for source in sources {
+        let Ok(canonical) = fs::canonicalize(source) else {
+            continue;
+        };
+        if canonical.is_dir() {
+            total += WalkDir::new(&canonical)
+                .follow_links(false)
+                .into_iter()
+                .filter_map(Result::ok)
+                .filter(|entry| entry.file_type().is_file() && is_audio_file(entry.path()))
+                .count();
+        } else if is_audio_file(&canonical) {
+            total += 1;
+        }
+    }
+    total
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PositionUpdate {
+    pub position_ms: u64,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TickResult {
+    /// Present when something other than playback position/spectrum changed.
+    pub state: Option<PlayerState>,
+    /// Present when the UI should re-anchor its position clock.
+    pub position: Option<PositionUpdate>,
+    /// Present while the visualizer is active and audio is playing.
+    pub spectrum: Option<[f32; SPECTRUM_BANDS]>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Settings {
+    volume: Option<f32>,
+    sources: Vec<String>,
+    /// Lower-cased track paths removed from the playlist; skipped on restore.
+    excluded_tracks: Vec<String>,
+    /// Saved queue order (absolute paths) so manual reordering survives restarts.
+    track_order: Vec<String>,
+    repeat_mode: RepeatMode,
+    shuffle: bool,
+    eq_enabled: bool,
+    eq_gains: [f32; EQ_BANDS],
+    playlist_view: PlaylistView,
+    /// Reusable named search queries ("smart playlists").
+    smart_playlists: Vec<SmartPlaylist>,
+    /// User-defined container templates saved from the skin maker.
+    custom_templates: Vec<CustomTemplate>,
+    skin: String,
+    /// Enabled DSP plugin ids in processing order.
+    plugins_enabled: Vec<String>,
+    /// Active visualizer plugin id (None = built-in spectrum bars).
+    active_visualizer: Option<String>,
+    /// Stored DSP parameter values: plugin id -> param id -> value.
+    plugin_params: BTreeMap<String, BTreeMap<String, f32>>,
+    /// ReplayGain mode: off | track | album.
+    replay_gain: ReplayGainMode,
+    /// Watch configured source folders and rescan on changes (default on).
+    watch_folders: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            volume: None,
+            sources: Vec::new(),
+            excluded_tracks: Vec::new(),
+            track_order: Vec::new(),
+            repeat_mode: RepeatMode::Off,
+            shuffle: false,
+            eq_enabled: false,
+            eq_gains: [0.0; EQ_BANDS],
+            playlist_view: PlaylistView::List,
+            smart_playlists: Vec::new(),
+            custom_templates: Vec::new(),
+            skin: skins::DEFAULT_SKIN_ID.to_string(),
+            plugins_enabled: Vec::new(),
+            active_visualizer: None,
+            plugin_params: BTreeMap::new(),
+            replay_gain: ReplayGainMode::Off,
+            watch_folders: true,
+        }
+    }
+}
+
+/// Chooses ReplayGain tags according to the active mode and converts them into
+/// a safe linear gain (channel math lives in `audio_core::replaygain`).
+pub fn replaygain_gain_for_mode(
+    mode: ReplayGainMode,
+    track_gain: Option<f32>,
+    track_peak: Option<f32>,
+    album_gain: Option<f32>,
+    album_peak: Option<f32>,
+) -> f32 {
+    match mode {
+        ReplayGainMode::Off => 1.0,
+        ReplayGainMode::Track => replaygain::linear_gain(track_gain, track_peak),
+        ReplayGainMode::Album => {
+            if album_gain.is_some() {
+                replaygain::linear_gain(album_gain, album_peak)
+            } else {
+                replaygain::linear_gain(track_gain, track_peak)
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PendingAdvance {
+    from_serial: u64,
+    next_serial: u64,
+    next_index: usize,
+    boundary_frames: Option<u64>,
+}
+
+pub struct AppCore {
+    engine: AudioEngine,
+    config_path: Option<PathBuf>,
+    /// SQLite metadata cache next to settings.json (best-effort; None if unavailable).
+    index: Option<LibraryIndex>,
+    settings: Settings,
+    queue: Vec<Track>,
+    current_index: Option<usize>,
+    status: PlaybackStatus,
+    serial: u64,
+    error: Option<String>,
+    state_dirty: bool,
+    last_position: Option<PositionUpdate>,
+    repeat_mode: RepeatMode,
+    shuffle: bool,
+    shuffle_order: Vec<usize>,
+    shuffle_pos: usize,
+    eq_enabled: bool,
+    eq_gains: [f32; EQ_BANDS],
+    spectrum_active: bool,
+    playlist_view: PlaylistView,
+    active_skin: String,
+    plugin_host: PluginHost,
+    replay_gain: ReplayGainMode,
+    pending_advance: Option<PendingAdvance>,
+    serial_seq: u64,
+    /// Incremented on every `state()` snapshot (guards the UI against stale events).
+    state_seq: Cell<u64>,
+    /// True until the deferred initial library scan has been applied.
+    scanning: bool,
+    /// Progress of the running background scan (None when not scanning).
+    scan_progress: Option<ScanProgress>,
+}
+
+impl AppCore {
+    /// Creates the core and restores the library immediately (blocking; used by
+    /// tests and tools that need a ready queue).
+    pub fn new(config_path: Option<PathBuf>) -> Result<Self, String> {
+        Self::create(config_path, false)
+    }
+
+    /// Creates the core without scanning sources: the queue starts empty and
+    /// `PlayerState.scanning` is true. Call [`Self::begin_scan`],
+    /// [`run_background_scan`] on a worker thread, then
+    /// [`Self::finish_background_scan`] to populate the queue while keeping the
+    /// UI responsive (used by the Tauri host).
+    pub fn new_deferred(config_path: Option<PathBuf>) -> Result<Self, String> {
+        Self::create(config_path, true)
+    }
+
+    fn create(config_path: Option<PathBuf>, defer_scan: bool) -> Result<Self, String> {
+        let settings = config_path
+            .as_ref()
+            .and_then(|path| fs::read_to_string(path).ok())
+            .and_then(|text| serde_json::from_str::<Settings>(&text).ok())
+            .unwrap_or_default();
+
+        let engine = AudioEngine::new().map_err(|e| e.to_string())?;
+        let plugin_host = PluginHost::new()
+            .map_err(|error| format!("플러그인 호스트 초기화 실패: {}", error.0))?;
+        let index = config_path
+            .as_ref()
+            .and_then(|path| LibraryIndex::open_default(path));
+        let volume = settings.volume.unwrap_or(0.7).clamp(0.0, 1.0);
+        let eq_enabled = settings.eq_enabled;
+        let eq_gains = settings
+            .eq_gains
+            .map(|gain| gain.clamp(-EQ_GAIN_LIMIT_DB, EQ_GAIN_LIMIT_DB));
+        let repeat_mode = settings.repeat_mode;
+        let shuffle = settings.shuffle;
+        let playlist_view = settings.playlist_view;
+        let replay_gain = settings.replay_gain;
+        let skins_dir = config_path
+            .as_ref()
+            .and_then(|path| path.parent().map(|parent| parent.join("skins")));
+        let mut active_skin = settings.skin.clone();
+        if active_skin != skins::DEFAULT_SKIN_ID
+            && skins::load_bundle(skins_dir.as_deref(), &active_skin).is_err()
+        {
+            // Stored skin was removed or became invalid: fall back to the Modern UI.
+            active_skin = skins::DEFAULT_SKIN_ID.to_string();
+        }
+
+        engine.set_volume(volume);
+        engine.set_eq_enabled(eq_enabled);
+        engine.set_eq_gains(eq_gains);
+        engine.set_spectrum_active(false);
+
+        let mut core = Self {
+            engine,
+            config_path,
+            index,
+            settings,
+            queue: Vec::new(),
+            current_index: None,
+            status: PlaybackStatus::Stopped,
+            serial: 0,
+            error: None,
+            state_dirty: true,
+            last_position: None,
+            repeat_mode,
+            shuffle,
+            shuffle_order: Vec::new(),
+            shuffle_pos: 0,
+            eq_enabled,
+            eq_gains,
+            spectrum_active: false,
+            playlist_view,
+            active_skin,
+            plugin_host,
+            replay_gain,
+            pending_advance: None,
+            serial_seq: 0,
+            state_seq: Cell::new(0),
+            scanning: defer_scan,
+            scan_progress: None,
+        };
+        core.settings.volume = Some(volume);
+        core.settings.replay_gain = replay_gain;
+        core.settings.eq_enabled = eq_enabled;
+        core.settings.eq_gains = eq_gains;
+        core.settings.skin = core.active_skin.clone();
+
+        // Restore previously added folders / files, honoring removed tracks and
+        // the saved manual queue order. (No settings writes during restore.)
+        // Deferred cores leave the queue empty; the host fills it via
+        // `begin_scan` / `run_background_scan` / `finish_background_scan`.
+        if !defer_scan {
+            let excluded: HashSet<String> = core
+                .settings
+                .excluded_tracks
+                .iter()
+                .map(|path| path.to_lowercase())
+                .collect();
+            core.queue = {
+                let mut ctx = ScanContext::new(core.index.as_mut());
+                let tracks = scan_sources(
+                    &core.settings.sources,
+                    &excluded,
+                    &core.settings.track_order,
+                    &mut ctx,
+                );
+                ctx.flush();
+                let keep: HashSet<String> = tracks
+                    .iter()
+                    .map(|track| track.path.to_lowercase())
+                    .collect();
+                ctx.retain(&keep);
+                tracks
+            };
+        }
+        core.error = None;
+        if core.shuffle && core.shuffle_order.len() != core.queue.len() {
+            core.shuffle_order = shuffled_order(core.queue.len(), core.current_index);
+            core.shuffle_pos = 0;
+        }
+
+        // Prune plugin ids that no longer exist (by kind), then build the DSP chain.
+        let discovered = plugins::discover_plugins(core.plugins_dir().as_deref());
+        let dsp_ids: HashSet<&str> = discovered
+            .iter()
+            .filter(|plugin| plugin.manifest.kind == "dsp")
+            .map(|plugin| plugin.manifest.id.as_str())
+            .collect();
+        let visualizer_ids: HashSet<&str> = discovered
+            .iter()
+            .filter(|plugin| plugin.manifest.kind == "visualizer")
+            .map(|plugin| plugin.manifest.id.as_str())
+            .collect();
+        core.settings
+            .plugins_enabled
+            .retain(|id| dsp_ids.contains(id.as_str()));
+        if core
+            .settings
+            .active_visualizer
+            .as_deref()
+            .is_some_and(|id| !visualizer_ids.contains(id))
+        {
+            core.settings.active_visualizer = None;
+        }
+        if let Err(error) = core.rebuild_plugins() {
+            core.error = Some(error);
+        }
+        core.state_dirty = true;
+
+        Ok(core)
+    }
+
+    pub fn state(&self) -> PlayerState {
+        let state_seq = self.state_seq.get() + 1;
+        self.state_seq.set(state_seq);
+        PlayerState {
+            state_seq,
+            scanning: self.scanning,
+            scan_progress: self.scan_progress,
+            status: self.status,
+            current_track: self.current_index.and_then(|i| self.queue.get(i).cloned()),
+            current_index: self.current_index,
+            queue: self.queue.clone(),
+            volume: self.engine.volume(),
+            sources: self.settings.sources.clone(),
+            error: self.error.clone(),
+            repeat_mode: self.repeat_mode,
+            shuffle: self.shuffle,
+            eq_enabled: self.eq_enabled,
+            eq_gains: self.eq_gains,
+            playlist_view: self.playlist_view,
+            smart_playlists: self.settings.smart_playlists.clone(),
+            custom_templates: self.settings.custom_templates.clone(),
+            active_skin: self.active_skin.clone(),
+            skins: skins::list_skins(self.skins_dir().as_deref()),
+            plugins: self.list_plugins(),
+            active_visualizer: self.settings.active_visualizer.clone(),
+            replay_gain: self.replay_gain,
+            watch_folders: self.settings.watch_folders,
+        }
+    }
+
+    fn skins_dir(&self) -> Option<PathBuf> {
+        self.config_path
+            .as_ref()
+            .and_then(|path| path.parent().map(|parent| parent.join("skins")))
+    }
+
+    fn plugins_dir(&self) -> Option<PathBuf> {
+        self.config_path
+            .as_ref()
+            .and_then(|path| path.parent().map(|parent| parent.join("plugins")))
+    }
+
+    pub fn list_plugins(&self) -> Vec<PluginInfo> {
+        plugins::discover_plugins(self.plugins_dir().as_deref())
+            .into_iter()
+            .map(|plugin| {
+                let enabled = if plugin.manifest.kind == "dsp" {
+                    self.settings
+                        .plugins_enabled
+                        .iter()
+                        .any(|id| id == &plugin.manifest.id)
+                } else {
+                    self.settings.active_visualizer.as_deref()
+                        == Some(plugin.manifest.id.as_str())
+                };
+                let stored = self.settings.plugin_params.get(&plugin.manifest.id);
+                plugins::plugin_info(&plugin, enabled, stored)
+            })
+            .collect()
+    }
+
+    fn rebuild_plugins(&mut self) -> Result<(), String> {
+        let discovered = plugins::discover_plugins(self.plugins_dir().as_deref());
+        let mut instances = Vec::new();
+        let mut errors = Vec::new();
+        for id in self.settings.plugins_enabled.clone() {
+            let Some(plugin) = discovered
+                .iter()
+                .find(|plugin| plugin.manifest.id == id)
+            else {
+                errors.push(format!("플러그인을 찾을 수 없습니다: {id}"));
+                continue;
+            };
+            match plugins::load_instance(&self.plugin_host, plugin) {
+                Ok(mut instance) => {
+                    let values =
+                        plugins::param_values(plugin, self.settings.plugin_params.get(&id));
+                    match instance.apply_params(&values) {
+                        Ok(()) => instances.push(instance),
+                        Err(error) => errors.push(format!(
+                            "{}: 파라미터 초기화 실패: {}",
+                            plugin.manifest.name, error.0
+                        )),
+                    }
+                }
+                Err(error) => errors.push(error),
+            }
+        }
+        self.engine.set_plugins(instances);
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join(" / "))
+        }
+    }
+
+    /// Enables/disables a DSP plugin (validates load + ABI + params first) or
+    /// activates/deactivates a visualizer plugin (at most one active).
+    pub fn set_plugin_enabled(&mut self, id: &str, enabled: bool) -> Result<(), String> {
+        let discovered = plugins::discover_plugins(self.plugins_dir().as_deref());
+        let Some(plugin) = discovered
+            .iter()
+            .find(|plugin| plugin.manifest.id == id)
+        else {
+            return Err(format!("플러그인을 찾을 수 없습니다: {id}"));
+        };
+
+        if plugin.manifest.kind == "visualizer" {
+            if enabled {
+                self.settings.active_visualizer = Some(id.to_string());
+            } else if self.settings.active_visualizer.as_deref() == Some(id) {
+                self.settings.active_visualizer = None;
+            }
+            self.state_dirty = true;
+            self.save_settings();
+            return Ok(());
+        }
+
+        if enabled {
+            let mut instance = plugins::load_instance(&self.plugin_host, plugin)?;
+            let values = plugins::param_values(plugin, self.settings.plugin_params.get(id));
+            instance.apply_params(&values).map_err(|error| {
+                format!(
+                    "플러그인 '{}' 파라미터 초기화 실패: {}",
+                    plugin.manifest.name, error.0
+                )
+            })?;
+            if !self.settings.plugins_enabled.iter().any(|item| item == id) {
+                self.settings.plugins_enabled.push(id.to_string());
+            }
+        } else {
+            self.settings.plugins_enabled.retain(|item| item != id);
+        }
+
+        let result = self.rebuild_plugins();
+        self.state_dirty = true;
+        self.save_settings();
+        result
+    }
+
+    /// Updates one DSP parameter: clamps to the manifest range, persists it and
+    /// pushes it into the live plugin chain when the plugin is enabled.
+    pub fn set_plugin_param(
+        &mut self,
+        plugin_id: &str,
+        param_id: &str,
+        value: f32,
+    ) -> Result<(), String> {
+        let discovered = plugins::discover_plugins(self.plugins_dir().as_deref());
+        let Some(plugin) = discovered.iter().find(|plugin| plugin.manifest.id == plugin_id)
+        else {
+            return Err(format!("플러그인을 찾을 수 없습니다: {plugin_id}"));
+        };
+        if plugin.manifest.kind != "dsp" {
+            return Err("시각화 플러그인에는 파라미터가 없습니다".to_string());
+        }
+        let Some(param_index) = plugin.manifest.params.iter().position(|spec| spec.id == param_id)
+        else {
+            return Err(format!("파라미터를 찾을 수 없습니다: {param_id}"));
+        };
+        let spec = &plugin.manifest.params[param_index];
+        let clamped = if value.is_finite() {
+            value.clamp(spec.min, spec.max)
+        } else {
+            spec.default
+        };
+
+        self.settings
+            .plugin_params
+            .entry(plugin_id.to_string())
+            .or_default()
+            .insert(param_id.to_string(), clamped);
+
+        let mut apply_error = None;
+        if let Some(chain_index) = self
+            .settings
+            .plugins_enabled
+            .iter()
+            .position(|id| id == plugin_id)
+        {
+            if let Err(error) = self.engine.set_plugin_param(chain_index, param_index, clamped) {
+                apply_error = Some(error);
+            }
+        }
+
+        self.state_dirty = true;
+        self.save_settings();
+        if let Some(error) = apply_error {
+            self.error = Some(format!("파라미터 적용 실패: {error}"));
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Returns the JS source of a visualizer plugin (executed in a Web Worker).
+    pub fn get_visualizer_script(&self, id: &str) -> Result<String, String> {
+        let discovered = plugins::discover_plugins(self.plugins_dir().as_deref());
+        let plugin = discovered
+            .iter()
+            .find(|plugin| plugin.manifest.id == id && plugin.manifest.kind == "visualizer")
+            .ok_or_else(|| format!("시각화 플러그인을 찾을 수 없습니다: {id}"))?;
+        plugin.js_source()
+    }
+
+    /// Validates the skin (existence, schema, assets) and activates it.
+    pub fn set_skin(&mut self, id: &str) -> Result<(), String> {
+        if id != skins::DEFAULT_SKIN_ID {
+            skins::load_bundle(self.skins_dir().as_deref(), id)?;
+        }
+        self.active_skin = id.to_string();
+        self.settings.skin = id.to_string();
+        self.state_dirty = true;
+        self.save_settings();
+        Ok(())
+    }
+
+    /// Returns the active skin with all assets as data URLs (None for "default").
+    pub fn get_skin_bundle(&self) -> Result<Option<SkinBundle>, String> {
+        self.get_skin_bundle_for(&self.active_skin)
+    }
+
+    /// Loads any known skin by id (built-in or user) for preview / editing.
+    pub fn get_skin_bundle_for(&self, id: &str) -> Result<Option<SkinBundle>, String> {
+        skins::load_bundle(self.skins_dir().as_deref(), id)
+    }
+
+    /// Validates and saves a user skin written by the skin maker:
+    /// `<config>/skins/<id>/skin.json` (canonical JSON) plus the referenced
+    /// assets decoded from their base64 data URLs. Built-in ids are reserved.
+    pub fn save_user_skin(
+        &mut self,
+        skin_json: &str,
+        assets: &HashMap<String, String>,
+    ) -> Result<SkinInfo, String> {
+        let skin = skin_core::validate_skin(skin_json, None)
+            .map_err(|diagnostics| skins::format_diagnostics(&diagnostics))?;
+
+        if skin.id == skins::DEFAULT_SKIN_ID {
+            return Err("'default'는 스킨 id로 사용할 수 없습니다".to_string());
+        }
+        if skin_core::builtin::builtin_skins()
+            .iter()
+            .any(|(builtin_id, _)| *builtin_id == skin.id)
+        {
+            return Err(format!(
+                "내장 스킨 id '{}'는 사용할 수 없습니다. 새 id를 입력하세요",
+                skin.id
+            ));
+        }
+
+        let skins_dir = self
+            .skins_dir()
+            .ok_or_else(|| "스킨 폴더를 찾을 수 없습니다".to_string())?;
+
+        // Decode & validate every referenced asset before touching the disk.
+        let mut decoded: Vec<(PathBuf, Vec<u8>)> = Vec::new();
+        for resource in skin.resources.values() {
+            let data_url = assets
+                .get(&resource.src)
+                .ok_or_else(|| format!("에셋 데이터가 없습니다: {}", resource.src))?;
+            let bytes = skin_core::decode_data_url(data_url)
+                .map_err(|error| format!("{}: {error}", resource.src))?;
+            let relative = Path::new(&resource.src);
+            let unsafe_path = relative.is_absolute()
+                || relative.components().any(|component| {
+                    matches!(
+                        component,
+                        Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                    )
+                });
+            if unsafe_path {
+                return Err(format!("안전하지 않은 에셋 경로: {}", resource.src));
+            }
+            decoded.push((PathBuf::from(&resource.src), bytes));
+        }
+
+        let skin_dir = skins_dir.join(&skin.id);
+        let existed = skin_dir.exists();
+        let write_result = (|| -> Result<(), String> {
+            fs::create_dir_all(&skin_dir)
+                .map_err(|error| format!("스킨 폴더를 만들 수 없습니다: {error}"))?;
+            for (relative, bytes) in &decoded {
+                let target = skin_dir.join(relative);
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent)
+                        .map_err(|error| format!("에셋 폴더를 만들 수 없습니다: {error}"))?;
+                }
+                fs::write(&target, bytes)
+                    .map_err(|error| format!("에셋을 저장할 수 없습니다: {error}"))?;
+            }
+            fs::write(skin_dir.join("skin.json"), skin_core::format_skin(&skin))
+                .map_err(|error| format!("skin.json을 저장할 수 없습니다: {error}"))?;
+            Ok(())
+        })();
+
+        if let Err(error) = write_result {
+            if !existed {
+                let _ = fs::remove_dir_all(&skin_dir);
+            }
+            return Err(error);
+        }
+
+        // Round-trip check: the freshly written skin must load cleanly.
+        if let Err(error) = skins::load_bundle(Some(&skins_dir), &skin.id) {
+            if !existed {
+                let _ = fs::remove_dir_all(&skin_dir);
+            }
+            return Err(error);
+        }
+
+        self.state_dirty = true;
+        Ok(SkinInfo {
+            id: skin.id.clone(),
+            name: skin.name,
+            author: skin.author,
+            description: skin.description,
+            built_in: false,
+        })
+    }
+
+    /// Adds folders (recursively) and/or supported audio files to the queue.
+    /// Already present tracks are skipped; playback state is left untouched.
+    /// Re-adding a path also restores tracks that were previously removed from it.
+    pub fn add_paths(&mut self, paths: &[String]) -> Result<Vec<Track>, String> {
+        self.add_paths_inner(paths, true)
+    }
+
+    fn add_paths_inner(
+        &mut self,
+        paths: &[String],
+        clear_excluded: bool,
+    ) -> Result<Vec<Track>, String> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut prepared: Vec<Vec<Track>> = Vec::new();
+        let mut new_sources = self.settings.sources.clone();
+        let mut errors: Vec<String> = Vec::new();
+        let mut exclusions_changed = false;
+
+        {
+            let mut ctx = ScanContext::new(self.index.as_mut());
+            for raw in paths {
+                let canonical = match fs::canonicalize(raw) {
+                    Ok(path) => path,
+                    Err(error) => {
+                        errors.push(format!("{raw}: {error}"));
+                        continue;
+                    }
+                };
+                let is_dir = canonical.is_dir();
+
+                // Explicitly adding a folder/file clears earlier removals underneath it,
+                // so drop/re-adding a folder brings its removed tracks back.
+                if clear_excluded {
+                    let canonical_lower = canonical.to_string_lossy().to_lowercase();
+                    let prefix = format!("{}{}", canonical_lower, std::path::MAIN_SEPARATOR);
+                    let before = self.settings.excluded_tracks.len();
+                    self.settings.excluded_tracks.retain(|entry| {
+                        let lower = entry.to_lowercase();
+                        !(lower == canonical_lower || (is_dir && lower.starts_with(&prefix)))
+                    });
+                    exclusions_changed |= self.settings.excluded_tracks.len() != before;
+                }
+
+                let candidates: Vec<Track> = if is_dir {
+                    scan_source(&canonical, &mut ctx)
+                } else if is_audio_file(&canonical) {
+                    vec![scan_single_file(&canonical, &mut ctx)]
+                } else {
+                    errors.push(format!("{raw}: 폴더 또는 지원되는 오디오 파일이 아닙니다"));
+                    continue;
+                };
+
+                let source_string = canonical.to_string_lossy().to_string();
+                if !new_sources
+                    .iter()
+                    .any(|source| source.eq_ignore_ascii_case(&source_string))
+                {
+                    new_sources.push(source_string);
+                }
+                prepared.push(candidates);
+            }
+            ctx.flush();
+        }
+
+        let excluded: HashSet<String> = self
+            .settings
+            .excluded_tracks
+            .iter()
+            .map(|path| path.to_lowercase())
+            .collect();
+        let mut existing: HashSet<String> = self
+            .queue
+            .iter()
+            .map(|track| track.path.to_lowercase())
+            .collect();
+        let mut added: Vec<Track> = Vec::new();
+        for candidates in prepared {
+            for track in candidates {
+                let lower = track.path.to_lowercase();
+                if excluded.contains(&lower) {
+                    continue;
+                }
+                if existing.insert(lower) {
+                    added.push(track);
+                }
+            }
+        }
+
+        if added.is_empty() {
+            if !errors.is_empty() {
+                let message = errors.join(" / ");
+                self.error = Some(message.clone());
+                self.state_dirty = true;
+                return Err(message);
+            }
+            if exclusions_changed {
+                self.state_dirty = true;
+                self.save_settings();
+            }
+            return Ok(added);
+        }
+
+        self.queue.extend(added.iter().cloned());
+        self.settings.sources = new_sources;
+        self.error = None;
+        self.state_dirty = true;
+        self.persist_order();
+        if self.shuffle {
+            self.shuffle_order = shuffled_order(self.queue.len(), self.current_index);
+            self.shuffle_pos = 0;
+        }
+        if self.status != PlaybackStatus::Stopped {
+            self.schedule_gapless();
+        }
+        self.save_settings();
+
+        Ok(added)
+    }
+
+    pub fn play_index(&mut self, index: usize) -> Result<(), String> {
+        let track = self
+            .queue
+            .get(index)
+            .cloned()
+            .ok_or_else(|| format!("invalid queue index: {index}"))?;
+
+        let gain = self.replaygain_gain_for(&track);
+        self.serial = self.allocate_serial();
+        let serial = self.serial;
+        if let Err(error) = self.engine.play_with_gain(&track.path, serial, gain) {
+            let message = error.to_string();
+            self.error = Some(message.clone());
+            self.status = PlaybackStatus::Stopped;
+            self.pending_advance = None;
+            self.state_dirty = true;
+            return Err(message);
+        }
+
+        self.current_index = Some(index);
+        if self.shuffle {
+            if let Some(pos) = self.shuffle_order.iter().position(|&i| i == index) {
+                self.shuffle_pos = pos;
+            }
+        }
+        self.status = PlaybackStatus::Playing;
+        self.error = None;
+        self.last_position = None;
+        self.state_dirty = true;
+        self.schedule_gapless();
+        Ok(())
+    }
+
+    /// Current playback status without cloning the whole player state.
+    pub fn playback_status(&self) -> PlaybackStatus {
+        self.status
+    }
+
+    /// Current track position in milliseconds, or `None` when stopped or idle.
+    pub fn current_position_ms(&self) -> Option<u64> {
+        if self.status == PlaybackStatus::Stopped {
+            return None;
+        }
+        self.current_index?;
+        Some(self.engine.position_ms())
+    }
+
+    pub fn toggle_pause(&mut self) -> Result<(), String> {
+        match self.status {
+            PlaybackStatus::Playing => {
+                self.engine.pause();
+                self.status = PlaybackStatus::Paused;
+            }
+            PlaybackStatus::Paused => {
+                self.engine.resume();
+                self.status = PlaybackStatus::Playing;
+            }
+            PlaybackStatus::Stopped => {
+                if self.queue.is_empty() {
+                    return Ok(());
+                }
+                let index = self
+                    .current_index
+                    .filter(|i| *i < self.queue.len())
+                    .unwrap_or(0);
+                self.play_index(index)?;
+            }
+        }
+        self.state_dirty = true;
+        Ok(())
+    }
+
+    pub fn next_track(&mut self) -> Result<(), String> {
+        let Some(index) = self.current_index else {
+            return Ok(());
+        };
+        let wrap = self.repeat_mode == RepeatMode::All;
+        if let Some(next) = self.next_index_after(index, wrap) {
+            self.play_index(next)?;
+        }
+        Ok(())
+    }
+
+    pub fn prev_track(&mut self) -> Result<(), String> {
+        if self.queue.is_empty() {
+            return Ok(());
+        }
+        if self.status != PlaybackStatus::Stopped && self.engine.position_ms() > 3000 {
+            return self.seek(0);
+        }
+        let Some(index) = self.current_index else {
+            return self.play_index(0);
+        };
+        let len = self.queue.len();
+        let target = if self.shuffle && self.shuffle_order.len() == len {
+            if self.shuffle_pos > 0 {
+                self.shuffle_order[self.shuffle_pos - 1]
+            } else if self.repeat_mode == RepeatMode::All {
+                self.shuffle_order[len - 1]
+            } else {
+                self.shuffle_order[0]
+            }
+        } else if index > 0 {
+            index - 1
+        } else if self.repeat_mode == RepeatMode::All {
+            len - 1
+        } else {
+            0
+        };
+        self.play_index(target)
+    }
+
+    pub fn stop(&mut self) -> Result<(), String> {
+        self.engine.stop();
+        self.status = PlaybackStatus::Stopped;
+        self.pending_advance = None;
+        self.last_position = None;
+        self.state_dirty = true;
+        Ok(())
+    }
+
+    pub fn seek(&mut self, position_ms: u64) -> Result<(), String> {
+        let Some(index) = self.current_index else {
+            return Ok(());
+        };
+        let Some(track) = self.queue.get(index) else {
+            return Ok(());
+        };
+        if self.status == PlaybackStatus::Stopped {
+            return Ok(());
+        }
+
+        // Leave a little room before the end so the decoder does not hit EOF
+        // immediately after seeking.
+        let target = if track.duration_ms > 0 {
+            position_ms.min(track.duration_ms.saturating_sub(100))
+        } else {
+            position_ms
+        };
+
+        if let Err(error) = self.engine.seek(target, self.serial) {
+            let message = error.to_string();
+            self.error = Some(message.clone());
+            self.state_dirty = true;
+            return Err(message);
+        }
+        // The pre-scheduled next track stays valid; its ring boundary will be
+        // re-announced by the worker. Drop the stale boundary until then.
+        if let Some(pending) = self.pending_advance.as_mut() {
+            pending.boundary_frames = None;
+        }
+        self.last_position = None;
+        Ok(())
+    }
+
+    pub fn set_volume(&mut self, volume: f32) -> Result<(), String> {
+        let volume = volume.clamp(0.0, 1.0);
+        self.engine.set_volume(volume);
+        self.settings.volume = Some(volume);
+        self.state_dirty = true;
+        self.save_settings();
+        Ok(())
+    }
+
+    pub fn set_repeat_mode(&mut self, mode: RepeatMode) -> Result<(), String> {
+        self.repeat_mode = mode;
+        self.settings.repeat_mode = mode;
+        if self.status != PlaybackStatus::Stopped {
+            self.schedule_gapless();
+        }
+        self.state_dirty = true;
+        self.save_settings();
+        Ok(())
+    }
+
+    pub fn set_replay_gain_mode(&mut self, mode: ReplayGainMode) -> Result<(), String> {
+        self.replay_gain = mode;
+        self.settings.replay_gain = mode;
+        if self.status != PlaybackStatus::Stopped {
+            if let Some(track) = self
+                .current_index
+                .and_then(|index| self.queue.get(index))
+                .cloned()
+            {
+                let gain = self.replaygain_gain_for(&track);
+                self.engine.set_stream_gain(gain);
+            }
+            self.schedule_gapless();
+        }
+        self.state_dirty = true;
+        self.save_settings();
+        Ok(())
+    }
+
+    fn allocate_serial(&mut self) -> u64 {
+        self.serial_seq = self.serial_seq.wrapping_add(1);
+        self.serial_seq
+    }
+
+    fn replaygain_gain_for(&self, track: &Track) -> f32 {
+        replaygain_gain_for_mode(
+            self.replay_gain,
+            track.replaygain_track_gain,
+            track.replaygain_track_peak,
+            track.replaygain_album_gain,
+            track.replaygain_album_peak,
+        )
+    }
+
+    fn next_gapless_index(&self, index: usize) -> Option<usize> {
+        if self.queue.is_empty() {
+            return None;
+        }
+        match self.repeat_mode {
+            RepeatMode::One => Some(index),
+            _ => self.next_index_after(index, self.repeat_mode == RepeatMode::All),
+        }
+    }
+
+    /// Schedules (or clears) the next track in the audio worker for gapless
+    /// playback and remembers the expected handoff for UI position tracking.
+    fn schedule_gapless(&mut self) {
+        self.pending_advance = None;
+        let Some(current) = self.current_index else {
+            return;
+        };
+        let Some(next_index) = self.next_gapless_index(current) else {
+            let _ = self.engine.set_next_track(None);
+            return;
+        };
+        let Some(track) = self.queue.get(next_index).cloned() else {
+            return;
+        };
+        let next_serial = self.allocate_serial();
+        let gain = self.replaygain_gain_for(&track);
+        match self.engine.set_next_track(Some(NextTrack {
+            path: PathBuf::from(&track.path),
+            serial: next_serial,
+            gain,
+        })) {
+            Ok(()) => {
+                self.pending_advance = Some(PendingAdvance {
+                    from_serial: self.serial,
+                    next_serial,
+                    next_index,
+                    boundary_frames: None,
+                });
+            }
+            Err(error) => {
+                self.error = Some(format!("다음 곡 예약 실패: {error}"));
+                self.state_dirty = true;
+            }
+        }
+    }
+
+    pub fn set_shuffle(&mut self, enabled: bool) -> Result<(), String> {
+        self.shuffle = enabled;
+        if enabled {
+            self.shuffle_order = shuffled_order(self.queue.len(), self.current_index);
+            self.shuffle_pos = 0;
+        } else {
+            self.shuffle_order.clear();
+            self.shuffle_pos = 0;
+        }
+        self.settings.shuffle = enabled;
+        if self.status != PlaybackStatus::Stopped {
+            self.schedule_gapless();
+        }
+        self.state_dirty = true;
+        self.save_settings();
+        Ok(())
+    }
+
+    pub fn set_eq_enabled(&mut self, enabled: bool) -> Result<(), String> {
+        self.eq_enabled = enabled;
+        self.engine.set_eq_enabled(enabled);
+        self.settings.eq_enabled = enabled;
+        self.state_dirty = true;
+        self.save_settings();
+        Ok(())
+    }
+
+    pub fn set_eq_gains(&mut self, gains: [f32; EQ_BANDS]) -> Result<(), String> {
+        let clamped = gains.map(|gain| gain.clamp(-EQ_GAIN_LIMIT_DB, EQ_GAIN_LIMIT_DB));
+        self.eq_gains = clamped;
+        self.engine.set_eq_gains(clamped);
+        self.settings.eq_gains = clamped;
+        self.state_dirty = true;
+        self.save_settings();
+        Ok(())
+    }
+
+    pub fn set_playlist_view(&mut self, view: PlaylistView) -> Result<(), String> {
+        self.playlist_view = view;
+        self.settings.playlist_view = view;
+        self.state_dirty = true;
+        self.save_settings();
+        Ok(())
+    }
+
+    /// Saves (or overwrites by case-insensitive name) a named search query.
+    /// Returns the full saved list so the caller can update its UI immediately.
+    pub fn save_smart_playlist(
+        &mut self,
+        name: &str,
+        query: &str,
+    ) -> Result<Vec<SmartPlaylist>, String> {
+        let name = name.trim();
+        let query = query.trim();
+        if name.is_empty() {
+            return Err("스마트 재생목록 이름을 입력하세요".to_string());
+        }
+        if name.chars().count() > 40 {
+            return Err("스마트 재생목록 이름은 40자 이하여야 합니다".to_string());
+        }
+        if search::parse_query(query).is_empty() {
+            return Err("저장할 검색식이 비어 있거나 올바르지 않습니다".to_string());
+        }
+        if let Some(existing) = self
+            .settings
+            .smart_playlists
+            .iter_mut()
+            .find(|item| item.name.eq_ignore_ascii_case(name))
+        {
+            existing.name = name.to_string();
+            existing.query = query.to_string();
+        } else {
+            if self.settings.smart_playlists.len() >= 20 {
+                return Err("스마트 재생목록은 최대 20개까지 저장할 수 있습니다".to_string());
+            }
+            self.settings.smart_playlists.push(SmartPlaylist {
+                name: name.to_string(),
+                query: query.to_string(),
+            });
+        }
+        self.state_dirty = true;
+        self.save_settings();
+        Ok(self.settings.smart_playlists.clone())
+    }
+
+    /// Deletes the smart playlist with this name (case-insensitive; missing = no-op).
+    pub fn delete_smart_playlist(&mut self, name: &str) -> Result<(), String> {
+        let before = self.settings.smart_playlists.len();
+        self.settings
+            .smart_playlists
+            .retain(|item| !item.name.eq_ignore_ascii_case(name));
+        if self.settings.smart_playlists.len() != before {
+            self.state_dirty = true;
+            self.save_settings();
+        }
+        Ok(())
+    }
+
+    /// Saves a user-defined container template (overwrites by case-insensitive
+    /// name, max 20). The element must deserialize as a skin-core `Container`
+    /// with a sane size; it is stored in normalized serialized form. Returns
+    /// the full list so the editor can update immediately.
+    pub fn save_custom_template(
+        &mut self,
+        name: &str,
+        element: &serde_json::Value,
+    ) -> Result<Vec<CustomTemplate>, String> {
+        let name = name.trim();
+        let count = name.chars().count();
+        if count == 0 {
+            return Err("템플릿 이름을 입력하세요".to_string());
+        }
+        if count > 40 {
+            return Err("템플릿 이름은 40자 이하여야 합니다".to_string());
+        }
+        if name.chars().any(char::is_control) {
+            return Err("템플릿 이름에 제어 문자를 사용할 수 없습니다".to_string());
+        }
+        let parsed: skin_core::Element = serde_json::from_value(element.clone())
+            .map_err(|error| format!("템플릿 요소가 올바른 스킨 요소가 아닙니다: {error}"))?;
+        let normalized = match &parsed {
+            skin_core::Element::Container(container) => {
+                let [_, _, width, height] = container.rect;
+                if !width.is_finite()
+                    || !height.is_finite()
+                    || !(8.0..=4000.0).contains(&width)
+                    || !(8.0..=4000.0).contains(&height)
+                {
+                    return Err("템플릿 컨테이너 크기는 8~4000px여야 합니다".to_string());
+                }
+                serde_json::to_value(&parsed).map_err(|error| error.to_string())?
+            }
+            _ => return Err("컨테이너(Container) 요소만 템플릿으로 저장할 수 있습니다".to_string()),
+        };
+        let key = name.to_lowercase();
+        if let Some(existing) = self
+            .settings
+            .custom_templates
+            .iter_mut()
+            .find(|item| item.name.to_lowercase() == key)
+        {
+            existing.name = name.to_string();
+            existing.element = normalized;
+        } else {
+            if self.settings.custom_templates.len() >= 20 {
+                return Err("사용자 템플릿은 최대 20개까지 저장할 수 있습니다".to_string());
+            }
+            self.settings.custom_templates.push(CustomTemplate {
+                name: name.to_string(),
+                element: normalized,
+            });
+        }
+        self.state_dirty = true;
+        self.save_settings();
+        Ok(self.settings.custom_templates.clone())
+    }
+
+    /// Deletes the user-defined template with this name (case-insensitive;
+    /// missing = no-op). Returns the remaining list.
+    pub fn delete_custom_template(&mut self, name: &str) -> Result<Vec<CustomTemplate>, String> {
+        let key = name.trim().to_lowercase();
+        let before = self.settings.custom_templates.len();
+        self.settings
+            .custom_templates
+            .retain(|item| item.name.to_lowercase() != key);
+        if self.settings.custom_templates.len() != before {
+            self.state_dirty = true;
+            self.save_settings();
+        }
+        Ok(self.settings.custom_templates.clone())
+    }
+
+    /// Enables/disables folder watching (persisted). The host stops or starts
+    /// the filesystem watcher when the state snapshot reflects the change.
+    pub fn set_watch_folders(&mut self, enabled: bool) -> Result<(), String> {
+        if self.settings.watch_folders != enabled {
+            self.settings.watch_folders = enabled;
+            self.state_dirty = true;
+            self.save_settings();
+        }
+        Ok(())
+    }
+
+    /// Full rescan of the configured sources (watcher re-enable, backend
+    /// overflow/error, or when the library changed while a background scan ran).
+    ///
+    /// Existing order, excluded tracks and playback of a still-present current
+    /// track are kept; if the current track disappeared, playback stops. New
+    /// tracks are appended (or placed by the saved order) and missing tracks
+    /// are dropped, matching what a restart would restore.
+    pub fn rescan_sources(&mut self) -> RescanSummary {
+        let excluded: HashSet<String> = self
+            .settings
+            .excluded_tracks
+            .iter()
+            .map(|path| path.to_lowercase())
+            .collect();
+        let new_queue = {
+            let mut ctx = ScanContext::new(self.index.as_mut());
+            let tracks = scan_sources(
+                &self.settings.sources,
+                &excluded,
+                &self.settings.track_order,
+                &mut ctx,
+            );
+            ctx.flush();
+            let keep: HashSet<String> = tracks
+                .iter()
+                .map(|track| track.path.to_lowercase())
+                .collect();
+            ctx.retain(&keep);
+            tracks
+        };
+        self.reconcile_queue(new_queue)
+    }
+
+    /// Captures the library sources for an off-lock background scan
+    /// (`run_background_scan` + `finish_background_scan`). Marks the core as
+    /// scanning with a fresh `0/0` progress snapshot so the UI shows progress.
+    pub fn begin_scan(&mut self) -> ScanRequest {
+        self.scanning = true;
+        self.scan_progress = Some(ScanProgress::default());
+        self.state_dirty = true;
+        ScanRequest {
+            config_path: self.config_path.clone(),
+            sources: self.settings.sources.clone(),
+            excluded: self
+                .settings
+                .excluded_tracks
+                .iter()
+                .map(|path| path.to_lowercase())
+                .collect(),
+            saved_order: self.settings.track_order.clone(),
+        }
+    }
+
+    /// True while the deferred initial scan has not finished (or was cancelled).
+    pub fn is_scanning(&self) -> bool {
+        self.scanning
+    }
+
+    /// Updates scan progress from the worker thread; only effective while scanning.
+    pub fn set_scan_progress(&mut self, scanned: usize, total: usize) {
+        if !self.scanning {
+            return;
+        }
+        let progress = ScanProgress { scanned, total };
+        if self.scan_progress != Some(progress) {
+            self.scan_progress = Some(progress);
+            self.state_dirty = true;
+        }
+    }
+
+    /// Applies the tracks produced by [`run_background_scan`] for `request` and
+    /// leaves the scanning state. If sources, exclusions or the manual order
+    /// changed while scanning (and the scan was not cancelled), a full
+    /// `rescan_sources` reconciliation is used instead so concurrent edits win.
+    /// A cancelled scan applies the partial tracks scanned so far without
+    /// triggering a full rescan.
+    pub fn finish_background_scan(
+        &mut self,
+        request: &ScanRequest,
+        outcome: BackgroundScan,
+    ) -> RescanSummary {
+        let BackgroundScan {
+            tracks, cancelled, ..
+        } = outcome;
+        let current_excluded: HashSet<String> = self
+            .settings
+            .excluded_tracks
+            .iter()
+            .map(|path| path.to_lowercase())
+            .collect();
+        let config_changed = request.sources != self.settings.sources
+            || request.excluded != current_excluded
+            || request.saved_order != self.settings.track_order;
+        let summary = if config_changed && !cancelled {
+            self.rescan_sources()
+        } else {
+            self.reconcile_queue(tracks)
+        };
+        self.scanning = false;
+        self.scan_progress = None;
+        if !summary.changed {
+            // Always notify the UI so the loading state clears (e.g. empty library).
+            self.state_dirty = true;
+        }
+        summary
+    }
+
+    /// Reconciles the queue with a freshly scanned queue (shared by full rescan
+    /// and the deferred initial scan).
+    fn reconcile_queue(&mut self, new_queue: Vec<Track>) -> RescanSummary {
+        if new_queue == self.queue {
+            return RescanSummary::default();
+        }
+
+        let old_index: HashMap<String, usize> = self
+            .queue
+            .iter()
+            .enumerate()
+            .map(|(index, track)| (track.path.to_lowercase(), index))
+            .collect();
+        let new_index: HashMap<String, usize> = new_queue
+            .iter()
+            .enumerate()
+            .map(|(index, track)| (track.path.to_lowercase(), index))
+            .collect();
+        let added = new_queue
+            .iter()
+            .filter(|track| !old_index.contains_key(&track.path.to_lowercase()))
+            .count();
+        let removed = self
+            .queue
+            .iter()
+            .filter(|track| !new_index.contains_key(&track.path.to_lowercase()))
+            .count();
+        let updated = new_queue
+            .iter()
+            .filter(|track| {
+                old_index
+                    .get(&track.path.to_lowercase())
+                    .is_some_and(|&old| self.queue[old] != **track)
+            })
+            .count();
+
+        let current_path = self
+            .current_index
+            .and_then(|index| self.queue.get(index))
+            .map(|track| track.path.to_lowercase());
+        let resolved_current = current_path
+            .as_ref()
+            .and_then(|path| new_index.get(path).copied());
+        let current_missing = current_path.is_some() && resolved_current.is_none();
+
+        self.queue = new_queue;
+        if current_missing {
+            // The current track vanished from disk (or was excluded): stop playback.
+            self.engine.stop();
+            self.serial = self.allocate_serial();
+            self.status = PlaybackStatus::Stopped;
+            self.current_index = None;
+            self.pending_advance = None;
+            self.last_position = None;
+        } else {
+            self.current_index = resolved_current;
+        }
+
+        if self.shuffle {
+            self.shuffle_order = shuffled_order(self.queue.len(), self.current_index);
+            self.shuffle_pos = 0;
+        }
+        if self.status != PlaybackStatus::Stopped {
+            self.schedule_gapless();
+        }
+        self.persist_order();
+        self.state_dirty = true;
+        self.save_settings();
+
+        RescanSummary {
+            added,
+            removed,
+            updated,
+            changed: true,
+        }
+    }
+
+    /// Incrementally reconciles the queue with filesystem changes reported by
+    /// the folder watcher (`changed` holds the debounced event paths).
+    ///
+    /// Only the affected files/folders are scanned (metadata comes from the
+    /// SQLite index); image additions/removals re-resolve covers for the
+    /// affected folder subtree. Existing queue order and playback are kept
+    /// unless the current track disappeared. Callers use [`Self::rescan_sources`]
+    /// for full refreshes (startup, watcher re-enable, backend `need_rescan`).
+    pub fn apply_fs_changes(&mut self, changed: &[PathBuf]) -> RescanSummary {
+        if changed.is_empty() {
+            return RescanSummary::default();
+        }
+        let sources = SourceEntry::collect(&self.settings.sources);
+        if sources.is_empty() {
+            return RescanSummary::default();
+        }
+        let excluded: HashSet<String> = self
+            .settings
+            .excluded_tracks
+            .iter()
+            .map(|path| path.to_lowercase())
+            .collect();
+        let known_folders: HashSet<String> = self
+            .queue
+            .iter()
+            .map(|track| clean_lower(Path::new(&track.folder_key)))
+            .chain(
+                sources
+                    .iter()
+                    .filter(|source| source.is_dir)
+                    .map(|source| source.lower.clone()),
+            )
+            .collect();
+
+        let mut remove_files: HashSet<String> = HashSet::new();
+        let mut remove_prefixes: HashSet<String> = HashSet::new();
+        let mut cover_dirs: HashSet<String> = HashSet::new();
+        let mut upserts: HashMap<String, Track> = HashMap::new();
+        let mut handled_dirs: Vec<String> = Vec::new();
+
+        for raw in changed {
+            if raw.as_os_str().is_empty() {
+                continue;
+            }
+            let canonical = fs::canonicalize(raw).ok();
+            let lower = clean_lower(canonical.as_deref().unwrap_or(raw.as_path()));
+
+            let Some(canonical) = canonical else {
+                // Path no longer exists: deletion or moved-away file/folder.
+                if is_image_file(raw) {
+                    if let Some(parent) = raw.parent() {
+                        if !parent.as_os_str().is_empty() {
+                            cover_dirs.insert(clean_lower(parent));
+                        }
+                    }
+                } else if is_audio_file(raw) {
+                    if sources.iter().any(|source| source.contains_lower(&lower)) {
+                        remove_files.insert(lower);
+                    }
+                } else if sources
+                    .iter()
+                    .any(|source| source.is_dir && is_strictly_within(&lower, &source.lower))
+                {
+                    // Removed/renamed directory: drop every cached track underneath it.
+                    remove_prefixes.insert(lower);
+                }
+                continue;
+            };
+
+            if canonical.is_dir() {
+                let Some(source) = sources
+                    .iter()
+                    .find(|source| source.is_dir && is_within(&lower, &source.lower))
+                else {
+                    continue;
+                };
+                if handled_dirs.iter().any(|done| is_within(&lower, done)) {
+                    continue;
+                }
+                handled_dirs.push(lower.clone());
+                let root = source.canonical.clone();
+                let mut ctx = ScanContext::new(self.index.as_mut());
+                // A known folder (already represented in the queue) only needs its
+                // direct files re-checked — a directory-mtime bump from a change in a
+                // large folder must not re-walk the whole subtree. New/unknown folders
+                // are scanned recursively so nested files arriving with the folder
+                // are picked up even if their own events were coalesced away.
+                let mut tracks = if known_folders.contains(&lower) {
+                    scan_flat(&root, &canonical, &mut ctx)
+                } else {
+                    scan_subtree(&root, &canonical, &mut ctx)
+                };
+                ctx.flush();
+                tracks.retain(|track| !excluded.contains(&track.path.to_lowercase()));
+                for track in tracks {
+                    upserts.insert(track.path.to_lowercase(), track);
+                }
+                continue;
+            }
+
+            if !canonical.is_file() {
+                continue;
+            }
+
+            if let Some(single) = sources
+                .iter()
+                .find(|source| !source.is_dir && source.lower == lower)
+            {
+                // Single-file source: refresh that one track (covers from its folder).
+                let mut ctx = ScanContext::new(self.index.as_mut());
+                let track = scan_single_file(&single.canonical, &mut ctx);
+                ctx.flush();
+                if !excluded.contains(&lower) {
+                    upserts.insert(lower, track);
+                }
+                continue;
+            }
+
+            if let Some(source) = sources
+                .iter()
+                .find(|source| source.is_dir && is_within(&lower, &source.lower))
+            {
+                let root = source.canonical.clone();
+                handle_source_file(
+                    &root,
+                    &canonical,
+                    &lower,
+                    &excluded,
+                    &mut upserts,
+                    &mut cover_dirs,
+                    self.index.as_mut(),
+                );
+                continue;
+            }
+
+            if is_image_file(&canonical) {
+                // Cover image in the parent folder of a single-file source.
+                if let Some(parent) = canonical.parent() {
+                    let parent_lower = clean_lower(parent);
+                    let single_file_parent = sources.iter().any(|source| {
+                        !source.is_dir
+                            && Path::new(&source.canonical)
+                                .parent()
+                                .is_some_and(|path| clean_lower(path) == parent_lower)
+                    });
+                    if single_file_parent {
+                        cover_dirs.insert(parent_lower);
+                    }
+                }
+            }
+        }
+
+        // Drop cache rows for files/folders that disappeared.
+        if let Some(index) = self.index.as_mut() {
+            for key in &remove_files {
+                let _ = index.delete_exact(key);
+            }
+            for prefix in &remove_prefixes {
+                let _ = index.delete_prefix(&format!("{prefix}\\"));
+            }
+        }
+
+        // Rebuild the queue: existing positions are kept, fresh tracks replace
+        // their old versions in place, new files are appended in path order.
+        let current_path = self
+            .current_index
+            .and_then(|index| self.queue.get(index))
+            .map(|track| track.path.to_lowercase());
+        let old_queue = std::mem::take(&mut self.queue);
+        let mut removed = 0usize;
+        let mut updated = 0usize;
+        let mut new_queue: Vec<Track> = Vec::with_capacity(old_queue.len());
+        for track in old_queue {
+            let lower = track.path.to_lowercase();
+            let removed_file = remove_files.contains(&lower)
+                || remove_prefixes
+                    .iter()
+                    .any(|prefix| is_strictly_within(&lower, prefix));
+            if removed_file {
+                removed += 1;
+                continue;
+            }
+            match upserts.remove(&lower) {
+                Some(fresh) => {
+                    if fresh != track {
+                        updated += 1;
+                    }
+                    new_queue.push(fresh);
+                }
+                None => new_queue.push(track),
+            }
+        }
+        let mut added_tracks: Vec<Track> = upserts
+            .into_values()
+            .filter(|track| !excluded.contains(&track.path.to_lowercase()))
+            .collect();
+        added_tracks.sort_by(|a, b| a.path.to_lowercase().cmp(&b.path.to_lowercase()));
+        let added = added_tracks.len();
+        new_queue.extend(added_tracks);
+
+        // Cover image changes: re-resolve covers for the affected folder subtrees.
+        if !cover_dirs.is_empty() {
+            updated += refresh_affected_covers(&mut new_queue, &cover_dirs, &sources);
+        }
+
+        let changed = added > 0 || removed > 0 || updated > 0;
+        self.queue = new_queue;
+        if !changed {
+            return RescanSummary::default();
+        }
+
+        match current_path {
+            Some(path) => {
+                if let Some(index) = self
+                    .queue
+                    .iter()
+                    .position(|track| track.path.to_lowercase() == path)
+                {
+                    self.current_index = Some(index);
+                } else {
+                    self.engine.stop();
+                    self.serial = self.allocate_serial();
+                    self.status = PlaybackStatus::Stopped;
+                    self.current_index = None;
+                    self.pending_advance = None;
+                    self.last_position = None;
+                }
+            }
+            None => self.current_index = None,
+        }
+        if self.shuffle {
+            self.shuffle_order = shuffled_order(self.queue.len(), self.current_index);
+            self.shuffle_pos = 0;
+        }
+        if self.status != PlaybackStatus::Stopped {
+            self.schedule_gapless();
+        }
+        self.persist_order();
+        self.state_dirty = true;
+        self.save_settings();
+
+        RescanSummary {
+            added,
+            removed,
+            updated,
+            changed: true,
+        }
+    }
+
+    pub fn set_spectrum_active(&mut self, active: bool) {
+        self.spectrum_active = active;
+        self.engine.set_spectrum_active(active);
+    }
+
+    pub fn clear_error(&mut self) {
+        if self.error.take().is_some() {
+            self.state_dirty = true;
+        }
+    }
+
+    /// Removes one track from the queue and remembers the removal so it stays
+    /// gone after restart. Removing the playing track stops playback.
+    pub fn remove_track(&mut self, index: usize) -> Result<(), String> {
+        if index >= self.queue.len() {
+            return Err(format!("invalid queue index: {index}"));
+        }
+        if let Some(track) = self.queue.get(index) {
+            let lower = track.path.to_lowercase();
+            if let Some(pos) = self
+                .settings
+                .sources
+                .iter()
+                .position(|source| source.eq_ignore_ascii_case(&lower))
+            {
+                self.settings.sources.remove(pos);
+            }
+        }
+        self.remove_indices(&[index]);
+        Ok(())
+    }
+
+    /// Removes all queued tracks that live directly in `folder_key`.
+    pub fn remove_folder(&mut self, folder_key: &str) -> Result<(), String> {
+        let indices: Vec<usize> = self
+            .queue
+            .iter()
+            .enumerate()
+            .filter(|(_, track)| track.folder_key.eq_ignore_ascii_case(folder_key))
+            .map(|(index, _)| index)
+            .collect();
+        if indices.is_empty() {
+            return Ok(());
+        }
+        self.remove_indices(&indices);
+        Ok(())
+    }
+
+    /// Sorts the queue in place by `key` (ascending or descending) and saves the
+    /// new order. The playing track keeps playing: `current_index` follows it,
+    /// shuffle order is rebuilt around it and gapless next-track is rescheduled.
+    /// Ties keep the existing relative order; missing artist/album values sort
+    /// last in both directions.
+    pub fn sort_queue(&mut self, key: SortKey, descending: bool) -> Result<(), String> {
+        if self.queue.len() < 2 {
+            return Ok(());
+        }
+        let current_path = self
+            .current_index
+            .and_then(|index| self.queue.get(index))
+            .map(|track| track.path.clone());
+        self.queue
+            .sort_by(|a, b| compare_tracks(a, b, key, descending));
+        if let Some(path) = current_path {
+            self.current_index = self.queue.iter().position(|track| track.path == path);
+        }
+        if self.shuffle {
+            self.shuffle_order = shuffled_order(self.queue.len(), self.current_index);
+            self.shuffle_pos = 0;
+        }
+        if self.status != PlaybackStatus::Stopped {
+            self.schedule_gapless();
+        }
+        self.persist_order();
+        self.state_dirty = true;
+        self.save_settings();
+        Ok(())
+    }
+
+    /// Returns the indices (in queue order) of tracks matching the advanced
+    /// search query. An empty/invalid query matches every track.
+    pub fn search_queue(&self, query: &str) -> Vec<usize> {
+        let terms = search::parse_query(query);
+        self.queue
+            .iter()
+            .enumerate()
+            .filter(|(_, track)| search::track_matches(track, &terms))
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    pub fn move_track(&mut self, from: usize, to: usize) -> Result<(), String> {
+        let len = self.queue.len();
+        if from >= len || to >= len {
+            return Err("invalid move range".to_string());
+        }
+        if from == to {
+            return Ok(());
+        }
+        let track = self.queue.remove(from);
+        self.queue.insert(to, track);
+        if let Some(current) = self.current_index {
+            if current == from {
+                self.current_index = Some(to);
+            } else if from < current && to >= current {
+                self.current_index = Some(current - 1);
+            } else if from > current && to <= current {
+                self.current_index = Some(current + 1);
+            }
+        }
+        if self.shuffle {
+            self.shuffle_order = shuffled_order(len, self.current_index);
+            self.shuffle_pos = 0;
+        }
+        if self.status != PlaybackStatus::Stopped {
+            self.schedule_gapless();
+        }
+        self.persist_order();
+        self.state_dirty = true;
+        self.save_settings();
+        Ok(())
+    }
+
+    /// Writes the queue as an extended M3U playlist (UTF-8, absolute paths).
+    pub fn export_m3u(&self, path: &str) -> Result<usize, String> {
+        let mut out = String::from("#EXTM3U\n");
+        for track in &self.queue {
+            let title = sanitize_line(&track.title);
+            let artist = track
+                .artist
+                .as_deref()
+                .map(sanitize_line)
+                .filter(|value| !value.is_empty());
+            let display = match artist {
+                Some(artist) => format!("{artist} - {title}"),
+                None => title,
+            };
+            out.push_str(&format!(
+                "#EXTINF:{},{}\n{}\n",
+                track.duration_ms / 1000,
+                display,
+                track.path
+            ));
+        }
+        if let Some(parent) = Path::new(path).parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = fs::create_dir_all(parent);
+            }
+        }
+        fs::write(path, out).map_err(|error| format!("M3U 저장 실패: {error}"))?;
+        Ok(self.queue.len())
+    }
+
+    /// Imports paths from an M3U/M3U8 file (absolute, file:// URLs, or paths
+    /// relative to the playlist file) and appends the playable ones to the queue.
+    pub fn import_m3u(&mut self, path: &str) -> Result<Vec<Track>, String> {
+        let playlist_path =
+            fs::canonicalize(path).map_err(|error| format!("M3U 열기 실패: {error}"))?;
+        let content = fs::read_to_string(&playlist_path)
+            .map_err(|error| format!("M3U 읽기 실패: {error}"))?;
+        let base = playlist_path.parent().unwrap_or_else(|| Path::new("."));
+        let content = content.trim_start_matches('\u{feff}');
+        let mut entries: Vec<String> = Vec::new();
+        for line in content.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some(resolved) = resolve_playlist_entry(base, line) {
+                entries.push(resolved);
+            }
+        }
+        if entries.is_empty() {
+            return Err("M3U에서 재생 가능한 파일을 찾지 못했습니다".to_string());
+        }
+        self.add_paths_inner(&entries, true)
+    }
+
+    fn remove_indices(&mut self, indices: &[usize]) {
+        let remove_set: HashSet<usize> = indices
+            .iter()
+            .copied()
+            .filter(|&index| index < self.queue.len())
+            .collect();
+        if remove_set.is_empty() {
+            return;
+        }
+
+        let current_removed = self
+            .current_index
+            .is_some_and(|current| remove_set.contains(&current));
+
+        for &index in &remove_set {
+            if let Some(track) = self.queue.get(index) {
+                let lower = track.path.to_lowercase();
+                if !self
+                    .settings
+                    .excluded_tracks
+                    .iter()
+                    .any(|entry| entry.eq_ignore_ascii_case(&lower))
+                {
+                    self.settings.excluded_tracks.push(lower);
+                }
+            }
+        }
+
+        let mut new_queue = Vec::with_capacity(self.queue.len() - remove_set.len());
+        for (index, track) in self.queue.drain(..).enumerate() {
+            if !remove_set.contains(&index) {
+                new_queue.push(track);
+            }
+        }
+        self.queue = new_queue;
+
+        if current_removed {
+            self.engine.stop();
+            self.serial = self.allocate_serial();
+            self.status = PlaybackStatus::Stopped;
+            self.current_index = None;
+            self.pending_advance = None;
+            self.last_position = None;
+        } else if let Some(current) = self.current_index {
+            let removed_before = remove_set.iter().filter(|&&index| index < current).count();
+            self.current_index = Some(current - removed_before);
+        }
+
+        if self.shuffle {
+            self.shuffle_order = shuffled_order(self.queue.len(), self.current_index);
+            self.shuffle_pos = 0;
+        }
+        if !current_removed && self.status != PlaybackStatus::Stopped {
+            self.schedule_gapless();
+        }
+        self.persist_order();
+        self.state_dirty = true;
+        self.save_settings();
+    }
+
+    fn persist_order(&mut self) {
+        self.settings.track_order = self.queue.iter().map(|track| track.path.clone()).collect();
+    }
+
+    /// Called frequently by the host: processes engine events, auto-advances the
+    /// queue at end of track, and returns state/position/spectrum updates.
+    pub fn tick(&mut self) -> TickResult {
+        for event in self.engine.take_events() {
+            match event {
+                AudioEvent::TrackAdvanced {
+                    from_serial,
+                    to_serial,
+                    boundary_frames,
+                } => {
+                    if from_serial == self.serial {
+                        if let Some(pending) = self.pending_advance.as_mut() {
+                            if pending.from_serial == from_serial
+                                && pending.next_serial == to_serial
+                            {
+                                pending.boundary_frames = Some(boundary_frames);
+                            }
+                        }
+                    }
+                }
+                AudioEvent::TrackEnded { serial } if serial == self.serial => {
+                    if self.status == PlaybackStatus::Playing {
+                        let next = self
+                            .current_index
+                            .and_then(|index| self.next_gapless_index(index));
+                        match next {
+                            Some(next_index) => {
+                                if let Err(message) = self.play_index(next_index) {
+                                    self.error = Some(message);
+                                    self.status = PlaybackStatus::Stopped;
+                                    self.pending_advance = None;
+                                    self.state_dirty = true;
+                                }
+                            }
+                            None => {
+                                self.status = PlaybackStatus::Stopped;
+                                self.pending_advance = None;
+                                self.last_position = None;
+                                self.state_dirty = true;
+                            }
+                        }
+                    }
+                }
+                AudioEvent::Error { serial, message } if serial == self.serial => {
+                    self.engine.stop();
+                    self.status = PlaybackStatus::Stopped;
+                    self.error = Some(message);
+                    self.pending_advance = None;
+                    self.last_position = None;
+                    self.state_dirty = true;
+                }
+                _ => {}
+            }
+        }
+
+        // Runtime plugin failures (trap / non-zero code) are bypassed by the
+        // engine and surfaced once here.
+        let plugin_errors = self.engine.take_plugin_errors();
+        if !plugin_errors.is_empty() {
+            let message = plugin_errors.join(" / ");
+            self.error = Some(match self.error.take() {
+                Some(existing) if existing != message => format!("{existing} / {message}"),
+                _ => message,
+            });
+            self.state_dirty = true;
+        }
+
+        // Gapless handoff: the next stream was already appended to the same ring.
+        // Switch the UI/current track once playback reaches its boundary frame.
+        let mut advanced_gapless = false;
+        if self.status == PlaybackStatus::Playing {
+            if let Some(pending) = self.pending_advance {
+                if pending.from_serial == self.serial {
+                    if let Some(boundary) = pending.boundary_frames {
+                        if boundary > 0 && self.engine.played_frames() >= boundary {
+                            self.current_index = Some(pending.next_index);
+                            self.serial = pending.next_serial;
+                            if self.shuffle {
+                                if let Some(pos) = self
+                                    .shuffle_order
+                                    .iter()
+                                    .position(|&index| index == pending.next_index)
+                                {
+                                    self.shuffle_pos = pos;
+                                }
+                            }
+                            self.engine.mark_track_boundary(boundary);
+                            self.last_position = None;
+                            self.error = None;
+                            self.state_dirty = true;
+                            advanced_gapless = true;
+                        }
+                    }
+                }
+            }
+        }
+        if advanced_gapless {
+            // Schedule the track after the one that just started playing.
+            self.schedule_gapless();
+        }
+
+        let state = if self.state_dirty {
+            self.state_dirty = false;
+            Some(self.state())
+        } else {
+            None
+        };
+        let state_changed = state.is_some();
+
+        let position = self.current_index.and_then(|index| {
+            self.queue.get(index).map(|track| {
+                let raw = self.engine.position_ms();
+                PositionUpdate {
+                    position_ms: if track.duration_ms > 0 {
+                        raw.min(track.duration_ms)
+                    } else {
+                        raw
+                    },
+                    duration_ms: track.duration_ms,
+                }
+            })
+        });
+        let position_changed = position != self.last_position;
+        self.last_position = position.clone();
+        let position_out = if self.status != PlaybackStatus::Stopped
+            || state_changed
+            || position_changed
+        {
+            position
+        } else {
+            None
+        };
+
+        let spectrum = if self.spectrum_active && self.status == PlaybackStatus::Playing {
+            Some(self.engine.spectrum_snapshot())
+        } else {
+            None
+        };
+
+        TickResult {
+            state,
+            position: position_out,
+            spectrum,
+        }
+    }
+
+    fn next_index_after(&self, index: usize, wrap: bool) -> Option<usize> {
+        let len = self.queue.len();
+        if len == 0 {
+            return None;
+        }
+        if self.shuffle && self.shuffle_order.len() == len {
+            let pos = if self.shuffle_order.get(self.shuffle_pos) == Some(&index) {
+                self.shuffle_pos
+            } else {
+                self.shuffle_order.iter().position(|&i| i == index)?
+            };
+            let next = pos + 1;
+            if next < len {
+                Some(self.shuffle_order[next])
+            } else if wrap {
+                Some(self.shuffle_order[0])
+            } else {
+                None
+            }
+        } else {
+            let next = index + 1;
+            if next < len {
+                Some(next)
+            } else if wrap {
+                Some(0)
+            } else {
+                None
+            }
+        }
+    }
+
+    fn save_settings(&self) {
+        let Some(path) = &self.config_path else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(json) = serde_json::to_string_pretty(&self.settings) {
+            let _ = fs::write(path, json);
+        }
+    }
+}
+
+/// Reads cover art bytes for the UI (served to the WebView as a Blob URL).
+pub fn read_cover_bytes(path: &str) -> Result<Vec<u8>, String> {
+    let path = Path::new(path);
+    if !is_image_file(path) {
+        return Err("지원하지 않는 이미지 형식입니다".into());
+    }
+    let metadata = fs::metadata(path).map_err(|e| format!("커버 이미지를 열 수 없습니다: {e}"))?;
+    if !metadata.is_file() {
+        return Err("커버 이미지가 파일이 아닙니다".into());
+    }
+    if metadata.len() > MAX_COVER_BYTES {
+        return Err("커버 이미지가 너무 큽니다".into());
+    }
+    fs::read(path).map_err(|e| format!("커버 이미지를 읽을 수 없습니다: {e}"))
+}
+
+fn sanitize_line(value: &str) -> String {
+    value.replace(['\r', '\n'], " ").trim().to_string()
+}
+
+fn percent_decode(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            let high = (bytes[index + 1] as char).to_digit(16)?;
+            let low = (bytes[index + 2] as char).to_digit(16)?;
+            out.push((high * 16 + low) as u8);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Resolves one M3U entry to an existing local file: absolute path, `file://`
+/// URL, or a path relative to the playlist's own directory.
+fn resolve_playlist_entry(base_dir: &Path, raw: &str) -> Option<String> {
+    let entry = raw.trim();
+    if entry.is_empty() {
+        return None;
+    }
+    let decoded = match entry.strip_prefix("file://") {
+        Some(rest) => percent_decode(rest).unwrap_or_else(|| rest.to_string()),
+        None => entry.to_string(),
+    };
+    let mut candidate = decoded.replace('/', std::path::MAIN_SEPARATOR_STR);
+    #[cfg(windows)]
+    {
+        // file:///C:/Music becomes "/C:/Music"; drop the separator before the drive letter.
+        let bytes = candidate.as_bytes();
+        if bytes.len() >= 3 && bytes[0] == b'\\' && bytes[2] == b':' {
+            candidate = candidate[1..].to_string();
+        }
+    }
+    let path = PathBuf::from(candidate);
+    let resolved = if path.is_absolute() {
+        path
+    } else {
+        base_dir.join(path)
+    };
+    resolved
+        .is_file()
+        .then(|| resolved.to_string_lossy().to_string())
+}
+
+/// Fisher-Yates shuffle driven by a small xorshift PRNG (no extra dependency).
+/// When `first` is given, that index is placed at the head of the order.
+fn compare_text(a: &str, b: &str, descending: bool) -> Ordering {
+    let ord = a.to_lowercase().cmp(&b.to_lowercase());
+    if descending {
+        ord.reverse()
+    } else {
+        ord
+    }
+}
+
+/// Missing/blank values stay after present values regardless of direction.
+fn compare_optional_text(a: Option<&str>, b: Option<&str>, descending: bool) -> Ordering {
+    let a = a.map(str::trim).filter(|value| !value.is_empty());
+    let b = b.map(str::trim).filter(|value| !value.is_empty());
+    match (a, b) {
+        (Some(a), Some(b)) => compare_text(a, b, descending),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
+}
+
+fn compare_tracks(a: &Track, b: &Track, key: SortKey, descending: bool) -> Ordering {
+    match key {
+        SortKey::Title => compare_text(&a.title, &b.title, descending),
+        SortKey::FileName => compare_text(&a.file_name, &b.file_name, descending),
+        SortKey::Folder => compare_text(&a.folder_label, &b.folder_label, descending)
+            .then_with(|| compare_text(&a.file_name, &b.file_name, descending)),
+        SortKey::Artist => {
+            compare_optional_text(a.artist.as_deref(), b.artist.as_deref(), descending)
+                .then_with(|| compare_text(&a.title, &b.title, descending))
+        }
+        SortKey::Album => {
+            compare_optional_text(a.album.as_deref(), b.album.as_deref(), descending)
+                .then_with(|| {
+                    compare_optional_text(a.artist.as_deref(), b.artist.as_deref(), descending)
+                })
+                .then_with(|| compare_text(&a.title, &b.title, descending))
+        }
+        SortKey::Duration => {
+            let ord = a.duration_ms.cmp(&b.duration_ms);
+            let ord = if descending { ord.reverse() } else { ord };
+            ord.then_with(|| compare_text(&a.title, &b.title, descending))
+        }
+    }
+}
+
+fn shuffled_order(len: usize, first: Option<usize>) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..len).collect();
+    if len > 1 {
+        let mut seed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos() as u64)
+            .unwrap_or(0x9e37_79b9_7f4a_7c15);
+        seed ^= (len as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        if seed == 0 {
+            seed = 0xdead_beef_cafe_babe;
+        }
+        for i in (1..len).rev() {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let j = (seed % (i as u64 + 1)) as usize;
+            order.swap(i, j);
+        }
+    }
+    if let Some(first) = first {
+        if let Some(pos) = order.iter().position(|&index| index == first) {
+            order.swap(0, pos);
+        }
+    }
+    order
+}
+
+/// Scans every configured source, skipping excluded tracks, and orders the
+/// result by the saved queue order (unknown/new paths keep scan order at the end).
+fn scan_sources(
+    sources: &[String],
+    excluded: &HashSet<String>,
+    saved_order: &[String],
+    ctx: &mut ScanContext,
+) -> Vec<Track> {
+    let mut tracks: Vec<Track> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for source in sources {
+        if ctx.cancelled() {
+            break;
+        }
+        let Ok(canonical) = fs::canonicalize(source) else {
+            continue;
+        };
+        let candidates = if canonical.is_dir() {
+            scan_tree(&canonical, &canonical, ctx)
+        } else if is_audio_file(&canonical) {
+            if ctx.cancelled() {
+                Vec::new()
+            } else {
+                vec![scan_single_file(&canonical, ctx)]
+            }
+        } else {
+            continue;
+        };
+        for track in candidates {
+            let lower = track.path.to_lowercase();
+            if excluded.contains(&lower) {
+                continue;
+            }
+            if seen.insert(lower) {
+                tracks.push(track);
+            }
+        }
+    }
+    apply_saved_order(&mut tracks, saved_order);
+    tracks
+}
+
+/// Stable-sorts `tracks` so paths listed in `saved_order` keep their saved
+/// positions; paths not listed keep their relative order after the listed ones.
+fn apply_saved_order(tracks: &mut [Track], saved_order: &[String]) {
+    if saved_order.is_empty() {
+        return;
+    }
+    let order: HashMap<&str, usize> = saved_order
+        .iter()
+        .enumerate()
+        .map(|(index, path)| (path.as_str(), index))
+        .collect();
+    tracks.sort_by_key(|track| order.get(track.path.as_str()).copied().unwrap_or(usize::MAX));
+}
+
+/// Full scan of a directory source: walks `dir` (normally == `root`), collects
+/// folder covers inside the walk and reads metadata through the index.
+fn scan_tree(root: &Path, dir: &Path, ctx: &mut ScanContext) -> Vec<Track> {
+    let mut audio_files: Vec<PathBuf> = Vec::new();
+    let mut images_by_dir: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
+
+    for entry in WalkDir::new(dir)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(Result::ok)
+    {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let path = entry.path();
+        if is_audio_file(path) {
+            audio_files.push(path.to_path_buf());
+        } else if is_image_file(path) {
+            if let Some(parent) = path.parent() {
+                images_by_dir
+                    .entry(parent.to_path_buf())
+                    .or_default()
+                    .push(path.to_path_buf());
+            }
+        }
+    }
+
+    let mut dir_cover: HashMap<PathBuf, PathBuf> = HashMap::new();
+    for (dir, mut images) in images_by_dir {
+        images.sort_by_key(|path| cover_rank(path));
+        if let Some(best) = images.into_iter().next() {
+            dir_cover.insert(dir, best);
+        }
+    }
+
+    let mut tracks = Vec::with_capacity(audio_files.len());
+    for path in audio_files {
+        if ctx.cancelled() {
+            break;
+        }
+        let parent = path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let cover = find_cover_for_dir(&parent, root, &dir_cover);
+        tracks.push(build_track_cached(root, &path, &parent, cover, ctx));
+    }
+    sort_by_relative_path(&mut tracks);
+    tracks
+}
+
+/// Full scan of one directory source.
+fn scan_source(root: &Path, ctx: &mut ScanContext) -> Vec<Track> {
+    scan_tree(root, root, ctx)
+}
+
+/// Scans only the direct audio files of `dir` (no recursion). Used for known
+/// folders when a directory-mtime event arrives without any new file.
+fn scan_flat(root: &Path, dir: &Path, ctx: &mut ScanContext) -> Vec<Track> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let cover = resolve_cover(root, dir);
+    let mut paths: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file() && is_audio_file(path))
+        .collect();
+    paths.sort();
+    let mut tracks: Vec<Track> = Vec::with_capacity(paths.len());
+    for path in paths {
+        if ctx.cancelled() {
+            break;
+        }
+        tracks.push(build_track_cached(root, &path, dir, cover.clone(), ctx));
+    }
+    sort_by_relative_path(&mut tracks);
+    tracks
+}
+
+/// Recursively scans a newly discovered folder under a directory source,
+/// resolving covers against the full ancestor chain up to `root`.
+fn scan_subtree(root: &Path, dir: &Path, ctx: &mut ScanContext) -> Vec<Track> {
+    let mut audio_files: Vec<PathBuf> = Vec::new();
+    for entry in WalkDir::new(dir)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(Result::ok)
+    {
+        if entry.file_type().is_file() && is_audio_file(entry.path()) {
+            audio_files.push(entry.path().to_path_buf());
+        }
+    }
+    let mut covers: HashMap<(PathBuf, PathBuf), Option<PathBuf>> = HashMap::new();
+    let mut tracks = Vec::with_capacity(audio_files.len());
+    for path in audio_files {
+        if ctx.cancelled() {
+            break;
+        }
+        let parent = path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let cover = resolve_cover_cached(root, &parent, &mut covers);
+        tracks.push(build_track_cached(root, &path, &parent, cover, ctx));
+    }
+    sort_by_relative_path(&mut tracks);
+    tracks
+}
+
+fn sort_by_relative_path(tracks: &mut [Track]) {
+    tracks.sort_by(|a, b| {
+        a.relative_path
+            .to_lowercase()
+            .cmp(&b.relative_path.to_lowercase())
+    });
+}
+
+fn scan_single_file(path: &Path, ctx: &mut ScanContext) -> Track {
+    let parent = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let cover = resolve_cover(&parent, &parent);
+    build_track_cached(&parent, path, &parent, cover, ctx)
+}
+
+fn images_in_dir(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file() && is_image_file(path))
+        .collect()
+}
+
+/// Finds the nearest folder cover, walking up towards the source root. This lets
+/// `Album/cover.jpg` apply to tracks in `Album/CD1/` when `CD1` has no image.
+fn find_cover_for_dir(
+    start: &Path,
+    root: &Path,
+    dir_cover: &HashMap<PathBuf, PathBuf>,
+) -> Option<PathBuf> {
+    let mut dir = start;
+    loop {
+        if let Some(cover) = dir_cover.get(dir) {
+            return Some(cover.clone());
+        }
+        if dir == root {
+            break;
+        }
+        match dir.parent() {
+            Some(parent) if parent.starts_with(root) => dir = parent,
+            _ => break,
+        }
+    }
+    None
+}
+
+/// Resolves the cover for `folder` by walking up to `root`: the nearest folder
+/// containing images wins, and inside a folder the best-ranked image wins.
+fn resolve_cover(root: &Path, folder: &Path) -> Option<PathBuf> {
+    let mut dir = folder.to_path_buf();
+    loop {
+        if let Some(best) = images_in_dir(&dir)
+            .into_iter()
+            .min_by_key(|path| cover_rank(path))
+        {
+            return Some(best);
+        }
+        if dir == root {
+            break;
+        }
+        match dir.parent() {
+            Some(parent) if parent.starts_with(root) && parent != dir => dir = parent.to_path_buf(),
+            _ => break,
+        }
+    }
+    None
+}
+
+fn resolve_cover_cached(
+    root: &Path,
+    folder: &Path,
+    cache: &mut HashMap<(PathBuf, PathBuf), Option<PathBuf>>,
+) -> Option<PathBuf> {
+    let key = (root.to_path_buf(), folder.to_path_buf());
+    if let Some(found) = cache.get(&key) {
+        return found.clone();
+    }
+    let found = resolve_cover(root, folder);
+    cache.insert(key, found.clone());
+    found
+}
+
+// ---- Incremental filesystem-change handling (watcher events) ----
+
+/// Normalizes a path for case-insensitive prefix comparisons (lowercase, `/` -> `\`).
+fn clean_lower(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('/', "\\").to_lowercase();
+    let trimmed = raw.trim_end_matches('\\');
+    if trimmed.is_empty() || trimmed.ends_with(':') {
+        raw
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// `path_lower` is `dir_lower` itself or anywhere underneath it.
+fn is_within(path_lower: &str, dir_lower: &str) -> bool {
+    path_lower == dir_lower
+        || (path_lower.len() > dir_lower.len()
+            && path_lower.starts_with(dir_lower)
+            && path_lower
+                .as_bytes()
+                .get(dir_lower.len())
+                .is_some_and(|byte| *byte == b'\\'))
+}
+
+/// `path_lower` is strictly underneath `dir_lower` (not equal).
+fn is_strictly_within(path_lower: &str, dir_lower: &str) -> bool {
+    path_lower.len() > dir_lower.len() && is_within(path_lower, dir_lower)
+}
+
+/// A configured source (folder or single audio file) resolved for incremental
+/// event matching. Membership follows `scan_sources` order: first match wins.
+struct SourceEntry {
+    canonical: PathBuf,
+    lower: String,
+    is_dir: bool,
+}
+
+impl SourceEntry {
+    fn collect(sources: &[String]) -> Vec<Self> {
+        sources
+            .iter()
+            .filter_map(|source| {
+                let canonical = fs::canonicalize(source).ok()?;
+                let is_dir = canonical.is_dir();
+                if !is_dir && !is_audio_file(&canonical) {
+                    return None;
+                }
+                let lower = clean_lower(&canonical);
+                Some(Self {
+                    canonical,
+                    lower,
+                    is_dir,
+                })
+            })
+            .collect()
+    }
+
+    fn contains_lower(&self, path_lower: &str) -> bool {
+        if self.is_dir {
+            is_within(path_lower, &self.lower)
+        } else {
+            path_lower == self.lower
+        }
+    }
+}
+
+/// Handles an existing file that lives inside a directory source: audio files
+/// are re-scanned/added, images mark their parent folder for cover refresh.
+fn handle_source_file(
+    root: &Path,
+    canonical: &Path,
+    lower: &str,
+    excluded: &HashSet<String>,
+    upserts: &mut HashMap<String, Track>,
+    cover_dirs: &mut HashSet<String>,
+    index: Option<&mut LibraryIndex>,
+) {
+    if is_audio_file(canonical) {
+        let parent = canonical
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| root.to_path_buf());
+        let cover = resolve_cover(root, &parent);
+        let mut ctx = ScanContext::new(index);
+        let track = build_track_cached(root, canonical, &parent, cover, &mut ctx);
+        ctx.flush();
+        if !excluded.contains(lower) {
+            upserts.insert(lower.to_string(), track);
+        }
+    } else if is_image_file(canonical) {
+        if let Some(parent) = canonical.parent() {
+            cover_dirs.insert(clean_lower(parent));
+        }
+    }
+}
+
+/// Re-resolves covers for queue tracks whose folder is at or under any of
+/// `cover_dirs`; returns how many tracks changed.
+fn refresh_affected_covers(
+    queue: &mut [Track],
+    cover_dirs: &HashSet<String>,
+    sources: &[SourceEntry],
+) -> usize {
+    let mut cache: HashMap<(PathBuf, PathBuf), Option<PathBuf>> = HashMap::new();
+    let mut updated = 0usize;
+    for track in queue.iter_mut() {
+        let lower = track.path.to_lowercase();
+        let Some(source) = sources
+            .iter()
+            .find(|source| source.contains_lower(&lower))
+        else {
+            continue;
+        };
+        let folder = PathBuf::from(&track.folder_key);
+        let folder_lower = clean_lower(&folder);
+        if !cover_dirs
+            .iter()
+            .any(|dir| is_within(&folder_lower, dir))
+        {
+            continue;
+        }
+        let root = if source.is_dir {
+            source.canonical.clone()
+        } else {
+            folder.clone()
+        };
+        let cover = resolve_cover_cached(&root, &folder, &mut cache)
+            .map(|path| path.to_string_lossy().to_string());
+        if track.cover_path != cover {
+            track.cover_path = cover;
+            updated += 1;
+        }
+    }
+    updated
+}
+
+fn cover_rank(path: &Path) -> (u8, String) {
+    let stem = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let priority = match stem.as_str() {
+        "cover" => 0,
+        "folder" => 1,
+        "front" => 2,
+        "album" => 3,
+        "artwork" => 4,
+        "thumb" => 5,
+        _ => 10,
+    };
+    (priority, stem)
+}
+
+fn build_track_cached(
+    root: &Path,
+    path: &Path,
+    parent: &Path,
+    cover: Option<PathBuf>,
+    ctx: &mut ScanContext,
+) -> Track {
+    let stem = path
+        .file_stem()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_default()
+        });
+    let meta = ctx.meta_for(path, &stem);
+    build_track(root, path, parent, cover, meta)
+}
+
+fn build_track(
+    root: &Path,
+    path: &Path,
+    parent: &Path,
+    cover: Option<PathBuf>,
+    meta: TrackMeta,
+) -> Track {
+    let path_string = path.to_string_lossy().to_string();
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let relative_path = path
+        .strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/");
+    let folder_key = parent.to_string_lossy().to_string();
+    let folder_label = parent
+        .strip_prefix(root)
+        .ok()
+        .map(|relative| {
+            if relative.as_os_str().is_empty() {
+                ".".to_string()
+            } else {
+                relative.to_string_lossy().replace('\\', "/")
+            }
+        })
+        .unwrap_or_else(|| ".".to_string());
+    let cover_path = cover.map(|value| value.to_string_lossy().to_string());
+
+    Track {
+        id: path_string.clone(),
+        path: path_string,
+        file_name,
+        relative_path,
+        folder_key,
+        folder_label,
+        cover_path,
+        title: meta.title,
+        artist: meta.artist,
+        album: meta.album,
+        duration_ms: meta.duration_ms,
+        track_number: meta.track_number,
+        replaygain_track_gain: meta.replaygain_track_gain,
+        replaygain_track_peak: meta.replaygain_track_peak,
+        replaygain_album_gain: meta.replaygain_album_gain,
+        replaygain_album_peak: meta.replaygain_album_peak,
+    }
+}
+
+/// Parses ReplayGain gain strings such as "-7.13 dB" or "+2.0dB".
+pub(crate) fn parse_gain_db(raw: &str) -> Option<f32> {
+    let trimmed = raw.trim();
+    let number = trimmed
+        .strip_suffix("dB")
+        .or_else(|| trimmed.strip_suffix("db"))
+        .or_else(|| trimmed.strip_suffix("DB"))
+        .unwrap_or(trimmed)
+        .trim();
+    number
+        .parse::<f32>()
+        .ok()
+        .filter(|value| value.is_finite())
+}
+
+pub(crate) fn parse_peak(raw: &str) -> Option<f32> {
+    raw.trim()
+        .parse::<f32>()
+        .ok()
+        .filter(|value| value.is_finite() && *value > 0.0)
+}
+
+fn is_audio_file(path: &Path) -> bool {
+    extension_matches(path, AUDIO_EXTENSIONS)
+}
+
+fn is_image_file(path: &Path) -> bool {
+    extension_matches(path, IMAGE_EXTENSIONS)
+}
+
+fn extension_matches(path: &Path, extensions: &[&str]) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| extensions.contains(&ext.to_ascii_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extension_checks_are_case_insensitive() {
+        assert!(is_audio_file(Path::new("song.MP3")));
+        assert!(is_audio_file(Path::new("a/b/track.flac")));
+        assert!(!is_audio_file(Path::new("cover.jpg")));
+        assert!(is_image_file(Path::new("folder.JPG")));
+        assert!(!is_image_file(Path::new("notes.txt")));
+    }
+
+    #[test]
+    fn replaygain_mode_selects_the_right_tags() {
+        // Off always bypasses ReplayGain.
+        assert_eq!(
+            replaygain_gain_for_mode(ReplayGainMode::Off, Some(-6.0206), None, Some(-9.0), None),
+            1.0
+        );
+        // Track mode uses track tags.
+        let track = replaygain_gain_for_mode(
+            ReplayGainMode::Track,
+            Some(-6.0206),
+            None,
+            Some(-12.0),
+            None,
+        );
+        assert!((track - 0.5).abs() < 0.002, "track gain: {track}");
+        // Album mode prefers album tags...
+        let album = replaygain_gain_for_mode(
+            ReplayGainMode::Album,
+            Some(-6.0206),
+            None,
+            Some(-12.0),
+            None,
+        );
+        assert!((album - 0.25).abs() < 0.002, "album gain: {album}");
+        // ...and falls back to track tags when album gain is missing.
+        let fallback = replaygain_gain_for_mode(
+            ReplayGainMode::Album,
+            Some(-6.0206),
+            Some(0.5),
+            None,
+            None,
+        );
+        assert!((fallback - 0.5).abs() < 0.002, "fallback gain: {fallback}");
+        // Peak limiting applies in album mode too.
+        let limited = replaygain_gain_for_mode(
+            ReplayGainMode::Album,
+            None,
+            None,
+            Some(6.0),
+            Some(0.8),
+        );
+        assert!((limited - 1.25).abs() < 0.002, "limited gain: {limited}");
+    }
+
+    #[test]
+    fn replaygain_tag_strings_are_parsed() {
+        assert_eq!(parse_gain_db("-7.13 dB"), Some(-7.13));
+        assert_eq!(parse_gain_db(" +2.0db "), Some(2.0));
+        assert_eq!(parse_gain_db("1.5"), Some(1.5));
+        assert_eq!(parse_gain_db("loud"), None);
+        assert_eq!(parse_gain_db("NaN"), None);
+        assert_eq!(parse_peak("0.976562"), Some(0.976562));
+        assert_eq!(parse_peak("0"), None);
+        assert_eq!(parse_peak("bad"), None);
+    }
+
+    #[test]
+    fn shuffle_order_is_a_permutation_with_requested_head() {
+        let order = shuffled_order(10, Some(4));
+        assert_eq!(order.len(), 10);
+        assert_eq!(order[0], 4);
+        let mut sorted = order.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, (0..10).collect::<Vec<_>>());
+
+        assert!(shuffled_order(0, None).is_empty());
+        assert_eq!(shuffled_order(1, Some(0)), vec![0]);
+    }
+}

@@ -1,0 +1,726 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use app_core::{
+    read_cover_bytes, AppCore, CustomTemplate, PlayerState, PlaylistView, RepeatMode,
+    ReplayGainMode, SkinBundle, SortKey, TickResult, Track,
+};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_window_state::{AppHandleExt, StateFlags as WindowStateFlags};
+
+mod smtc;
+mod updater;
+mod watcher;
+
+struct CoreState(Mutex<AppCore>);
+
+/// Cancellation flag shared with the background initial-scan worker thread.
+#[derive(Clone)]
+struct ScanState {
+    cancel: Arc<AtomicBool>,
+}
+
+/// Owned by the main thread: SMTC/WinRT objects are created and updated there.
+struct SmtcState(Mutex<Option<smtc::SmtcBridge>>);
+
+/// Queues an SMTC update on the main thread (WinRT calls must stay there).
+fn smtc_apply(handle: &AppHandle, update: smtc::SmtcUpdate) {
+    let main_handle = handle.clone();
+    let _ = handle.run_on_main_thread(move || {
+        let Some(state) = main_handle.try_state::<SmtcState>() else {
+            return;
+        };
+        let mut guard = match state.0.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(bridge) = guard.as_mut() {
+            bridge.apply_update(update);
+        }
+    });
+}
+
+/// Queues an SMTC timeline refresh on the main thread.
+fn smtc_refresh(handle: &AppHandle, position_ms: u64) {
+    let main_handle = handle.clone();
+    let _ = handle.run_on_main_thread(move || {
+        let Some(state) = main_handle.try_state::<SmtcState>() else {
+            return;
+        };
+        let mut guard = match state.0.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(bridge) = guard.as_mut() {
+            bridge.refresh_position(position_ms);
+        }
+    });
+}
+
+fn lock_core<'a>(
+    state: &'a State<'_, CoreState>,
+) -> Result<std::sync::MutexGuard<'a, AppCore>, String> {
+    state
+        .0
+        .lock()
+        .map_err(|_| "core state is unavailable".to_string())
+}
+
+/// Runs an `AppCore` action from background entry points (tray menu, SMTC).
+fn with_core(app: &AppHandle, action: impl FnOnce(&mut AppCore)) {
+    if let Some(state) = app.try_state::<CoreState>() {
+        let mut core = match state.0.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        action(&mut core);
+    }
+}
+
+pub(crate) fn show_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+/// Window state persisted across launches. `VISIBLE` is intentionally
+/// excluded: closing the window only hides it to the tray, and it must
+/// reappear normally on the next launch.
+fn window_state_flags() -> WindowStateFlags {
+    WindowStateFlags::SIZE | WindowStateFlags::POSITION | WindowStateFlags::MAXIMIZED
+}
+
+/// Saves the window state explicitly, then exits. Used by the tray menu and
+/// the Ctrl+Q shortcut so state is flushed before the process winds down.
+fn exit_app(app: &AppHandle) {
+    let _ = app.save_window_state(window_state_flags());
+    app.exit(0);
+}
+
+fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
+    let show_item = MenuItem::with_id(app, "show", "momsory 열기", true, None::<&str>)?;
+    let play_item = MenuItem::with_id(app, "play_pause", "재생 / 일시정지", true, None::<&str>)?;
+    let next_item = MenuItem::with_id(app, "next", "다음 곡", true, None::<&str>)?;
+    let prev_item = MenuItem::with_id(app, "prev", "이전 곡", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", "종료", true, None::<&str>)?;
+    let sep1 = PredefinedMenuItem::separator(app)?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &show_item,
+            &sep1,
+            &play_item,
+            &next_item,
+            &prev_item,
+            &sep2,
+            &quit_item,
+        ],
+    )?;
+
+    let mut tray = TrayIconBuilder::with_id("main-tray")
+        .tooltip("momsory")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "show" => show_main_window(app),
+            "play_pause" => with_core(app, |core| {
+                let _ = core.toggle_pause();
+            }),
+            "next" => with_core(app, |core| {
+                let _ = core.next_track();
+            }),
+            "prev" => with_core(app, |core| {
+                let _ = core.prev_track();
+            }),
+            "quit" => exit_app(app),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main_window(tray.app_handle());
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon().cloned() {
+        tray = tray.icon(icon);
+    }
+    tray.build(app)?;
+    Ok(())
+}
+
+#[tauri::command]
+fn get_state(state: State<'_, CoreState>) -> Result<PlayerState, String> {
+    Ok(lock_core(&state)?.state())
+}
+
+#[tauri::command]
+fn add_paths(state: State<'_, CoreState>, paths: Vec<String>) -> Result<Vec<Track>, String> {
+    lock_core(&state)?.add_paths(&paths)
+}
+
+/// Returns raw image bytes (Tauri delivers them to JS as an ArrayBuffer) so the
+/// UI can show folder artwork without exposing the filesystem to the WebView.
+#[tauri::command]
+fn read_cover(path: String) -> Result<tauri::ipc::Response, String> {
+    read_cover_bytes(&path).map(tauri::ipc::Response::new)
+}
+
+#[tauri::command]
+fn play_index(state: State<'_, CoreState>, index: usize) -> Result<(), String> {
+    lock_core(&state)?.play_index(index)
+}
+
+#[tauri::command]
+fn toggle_pause(state: State<'_, CoreState>) -> Result<(), String> {
+    lock_core(&state)?.toggle_pause()
+}
+
+#[tauri::command]
+fn next_track(state: State<'_, CoreState>) -> Result<(), String> {
+    lock_core(&state)?.next_track()
+}
+
+#[tauri::command]
+fn prev_track(state: State<'_, CoreState>) -> Result<(), String> {
+    lock_core(&state)?.prev_track()
+}
+
+#[tauri::command]
+fn stop(state: State<'_, CoreState>) -> Result<(), String> {
+    lock_core(&state)?.stop()
+}
+
+#[tauri::command]
+fn seek(state: State<'_, CoreState>, position_ms: u64) -> Result<(), String> {
+    lock_core(&state)?.seek(position_ms)
+}
+
+#[tauri::command]
+fn set_volume(state: State<'_, CoreState>, volume: f32) -> Result<(), String> {
+    lock_core(&state)?.set_volume(volume)
+}
+
+#[tauri::command]
+fn set_repeat_mode(state: State<'_, CoreState>, mode: RepeatMode) -> Result<(), String> {
+    lock_core(&state)?.set_repeat_mode(mode)
+}
+
+#[tauri::command]
+fn set_shuffle(state: State<'_, CoreState>, enabled: bool) -> Result<(), String> {
+    lock_core(&state)?.set_shuffle(enabled)
+}
+
+#[tauri::command]
+fn set_eq_enabled(state: State<'_, CoreState>, enabled: bool) -> Result<(), String> {
+    lock_core(&state)?.set_eq_enabled(enabled)
+}
+
+#[tauri::command]
+fn set_eq_gains(state: State<'_, CoreState>, gains: [f32; 10]) -> Result<(), String> {
+    lock_core(&state)?.set_eq_gains(gains)
+}
+
+#[tauri::command]
+fn set_playlist_view(state: State<'_, CoreState>, view: PlaylistView) -> Result<(), String> {
+    lock_core(&state)?.set_playlist_view(view)
+}
+
+#[tauri::command]
+fn set_spectrum_active(state: State<'_, CoreState>, active: bool) -> Result<(), String> {
+    lock_core(&state)?.set_spectrum_active(active);
+    Ok(())
+}
+
+#[tauri::command]
+fn clear_error(state: State<'_, CoreState>) -> Result<(), String> {
+    lock_core(&state)?.clear_error();
+    Ok(())
+}
+
+#[tauri::command]
+fn remove_track(state: State<'_, CoreState>, index: usize) -> Result<(), String> {
+    lock_core(&state)?.remove_track(index)
+}
+
+#[tauri::command]
+fn remove_folder(state: State<'_, CoreState>, folder_key: String) -> Result<(), String> {
+    lock_core(&state)?.remove_folder(&folder_key)
+}
+
+#[tauri::command]
+fn move_track(state: State<'_, CoreState>, from: usize, to: usize) -> Result<(), String> {
+    lock_core(&state)?.move_track(from, to)
+}
+
+#[tauri::command]
+fn sort_queue(state: State<'_, CoreState>, key: SortKey, descending: bool) -> Result<(), String> {
+    lock_core(&state)?.sort_queue(key, descending)
+}
+
+/// Advanced playlist search (field filters, phrases, negation); returns queue indices.
+#[tauri::command]
+fn search_tracks(state: State<'_, CoreState>, query: String) -> Result<Vec<usize>, String> {
+    Ok(lock_core(&state)?.search_queue(&query))
+}
+
+#[tauri::command]
+fn save_smart_playlist(
+    state: State<'_, CoreState>,
+    name: String,
+    query: String,
+) -> Result<Vec<app_core::SmartPlaylist>, String> {
+    lock_core(&state)?.save_smart_playlist(&name, &query)
+}
+
+#[tauri::command]
+fn delete_smart_playlist(state: State<'_, CoreState>, name: String) -> Result<(), String> {
+    lock_core(&state)?.delete_smart_playlist(&name)
+}
+
+#[tauri::command]
+fn export_m3u(state: State<'_, CoreState>, path: String) -> Result<usize, String> {
+    lock_core(&state)?.export_m3u(&path)
+}
+
+#[tauri::command]
+fn import_m3u(state: State<'_, CoreState>, path: String) -> Result<Vec<Track>, String> {
+    lock_core(&state)?.import_m3u(&path)
+}
+
+#[tauri::command]
+fn get_skin_bundle(state: State<'_, CoreState>) -> Result<Option<SkinBundle>, String> {
+    lock_core(&state)?.get_skin_bundle()
+}
+
+#[tauri::command]
+fn set_skin(state: State<'_, CoreState>, id: String) -> Result<(), String> {
+    lock_core(&state)?.set_skin(&id)
+}
+
+#[tauri::command]
+fn get_skin_bundle_for(
+    state: State<'_, CoreState>,
+    id: String,
+) -> Result<Option<SkinBundle>, String> {
+    lock_core(&state)?.get_skin_bundle_for(&id)
+}
+
+#[tauri::command]
+fn save_skin(
+    state: State<'_, CoreState>,
+    skin_json: String,
+    assets: std::collections::HashMap<String, String>,
+) -> Result<app_core::SkinInfo, String> {
+    lock_core(&state)?.save_user_skin(&skin_json, &assets)
+}
+
+#[tauri::command]
+fn set_plugin_enabled(
+    state: State<'_, CoreState>,
+    id: String,
+    enabled: bool,
+) -> Result<(), String> {
+    lock_core(&state)?.set_plugin_enabled(&id, enabled)
+}
+
+#[tauri::command]
+fn set_plugin_param(
+    state: State<'_, CoreState>,
+    plugin_id: String,
+    param_id: String,
+    value: f32,
+) -> Result<(), String> {
+    lock_core(&state)?.set_plugin_param(&plugin_id, &param_id, value)
+}
+
+#[tauri::command]
+fn get_visualizer_script(state: State<'_, CoreState>, id: String) -> Result<String, String> {
+    lock_core(&state)?.get_visualizer_script(&id)
+}
+
+#[tauri::command]
+fn set_replay_gain_mode(
+    state: State<'_, CoreState>,
+    mode: ReplayGainMode,
+) -> Result<(), String> {
+    lock_core(&state)?.set_replay_gain_mode(mode)
+}
+
+/// Fully exits the tray-resident app (window close alone only hides it).
+#[tauri::command]
+fn quit_app(app: AppHandle) {
+    exit_app(&app);
+}
+
+#[tauri::command]
+fn set_watch_folders(state: State<'_, CoreState>, enabled: bool) -> Result<(), String> {
+    lock_core(&state)?.set_watch_folders(enabled)
+}
+
+/// Saves a user-defined container template ("symbol") from the skin maker.
+#[tauri::command]
+fn save_custom_template(
+    state: State<'_, CoreState>,
+    name: String,
+    element_json: String,
+) -> Result<Vec<CustomTemplate>, String> {
+    let element: serde_json::Value = serde_json::from_str(&element_json)
+        .map_err(|error| format!("템플릿 JSON이 올바르지 않습니다: {error}"))?;
+    lock_core(&state)?.save_custom_template(&name, &element)
+}
+
+#[tauri::command]
+fn delete_custom_template(
+    state: State<'_, CoreState>,
+    name: String,
+) -> Result<Vec<CustomTemplate>, String> {
+    lock_core(&state)?.delete_custom_template(&name)
+}
+
+/// Requests cancellation of the running initial background scan. Returns true
+/// when a scan was running (the worker stops at the next file and applies the
+/// tracks scanned so far).
+#[tauri::command]
+fn cancel_scan(
+    core_state: State<'_, CoreState>,
+    scan: State<'_, ScanState>,
+) -> Result<bool, String> {
+    let scanning = lock_core(&core_state)?.is_scanning();
+    if scanning {
+        scan.cancel.store(true, Ordering::SeqCst);
+    }
+    Ok(scanning)
+}
+
+#[tauri::command]
+fn get_autostart(app: AppHandle) -> Result<bool, String> {
+    app.autolaunch()
+        .is_enabled()
+        .map_err(|error| error.to_string())
+}
+
+/// Enables/disables launch at login; returns the state actually registered
+/// with the OS.
+#[tauri::command]
+fn set_autostart(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    let manager = app.autolaunch();
+    if enabled {
+        manager.enable()
+    } else {
+        manager.disable()
+    }
+    .map_err(|error| error.to_string())?;
+    manager.is_enabled().map_err(|error| error.to_string())
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        // Must be registered first: a second launch hands its args to this
+        // instance and exits, and the first instance restores its window.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_main_window(app);
+        }))
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_state_flags(window_state_flags())
+                .build(),
+        )
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        // Registers login autostart with `--hidden` so it starts in the tray.
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .app_name("momsory")
+                .arg("--hidden")
+                .build(),
+        )
+        .setup(|app| {
+            let config_path = app
+                .path()
+                .app_config_dir()
+                .ok()
+                .map(|dir| dir.join("settings.json"));
+            // Start with an empty queue and scan the configured sources on a
+            // worker thread: the window shows immediately with a loading state
+            // (`PlayerState.scanning`), which matters for large libraries.
+            let core = AppCore::new_deferred(config_path)
+                .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
+            app.manage(CoreState(Mutex::new(core)));
+
+            // Autostart at login passes `--hidden`: stay in the tray until the
+            // user opens the window (tray click or a second launch).
+            if std::env::args().any(|arg| arg == "--hidden") {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.hide();
+                }
+            }
+
+            // OS media overlay / hardware media keys (SMTC on Windows).
+            let smtc_fallback = smtc::prepare_fallback_cover(app);
+            let mut smtc_bridge = smtc::create(app, smtc_fallback);
+
+            let (initial_state, initial_position_ms) = match app.state::<CoreState>().0.lock() {
+                Ok(core) => (core.state(), core.current_position_ms().unwrap_or(0)),
+                Err(poisoned) => {
+                    let core = poisoned.into_inner();
+                    (core.state(), core.current_position_ms().unwrap_or(0))
+                }
+            };
+            if let Some(bridge) = smtc_bridge.as_mut() {
+                bridge.apply_update(smtc::SmtcUpdate::from_state(
+                    &initial_state,
+                    initial_position_ms,
+                ));
+            }
+            let has_smtc = smtc_bridge.is_some();
+            app.manage(SmtcState(Mutex::new(smtc_bridge)));
+
+            // Folder watcher: re-scans sources when files are added/removed.
+            // The host loop syncs the watched list whenever sources or the
+            // `watchFolders` setting change.
+            let folder_watcher = watcher::FolderWatcher::spawn(app.handle().clone());
+            let initial_watch_key = (initial_state.watch_folders, initial_state.sources.clone());
+            // Watch from the start (no rescan scheduled: the background scan
+            // below is the initial scan; events during it are flushed after).
+            folder_watcher.watch_initial(if initial_watch_key.0 {
+                initial_watch_key.1.clone()
+            } else {
+                Vec::new()
+            });
+
+            // Background initial scan: reads tags / the SQLite index off-lock,
+            // reports scanned/total progress, honors cancellation, then applies
+            // the queue in one step so the UI stays responsive.
+            let scan_cancel = Arc::new(AtomicBool::new(false));
+            app.manage(ScanState {
+                cancel: scan_cancel.clone(),
+            });
+            let scan_handle = app.handle().clone();
+            let cancel = scan_cancel.clone();
+            let spawned_scan = std::thread::Builder::new()
+                .name("momsory-scan".into())
+                .spawn(move || {
+                    cancel.store(false, Ordering::SeqCst);
+                    let Some(state) = scan_handle.try_state::<CoreState>() else {
+                        return;
+                    };
+                    let request = {
+                        let mut core = match state.0.lock() {
+                            Ok(guard) => guard,
+                            Err(poisoned) => poisoned.into_inner(),
+                        };
+                        core.begin_scan()
+                    };
+                    // Progress callback (worker thread): throttled to ~10 Hz
+                    // except for the first and the final tick.
+                    let progress_handle = scan_handle.clone();
+                    let mut last_report = std::time::Instant::now() - Duration::from_secs(1);
+                    let mut report = move |scanned: usize, total: usize| {
+                        let edge = scanned == 0 || scanned >= total;
+                        if !edge && last_report.elapsed() < Duration::from_millis(90) {
+                            return;
+                        }
+                        last_report = std::time::Instant::now();
+                        if let Some(state) = progress_handle.try_state::<CoreState>() {
+                            let mut core = match state.0.lock() {
+                                Ok(guard) => guard,
+                                Err(poisoned) => poisoned.into_inner(),
+                            };
+                            core.set_scan_progress(scanned, total);
+                        }
+                    };
+                    let outcome = app_core::run_background_scan(request.clone(), &cancel, &mut report);
+                    drop(report);
+                    let scanned = outcome.scanned;
+                    let total = outcome.total;
+                    let cancelled = outcome.cancelled;
+                    let mut core = match state.0.lock() {
+                        Ok(guard) => guard,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    let summary = core.finish_background_scan(&request, outcome);
+                    eprintln!(
+                        "[scan] 초기 스캔 {}: {scanned}/{total}곡 (+{} -{} ~{})",
+                        if cancelled { "취소" } else { "완료" },
+                        summary.added,
+                        summary.removed,
+                        summary.updated
+                    );
+                });
+            if let Err(error) = spawned_scan {
+                // Never leave the core stuck in `scanning`: fall back to a
+                // synchronous scan on the (rare) thread-spawn failure.
+                eprintln!("[scan] 백그라운드 스캔 시작 실패, 동기 스캔으로 전환: {error}");
+                let request = {
+                    let state = app.state::<CoreState>();
+                    let mut core = match state.0.lock() {
+                        Ok(guard) => guard,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    core.begin_scan()
+                };
+                let mut report = |scanned: usize, total: usize| {
+                    let state = app.state::<CoreState>();
+                    let mut core = match state.0.lock() {
+                        Ok(guard) => guard,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    core.set_scan_progress(scanned, total);
+                };
+                let outcome =
+                    app_core::run_background_scan(request.clone(), &scan_cancel, &mut report);
+                let state = app.state::<CoreState>();
+                let mut core = match state.0.lock() {
+                    Ok(guard) => guard,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                core.finish_background_scan(&request, outcome);
+            }
+
+            // Thin host loop (~30 Hz): drives the core, forwards state changes,
+            // position anchors (~10 Hz) and spectrum frames while playing, and
+            // keeps the OS media overlay in sync.
+            let handle = app.handle().clone();
+            std::thread::Builder::new()
+                .name("momsory-events".into())
+                .spawn(move || {
+                    let watcher = folder_watcher;
+                    let mut watch_key = initial_watch_key;
+                    let mut tick_counter: u32 = 0;
+                    let mut last_smtc_sync = std::time::Instant::now();
+                    loop {
+                        std::thread::sleep(Duration::from_millis(33));
+                        let Some(state) = handle.try_state::<CoreState>() else {
+                            break;
+                        };
+                        let tick: TickResult = {
+                            let mut core = match state.0.lock() {
+                                Ok(guard) => guard,
+                                Err(poisoned) => poisoned.into_inner(),
+                            };
+                            core.tick()
+                        };
+
+                        let state_changed = tick.state.is_some();
+                        let position_ms = tick
+                            .position
+                            .as_ref()
+                            .map(|position| position.position_ms)
+                            .unwrap_or(0);
+                        if let Some(player_state) = tick.state.as_ref() {
+                            let key = (
+                                player_state.watch_folders,
+                                player_state.sources.clone(),
+                            );
+                            if watch_key != key {
+                                eprintln!(
+                                    "[watch] 감시 대상 갱신: enabled={} sources={}",
+                                    key.0,
+                                    key.1.len()
+                                );
+                                watcher.sync(if key.0 { key.1.clone() } else { Vec::new() });
+                                watch_key = key;
+                            }
+                            let _ = handle.emit("player:state", player_state);
+                            if has_smtc {
+                                smtc_apply(
+                                    &handle,
+                                    smtc::SmtcUpdate::from_state(player_state, position_ms),
+                                );
+                                last_smtc_sync = std::time::Instant::now();
+                            }
+                        } else if has_smtc
+                            && last_smtc_sync.elapsed() >= Duration::from_secs(1)
+                        {
+                            if let Some(position) = tick.position.as_ref() {
+                                smtc_refresh(&handle, position.position_ms);
+                                last_smtc_sync = std::time::Instant::now();
+                            }
+                        }
+                        if let Some(position) = tick.position {
+                            if state_changed || tick_counter % 3 == 0 {
+                                let _ = handle.emit("player:position", position);
+                            }
+                        }
+                        tick_counter = tick_counter.wrapping_add(1);
+                        if let Some(spectrum) = tick.spectrum {
+                            let _ = handle.emit("player:spectrum", spectrum);
+                        }
+                    }
+                })
+                .ok();
+
+            if let Err(error) = setup_tray(app) {
+                eprintln!("[tray] 초기화 실패: {error}");
+            }
+
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            // Closing the window keeps the player alive in the system tray.
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let _ = window.hide();
+                api.prevent_close();
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_state,
+            add_paths,
+            read_cover,
+            play_index,
+            toggle_pause,
+            next_track,
+            prev_track,
+            stop,
+            seek,
+            set_volume,
+            set_repeat_mode,
+            set_shuffle,
+            set_eq_enabled,
+            set_eq_gains,
+            set_playlist_view,
+            set_spectrum_active,
+            clear_error,
+            remove_track,
+            remove_folder,
+            move_track,
+            sort_queue,
+            search_tracks,
+            save_smart_playlist,
+            delete_smart_playlist,
+            export_m3u,
+            import_m3u,
+            get_skin_bundle,
+            set_skin,
+            get_skin_bundle_for,
+            save_skin,
+            set_plugin_enabled,
+            set_plugin_param,
+            get_visualizer_script,
+            set_replay_gain_mode,
+            quit_app,
+            set_watch_folders,
+            get_autostart,
+            set_autostart,
+            updater::app_version,
+            updater::check_update,
+            updater::install_update,
+            cancel_scan,
+            save_custom_template,
+            delete_custom_template
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running momsory");
+}
