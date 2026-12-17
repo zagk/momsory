@@ -25,8 +25,10 @@ export interface Skin {
   author?: string;
   description?: string;
   size: SkinSize;
-  /** Stretch the root width to the available stage width using anchor rules (default false). */
+  /** Stretch the root width to the available stage width using anchor rules (default true; false = fixed size). */
   responsive?: boolean;
+  /** Optional app chrome theme preset ("default" or "odyssey"); omit for the default dark chrome. */
+  chrome?: string;
   theme: SkinTheme;
   resources: Record<string, SkinResource>;
   elements: SkinElement[];

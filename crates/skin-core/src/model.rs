@@ -15,9 +15,17 @@ fn is_none<T>(value: &Option<T>) -> bool {
     value.is_none()
 }
 
-fn is_false(value: &bool) -> bool {
-    !*value
+fn is_true(value: &bool) -> bool {
+    *value
 }
+
+fn default_true() -> bool {
+    true
+}
+
+/// App chrome theme presets a skin can request with `chrome` (in addition to
+/// omitting the field, which is the same as `"default"`).
+pub const CHROME_PRESETS: &[&str] = &["default", "odyssey"];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -33,12 +41,16 @@ pub struct Skin {
     #[serde(default, skip_serializing_if = "is_none")]
     pub description: Option<String>,
     pub size: Size,
-    /// When true the app stretches the skin root to the available stage box
-    /// (never below `size`): width fills the stage width and height shares the
-    /// extra stage height with the playlist, re-flowing top-level elements by
-    /// their anchors. Omitted when false.
-    #[serde(default, skip_serializing_if = "is_false")]
+    /// When true (the default) the app stretches the skin root width to the
+    /// available stage width (never below `size.width`) while keeping
+    /// `size.height`, re-flowing top-level elements by their anchors. Set to
+    /// false for a fixed-size skin. Omitted when true.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub responsive: bool,
+    /// Optional app chrome theme preset (see [`CHROME_PRESETS`]). `None`
+    /// leaves the default dark Modern chrome around the player panel.
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub chrome: Option<String>,
     pub theme: Theme,
     #[serde(default)]
     pub resources: BTreeMap<String, Resource>,

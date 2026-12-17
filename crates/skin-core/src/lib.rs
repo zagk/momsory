@@ -135,7 +135,8 @@ pub fn catalog() -> serde_json::Value {
             "json": "camelCase field names; unknown fields are rejected.",
             "layout": "Tree of absolutely positioned elements: top-level rect = [x, y, width, height] in skin pixels; Container children use [x, y, width, height] relative to the container's top-left and must stay inside it. Sibling order is z-order (later siblings draw on top); a container draws before (under) its children. Max 8 nesting levels and 512 elements total.",
             "anchor": "Every element accepts optional anchor: an array of edges from [\"left\", \"top\", \"right\", \"bottom\"] (default [\"left\", \"top\"]). When the parent (skin root or container) is resized: a single edge pins the element to that edge (size unchanged); left+right (or top+bottom) stretches the element along that axis; neither edge centers it on that axis ([] centers on both axes). rect values are authored for the parent's current size; `skin preview --size WxH` re-flows anchors for another root size.",
-            "responsive": "Optional skin-level boolean `responsive` (default false). When true the app stretches the skin root width to the available stage width (never below size.width; height stays size.height) and re-flows top-level elements with the anchor rules before drawing; nested containers then re-flow their own children. Preview any target size with `skin preview --size WxH`.",
+            "responsive": "Optional skin-level boolean `responsive` (default true; `true` is omitted from canonical JSON, set false for a fixed-size skin). When true the app stretches the skin root width to the available stage width (never below size.width) and re-flows top-level elements with the anchor rules before drawing; nested containers then re-flow their own children. The root height stays size.height so the playlist keeps the rest of the stage. Preview any target size with `skin preview --size WxH`.",
+            "chrome": "Optional skin-level app chrome theme preset (`chrome`): omit or \"default\" for the dark Modern chrome around the player panel; \"odyssey\" paints the library sidebar, playlist, options dialog, confirm dialog, right-click menu and toast in the cream synth-paper palette. Does not change the skin's own elements.",
             "theme": "Every color/font field takes a token name from theme.colors / theme.fonts, never a raw CSS value.",
             "resources": "resources maps kebab-case keys to { src } paths relative to the skin folder (svg, png, jpg, jpeg, webp, gif, bmp). No absolute paths or '..'.",
             "skins": "User skins live in <app config>/skins/<id>/skin.json and assets; folder name must equal the skin id.",
@@ -248,10 +249,30 @@ pub fn decode_data_url(url: &str) -> Result<Vec<u8>, String> {
 mod tests {
     use super::*;
 
+    fn top_level_rect(skin: &Skin, id: &str) -> [f32; 4] {
+        skin.elements
+            .iter()
+            .find(|element| element.id() == id)
+            .map(|element| element.rect())
+            .unwrap_or_else(|| panic!("missing element {id}"))
+    }
+
     #[test]
     fn builtin_demo_is_valid_and_deterministic() {
         let skin = validate_skin(builtin::CLASSIC_DEMO_JSON, None).expect("builtin skin must be valid");
         assert_eq!(skin.id, "classic-demo");
+        assert!(skin.responsive, "classic-demo uses the default responsive mode");
+        assert_eq!(skin.chrome, None, "classic-demo keeps the default dark chrome");
+        // Responsive anchors re-flow the classic panel horizontally; height stays authored.
+        let mut wide = skin.clone();
+        layout::resize_skin(&mut wide, 767.0, 236.0);
+        assert_eq!(top_level_rect(&wide, "background"), [0.0, 0.0, 767.0, 236.0]);
+        assert_eq!(top_level_rect(&wide, "title"), [144.0, 34.0, 603.0, 30.0]);
+        assert_eq!(top_level_rect(&wide, "seek"), [196.0, 109.0, 497.0, 10.0]);
+        assert_eq!(top_level_rect(&wide, "time-total"), [699.0, 104.0, 48.0, 16.0]);
+        assert_eq!(top_level_rect(&wide, "play"), [389.5, 124.0, 56.0, 56.0]);
+        assert_eq!(top_level_rect(&wide, "volume"), [663.0, 140.0, 84.0, 10.0]);
+        assert_eq!(top_level_rect(&wide, "cover"), [20.0, 20.0, 104.0, 104.0]);
         let formatted = format_skin(&skin);
         let reparsed = parse_skin(&formatted).expect("formatted skin must parse");
         assert_eq!(skin, reparsed, "fmt -> parse must be lossless");
@@ -262,10 +283,28 @@ mod tests {
     fn odyssey_builtin_skin_is_valid_and_renders() {
         let skin = validate_skin(builtin::ODYSSEY_JSON, None).expect("odyssey skin must be valid");
         assert_eq!(skin.id, "odyssey");
-        assert!(!skin.responsive, "odyssey uses the same fixed 560x236 box as classic-demo");
+        assert!(skin.responsive, "responsive is the default for every skin");
+        assert_eq!(skin.chrome.as_deref(), Some("odyssey"));
         assert_eq!(skin.size.width, 560.0);
         assert_eq!(skin.size.height, 236.0);
         assert_eq!(skin.elements.len(), 40);
+        // Responsive anchors stretch the middle modules and keep the right
+        // module cluster pinned to the right edge; height remains 236.
+        let mut wide = skin.clone();
+        layout::resize_skin(&mut wide, 767.0, 236.0);
+        assert_eq!(top_level_rect(&wide, "bg"), [0.0, 0.0, 767.0, 236.0]);
+        assert_eq!(top_level_rect(&wide, "mod-display"), [12.0, 12.0, 126.0, 188.0]);
+        assert_eq!(top_level_rect(&wide, "mod-program"), [148.0, 12.0, 455.0, 86.0]);
+        assert_eq!(top_level_rect(&wide, "mod-transport"), [148.0, 106.0, 455.0, 94.0]);
+        assert_eq!(top_level_rect(&wide, "mod-output"), [613.0, 12.0, 82.0, 188.0]);
+        assert_eq!(top_level_rect(&wide, "mod-faders"), [703.0, 12.0, 52.0, 188.0]);
+        assert_eq!(top_level_rect(&wide, "title"), [158.0, 31.0, 433.0, 26.0]);
+        assert_eq!(top_level_rect(&wide, "file"), [509.0, 77.0, 84.0, 12.0]);
+        assert_eq!(top_level_rect(&wide, "seek"), [200.0, 127.0, 347.0, 14.0]);
+        assert_eq!(top_level_rect(&wide, "time-total"), [559.0, 127.0, 34.0, 12.0]);
+        assert_eq!(top_level_rect(&wide, "btn-eq"), [565.0, 165.0, 24.0, 24.0]);
+        assert_eq!(top_level_rect(&wide, "tab-red"), [573.0, 17.0, 20.0, 9.0]);
+        assert_eq!(top_level_rect(&wide, "brand"), [635.0, 214.0, 120.0, 16.0]);
         let assets: std::collections::BTreeMap<String, Vec<u8>> = builtin::odyssey_assets()
             .into_iter()
             .map(|(src, content)| (src.to_string(), content.as_bytes().to_vec()))
@@ -669,7 +708,7 @@ mod tests {
     }
 
     #[test]
-    fn responsive_flag_roundtrips_and_is_omitted_when_false() {
+    fn responsive_defaults_true_and_false_roundtrips_with_chrome_theme() {
         let base = r##"{
           "formatVersion": 1, "id": "resp-skin", "name": "Responsive",
           "size": { "width": 400, "height": 200 },
@@ -679,24 +718,55 @@ mod tests {
               "anchor": ["left", "top", "right", "bottom"] }
           ]
         }"##;
-        let fixed = parse_skin(base).expect("non-responsive skin parses");
-        assert!(!fixed.responsive);
-        assert!(!format_skin(&fixed).contains("responsive"));
+        let defaulted = parse_skin(base).expect("skin without responsive parses");
+        assert!(defaulted.responsive, "responsive defaults to true");
+        assert_eq!(defaulted.chrome, None);
+        let formatted_default = format_skin(&defaulted);
+        assert!(!formatted_default.contains("\"responsive\""), "{formatted_default}");
+        assert!(!formatted_default.contains("\"chrome\""), "{formatted_default}");
+        assert_eq!(formatted_default, format_skin(&parse_skin(&formatted_default).unwrap()));
 
-        let responsive_json = base.replace(
+        let fixed_json = base.replace(
             "\"size\": { \"width\": 400, \"height\": 200 },",
-            "\"size\": { \"width\": 400, \"height\": 200 }, \"responsive\": true,",
+            "\"size\": { \"width\": 400, \"height\": 200 }, \"responsive\": false,",
         );
-        let responsive = validate_skin(&responsive_json, None).expect("responsive skin validates");
-        assert!(responsive.responsive);
-        let formatted = format_skin(&responsive);
-        assert!(formatted.contains("\"responsive\": true"), "{formatted}");
-        let reparsed = parse_skin(&formatted).expect("formatted responsive skin parses");
-        assert_eq!(responsive, reparsed);
-        assert_eq!(formatted, format_skin(&reparsed));
+        let fixed = validate_skin(&fixed_json, None).expect("fixed skin validates");
+        assert!(!fixed.responsive);
+        let formatted_fixed = format_skin(&fixed);
+        assert!(formatted_fixed.contains("\"responsive\": false"), "{formatted_fixed}");
+        assert_eq!(fixed, parse_skin(&formatted_fixed).expect("formatted fixed skin parses"));
+        assert_eq!(formatted_fixed, format_skin(&fixed));
 
-        // Resizing the root re-flows anchored top-level elements.
-        let mut resized = responsive.clone();
+        // `responsive: true` still parses and canonical formatting omits the default.
+        let explicit_true = base.replace(
+            "\"size\": { \"width\": 400, \"height\": 200 },",
+            "\"size\": { \"width\": 400, \"height\": 200 }, \"responsive\": true, \"chrome\": \"odyssey\",",
+        );
+        let themed = validate_skin(&explicit_true, None).expect("themed skin validates");
+        assert!(themed.responsive);
+        assert_eq!(themed.chrome.as_deref(), Some("odyssey"));
+        let formatted = format_skin(&themed);
+        assert!(!formatted.contains("\"responsive\""), "{formatted}");
+        assert!(formatted.contains("\"chrome\": \"odyssey\""), "{formatted}");
+        assert_eq!(themed, parse_skin(&formatted).expect("formatted themed skin parses"));
+        assert_eq!(formatted, format_skin(&parse_skin(&formatted).unwrap()));
+
+        let known_default = base.replace(
+            "\"size\": { \"width\": 400, \"height\": 200 },",
+            "\"size\": { \"width\": 400, \"height\": 200 }, \"chrome\": \"default\",",
+        );
+        let plain = validate_skin(&known_default, None).expect("default chrome preset validates");
+        assert_eq!(plain.chrome.as_deref(), Some("default"));
+
+        let unknown = base.replace(
+            "\"size\": { \"width\": 400, \"height\": 200 },",
+            "\"size\": { \"width\": 400, \"height\": 200 }, \"chrome\": \"neon\",",
+        );
+        let diagnostics = validate_skin(&unknown, None).expect_err("unknown chrome preset is rejected");
+        assert!(diagnostics.iter().any(|item| item.code == "UNKNOWN_CHROME_THEME" && item.path == "$.chrome"), "{diagnostics:?}");
+
+        // Resizing the root horizontally re-flows anchored top-level elements; height stays authored.
+        let mut resized = themed.clone();
         layout::resize_skin(&mut resized, 720.0, 200.0);
         assert_eq!(resized.elements[0].rect(), [0.0, 0.0, 720.0, 200.0]);
     }

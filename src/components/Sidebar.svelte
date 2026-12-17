@@ -27,10 +27,11 @@
   let collapsed = $state<Record<string, boolean>>({});
   const libraryView = $derived(player.state.libraryView);
   const libAppearance = $derived(player.state.appearance.library);
-  // The Odyssey skin paints the chrome cream; its default light text colors
-  // are swapped to ink so un-customized text stays readable (custom picks kept).
+  // The Odyssey chrome preset paints the surrounding UI cream; its default
+  // light text colors are swapped to ink so un-customized text stays readable
+  // (custom picks are kept).
   const sidebarStyle = $derived.by(() => {
-    const odyssey = player.state.activeSkin === "odyssey";
+    const odyssey = player.skin?.skin.chrome === "odyssey";
     const titleColor =
       odyssey && libAppearance.titleColor === "#e3eaf2" ? "#2b2523" : libAppearance.titleColor;
     const trackColor =

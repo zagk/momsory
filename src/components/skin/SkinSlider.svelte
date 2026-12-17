@@ -98,6 +98,7 @@
   class="sk-slider"
   class:inactive
   bind:this={barEl}
+  data-tauri-drag-region="false"
   style={`${rectStyle(element.rect)}opacity:${inactive ? 0.45 : 1};`}
   role="slider"
   tabindex="0"

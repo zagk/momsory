@@ -295,6 +295,23 @@ fn check_rect(
 }
 
 fn validate_theme(skin: &Skin, diagnostics: &mut Vec<Diagnostic>) {
+    if let Some(chrome) = &skin.chrome {
+        if !CHROME_PRESETS.contains(&chrome.as_str()) {
+            diagnostics.push(Diagnostic::with_hint(
+                "UNKNOWN_CHROME_THEME",
+                "$.chrome",
+                format!("unknown chrome theme preset '{chrome}'"),
+                format!(
+                    "Use one of: {} (or omit `chrome` for the default dark chrome).",
+                    CHROME_PRESETS
+                        .iter()
+                        .map(|preset| format!("\"{preset}\""))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            ));
+        }
+    }
     for (name, value) in &skin.theme.colors {
         if !is_kebab_id(name, 1) {
             diagnostics.push(Diagnostic::with_hint(

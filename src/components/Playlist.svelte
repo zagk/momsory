@@ -405,7 +405,8 @@
   }
 
   const playlistStyle = $derived.by(() => {
-    const odyssey = player.state.activeSkin === "odyssey";
+    // Skins can request the cream chrome preset (`chrome: "odyssey"` in skin.json).
+    const odyssey = player.skin?.skin.chrome === "odyssey";
     const titleColor =
       odyssey && appearance.titleColor === "#e3eaf2" ? "#2b2523" : appearance.titleColor;
     const trackColor =

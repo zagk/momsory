@@ -247,10 +247,20 @@
   // ---------------- Skin metadata / theme ----------------
   function setResponsive(value: boolean) {
     if (!draft) return;
-    if ((draft.responsive ?? false) === value) return;
+    if ((draft.responsive !== false) === value) return;
     recordHistory();
-    if (value) draft.responsive = true;
-    else delete draft.responsive;
+    // Responsive is the default (omitted); only a fixed-size skin writes false.
+    if (value) delete draft.responsive;
+    else draft.responsive = false;
+  }
+
+  function setChrome(value: string) {
+    if (!draft) return;
+    const next = value.trim();
+    if ((draft.chrome ?? "") === next) return;
+    recordHistory();
+    if (next) draft.chrome = next;
+    else delete draft.chrome;
   }
 
   function setAuthor(value: string) {
@@ -2031,12 +2041,26 @@
               <input type="number" min="60" max="4000" value={skin.size.height} onchange={(event) => setSkinSize(skin.size.width, Number((event.currentTarget as HTMLInputElement).value))} />
             </label>
           </div>
-          <label class="check-field" title="메인 화면의 스테이지 너비·높이에 맞춰 스킨 루트를 늘립니다 (선언한 크기 이상, 앵커 규칙으로 재배치)">
-            <input type="checkbox" checked={skin.responsive === true} onchange={(event) => setResponsive((event.currentTarget as HTMLInputElement).checked)} />
-            <span>스테이지에 맞춰 늘리기 (가로·세로 responsive)</span>
+          <label class="check-field" title="기본 켜짐. 끄면 아래 가로·세로 크기로 고정됩니다.">
+            <input type="checkbox" checked={skin.responsive !== false} onchange={(event) => setResponsive((event.currentTarget as HTMLInputElement).checked)} />
+            <span>스테이지에 맞춰 늘리기 (기본 켜짐 · responsive)</span>
           </label>
           <p class="container-hint">
-            켜면 메인 화면에서 스킨이 스테이지 너비와 세로 여유 공간에 맞춰 늘어나고(선언한 크기 이상, 재생목록과 세로 공간을 나눔), 최상위·중첩 컨테이너 요소가 앵커 규칙(고정·늘이기·가운데)으로 재배치됩니다. 편집 캔버스와 오프라인 미리보기는 선언한 크기 그대로입니다.
+            기본 켜짐: 스테이지가 저장한 가로 크기보다 넓으면 스킨 폭을 스테이지 폭에 맞춰 늘리고 최상위 요소를 앵커 규칙(고정·늘이기·가운데)으로 재배치합니다. 세로 높이는 저장한 크기를 유지해 재생목록이 남는 높이를 가져갑니다. 끄면 저장한 가로·세로 크기로 고정됩니다. 편집 캔버스와 오프라인 미리보기는 항상 선언 크기입니다.
+          </p>
+          <label class="field">
+            <span>앱 크롬 테마 (주변 UI 분위기)</span>
+            <select
+              value={skin.chrome ?? ""}
+              onchange={(event) => setChrome((event.currentTarget as HTMLSelectElement).value)}
+              aria-label="앱 크롬 테마"
+            >
+              <option value="">기본 (다크)</option>
+              <option value="odyssey">Odyssey (크림 페이퍼)</option>
+            </select>
+          </label>
+          <p class="container-hint">
+            스킨 패널 바깥의 라이브러리·재생목록·옵션·확인 창·우클릭 메뉴·토스트 색감을 고릅니다. 기본은 기존 다크 Modern UI이고, Odyssey는 크림 페이퍼/다크브라운 키/오렌지 포인트로 전환합니다.
           </p>
         </section>
 

@@ -112,6 +112,7 @@
   class="app"
   class:resizing={resizing}
   data-skin={player.state.activeSkin}
+  data-chrome={player.skin?.skin.chrome ?? "default"}
   style={`grid-template-columns:${sidebarWidth}px minmax(0, 1fr);`}
 >
   <div class="sidebar-col">

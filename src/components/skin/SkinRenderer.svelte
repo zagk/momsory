@@ -26,20 +26,17 @@
   const WRAP_PAD_BOTTOM = 2;
 
   let wrapEl: HTMLDivElement | undefined = $state();
-  /** Measured wrapper client size (content + padding; excludes scrollbars). */
+  /** Measured wrapper width (content + padding; excludes scrollbars). */
   let wrapWidth = $state(0);
-  let wrapHeight = $state(0);
 
-  // Own ResizeObserver (content-box) instead of `bind:clientWidth/Height`:
-  // content-box also fires when a scrollbar appears or disappears, which
-  // changes clientHeight without changing the border box (Svelte's binding
-  // observes border-box and would keep a stale height after a transient bar).
+  // Own ResizeObserver (content-box) instead of `bind:clientWidth`: content-box
+  // also fires when a scrollbar appears or disappears, which changes the usable
+  // width without changing the border box.
   $effect(() => {
     const el = wrapEl;
     if (!el) return;
     const measure = () => {
       wrapWidth = el.clientWidth;
-      wrapHeight = el.clientHeight;
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -48,26 +45,22 @@
   });
 
   /**
-   * Responsive skins stretch their root to the available stage box (never
-   * below the authored size) and re-flow elements through their anchors:
-   * width fills the stage width; height shares the extra stage height with
-   * the playlist and grows past the authored height. Non-responsive skins
-   * render at their declared size.
+   * Responsive skins (the default) stretch their root width to the available
+   * stage width (never below the authored size) and re-flow elements through
+   * their anchors. The authored height stays fixed so the skin keeps the same
+   * vertical size as the base skin and the playlist takes the rest of the
+   * stage. `responsive: false` renders at the declared width.
    */
+  const responsive = $derived(bundle.skin.responsive !== false);
   const viewportWidth = $derived.by(() => {
     const authored = bundle.skin.size.width;
-    if (bundle.skin.responsive !== true || wrapWidth <= 0) return authored;
+    if (!responsive || wrapWidth <= 0) return authored;
     // Shave 1px below the measured box: fractional flex sizes round up in
-    // `clientWidth`, and a 0.x px overflow would spawn a scrollbar that in
-    // turn shifts the available height.
+    // `clientWidth`, and a 0.x px overflow would spawn a scrollbar.
     return Math.max(authored, Math.floor(wrapWidth) - 1);
   });
-  const viewportHeight = $derived.by(() => {
-    const authored = bundle.skin.size.height;
-    if (bundle.skin.responsive !== true || wrapHeight <= 0) return authored;
-    return Math.max(authored, Math.floor(wrapHeight) - WRAP_PAD_BOTTOM - 1);
-  });
-  /** Elements with rects resolved for the current root size (same array when not stretched). */
+  const viewportHeight = $derived(bundle.skin.size.height);
+  /** Elements with rects resolved for the current root width (same array when not stretched). */
   const layoutElements = $derived.by(() =>
     resolvedElements(
       bundle.skin.elements,
@@ -155,14 +148,13 @@
 
 <div
   class="skin-wrap"
-  class:responsive={bundle.skin.responsive === true}
+  class:responsive={responsive}
   bind:this={wrapEl}
-  style={bundle.skin.responsive === true
-    ? `min-height:${bundle.skin.size.height + WRAP_PAD_BOTTOM}px;`
-    : undefined}
+  style={responsive ? `min-height:${bundle.skin.size.height + WRAP_PAD_BOTTOM}px;` : undefined}
 >
   <div
     class="skin-viewport"
+    data-tauri-drag-region="true"
     style={`width:${viewportWidth}px;height:${viewportHeight}px;`}
   >
     {#each layoutElements as element (element.id)}
@@ -184,12 +176,9 @@
   }
 
   .skin-wrap.responsive {
-    /* Share the stage column with the playlist: the skin grows with the
-       window height from its `min-height` (authored height), the playlist
-       takes the other half. Basis 0 prevents feedback from the resolved
-       viewport height (which follows the measured wrapper height). */
+    /* Fill the stage width and stretch the viewport horizontally; height
+       stays authored so the playlist keeps the rest of the stage column. */
     width: 100%;
-    flex: 1 1 0;
   }
 
   .skin-viewport {

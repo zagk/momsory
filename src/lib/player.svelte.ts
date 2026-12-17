@@ -795,7 +795,7 @@ class PlayerStore {
     const clickable =
       "button, a, input, select, textarea, label, summary, [contenteditable='true'], " +
       "[role='button'], [role='link'], [role='menuitem'], [role='tab'], " +
-      "[role='checkbox'], [role='radio'], [role='switch']";
+      "[role='checkbox'], [role='radio'], [role='switch'], [role='slider']";
     window.addEventListener(
       "mousedown",
       (event) => {

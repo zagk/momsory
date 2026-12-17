@@ -4,11 +4,13 @@
   "id": "odyssey",
   "name": "Odyssey Synth",
   "author": "momsory",
-  "description": "크림빛 1970s 아날로그 신시사이저 패널에서 영감을 받은 스킨 — 컬러 패더, 모듈 박스, 브랜드 스트립 (기본 스킨과 같은 560×236).",
+  "description": "크림빛 1970s 아날로그 신시사이저 패널에서 영감을 받은 스킨 — 컬러 패더, 모듈 박스, 브랜드 스트립 (기본 스킨과 같은 560×236, 반응형 가로 확장).",
   "size": {
     "width": 560,
     "height": 236
   },
+  "responsive": true,
+  "chrome": "odyssey",
   "theme": {
     "colors": {
       "paper": "#e8e2d4",
@@ -55,6 +57,7 @@
       "type": "Image",
       "id": "bg",
       "rect": [0, 0, 560, 236],
+      "anchor": ["left", "top", "right", "bottom"],
       "resource": "panel-bg"
     },
 
@@ -120,6 +123,7 @@
       "type": "Image",
       "id": "mod-program",
       "rect": [148, 12, 248, 86],
+      "anchor": ["left", "top", "right"],
       "resource": "module",
       "inset": [5, 5, 5, 5]
     },
@@ -139,6 +143,7 @@
       "type": "Image",
       "id": "tab-red",
       "rect": [366, 17, 20, 9],
+      "anchor": ["right", "top"],
       "color": "brand-red",
       "radius": 2
     },
@@ -146,6 +151,7 @@
       "type": "Text",
       "id": "txt-tab",
       "rect": [366, 18, 20, 7],
+      "anchor": ["right", "top"],
       "text": "SYNTH",
       "style": {
         "font": "tiny",
@@ -158,6 +164,7 @@
       "type": "Text",
       "id": "title",
       "rect": [158, 31, 226, 26],
+      "anchor": ["left", "top", "right"],
       "bind": "track.title",
       "fallback": "재생할 곡을 선택하세요",
       "style": {
@@ -169,6 +176,7 @@
       "type": "Text",
       "id": "artist",
       "rect": [158, 59, 226, 16],
+      "anchor": ["left", "top", "right"],
       "bind": "track.artist",
       "fallback": "아티스트 정보 없음",
       "style": {
@@ -180,6 +188,7 @@
       "type": "Text",
       "id": "album",
       "rect": [158, 77, 140, 12],
+      "anchor": ["left", "top", "right"],
       "bind": "track.album",
       "fallback": "앨범 정보 없음",
       "style": {
@@ -191,6 +200,7 @@
       "type": "Text",
       "id": "file",
       "rect": [302, 77, 84, 12],
+      "anchor": ["right", "top"],
       "bind": "track.fileName",
       "style": {
         "font": "mono",
@@ -203,6 +213,7 @@
       "type": "Image",
       "id": "mod-transport",
       "rect": [148, 106, 248, 94],
+      "anchor": ["left", "top", "right"],
       "resource": "module",
       "inset": [5, 5, 5, 5]
     },
@@ -234,6 +245,7 @@
       "type": "SeekBar",
       "id": "seek",
       "rect": [200, 127, 140, 14],
+      "anchor": ["left", "top", "right"],
       "bind": "player.positionMs",
       "maxBind": "player.durationMs",
       "action": "player.seek",
@@ -249,6 +261,7 @@
       "type": "Text",
       "id": "time-total",
       "rect": [352, 127, 34, 12],
+      "anchor": ["right", "top"],
       "bind": "player.durationText",
       "fallback": "0:00",
       "style": {
@@ -298,6 +311,7 @@
       "type": "Button",
       "id": "btn-shuffle",
       "rect": [300, 165, 24, 24],
+      "anchor": ["right", "top"],
       "resource": "shuffle",
       "action": "player.toggleShuffle",
       "tooltip": "셔플",
@@ -307,6 +321,7 @@
       "type": "Button",
       "id": "btn-repeat",
       "rect": [329, 165, 24, 24],
+      "anchor": ["right", "top"],
       "resource": "repeat",
       "action": "player.cycleRepeat",
       "tooltip": "반복 모드",
@@ -316,6 +331,7 @@
       "type": "Button",
       "id": "btn-eq",
       "rect": [358, 165, 24, 24],
+      "anchor": ["right", "top"],
       "resource": "eq",
       "action": "player.toggleEq",
       "tooltip": "이퀄라이저",
@@ -326,6 +342,7 @@
       "type": "Image",
       "id": "mod-output",
       "rect": [406, 12, 82, 188],
+      "anchor": ["right", "top"],
       "resource": "module",
       "inset": [5, 5, 5, 5]
     },
@@ -333,6 +350,7 @@
       "type": "Text",
       "id": "txt-output",
       "rect": [415, 17, 64, 11],
+      "anchor": ["right", "top"],
       "text": "OUTPUT / VCA",
       "style": {
         "font": "tiny",
@@ -345,6 +363,7 @@
       "type": "Slider",
       "id": "volume",
       "rect": [415, 52, 64, 14],
+      "anchor": ["right", "top"],
       "bind": "player.volume",
       "action": "player.setVolume",
       "style": {
@@ -359,6 +378,7 @@
       "type": "Text",
       "id": "txt-low",
       "rect": [415, 68, 22, 9],
+      "anchor": ["right", "top"],
       "text": "LOW",
       "style": {
         "font": "tiny",
@@ -370,6 +390,7 @@
       "type": "Text",
       "id": "txt-high",
       "rect": [457, 68, 22, 9],
+      "anchor": ["right", "top"],
       "text": "HIGH",
       "style": {
         "font": "tiny",
@@ -381,6 +402,7 @@
       "type": "Text",
       "id": "txt-volume",
       "rect": [415, 79, 64, 10],
+      "anchor": ["right", "top"],
       "text": "MASTER VOLUME",
       "style": {
         "font": "tiny",
@@ -392,12 +414,14 @@
       "type": "Image",
       "id": "badge",
       "rect": [415, 126, 64, 22],
+      "anchor": ["right", "top"],
       "resource": "badge"
     },
     {
       "type": "Image",
       "id": "power-led",
       "rect": [418, 166, 8, 8],
+      "anchor": ["right", "top"],
       "color": "brand-orange",
       "radius": 4
     },
@@ -405,6 +429,7 @@
       "type": "Text",
       "id": "txt-power",
       "rect": [430, 164, 49, 10],
+      "anchor": ["right", "top"],
       "text": "POWER",
       "style": {
         "font": "tiny",
@@ -417,6 +442,7 @@
       "type": "Image",
       "id": "mod-faders",
       "rect": [496, 12, 52, 188],
+      "anchor": ["right", "top"],
       "resource": "faders"
     },
 
@@ -435,6 +461,7 @@
       "type": "Image",
       "id": "brand",
       "rect": [428, 214, 120, 16],
+      "anchor": ["right", "top"],
       "resource": "brand"
     }
   ]

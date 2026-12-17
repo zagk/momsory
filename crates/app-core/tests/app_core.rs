@@ -304,6 +304,8 @@ fn builtin_and_user_skin_loading() {
         .expect("builtin bundle")
         .expect("classic-demo present");
     assert_eq!(bundle.id, "classic-demo");
+    assert!(bundle.skin.responsive, "responsive defaults to true for every skin");
+    assert_eq!(bundle.skin.chrome, None);
     assert_eq!(bundle.skin.elements.len(), 17);
     assert_eq!(bundle.assets.len(), 7);
     assert!(bundle.assets.contains_key("assets/signal-bars.svg"));
@@ -604,6 +606,7 @@ fn save_user_skin_roundtrip_and_validation() {
         serde_json::from_str(skin_core::builtin::CLASSIC_DEMO_JSON).expect("demo json");
     value["id"] = serde_json::json!("made-skin");
     value["name"] = serde_json::json!("Made In Editor");
+    value["chrome"] = serde_json::json!("odyssey");
     let skin_json = serde_json::to_string_pretty(&value).expect("serialize draft");
 
     let saved = core
@@ -631,12 +634,19 @@ fn save_user_skin_roundtrip_and_validation() {
         .expect("saved bundle");
     assert_eq!(loaded.id, "made-skin");
     assert_eq!(loaded.skin.name, "Made In Editor");
+    assert!(loaded.skin.responsive, "responsive defaults to true through save/load");
+    assert_eq!(loaded.skin.chrome.as_deref(), Some("odyssey"), "chrome preset survives save/load");
 
-    // Reserved ids are rejected.
+    // Reserved ids and unknown chrome presets are rejected.
     let reserved = skin_json.replace("\"made-skin\"", "\"classic-demo\"");
     assert!(core.save_user_skin(&reserved, &assets).is_err());
     let default_id = skin_json.replace("\"made-skin\"", "\"default\"");
     assert!(core.save_user_skin(&default_id, &assets).is_err());
+    let bad_chrome = skin_json
+        .replace("\"made-skin\"", "\"bad-chrome-skin\"")
+        .replace("\"odyssey\"", "\"neon\"");
+    assert!(core.save_user_skin(&bad_chrome, &assets).is_err());
+    assert!(!root.join("config").join("skins").join("bad-chrome-skin").exists());
 
     // Missing asset data is rejected before writing anything.
     let missing_json = skin_json.replace("made-skin", "missing-asset-skin");
@@ -2401,7 +2411,8 @@ fn odyssey_builtin_skin_loads_with_all_assets() {
         .expect("odyssey bundle present");
     assert_eq!(bundle.id, "odyssey");
     assert_eq!(bundle.skin.name, "Odyssey Synth");
-    assert!(!bundle.skin.responsive, "fixed size like the base skin");
+    assert!(bundle.skin.responsive, "responsive by default like every skin");
+    assert_eq!(bundle.skin.chrome.as_deref(), Some("odyssey"));
     assert_eq!(bundle.skin.size.width, 560.0);
     assert_eq!(bundle.skin.size.height, 236.0);
     assert_eq!(bundle.skin.elements.len(), 40);

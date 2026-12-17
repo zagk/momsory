@@ -9,6 +9,7 @@
     "width": 560,
     "height": 236
   },
+  "responsive": true,
   "theme": {
     "colors": {
       "accent": "#ffa42b",
@@ -54,6 +55,7 @@
       "type": "Image",
       "id": "background",
       "rect": [0, 0, 560, 236],
+      "anchor": ["left", "top", "right", "bottom"],
       "resource": "bg"
     },
     {
@@ -88,6 +90,7 @@
       "type": "Text",
       "id": "title",
       "rect": [144, 34, 396, 30],
+      "anchor": ["left", "top", "right"],
       "bind": "track.title",
       "fallback": "재생할 곡을 선택하세요",
       "style": {
@@ -99,6 +102,7 @@
       "type": "Text",
       "id": "artist",
       "rect": [144, 68, 396, 18],
+      "anchor": ["left", "top", "right"],
       "bind": "track.artist",
       "fallback": "아티스트 정보 없음",
       "style": {
@@ -110,6 +114,7 @@
       "type": "Text",
       "id": "album",
       "rect": [144, 88, 396, 14],
+      "anchor": ["left", "top", "right"],
       "bind": "track.album",
       "style": {
         "font": "body",
@@ -131,6 +136,7 @@
       "type": "Slider",
       "id": "seek",
       "rect": [196, 109, 290, 10],
+      "anchor": ["left", "top", "right"],
       "bind": "player.positionMs",
       "maxBind": "player.durationMs",
       "action": "player.seek",
@@ -146,6 +152,7 @@
       "type": "Text",
       "id": "time-total",
       "rect": [492, 104, 48, 16],
+      "anchor": ["right", "top"],
       "bind": "player.durationText",
       "style": {
         "font": "mono",
@@ -157,6 +164,7 @@
       "type": "Button",
       "id": "prev",
       "rect": [238, 132, 40, 40],
+      "anchor": ["top"],
       "resource": "prev",
       "action": "player.previous",
       "tooltip": "이전 곡",
@@ -166,6 +174,7 @@
       "type": "Button",
       "id": "play",
       "rect": [286, 124, 56, 56],
+      "anchor": ["top"],
       "resource": "play",
       "alternate": {
         "when": "player.playing",
@@ -179,6 +188,7 @@
       "type": "Button",
       "id": "next",
       "rect": [350, 132, 40, 40],
+      "anchor": ["top"],
       "resource": "next",
       "action": "player.next",
       "tooltip": "다음 곡",
@@ -188,6 +198,7 @@
       "type": "Button",
       "id": "stop",
       "rect": [398, 132, 40, 40],
+      "anchor": ["top"],
       "resource": "stop",
       "action": "player.stop",
       "tooltip": "정지",
@@ -197,6 +208,7 @@
       "type": "Slider",
       "id": "volume",
       "rect": [456, 140, 84, 10],
+      "anchor": ["right", "top"],
       "bind": "player.volume",
       "action": "player.setVolume",
       "style": {
@@ -211,6 +223,7 @@
       "type": "Text",
       "id": "file",
       "rect": [144, 204, 396, 16],
+      "anchor": ["left", "top", "right"],
       "bind": "track.fileName",
       "style": {
         "font": "mono",
@@ -221,6 +234,7 @@
       "type": "Animator",
       "id": "signal-bars",
       "rect": [502, 15, 28, 14],
+      "anchor": ["right", "top"],
       "resource": "signal-bars",
       "frames": 6,
       "fps": 10,
