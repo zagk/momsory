@@ -33,46 +33,88 @@
   </div>
 {/if}
 
-<section class="now-playing">
-  <div class="np-art" class:spinning={player.state.status === "playing" && !track?.coverPath}>
+<section class="now-playing" data-tauri-drag-region="true">
+  <div class="np-topbar" data-tauri-drag-region="true">
+    <button
+      type="button"
+      class="np-delete"
+      onclick={() => void player.promptDeleteTrack(track, player.state.currentIndex)}
+      disabled={!track || player.state.currentIndex === null}
+      aria-label="현재 곡 삭제"
+      title="현재 곡 삭제 (삭제 시 확인·휴지통 설정을 따릅니다)"
+    >
+      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 10v6M14 10v6" />
+      </svg>
+      삭제
+    </button>
+    <div class="np-topbar-drag" data-tauri-drag-region="true" aria-hidden="true"></div>
+    <div class="np-win-controls">
+      <button
+        type="button"
+        class="np-win-btn"
+        onclick={() => void player.minimizeWindow()}
+        aria-label="창 최소화"
+        title="최소화"
+      >
+        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+          <path d="M1 5h8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+        </svg>
+      </button>
+      <button
+        type="button"
+        class="np-win-btn np-win-close"
+        onclick={() => void player.closeWindow()}
+        aria-label="창 닫기"
+        title="창 닫기 (종료 시 트레이 설정에 따라 트레이로 숨김 / 종료)"
+      >
+        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">
+          <path d="M1.5 1.5l7 7M8.5 1.5l-7 7" />
+        </svg>
+      </button>
+    </div>
+  </div>
+
+  <div class="np-art" class:spinning={player.state.status === "playing" && !track?.coverPath} data-tauri-drag-region="true">
     {#if track?.coverPath}
-      <div class="cover-art">
-        <CoverImage path={track.coverPath} alt={`${track.title} 커버`} />
+      <div class="cover-art" data-tauri-drag-region="true">
+        <CoverImage path={track.coverPath} alt={`${track.title} 커버`} dragRegion={true} />
       </div>
     {:else}
-      <div class="vinyl">
-        <div class="vinyl-label">M</div>
+      <div class="vinyl" data-tauri-drag-region="true">
+        <div class="vinyl-label" data-tauri-drag-region="true">M</div>
       </div>
     {/if}
   </div>
 
-  <div class="np-info">
-    <div class="np-status">
+  <div class="np-info" data-tauri-drag-region="true">
+    <div class="np-status" data-tauri-drag-region="true">
       <span
         class="status-dot"
         class:playing={player.state.status === "playing"}
         class:paused={player.state.status === "paused"}
+        data-tauri-drag-region="true"
       ></span>
       {statusLabel}
       {#if formatBadge}
-        <span class="badge">{formatBadge}</span>
+        <span class="badge" data-tauri-drag-region="true">{formatBadge}</span>
       {/if}
     </div>
 
     {#if track}
-      <h1 class="np-title" title={track.title}>{track.title}</h1>
-      <p class="np-artist">
-        {track.artist ?? "알 수 없는 아티스트"}{#if track.album}<span class="sep">•</span>{track.album}{/if}
+      <h1 class="np-title" title={track.title} data-tauri-drag-region="true">{track.title}</h1>
+      <p class="np-artist" data-tauri-drag-region="true">
+        {track.artist ?? "알 수 없는 아티스트"}{#if track.album}<span class="sep" data-tauri-drag-region="true">•</span>{track.album}{/if}
       </p>
-      <p class="np-file" title={track.path}>
-        {#if folder}<span class="folder">{folder}/</span>{/if}{track.fileName}
+      <p class="np-file" title={track.path} data-tauri-drag-region="true">
+        {#if folder}<span class="folder" data-tauri-drag-region="true">{folder}/</span>{/if}{track.fileName}
       </p>
     {:else if player.state.queue.length > 0}
-      <h1 class="np-title muted">재생할 곡을 선택하세요</h1>
-      <p class="np-artist">왼쪽 라이브러리나 아래 재생목록에서 곡을 클릭하면 바로 재생됩니다.</p>
+      <h1 class="np-title muted" data-tauri-drag-region="true">재생할 곡을 선택하세요</h1>
+      <p class="np-artist" data-tauri-drag-region="true">왼쪽 라이브러리나 아래 재생목록에서 곡을 클릭하면 바로 재생됩니다.</p>
     {:else if player.state.scanning}
-      <h1 class="np-title muted">라이브러리를 불러오는 중…</h1>
-      <p class="np-artist">
+      <h1 class="np-title muted" data-tauri-drag-region="true">라이브러리를 불러오는 중…</h1>
+      <p class="np-artist" data-tauri-drag-region="true">
         {#if player.state.scanProgress && player.state.scanProgress.total > 0}
           저장된 음악 폴더를 스캔하고 있습니다. {player.state.scanProgress.scanned} / {player.state.scanProgress.total}곡
           ({Math.round((player.state.scanProgress.scanned / player.state.scanProgress.total) * 100)}%)
@@ -81,14 +123,14 @@
         {/if}
       </p>
     {:else}
-      <h1 class="np-title muted">음악 폴더를 추가해보세요</h1>
-      <p class="np-artist">
+      <h1 class="np-title muted" data-tauri-drag-region="true">음악 폴더를 추가해보세요</h1>
+      <p class="np-artist" data-tauri-drag-region="true">
         옵션에서 음악 폴더를 추가하거나 창으로 끌어다 놓으면 오디오 파일과 커버 이미지를 자동으로 찾습니다.
       </p>
     {/if}
   </div>
 
-  <div class="np-spectrum">
+  <div class="np-spectrum" data-tauri-drag-region="true">
     <VisualizerHost />
   </div>
 </section>
@@ -100,11 +142,80 @@
     display: flex;
     align-items: center;
     gap: 22px;
-    padding: 22px 24px;
+    padding: 36px 24px 22px;
     background: linear-gradient(135deg, #141b24 0%, #10161d 55%, #12161c 100%);
     border: 1px solid var(--border);
     border-radius: var(--radius);
     overflow: hidden;
+  }
+
+  .np-topbar {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 30px;
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 6px 0 12px;
+  }
+
+  .np-topbar-drag {
+    flex: 1;
+    align-self: stretch;
+  }
+
+  .np-delete {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 6px;
+    color: #93a4b8;
+    font-size: 10.5px;
+    font-weight: 600;
+    transition: background 0.12s, color 0.12s;
+  }
+
+  .np-delete:hover:not(:disabled) {
+    color: #ff9b9b;
+    background: rgba(255, 112, 112, 0.14);
+  }
+
+  .np-delete:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+
+  .np-win-controls {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 1px;
+  }
+
+  .np-win-btn {
+    width: 24px;
+    height: 24px;
+    display: grid;
+    place-items: center;
+    border-radius: 6px;
+    color: #7c8da2;
+    transition: background 0.12s, color 0.12s;
+  }
+
+  .np-win-btn:hover {
+    background: #1a2430;
+    color: #fff;
+  }
+
+  .np-win-close:hover {
+    background: rgba(255, 112, 112, 0.18);
+    color: #ff9b9b;
   }
 
   .now-playing::after {

@@ -114,8 +114,10 @@ export interface PlayerState {
   portable: boolean;
   /** Folder currently holding settings.json / library-index.sqlite3. */
   storageDir: string | null;
-  /** Ask before moving songs/folders to the Recycle Bin (default on). */
+  /** Ask before deleting songs/folders (default on). */
   confirmDelete: boolean;
+  /** Move deleted song/folder files to the Recycle Bin (default off = list only). */
+  deleteToTrash: boolean;
 }
 
 export interface PluginParamInfo {

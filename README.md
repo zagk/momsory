@@ -36,7 +36,10 @@
 - **화면 설정 (`appearance`)**: `Appearance { library, playlist }` 각각 `AppearanceSettings { titleSize(10~24px), titleColor(#rrggbb), trackSize(9~22px), trackColor(#rrggbb), thumbnailScale(60~160%, 기본 100) }`(기본 `13px / #e3eaf2 / 12.5px / #c6d2e0 / 100%`). `set_appearance(scope, settings)`가 범위 클램프·비정상 수치 기본값 폴백·색상 `#rrggbb` 소문자 정규화(잘못된 색은 기본값) 후 `settings.json`의 `appearance`에 저장하고 `PlayerState.appearance`로 전달. 잘못된 저장값도 로드 시 정규화
 - **종료 시 트레이 (`closeToTray`)**: 기본 켜짐(이전 설정 파일 호환). `set_close_to_tray(enabled)`로 저장. 켜짐이면 창 닫기(Alt+F4 포함)는 종료하지 않고 트레이로 숨김(트레이 "종료" 메뉴·`Ctrl+Q`는 완전 종료), 끄면 트레이 아이콘을 제거하고 창을 닫을 때 프로세스가 완전히 종료됨
 - **곡 배경색 (`trackColors`)**: `BTreeMap<Track.id, "#rrggbb">` — 재생목록 곡(및 사이드바 트리 곡)을 우클릭해 지정한 바탕색. `set_track_color(track_id, color: Option)`은 대기열에 있는 `Track.id`만 허용, `Some("#rrggbb")`는 소문자로 정규화해 저장(잘못된 색은 오류), `None`/빈 문자열은 지정 해제. 설정 `trackColors`에 저장·`PlayerState.trackColors`로 전달하며, 로드 시 잘못된 색 항목은 제거
-- **삭제 시 확인 (`confirmDelete`)**: 기본 켜짐(이전 설정 파일 호환), `set_confirm_delete(enabled)`로 저장. 삭제 동작은 `delete_track(index)` / `delete_folder(folderKey)` — `recycle.rs`의 `SHFileOperationW(FO_DELETE, FOF_ALLOWUNDO)`로 **Windows 휴지통으로 이동**(`\\?\` verbatim 접두사 제거, 무음·오류 UI 없음), 재생 중/갭리스 예약된 파일은 핸들을 먼저 놓도록 재생 정지, 대기열에서 제거하되 `excludedTracks`에는 넣지 않음(휴지통에서 복원 후 재스캔 시 다시 인식). 삭제한 곡의 `trackColors`·단일 파일 소스도 정리. 옵션의 음악 폴더 ✕(`remove_source`)는 파일을 삭제하지 않고 라이브러리에서만 제외하며 확인 창만 띄움
+- **삭제 시 확인 (`confirmDelete`)**: 기본 켜짐(이전 설정 파일 호환), `set_confirm_delete(enabled)`로 저장. 삭제 전에 확인 메시지를 띄울지만 결정(내용·동작은 `deleteToTrash`에 따름). 옵션의 음악 폴더 ✕(`remove_source`)는 파일을 삭제하지 않고 라이브러리에서만 제외하며, 확인이 켜져 있으면 확인 창만 띄움
+- **삭제 시 휴지통으로 이동 (`deleteToTrash`)**: 기본 꺼짐(이전 설정 파일 호환), `set_delete_to_trash(enabled)`로 저장. `delete_track(index, to_trash)` / `delete_folder(folderKey, to_trash)`:
+  - `to_trash = false`(기본): 파일은 그대로 두고 재생목록에서만 제거(`remove_track`/`remove_folder` — `excludedTracks`에 기록되어 재시작 후에도 유지, 폴더를 다시 추가하면 복원)
+  - `to_trash = true`: `recycle.rs`의 `SHFileOperationW(FO_DELETE, FOF_ALLOWUNDO)`로 **Windows 휴지통으로 이동**(`\\?\` verbatim 접두사 제거, 무음·오류 UI 없음). 재생 중/갭리스 예약된 파일은 핸들을 먼저 놓도록 재생 정지, 대기열에서 제거하되 `excludedTracks`에는 넣지 않음(휴지통에서 복원 후 재스캔 시 다시 인식). 삭제한 곡의 `trackColors`·단일 파일 소스도 정리
 - **설정·라이브러리 저장 위치 (휴대용)**: 기본은 `%APPDATA%\com.momsory.desktop\settings.json` + `library-index.sqlite3`. `set_portable_storage(enabled)`로 실행 파일이 있는 폴더(`<exe dir>/settings.json`, `<exe dir>/library-index.sqlite3`)에 저장하도록 전환 — 현재 설정 파일과 SQLite 인덱스(+`-wal`/`-shm`/`-journal`)를 복사한 뒤 활성 경로를 바꾸고, 해제 시 최신 설정·인덱스를 앱 데이터 폴더로 되돌린 뒤 실행 파일 폴더의 사본을 제거. 시작 시 `<exe dir>/settings.json`이 있으면 자동으로 휴대용으로 로드. 사용자 스킨·플러그인(`data_dir`)은 모드와 무관하게 항상 앱 데이터 폴더에 유지. `PlayerState.portable`·`storageDir`로 UI에 표시
 - **재생목록 관리**: 곡 제거(제외 목록에 기록 → 재시작 후에도 유지, 해당 폴더를 다시 추가하면 복원), 폴더 단위 제거, **소스 제거**(`remove_source(path)` — 지정한 음악 폴더/파일 소스를 설정에서 제거하고 그 안의 모든 곡(하위 폴더 포함)을 대기열에서 제거, 재시작 후에도 유지, 일반 경로와 `\\?\` 경로 모두 매칭), 수동 드래그 순서 저장, M3U 저장·불러오기(절대경로·`file://` URL·상대경로 지원, UTF-8 확장 M3U)
 - **재생목록 정렬**: `sort_queue(key, descending)` — `title` / `artist` / `album` / `duration` / `fileName` / `folder`. 대소문자 무시 비교, 2차 기준(아티스트→제목, 앨범→아티스트→제목 등)으로 안정 정렬, 아티스트·앨범이 없는 곡은 방향과 무관하게 뒤로. 현재 곡은 `current_index`가 따라가 재생/일시정지가 유지되고, 셔플 순서 재구성·갭리스 다음 곡 재예약 후 `trackOrder` 저장
@@ -60,7 +63,7 @@
 - **플러그인 관리**: `<config>/plugins/<id>/plugin.json` + `.wasm`(DSP) / `.js`(시각화) 사용자 플러그인과 내장 예제(DSP 1 + 시각화 1). `pluginsEnabled` 순서대로 엔진 체인을 재구성하며, 활성화는 실제 로드·ABI 검증·파라미터 초기화를 통과해야만 적용. 런타임 트랩은 오류 배너로 알리고 엔진이 해당 플러그인을 우회. 재시작 시 사라진 플러그인 id/시각화 id는 종류별로 정리
 - **플러그인 파라미터**: `pluginParams`(플러그인 id → 파라미터 id → 값)에 저장, 범위 클램프, 체인 인스턴스 생성 시 `set_param`으로 초기화하고 활성 중 변경은 `set_plugin_param`으로 **재생성 없이 라이브 반영**
 - **시각화 플러그인**: `activeVisualizer`(최대 1개 활성) 설정 저장, `get_visualizer_script`로 JS 소스 제공. 활성 시 DSP 체인과 독립적으로 동작
-- 설정 저장(JSON): 볼륨, 추가한 소스 목록, 반복/셔플, EQ, 재생목록 보기 방식, 활성 스킨, 폴더 감시(`watchFolders`), 종료 시 트레이(`closeToTray`), 삭제 시 확인(`confirmDelete`), 화면 설정(`appearance.library`/`appearance.playlist`), 곡 배경색(`trackColors`), 스마트 재생목록(`smartPlaylists`), 사용자 컨테이너 템플릿(`customTemplates`) → 재시작 시 복원. 파일 위치는 실행 파일 폴더(휴대용) 또는 `%APPDATA%\com.momsory.desktop`
+- 설정 저장(JSON): 볼륨, 추가한 소스 목록, 반복/셔플, EQ, 재생목록 보기 방식, 활성 스킨, 폴더 감시(`watchFolders`), 종료 시 트레이(`closeToTray`), 삭제 시 확인(`confirmDelete`), 삭제 시 휴지통으로 이동(`deleteToTrash`), 화면 설정(`appearance.library`/`appearance.playlist`), 곡 배경색(`trackColors`), 스마트 재생목록(`smartPlaylists`), 사용자 컨테이너 템플릿(`customTemplates`) → 재시작 시 복원. 파일 위치는 실행 파일 폴더(휴대용) 또는 `%APPDATA%\com.momsory.desktop`
 - `tick()`은 dirty 플래그로 상태 변경 시에만 전체 스냅샷을 만들고, 위치/스펙트럼은 별도로 반환
 
 ### Rust — `crates/skin-core` (선언형 스킨 포맷 v1 + AI 친화 툴링)
@@ -102,11 +105,11 @@
 
 ### Tauri — `src-tauri` (얇은 어댑터)
 - 호스트 루프 ~30Hz: `tick()` 호출 → `player:state`(변경 시), `player:position`(~10Hz 앵커), `player:spectrum`(재생 중 32밴드)
-- 커맨드 52개:
+- 커맨드 53개:
   `get_state`, `add_paths`, `read_cover`, `play_index`, `toggle_pause`, `next_track`, `prev_track`,
   `stop`, `seek`, `set_volume`, `set_repeat_mode`, `set_shuffle`, `set_eq_enabled`, `set_eq_gains`,
   `set_playlist_view`, `set_library_view`, `set_library_width`, `set_appearance`, `set_close_to_tray`,
-  `set_track_color`, `set_confirm_delete`, `set_portable_storage`, `delete_track`, `delete_folder`,
+  `set_track_color`, `set_confirm_delete`, `set_delete_to_trash`, `set_portable_storage`, `delete_track`, `delete_folder`,
   `remove_source`, `set_spectrum_active`, `clear_error`, `move_track`, `sort_queue`, `search_tracks`, `save_smart_playlist`, `delete_smart_playlist`,
   `export_m3u`, `import_m3u`, `get_skin_bundle`, `set_skin`, `get_skin_bundle_for`, `save_skin`,
   `set_plugin_enabled`, `set_plugin_param`, `get_visualizer_script`, `set_replay_gain_mode`,
@@ -149,11 +152,13 @@
   - **창 너비 드래그 조절**: 사이드바 오른쪽 경계의 핸들(`.lib-resizer`, `role="separator"`, `col-resize` 커서)을 좌우로 드래그하면 라이브러리 창이 220~560px 범위에서 실시간으로 조절되고(`App.svelte`가 그리드 열 너비를 직접 갱신, 드래그 중 주황색 핸들 강조), 놓을 때 `set_library_width`로 설정 저장. **더블클릭**하면 310px로 초기화. 창 너비 변경은 라이브러리 보기·메이슨리 열 수·반응형 스킨이 즉시 재계산됨
   - 하단 풋터에는 **옵션** 버튼만 두고(기존 `Space` 키 힌트 텍스트 제거), 플러그인·자동 시작·폴더 감시·스킨·업데이트는 모두 옵션 패널로 이동
   - 브랜드 헤더가 테두리 없는 창의 타이틀 바 역할 — 드래그로 창 이동, 우측 `─`/`✕` 버튼으로 최소화/닫기(닫기는 `종료 시 트레이` 설정에 따라 트레이 숨김 또는 완전 종료)
+  - **Now Playing 상단 바**: 패널 전체(상단 바·커버·제목/아티스트/파일·스펙트럼)에 `data-tauri-drag-region`을 지정해 Now Playing 영역을 클릭·드래그해도 창 이동 가능. 상단 바 왼쪽에 `삭제` 버튼(현재 곡을 `삭제 시 확인`/`삭제 시 휴지통으로 이동` 설정에 따라 삭제, 현재 곡 없으면 비활성), 오른쪽에 `─`(최소화)·`✕`(닫기) 버튼 추가(사이드바 브랜드 헤더의 기존 버튼과 동일 동작). `CoverImage`에 `dragRegion` prop 추가
 - **곡 우클릭 색 변경** (`TrackColorMenu.svelte`): 사이드바 트리 곡과 재생목록의 모든 곡 행(리스트·섬네일 리스트·갤러리/메이슨리 카드)을 **우클릭**하면 커서 위치(화면 안으로 클램프)에 `색 변경` 팝업 표시 — 기본 배경색 + 8색 프리셋(빨강·주황·노랑·초록·청록·파랑·보라·분홍) 스와치와 `직접 선택` 색상 선택기, 현재 색 강조, 바깥 클릭/Esc/✕로 닫기, 우클릭은 재생을 시작하지 않음. 색 선택 시 해당 곡의 바탕색(`--track-bg` → `.track-btn`/`.track-row`/`.tl-row`/`.g-track` 배경)이 즉시 바뀌고 `set_track_color`로 `trackColors`에 저장되어 재시작 후에도 유지(기본 배경색 선택 시 해제)
-- **삭제 확인 · 휴지통** (`ConfirmDialog.svelte`): 재생목록 곡 ✕·폴더 카드 ✕ 클릭 시 `삭제 시 확인`이 켜져 있으면 공용 확인 창(`role="alertdialog"`, 기본 포커스 = 주 버튼)이 뜨고, 주 버튼 `휴지통으로 이동`을 누르면 해당 곡 파일(폴더는 폴더 내 모든 곡 파일)을 Windows 휴지통으로 이동한 뒤 대기열에서 제거(취소·Esc·바깥 클릭으로 닫기). `삭제 시 확인`이 꺼져 있으면 확인 없이 즉시 휴지통으로 이동. 옵션의 음악 폴더 ✕는 `음악 폴더 제외` 확인 창(파일은 삭제되지 않음) 후 라이브러리에서만 제외
+  - **색 지정한 곡만 보기** (검색창 왼쪽, 스마트 재생목록 북마크 아이콘 바로 왼쪽의 팔레트 아이콘 `.color-filter-btn`): 토글 시 `trackColors`에 색이 지정된 곡만 모든 보기(리스트·갤러리·메이슨리·섬네일 리스트)에 표시. 검색어와 AND 결합, 헤더 개수 `N/전체`, 색 지정 곡이 없으면 `색을 지정한 곡이 없습니다` 안내, 켜짐 동안 드래그 재정렬 비활성, 토글/검색 변경 시 스크롤 맨 위로
+- **삭제 확인 · 휴지통** (`ConfirmDialog.svelte`): 재생목록 곡/폴더 ✕·Now Playing `삭제` 클릭 시 `삭제 시 확인`이 켜져 있으면 공용 확인 창(`role="alertdialog"`, 기본 포커스 = 주 버튼 `삭제`)이 뜸. `삭제 시 휴지통으로 이동`이 꺼져 있으면 `“곡” 곡을 재생목록에서 삭제할까요?` + `파일은 삭제되지 않고 재생목록에서만 제거됩니다.` 안내 후 목록에서만 제거, 켜져 있으면 `“곡” 곡 파일을 삭제할까요?` + `Windows 휴지통으로 이동하며, 휴지통에서 복원할 수 있습니다.` 안내 후 실제 파일을 Windows 휴지통으로 이동. `삭제 시 확인`이 꺼져 있으면 확인 없이 휴지통 설정에 따라 바로 삭제. 취소·Esc·바깥 클릭으로 닫기. 옵션의 음악 폴더 ✕는 `음악 폴더 제외` 확인 창(파일은 삭제되지 않음) 후 라이브러리에서만 제외
 - **옵션 패널** (`OptionsPanel.svelte`): 사이드바 **옵션** 버튼 → 모달(Esc·바깥 클릭·✕ 닫기)
   - **음악 폴더**: 지정된 소스 폴더 목록(경로·✕ 제거)과 `음악 폴더 추가` 버튼 — 폴더를 지정하면 하위 폴더까지 모든 오디오 파일을 자동으로 읽어 폴더별로 정리(`add_paths`), 현재 곡 수·폴더 수 표시. 소스가 없으면 안내 표시
-  - **환경 설정**: **로그인 시 자동 시작**, **종료 시 트레이**, **삭제 시 확인**, **폴더 변경 감시** 스위치 — 낙관적 반영·실패 시 롤백, 성공 시 토스트. `종료 시 트레이`를 끄면 트레이 아이콘이 제거되고 창 닫기 시 바로 종료, 켜면 창 닫기 시 트레이로 숨김(트레이 "종료"/`Ctrl+Q`로 완전 종료). `삭제 시 확인`(기본 켜짐)을 켜면 곡/폴더 삭제 시 확인 창이 뜨고, 끄면 확인 없이 바로 휴지통으로 이동
+  - **환경 설정**: **로그인 시 자동 시작**, **종료 시 트레이**, **삭제 시 확인**, **삭제 시 휴지통으로 이동**, **폴더 변경 감시** 스위치 — 낙관적 반영·실패 시 롤백, 성공 시 토스트. `종료 시 트레이`를 끄면 트레이 아이콘이 제거되고 창 닫기 시 바로 종료, 켜면 창 닫기 시 트레이로 숨김(트레이 "종료"/`Ctrl+Q`로 완전 종료). `삭제 시 확인`(기본 켜짐)은 삭제 전 확인 메시지 표시 여부, `삭제 시 휴지통으로 이동`(기본 꺼짐)은 목록에서만 삭제할지 실제 파일을 Windows 휴지통으로 이동할지 결정
   - **화면 설정**: `라이브러리`·`재생목록` 두 카드에서 각각 **썸네일 크기(60~160%)**, **앨범 제목 크기(10~24px)·색**, **노래 목록 크기(9~22px)·색**을 슬라이더·색상 선택기로 조절(즉시 반영, 90ms 디바운스 후 `set_appearance`로 저장). **슬라이더를 두 번 클릭하면 그 슬라이더만 기본값**(썸네일 100%, 제목 13px, 노래 12.5px)으로 초기화(`resetAppearanceField`), `기본값` 버튼은 두 팬 모두 초기화
   - **설정 저장**: `실행 파일과 같은 폴더에 저장` 스위치 — 켜면 `settings.json`과 `library-index.sqlite3`를 실행 파일이 있는 폴더로 복사해 휴대용으로 사용(현재 저장 폴더 경로·`앱 데이터 폴더`/`실행 파일 폴더` 배지 표시), 끄면 최신 설정·인덱스를 `%APPDATA%\com.momsory.desktop`으로 되돌리고 실행 파일 폴더 사본 제거. 다음 실행부터는 실행 파일 옆 `settings.json` 존재 여부로 자동 판별하며 스킨·플러그인은 계속 앱 데이터 폴더 사용
   - **스킨**: 스킨 드롭다운(Modern(기본) / Classic Demo / 사용자 스킨) + `편집`(스킨 메이커 열기)
@@ -293,10 +298,10 @@ momsory/
 │  ├─ lib/skin/{types.ts, runtime.ts, tree.ts, catalog.ts}
 │  └─ components/
 │     ├─ Sidebar.svelte        # 커스텀 타이틀 바(드래그·최소화·닫기), 라이브러리 3개 보기, 옵션 버튼
-│     ├─ OptionsPanel.svelte   # 옵션 모달(음악 폴더·환경 설정(종료 시 트레이·삭제 시 확인)·화면 설정(슬라이더 더블클릭 초기화)·설정 저장·스킨·플러그인·업데이트)
+│     ├─ OptionsPanel.svelte   # 옵션 모달(음악 폴더·환경 설정(종료 시 트레이·삭제 시 확인·삭제 시 휴지통으로 이동)·화면 설정(슬라이더 더블클릭 초기화)·설정 저장·스킨·플러그인·업데이트)
 │     ├─ TrackColorMenu.svelte # 곡 우클릭 색 변경 팝업(프리셋 스와치 + 직접 색 선택)
-     ├─ ConfirmDialog.svelte  # 공용 확인 창(삭제 시 휴지통 이동 기본 버튼·Esc/바깥 클릭 취소)
-│     ├─ NowPlaying.svelte     # 커버/바이닐, 메타, 스펙트럼
+│     ├─ ConfirmDialog.svelte  # 공용 확인 창(확인 메시지·Esc/바깥 클릭 취소, 휴지통 안내는 삭제 모드에 따라 표시)
+│     ├─ NowPlaying.svelte     # 커버/바이닐, 메타, 스펙트럼 + 상단 드래그 바(왼쪽 삭제 · 오른쪽 최소화/닫기)
 │     ├─ Equalizer.svelte      # 10밴드 EQ 패널
 │     ├─ Transport.svelte      # 재생 제어 + 모드 + 볼륨
 │     ├─ Playlist.svelte       # 리스트/갤러리/썸네일 리스트/메이슨리 뷰 + 곡 우클릭 색상 연결
@@ -394,7 +399,7 @@ cargo test -p momsory --lib
 target\debug\skin.exe validate skins\classic-demo
 ```
 
-> 현재 자동 테스트 **70개 통과**: `app-core` 34(단위 6 + 통합 28), `audio-core` 11, `skin-core` 16, `plugin-host` 6, `momsory` 라이브러리 3(SMTC). `npm run check` 0 errors / 0 warnings.
+> 현재 자동 테스트 **71개 통과**: `app-core` 35(단위 6 + 통합 29), `audio-core` 11, `skin-core` 16, `plugin-host` 6, `momsory` 라이브러리 3(SMTC). `npm run check` 0 errors / 0 warnings.
 - `audio-core` 테스트는 실제 출력 장치가 필요하며, 볼륨 0으로 생성한 WAV를 재생해
   디코딩→리샘플→EQ→스펙트럼→출력→종료→일시정지→시크를 검증합니다.
 - `audio-core`의 ReplayGain 단위 테스트(감쇠 변환·피크 리미팅·부스트 무시), 갭리스 E2E(예약한 다음 WAV가 같은 ring에서 이어지고 `TrackAdvanced` 경계가 맞으며 첫 스트림에 `TrackEnded`가 오지 않음, 경계 후 위치 리셋), 플러그인 체인 E2E를 포함합니다.
@@ -416,6 +421,7 @@ target\debug\skin.exe validate skins\classic-demo
 - `app-core`의 `confirm_delete_defaults_on_and_persists`는 삭제 시 확인 기본 `true`, `set_confirm_delete(false)` 후 스냅샷·`"confirmDelete":false` 저장·재시작 복원, 이전 설정 파일 기본 `true`를 검증합니다.
 - `app-core`의 `portable_storage_moves_settings_and_index_and_restores`는 기본 앱 데이터 저장소 경로, `set_portable_storage(true)` 시 `settings.json`·`library-index.sqlite3`를 실행 파일 폴더로 복사·최신 설정 반영·`portable=true`/`storageDir` 전환, 휴대용 중 변경한 설정이 실행 파일 폴더에만 기록되고 앱 데이터 사본은 그대로인지, `new_with_storage` 재시작 복원, `set_portable_storage(false)` 시 최신 설정·인덱스를 앱 데이터로 되돌리고 실행 파일 폴더 사본 제거·일반 시작 복원, 디렉터리를 만들 수 없는 대상에서 오류 후 이전 상태 유지를 검증합니다.
 - `app-core`의 `delete_track_and_folder_move_files_to_recycle_bin`은 재생 중 곡 삭제 시 정지 후 파일이 휴지통으로 이동(`SHFileOperationW`+`FOF_ALLOWUNDO`, 원본 경로 사라짐)·대기열 제거·`excludedTracks`에 남기지 않음·`trackColors` 정리, 폴더 삭제 시 소속 곡 파일 전체 이동·카운트 반환, 단일 파일 소스 삭제 시 소스 항목도 제거, 남은 곡만 재시작 복원을 검증합니다.
+- `app-core`의 `delete_to_trash_defaults_off_and_list_only_delete_keeps_files`는 `confirmDelete` 기본 켜짐·`deleteToTrash` 기본 꺼짐, `set_delete_to_trash(true)` 후 스냅샷·`"deleteToTrash":true` 저장·재시작 복원·끄기, 이전 설정 파일 기본 꺼짐을 검증하고, `delete_track_with_mode(false)`/`delete_folder_with_mode(false)`가 파일을 유지한 채 목록에서만 제거하고 `excludedTracks`에 기록해 폴더 재추가 시 복원되는지 확인합니다.
 - `app-core`의 `remove_source_drops_folder_tracks_and_persists`·`remove_source_matches_plain_configured_paths`는 소스 제거 시 하위 폴더 곡까지 제거·재생 중이 아닌 곡 유지, 재생 중인 곡의 소스 제거 시 정지, 알 수 없는 경로 무동작, 설정 `sources` 저장·재시작 시 미복원, 폴더 재추가 시 곡 복원, 설정에 일반(비 verbatim) 경로가 저장돼 있어도 canonical `\\?\` 트랙 경로가 제거되는지 검증합니다.
 - **반응형 스킨 수동 E2E**(디버그 standalone + WebView2 CDP + 스크린샷): `responsive: true` 중첩 컨테이너 스킨(560×236, main/transport 앵커)으로 기본 창(1120)에서 `wrap=768` → 뷰포트 `768×236`, `main=736px`, `transport=688px`, `prev.left=24` / `play.left=320`(가운데) / `next.left=628`(우측 고정) 확인 → 창을 1440으로 키우면 `wrap=1072` → 뷰포트 `1072×236`, `main=1040`, `transport=992`, `play.left=472`, `next.left=932` → 900으로 줄이면(컴팩트 사이드바) `wrap=604` → 뷰포트 `604×236`, `main=572`, `transport=524`, `play.left=238`, `next.left=464` → 내장 `classic-demo`(비반응형)는 `wrap=1072`에서도 뷰포트 `560×236` 유지 → 스킨 메이커의 `responsive` 체크박스가 켜짐으로 표시되고 편집 미리보기는 `560×236` → 체크 해제 후 저장 시 메인 뷰포트가 `560×236`으로 고정되고 저장된 `skin.json`에 `responsive` 키가 없음 확인. 스크린샷(1120/1440)을 직접 열어 확장 레이아웃 확인
 - **스킨 통합 수동 E2E**(디버그 standalone 빌드 + WebView2 CDP + 스크린샷 확인): 중첩 컨테이너 사용자 스킨을 활성화해 메인 렌더러의 `.sk-container` 2개·560×236 렌더 확인 → 스킨 메이커에서 레이어 15개(중첩 13, 들여쓰기 6/18/30px) 확인 → `main` 컨테이너 선택 시 앵커 4개 활성·clip·자식 수 표시 → `play`(transport 자식) 선택 시 부모 배지·로컬 좌표 표시, 오른쪽 앵커 On/Off에 따라 요약 문구 변경 → 스킨 크기를 760×300으로 키우면 `title` 폭 620·`accent-line` 폭 696(높이 2 유지)·`transport` 680×56·우측 고정 `volume`/`signal-bars`/`next` 이동·`play` 가운데 유지 확인 → `transport` W를 600으로 줄이면 `next` 우측 고정 이동·`play` 중앙 이동·`file` 폭 축소, **Undo로 원복** 확인 → 선택한 컨테이너 안에 새 Text(`text-16`, 로컬 102,8,180×24) 추가 → 저장 후 편집기 닫힘, **메인 렌더러가 760×300 새 번들로 즉시 갱신**, 저장된 `skin.json`의 재배치된 rect·anchor·중첩 `text-16` 확인. 별도로 `skin preview --size 760x300` PNG를 직접 열어 클리핑·둥근 모서리·앵커 재배치를 시각 확인했습니다.
@@ -489,6 +495,14 @@ target\debug\skin.exe validate skins\classic-demo
     - 설정 저장: 스위치 on → `state.portable=true`, `storageDir=G:\Default Project\momsory\target\debug`, 실행 파일 폴더에 `settings.json`(소스 1개 포함)·`library-index.sqlite3` 생성·배지 `실행 파일 폴더`·스위치 checked 확인·스크린샷. 휴대용 중 `종료 시 트레이` off → exe `settings.json`은 `closeToTray=false`, 앱 데이터 사본은 그대로 → `Ctrl+Q` 종료 → 재실행 시 `portable=true`·같은 `storageDir`·큐 8·`closeToTray=false` 자동 복원. 스위치 off → `storageDir`가 앱 데이터로 돌아오고 실행 파일 폴더의 `settings.json`·`library-index.sqlite3` 제거, 앱 데이터에 최신 설정(`closeToTray=false`)·인덱스 복원·배지 `앱 데이터 폴더`·큐 8 확인
     - 음악 폴더 ✕: `음악 폴더 제외` 확인 창(일반 톤, `음악 파일은 삭제되지 않고 라이브러리에서만 제외됩니다.`, 주 버튼 `라이브러리에서 제거`) → 취소 시 소스 1·큐 8 유지 → 확인 시 소스 0·큐 0이지만 `Blue 1.wav` 등 파일은 디스크에 유지 확인
     - 검증 중 사용자 기존 설정(`%APPDATA%\com.momsory.desktop`)과 실행 파일 폴더의 저장 파일 유무는 백업 후 원상 복구됨
+  - 17차(Now Playing 상단 드래그 바/삭제·-·x + 색 지정 곡만 보기 + 삭제 토글 재구성): 6곡·4폴더 픽스처 + CDP + Win32 + 실제 Windows 휴지통 확인 + 스크린샷:
+    - Now Playing 상단 바: 패널 `(338,14 768×172)`, 왼쪽 `삭제` 버튼(곡 없을 때 비활성, 재생 중 활성), 오른쪽 `[창 최소화, 창 닫기]` 버튼(각 x=1050/1075, y=18) 확인. 패널·상단 드래그 영역·커버·제목/정보·바이닐·스펙트럼에 `data-tauri-drag-region`(초기 11개, 재생 중 15개) 부여 확인
+    - 옵션 기본값: 스위치 `[자동 시작 off, 종료 시 트레이 on, 삭제 시 확인 on, 삭제 시 휴지통으로 이동 off, 폴더 감시 on, 실행 파일과 같은 폴더에 저장 off]`, `삭제 시 확인` 설명은 확인 메시지 전용, `삭제 시 휴지통으로 이동` 설명은 목록만/휴지통 구분
+    - 색 지정 곡만 보기: 검색창 안에서 팔레트 아이콘 `색 지정한 곡만 보기`가 북마크 아이콘 바로 왼쪽(x 961–983 vs 985–1007)에 위치. 색 지정 곡이 없을 때 켜면 `0/11`·`색을 지정한 곡이 없습니다` 안내. `Red 2`(빨강)·`Blue 3`(파랑) 색 지정 후 켜면 두 곡만 표시(`2/11`, 배경 `rgb(122,43,58)`/`rgb(39,76,138)`, 그룹 `01 Red, 02 Blue`, 드래그 재정렬 비활성)·스크린샷. 검색 `Blue` → `Blue 3` 1곡, `Green` → `“Green” 검색 결과 중 색을 지정한 곡이 없습니다.` 안내. 섬네일 리스트형에서도 `01 Red, 02 Blue` 2앨범·2행만 표시. 끄면 11곡 복귀
+    - Now Playing `삭제`(기본: 확인 on·휴지통 off): `Red 1` 재생 중 `삭제` 클릭 → `곡 삭제` 확인 창(`“Red 1” 곡을 재생목록에서 삭제할까요?`, 안내 `파일은 삭제되지 않고 재생목록에서만 제거됩니다.`, 주 버튼 `삭제` 기본 포커스)·스크린샷. 취소 시 재생·11곡·파일 유지 → 다시 확인 시 큐 10·재생 정지·`Red 1.wav` 파일 유지·`excludedTracks` 1개·토스트 `재생목록에서 삭제: Red 1`·Now Playing 삭제 버튼 비활성화
+    - 리스트 `Red 2` ✕(휴지통 off) → 목록에서만 제거(파일 유지, `excludedTracks` 2, 휴지통 개수 변화 없음). 옵션에서 `삭제 시 휴지통으로 이동` on 저장 → `Blue 1` ✕ 확인 창이 `“Blue 1” 곡 파일을 삭제할까요?`·`Windows 휴지통으로 이동하며…` 안내·주 버튼 `삭제`·스크린샷 → 큐 8·파일 제거·휴지통 0→1·`excludedTracks` 2 유지·토스트 `휴지통으로 이동: Blue 1`
+    - `삭제 시 확인` off(휴지통 on) 저장 → `Blue 2` ✕ 시 확인 창 없이 즉시 큐 7·휴지통 0→1·토스트 `휴지통으로 이동: Blue 2`. 확인 다시 on → 갤러리 `04 No Cover` 카드 ✕ → `“04 No Cover” 폴더의 3곡 파일을 삭제할까요?` 확인 창(일반 경로 표시) → 3파일 휴지통 이동·큐 4·카드 `[02 Blue, 03 Green]` 확인
+    - Now Playing 우측 `─` 클릭 → `IsIconic=true` 후 Win32 복원, `✕` 클릭(종료 시 트레이 on) → 프로세스 유지·창 숨김 → 두 번째 실행으로 복원 → `Ctrl+Q` 종료 확인. 검증 중 사용자 기존 설정·실행 파일 폴더 상태는 백업 후 원상 복구됨
 
 - **옵션 패널 · 보기 방식 · 음악 폴더 관리**:
   - 사이드바 하단의 플러그인·자동 시작·폴더 감시·스킨·업데이트를 모두 **옵션** 모달(`OptionsPanel.svelte`)로 이동(풋터에는 옵션 버튼만, `Space` 힌트 텍스트 제거). 옵션에서 플러그인 관리자·스킨 메이커·업데이트 모달을 열면 옵션은 자동으로 닫힘
@@ -497,7 +511,9 @@ target\debug\skin.exe validate skins\classic-demo
   - 오른쪽 재생목록: 헤더의 4개 아이콘 토글 — **리스트형**(폴더별 그룹 헤더 + 접기/펼치기, 고정 높이 가상 스크롤) / **섬네일 그리드**(폴더 카드) / **섬네일 리스트형**(앨범당 사진 한 장 위에 헤더+전체 곡 행, 가상화) / **메이슨리 그리드**(폴더 카드에 전체 곡 목록, 가장 짧은 열 우선 배치)
   - 옵션의 `종료 시 트레이`(기본 켜짐)와 `화면 설정`(라이브러리·재생목록 각각 썸네일 60~160%, 앨범 제목·노래 목록 크기/색, 슬라이더 더블클릭으로 해당 값 기본값 초기화, 전체 `기본값` 초기화)이 `closeToTray`·`appearance` 설정으로 저장되어 재시작 후에도 유지
   - 곡 우클릭 `색 변경`(프리셋 8색+직접 선택)으로 바꾼 곡 배경색이 `trackColors`에 저장·재시작 복원, Windows 상단 타이틀 바를 제거하고 브랜드 헤더의 커스텀 최소화/닫기 버튼·드래그 영역으로 대체
-  - 옵션 `삭제 시 확인`(기본 켜짐)으로 삭제 전 확인 창(기본 주 버튼 `휴지통으로 이동`)을 띄우고 곡/폴더 파일을 Windows 휴지통으로 이동, `설정 저장` 섹션의 `실행 파일과 같은 폴더에 저장`으로 `settings.json`·`library-index.sqlite3`를 실행 파일 옆에 두거나 앱 데이터 폴더로 되돌림
+  - 옵션 `삭제 시 확인`(기본 켜짐)으로 삭제 전 확인 메시지를 띄우고, `삭제 시 휴지통으로 이동`(기본 꺼짐)이 꺼져 있으면 재생목록에서만 삭제·켜져 있으면 실제 파일을 Windows 휴지통으로 이동. Now Playing 상단 바에서 바로 창 이동·현재 곡 삭제·최소화/닫기 가능
+  - 검색창의 북마크 왼쪽 팔레트 아이콘으로 우클릭 색 지정한 곡만 보기(검색과 AND)
+  - `설정 저장` 섹션의 `실행 파일과 같은 폴더에 저장`으로 `settings.json`·`library-index.sqlite3`를 실행 파일 옆에 두거나 앱 데이터 폴더로 되돌림
   - 사이드바 상단의 중복 `음악 폴더 추가` 버튼은 제거(폴더 추가는 옵션 모달 또는 창 드래그&드롭), 왼쪽 라이브러리 창은 오른쪽 경계 드래그로 220~560px 조절·더블클릭으로 310px 초기화
 - **SMTC 커버 경로 정규화**: WinRT `StorageFile.GetFileFromPathAsync`가 `\\?\` verbatim 경로를 거부(UNABLE_TO_MASK_PATH)하는 문제를 수정 — 커버 파일 경로에서 `\\?\`/`\\?\UNC\` 접두사를 제거해 폴더 커버가 OS 미디어 오버레이에 실제로 표시되도록 함(`normalize_winrt_path`)
 
@@ -512,14 +528,15 @@ target\debug\skin.exe validate skins\classic-demo
 | UI → Rust | `invoke("play_index" / "toggle_pause" / "next_track" / "prev_track" / "stop" / "seek(positionMs)" / "set_volume(volume)")` | 재생 제어 |
 | UI → Rust | `invoke("set_repeat_mode" / "set_shuffle" / "set_eq_enabled" / "set_eq_gains" / "set_playlist_view" / "set_spectrum_active" / "clear_error")` | 모드·EQ·뷰·시각화·오류 |
 | UI → Rust | `invoke("move_track(from, to)")` | 재생목록 순서 변경 |
-| UI → Rust | `invoke("delete_track(index)")` | 곡 파일을 Windows 휴지통으로 이동 후 대기열에서 제거 |
-| UI → Rust | `invoke("delete_folder(folderKey)")` | 폴더 그룹의 모든 곡 파일을 Windows 휴지통으로 이동 후 제거 → 제거한 곡 수 |
+| UI → Rust | `invoke("delete_track(index, toTrash)")` | `toTrash=true`면 곡 파일을 Windows 휴지통으로 이동 후 제거, `false`(기본)면 재생목록에서만 제거(파일 유지) |
+| UI → Rust | `invoke("delete_folder(folderKey, toTrash)")` | 폴더 그룹의 곡들을 같은 모드로 제거 → 제거한 곡 수 |
 | UI → Rust | `invoke("set_library_view(view)")` | 왼쪽 라이브러리 보기(`list` / `grid` / `thumbnail`) |
 | UI → Rust | `invoke("set_library_width(width)")` | 라이브러리 창 너비(220~560px로 클램프·저장, 설정 `libraryWidth`) |
 | UI → Rust | `invoke("set_appearance(scope, settings)")` | `scope`=`library`/`playlist`, `settings`=`AppearanceSettings`(범위 클램프·색 정규화 후 `appearance` 저장) |
 | UI → Rust | `invoke("set_close_to_tray(enabled)")` | 종료 시 트레이(기본 켜짐) 저장 + 트레이 아이콘 생성/제거(끄면 창 닫기 시 완전 종료) |
 | UI → Rust | `invoke("set_track_color(trackId, color)")` | 곡 배경색 설정(`#rrggbb`, 소문자 정규화) 또는 해제(`null`) → `trackColors` 저장 |
-| UI → Rust | `invoke("set_confirm_delete(enabled)")` | 삭제 시 확인 토글(기본 켜짐) → `confirmDelete` 저장 |
+| UI → Rust | `invoke("set_confirm_delete(enabled)")` | 삭제 시 확인 메시지 토글(기본 켜짐) → `confirmDelete` 저장 |
+| UI → Rust | `invoke("set_delete_to_trash(enabled)")` | 삭제 시 휴지통으로 이동 토글(기본 꺼짐) → `deleteToTrash` 저장 |
 | UI → Rust | `invoke("set_portable_storage(enabled)")` | 설정·라이브러리 인덱스를 실행 파일 폴더 ↔ 앱 데이터 폴더로 복사·전환(`portable`, `storageDir` 반영) |
 | UI → Rust | `data-tauri-drag-region` / `getCurrentWindow().minimize()` / `.close()` | 테두리 없는 창 드래그(브랜드 헤더)와 커스텀 최소화·닫기 버튼 — capabilities `core:window:allow-start-dragging`/`allow-minimize`/`allow-close`/`allow-toggle-maximize` |
 | UI → Rust | `invoke("remove_source(path)")` | 지정한 음악 폴더/파일 소스와 그 안의 곡 제거(설정 저장) → 제거 여부 `bool` |
@@ -544,7 +561,7 @@ target\debug\skin.exe validate skins\classic-demo
 | UI → Rust | `invoke("check_update")` | 업데이트 확인 → 최신이면 `null`, 새 버전이면 `UpdateInfo { currentVersion, version, notes, date, target }` |
 | UI → Rust | `invoke("install_update")` | 업데이트 재확인 → 다운로드·서명 검증·설치기 실행(Windows는 설치기 실행 후 종료) |
 | Rust → UI | `updater:progress` | `{ phase: "downloading", downloaded, total }` / `{ phase: "installing", downloaded: 0, total: null }` |
-| Rust → UI | `player:state` | `PlayerState` (stateSeq, scanning, scanProgress, status, currentTrack, queue, sources, repeatMode, shuffle, eqEnabled, eqGains, playlistView, libraryView, libraryWidth, appearance, closeToTray, trackColors, portable, storageDir, confirmDelete, smartPlaylists, customTemplates, activeSkin, skins, plugins, activeVisualizer, replayGain …) |
+| Rust → UI | `player:state` | `PlayerState` (stateSeq, scanning, scanProgress, status, currentTrack, queue, sources, repeatMode, shuffle, eqEnabled, eqGains, playlistView, libraryView, libraryWidth, appearance, closeToTray, trackColors, portable, storageDir, confirmDelete, deleteToTrash, smartPlaylists, customTemplates, activeSkin, skins, plugins, activeVisualizer, replayGain …) |
 | Rust → UI | `player:position` | `{ positionMs, durationMs }` (~10Hz 앵커) |
 | Rust → UI | `player:spectrum` | 32개 밴드 값 배열 (재생 중 ~30Hz) |
 

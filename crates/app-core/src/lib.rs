@@ -345,8 +345,11 @@ pub struct PlayerState {
     pub portable: bool,
     /// Active settings/library folder (next to the exe or the app data folder).
     pub storage_dir: Option<String>,
-    /// Ask before moving songs/folders to the Recycle Bin (default on).
+    /// Ask before deleting songs/folders (default on).
     pub confirm_delete: bool,
+    /// Move deleted song/folder files to the Recycle Bin (default off: only
+    /// remove them from the playlist/library).
+    pub delete_to_trash: bool,
 }
 
 /// Result of reconciling the queue with the configured sources on disk.
@@ -513,8 +516,10 @@ struct Settings {
     close_to_tray: bool,
     /// Per-track custom row background colors keyed by `Track.id` (`#rrggbb`).
     track_colors: BTreeMap<String, String>,
-    /// Confirm before moving files to the Recycle Bin (default on).
+    /// Confirm before deleting a song/folder (default on).
     confirm_delete: bool,
+    /// Move deleted files to the Windows Recycle Bin (default off = list-only).
+    delete_to_trash: bool,
 }
 
 impl Default for Settings {
@@ -543,6 +548,7 @@ impl Default for Settings {
             close_to_tray: true,
             track_colors: BTreeMap::new(),
             confirm_delete: true,
+            delete_to_trash: false,
         }
     }
 }
@@ -608,6 +614,7 @@ pub struct AppCore {
     close_to_tray: bool,
     track_colors: BTreeMap<String, String>,
     confirm_delete: bool,
+    delete_to_trash: bool,
     active_skin: String,
     plugin_host: PluginHost,
     replay_gain: ReplayGainMode,
@@ -692,6 +699,7 @@ impl AppCore {
         let close_to_tray = settings.close_to_tray;
         let track_colors = settings.track_colors.clone();
         let confirm_delete = settings.confirm_delete;
+        let delete_to_trash = settings.delete_to_trash;
         let replay_gain = settings.replay_gain;
         let skins_dir = data_dir.as_ref().map(|dir| dir.join("skins"));
         let mut active_skin = settings.skin.clone();
@@ -735,6 +743,7 @@ impl AppCore {
             close_to_tray,
             track_colors,
             confirm_delete,
+            delete_to_trash,
             active_skin,
             plugin_host,
             replay_gain,
@@ -854,6 +863,7 @@ impl AppCore {
                 .and_then(|path| path.parent())
                 .map(|dir| dir.to_string_lossy().to_string()),
             confirm_delete: self.confirm_delete,
+            delete_to_trash: self.delete_to_trash,
         }
     }
 
@@ -1678,6 +1688,18 @@ impl AppCore {
         Ok(())
     }
 
+    /// Whether deleting actually moves files to the Windows Recycle Bin
+    /// (default off = remove from the playlist/library only, persisted).
+    pub fn set_delete_to_trash(&mut self, enabled: bool) -> Result<(), String> {
+        if self.delete_to_trash != enabled {
+            self.delete_to_trash = enabled;
+            self.settings.delete_to_trash = enabled;
+            self.state_dirty = true;
+            self.save_settings();
+        }
+        Ok(())
+    }
+
     /// Enables portable storage (settings.json + library-index.sqlite3 next to
     /// the executable) or switches back to the app-data folder. The current
     /// settings and SQLite index are copied so nothing is lost, and user
@@ -1853,6 +1875,40 @@ impl AppCore {
             self.save_settings();
         }
         Ok(indices.len())
+    }
+
+    /// Deletes one queued track: moves the file to the Recycle Bin when
+    /// `to_trash` is true, otherwise only removes it from the playlist
+    /// (`excludedTracks` keeps it gone after restart; re-adding restores it).
+    pub fn delete_track_with_mode(&mut self, index: usize, to_trash: bool) -> Result<(), String> {
+        if to_trash {
+            self.delete_track_to_trash(index)
+        } else {
+            self.remove_track(index)
+        }
+    }
+
+    /// Deletes every queued track of `folder_key`; returns how many were removed.
+    /// With `to_trash` false only the playlist entries are removed and the
+    /// files stay on disk.
+    pub fn delete_folder_with_mode(
+        &mut self,
+        folder_key: &str,
+        to_trash: bool,
+    ) -> Result<usize, String> {
+        if to_trash {
+            return self.delete_folder_to_trash(folder_key);
+        }
+        let count = self
+            .queue
+            .iter()
+            .filter(|track| track.folder_key.eq_ignore_ascii_case(folder_key))
+            .count();
+        if count == 0 {
+            return Ok(0);
+        }
+        self.remove_folder(folder_key)?;
+        Ok(count)
     }
 
     /// Releases audio handles on files that are about to be moved to the

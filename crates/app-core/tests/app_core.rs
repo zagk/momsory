@@ -2311,3 +2311,69 @@ fn delete_track_and_folder_move_files_to_recycle_bin() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn delete_to_trash_defaults_off_and_list_only_delete_keeps_files() {
+    let root = unique_root("delete-mode-test");
+    let config = root.join("config").join("settings.json");
+    let mut core = AppCore::new(Some(config.clone())).expect("audio device is required for this test");
+    assert!(core.state().confirm_delete, "confirm defaults on");
+    assert!(!core.state().delete_to_trash, "delete-to-trash defaults off");
+
+    core.set_delete_to_trash(true).expect("enable trash delete");
+    let emitted = core.tick().state.expect("delete-to-trash change marks state dirty");
+    assert!(emitted.delete_to_trash);
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("read settings")).expect("settings json");
+    assert_eq!(saved["deleteToTrash"], serde_json::json!(true));
+
+    let mut reopened = AppCore::new(Some(config.clone())).expect("reopen core");
+    assert!(reopened.state().delete_to_trash, "setting persists across restart");
+    reopened.set_delete_to_trash(false).expect("disable trash delete");
+    assert!(!reopened.state().delete_to_trash);
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("read settings")).expect("settings json");
+    assert_eq!(saved["deleteToTrash"], serde_json::json!(false));
+
+    // Legacy settings without the key default to list-only deletion.
+    fs::write(&config, r#"{"volume":0.5}"#).expect("write legacy settings");
+    let legacy = AppCore::new(Some(config.clone())).expect("reopen legacy");
+    assert!(!legacy.state().delete_to_trash, "legacy default is off");
+
+    // List-only delete removes queued entries and excludes them (re-adding restores),
+    // while keeping the audio files on disk.
+    let music = root.join("music");
+    write_wav(&music.join("alpha.wav"), 44_100, 300, 440.0);
+    write_wav(&music.join("beta.wav"), 44_100, 300, 550.0);
+    let mut core = AppCore::new(Some(config.clone())).expect("reopen for list-only delete");
+    core.set_volume(0.0).expect("mute");
+    core.add_paths(&[music.to_string_lossy().to_string()]).expect("add music");
+    core.tick();
+    let state = core.state();
+    let alpha_index = state.queue.iter().position(|t| t.file_name == "alpha.wav").expect("alpha queued");
+    let alpha = state.queue[alpha_index].clone();
+    let folder_key = alpha.folder_key.clone();
+    core.delete_track_with_mode(alpha_index, false).expect("list-only track delete");
+    let after = core.state();
+    assert_eq!(after.queue.len(), 1);
+    assert_eq!(after.queue[0].file_name, "beta.wav");
+    assert!(music.join("alpha.wav").is_file(), "list-only delete keeps the file on disk");
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("read settings")).expect("settings json");
+    assert!(saved["excludedTracks"]
+        .as_array()
+        .is_some_and(|rows| rows.iter().any(|row| row.as_str().is_some_and(|text| text.ends_with("alpha.wav")))));
+
+    // Re-adding the folder restores the still-present file.
+    core.add_paths(&[music.to_string_lossy().to_string()]).expect("re-add music");
+    assert_eq!(core.state().queue.len(), 2);
+
+    // List-only folder delete removes both entries but leaves both files on disk.
+    let removed = core.delete_folder_with_mode(&folder_key, false).expect("list-only folder delete");
+    assert_eq!(removed, 2);
+    assert!(core.state().queue.is_empty());
+    assert!(music.join("alpha.wav").is_file());
+    assert!(music.join("beta.wav").is_file());
+
+    let _ = fs::remove_dir_all(&root);
+}

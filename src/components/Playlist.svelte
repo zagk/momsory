@@ -6,6 +6,8 @@
   import type { SmartPlaylist, SortKey, Track } from "../lib/ipc/types";
 
   let filter = $state("");
+  /** Show only tracks that have a custom background color set via right-click. */
+  let onlyColored = $state(false);
   /** Queue indices matching the advanced search (null when no filter is active). */
   let matchedIndices = $state<number[] | null>(null);
   let searchToken = 0;
@@ -88,14 +90,20 @@
   // ---- List / gallery view ----
   const filtered = $derived.by(() => {
     const queue = player.state.queue;
-    if (!filter.trim()) return queue.map((track, index) => ({ track, index }));
-    const indices = matchedIndices;
-    if (!indices) return [];
-    const rows: { track: Track; index: number }[] = [];
-    for (const index of indices) {
-      const track = queue[index];
-      if (track) rows.push({ track, index });
+    const colored = player.state.trackColors;
+    let rows: { track: Track; index: number }[];
+    if (!filter.trim()) {
+      rows = queue.map((track, index) => ({ track, index }));
+    } else {
+      const indices = matchedIndices;
+      if (!indices) return [];
+      rows = [];
+      for (const index of indices) {
+        const track = queue[index];
+        if (track) rows.push({ track, index });
+      }
     }
+    if (onlyColored) rows = rows.filter((row) => Boolean(colored[row.track.id]));
     return rows;
   });
 
@@ -406,50 +414,15 @@
       `--tl-row-h:${thumbRowHeight}px;`,
   );
 
-  /** Delete a track/folder after an optional confirmation (default: ask). */
-  async function confirmAndDeleteTrack(row: { track: Track; index: number }) {
-    if (player.state.confirmDelete) {
-      const ok = await player.askConfirm({
-        title: "곡 삭제",
-        message: `“${row.track.title}” 곡 파일을 휴지통으로 이동할까요?`,
-        detail: row.track.relativePath,
-        confirmLabel: "휴지통으로 이동",
-        cancelLabel: "취소",
-        tone: "danger",
-      });
-      if (!ok) return;
-    }
-    await player.deleteTrack(row.index);
-  }
-
-  /** Windows verbatim prefixes are noisy in UI text; show plain drive/UNC paths. */
-  function plainPath(path: string): string {
-    if (path.startsWith("\\\\?\\UNC\\")) return `\\\\${path.slice(8)}`;
-    if (path.startsWith("\\\\?\\")) return path.slice(4);
-    return path;
-  }
-
-  async function confirmAndDeleteFolder(group: GalleryGroup) {
-    if (player.state.confirmDelete) {
-      const ok = await player.askConfirm({
-        title: "폴더 삭제",
-        message: `“${group.title}” 폴더의 ${group.items.length}곡 파일을 모두 휴지통으로 이동할까요?`,
-        detail: plainPath(group.key),
-        confirmLabel: "휴지통으로 이동",
-        cancelLabel: "취소",
-        tone: "danger",
-      });
-      if (!ok) return;
-    }
-    await player.deleteFolder(group.key, group.title);
-  }
-
-  // A new filter starts at the top of the list.
+  // A new filter (search text or colored-only toggle) starts at the top.
   let lastResetQuery = "";
+  let lastResetColored = false;
   $effect(() => {
     const query = filter.trim();
-    if (query === lastResetQuery) return;
+    const colored = onlyColored;
+    if (query === lastResetQuery && colored === lastResetColored) return;
     lastResetQuery = query;
+    lastResetColored = colored;
     scrollTop = 0;
     thumbScrollTop = 0;
     if (tableEl) tableEl.scrollTop = 0;
@@ -462,7 +435,9 @@
   let dragFrom: number | null = null;
   let dragMoved = false;
 
-  const canReorder = $derived(filter.trim() === "" && player.state.queue.length > 1);
+  const canReorder = $derived(
+    filter.trim() === "" && !onlyColored && player.state.queue.length > 1,
+  );
 
   // Initial background scan progress / cancel.
   let cancelBusy = $state(false);
@@ -584,7 +559,7 @@
       </div>
       <button
         class="g-remove"
-        onclick={() => void confirmAndDeleteFolder(group)}
+        onclick={() => void player.promptDeleteFolder({ key: group.key, title: group.title, count: group.items.length })}
         aria-label={`${group.title} 폴더 삭제`}
         title="이 폴더의 곡을 휴지통으로 이동"
       >✕</button>
@@ -629,7 +604,7 @@
       <span class="pl-icon" aria-hidden="true">≡</span>
       재생목록
       <span class="count">
-        {filter.trim() ? `${filtered.length}/${player.state.queue.length}` : player.state.queue.length}
+        {filter.trim() || onlyColored ? `${filtered.length}/${player.state.queue.length}` : player.state.queue.length}
       </span>
       {#if (isGallery || isMasonry) && player.state.queue.length > 0}
         <span class="sub-count">
@@ -739,6 +714,22 @@
       <div class="search">
         <button
           type="button"
+          class="color-filter-btn"
+          class:active={onlyColored}
+          onclick={() => (onlyColored = !onlyColored)}
+          aria-pressed={onlyColored}
+          aria-label="색 지정한 곡만 보기"
+          title="우클릭으로 색을 지정한 곡만 표시"
+        >
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3a9 9 0 1 0 0 18h1.4a2.3 2.3 0 0 0 0-4.6H12a2 2 0 0 1 0-4h3.2A4.8 4.8 0 0 0 12 3z" />
+            <circle cx="7.6" cy="11.6" r="1.1" fill="currentColor" stroke="none" />
+            <circle cx="10.2" cy="7.8" r="1.1" fill="currentColor" stroke="none" />
+            <circle cx="14.8" cy="7.4" r="1.1" fill="currentColor" stroke="none" />
+          </svg>
+        </button>
+        <button
+          type="button"
           class="smart-btn"
           class:open={smartOpen}
           class:saved={activeSmart !== null}
@@ -846,10 +837,18 @@
     {/if}
   {:else if filtered.length === 0}
     <div class="playlist-empty">
-      “{filter}” 검색 결과가 없습니다.<br />
-      <span class="search-hint">
-        필드 검색: title: artist: album: file: path: folder: ext: · 제외: -단어 · 문구: "여러 단어"
-      </span>
+      {#if onlyColored && !filter.trim()}
+        색을 지정한 곡이 없습니다.<br />
+        <span class="search-hint">곡을 우클릭해 색을 지정하면 여기에만 표시됩니다.</span>
+      {:else if onlyColored}
+        “{filter}” 검색 결과 중 색을 지정한 곡이 없습니다.<br />
+        <span class="search-hint">색 지정 보기를 끄면 검색 결과가 모두 표시됩니다.</span>
+      {:else}
+        “{filter}” 검색 결과가 없습니다.<br />
+        <span class="search-hint">
+          필드 검색: title: artist: album: file: path: folder: ext: · 제외: -단어 · 문구: "여러 단어"
+        </span>
+      {/if}
     </div>
   {:else if isGallery}
     <div class="gallery">
@@ -948,7 +947,7 @@
                 <button
                   type="button"
                   class="tl-remove"
-                  onclick={() => void confirmAndDeleteTrack(row.item)}
+                  onclick={() => void player.promptDeleteTrack(row.item.track, row.item.index)}
                   aria-label={`${row.item.track.title} 삭제`}
                   title="곡을 휴지통으로 이동"
                 >✕</button>
@@ -1054,7 +1053,7 @@
 
             <button
               class="row-remove"
-              onclick={() => void confirmAndDeleteTrack(row)}
+              onclick={() => void player.promptDeleteTrack(row.track, row.index)}
               aria-label={`${row.track.title} 삭제`}
               title="곡을 휴지통으로 이동"
             >✕</button>
@@ -1241,7 +1240,7 @@
     background: #0d1217;
     border: 1px solid #202b37;
     border-radius: 8px;
-    padding: 7px 28px 7px 30px;
+    padding: 7px 28px 7px 54px;
     font-size: 12px;
     color: var(--text);
     outline: none;
@@ -1275,9 +1274,9 @@
     color: var(--text);
   }
 
+  .color-filter-btn,
   .smart-btn {
     position: absolute;
-    left: 4px;
     top: 50%;
     transform: translateY(-50%);
     width: 22px;
@@ -1288,6 +1287,25 @@
     color: #6b7c90;
     z-index: 2;
     transition: color 0.12s, background 0.12s;
+  }
+
+  .color-filter-btn {
+    left: 4px;
+  }
+
+  .color-filter-btn:hover {
+    color: #ffd08a;
+    background: #182330;
+  }
+
+  .color-filter-btn.active {
+    color: var(--accent);
+    background: var(--accent-soft);
+    box-shadow: inset 0 0 0 1px rgba(255, 164, 43, 0.35);
+  }
+
+  .smart-btn {
+    left: 28px;
   }
 
   .smart-btn:hover,

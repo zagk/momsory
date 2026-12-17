@@ -1,5 +1,6 @@
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api } from "./ipc/api";
 import {
   EQ_BANDS,
@@ -40,6 +41,7 @@ interface ConfirmDialogState {
   title: string;
   message: string;
   detail?: string;
+  note?: string;
   confirmLabel: string;
   cancelLabel: string;
   tone: "danger" | "normal";
@@ -50,9 +52,17 @@ interface ConfirmOptions {
   title: string;
   message: string;
   detail?: string;
+  note?: string;
   confirmLabel?: string;
   cancelLabel?: string;
   tone?: "danger" | "normal";
+}
+
+/** Shows drive/UNC paths without the Windows verbatim (`\\?\`) prefix. */
+function plainPath(path: string): string {
+  if (path.startsWith("\\\\?\\UNC\\")) return `\\\\${path.slice(8)}`;
+  if (path.startsWith("\\\\?\\")) return path.slice(4);
+  return path;
 }
 
 function clampNumber(value: number, min: number, max: number, fallback: number): number {
@@ -129,6 +139,7 @@ function emptyState(): PlayerState {
     portable: false,
     storageDir: null,
     confirmDelete: true,
+    deleteToTrash: false,
   };
 }
 
@@ -821,7 +832,7 @@ class PlayerStore {
     api.clearError().catch(() => {});
   }
 
-  /** "삭제 시 확인": on = ask before moving files to the Recycle Bin. */
+  /** "삭제 시 확인": on = show a confirmation message before deleting. */
   async setConfirmDelete(enabled: boolean) {
     if (this.state.confirmDelete === enabled) return;
     const previous = this.state.confirmDelete;
@@ -830,12 +841,48 @@ class PlayerStore {
       await api.setConfirmDelete(enabled);
       this.showNotice(
         enabled
-          ? "삭제 시 확인을 켰습니다 · 삭제 전에 확인 창이 뜹니다"
-          : "삭제 시 확인을 껐습니다 · 삭제하면 바로 휴지통으로 이동합니다",
+          ? "삭제 시 확인을 켰습니다 · 삭제 전에 확인 메시지가 표시됩니다"
+          : "삭제 시 확인을 껐습니다 · 확인 없이 바로 삭제합니다",
       );
     } catch (error) {
       this.state.confirmDelete = previous;
       this.reportError(error);
+    }
+  }
+
+  /** "삭제 시 휴지통으로 이동": off (default) = list only, on = Recycle Bin. */
+  async setDeleteToTrash(enabled: boolean) {
+    if (this.state.deleteToTrash === enabled) return;
+    const previous = this.state.deleteToTrash;
+    this.state.deleteToTrash = enabled;
+    try {
+      await api.setDeleteToTrash(enabled);
+      this.showNotice(
+        enabled
+          ? "삭제 시 휴지통으로 이동을 켰습니다 · 삭제하면 실제 파일이 휴지통으로 이동합니다"
+          : "삭제 시 휴지통으로 이동을 껐습니다 · 삭제하면 재생목록에서만 제거됩니다",
+      );
+    } catch (error) {
+      this.state.deleteToTrash = previous;
+      this.reportError(error);
+    }
+  }
+
+  /** Minimize the borderless window via the custom title controls. */
+  async minimizeWindow() {
+    try {
+      await getCurrentWindow().minimize();
+    } catch {
+      // Window API is unavailable outside the Tauri shell.
+    }
+  }
+
+  /** Close the window (respects the 종료 시 트레이 setting in Rust). */
+  async closeWindow() {
+    try {
+      await getCurrentWindow().close();
+    } catch {
+      // Closing goes through the native close handler.
     }
   }
 
@@ -851,6 +898,7 @@ class PlayerStore {
         title: options.title,
         message: options.message,
         detail: options.detail,
+        note: options.note,
         confirmLabel: options.confirmLabel ?? "확인",
         cancelLabel: options.cancelLabel ?? "취소",
         tone: options.tone ?? "danger",
@@ -889,25 +937,86 @@ class PlayerStore {
     }
   }
 
-  /** Moves a queued track's audio file to the Windows Recycle Bin. */
+  /**
+   * Deletes a song: shows the confirmation message when "삭제 시 확인" is on,
+   * then removes it from the playlist and/or moves the file to the Recycle Bin
+   * according to "삭제 시 휴지통으로 이동".
+   */
+  async promptDeleteTrack(track: Track | null | undefined, index: number | null) {
+    if (!track || index === null || index < 0 || index >= this.state.queue.length) return;
+    const toTrash = this.state.deleteToTrash;
+    if (this.state.confirmDelete) {
+      const ok = await this.askConfirm({
+        title: "곡 삭제",
+        message: toTrash
+          ? `“${track.title}” 곡 파일을 삭제할까요?`
+          : `“${track.title}” 곡을 재생목록에서 삭제할까요?`,
+        detail: track.relativePath,
+        note: toTrash
+          ? "Windows 휴지통으로 이동하며, 휴지통에서 복원할 수 있습니다."
+          : "파일은 삭제되지 않고 재생목록에서만 제거됩니다.",
+        confirmLabel: "삭제",
+        cancelLabel: "취소",
+        tone: "danger",
+      });
+      if (!ok) return;
+    }
+    await this.deleteTrack(index);
+  }
+
+  /** Deletes a folder group (same confirm/Recycle Bin settings as songs). */
+  async promptDeleteFolder(group: { key: string; title: string; count: number }) {
+    const toTrash = this.state.deleteToTrash;
+    if (this.state.confirmDelete) {
+      const ok = await this.askConfirm({
+        title: "폴더 삭제",
+        message: toTrash
+          ? `“${group.title}” 폴더의 ${group.count}곡 파일을 삭제할까요?`
+          : `“${group.title}” 폴더의 ${group.count}곡을 재생목록에서 삭제할까요?`,
+        detail: plainPath(group.key),
+        note: toTrash
+          ? "Windows 휴지통으로 이동하며, 휴지통에서 복원할 수 있습니다."
+          : "파일은 삭제되지 않고 재생목록에서만 제거됩니다.",
+        confirmLabel: "삭제",
+        cancelLabel: "취소",
+        tone: "danger",
+      });
+      if (!ok) return;
+    }
+    await this.deleteFolder(group.key, group.title);
+  }
+
+  /** Removes a queued track (list only) or moves its file to the Recycle Bin. */
   async deleteTrack(index: number) {
+    const toTrash = this.state.deleteToTrash;
     const title = this.state.queue[index]?.title ?? "곡";
     try {
-      await api.deleteTrack(index);
+      await api.deleteTrack(index, toTrash);
       await this.refreshState();
-      this.showNotice(`휴지통으로 이동: ${title}`);
+      this.showNotice(
+        toTrash
+          ? `휴지통으로 이동: ${title}`
+          : `재생목록에서 삭제: ${title}`,
+      );
     } catch (error) {
       this.reportError(error);
       await this.refreshState();
     }
   }
 
-  /** Moves every audio file of a folder group to the Recycle Bin. */
+  /** Deletes every track of a folder group (list only, or files to Recycle Bin). */
   async deleteFolder(folderKey: string, title: string) {
+    const toTrash = this.state.deleteToTrash;
     try {
-      const removed = await api.deleteFolder(folderKey);
+      const removed = await api.deleteFolder(folderKey, toTrash);
       await this.refreshState();
-      if (removed > 0) this.showNotice(`휴지통으로 이동: ${title} (${removed}곡)`);
+      if (removed > 0) {
+        this.showNotice(
+          toTrash
+            ? `휴지통으로 이동: ${title} (${removed}곡)`
+            : `재생목록에서 삭제: ${title} (${removed}곡)`,
+        );
+      }
     } catch (error) {
       this.reportError(error);
       await this.refreshState();

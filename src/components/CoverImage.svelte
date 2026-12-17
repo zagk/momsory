@@ -1,7 +1,11 @@
 <script lang="ts">
   import { getCachedCover, loadCover } from "../lib/covers";
 
-  let { path = null, alt = "" }: { path?: string | null; alt?: string } = $props();
+  let {
+    path = null,
+    alt = "",
+    dragRegion = false,
+  }: { path?: string | null; alt?: string; dragRegion?: boolean } = $props();
   let url = $state<string | null>(null);
 
   $effect(() => {
@@ -25,11 +29,17 @@
   class:has-image={url !== null}
   role={url ? undefined : "img"}
   aria-label={url ? undefined : alt}
+  data-tauri-drag-region={dragRegion ? "true" : undefined}
 >
   {#if url}
-    <img src={url} {alt} draggable="false" />
+    <img
+      src={url}
+      {alt}
+      draggable="false"
+      data-tauri-drag-region={dragRegion ? "true" : undefined}
+    />
   {:else}
-    <div class="fallback" aria-hidden="true">
+    <div class="fallback" aria-hidden="true" data-tauri-drag-region={dragRegion ? "true" : undefined}>
       <svg
         width="32"
         height="32"

@@ -322,6 +322,11 @@ fn set_confirm_delete(state: State<'_, CoreState>, enabled: bool) -> Result<(), 
     lock_core(&state)?.set_confirm_delete(enabled)
 }
 
+#[tauri::command]
+fn set_delete_to_trash(state: State<'_, CoreState>, enabled: bool) -> Result<(), String> {
+    lock_core(&state)?.set_delete_to_trash(enabled)
+}
+
 /// Switches settings.json + library-index.sqlite3 between the executable's
 /// folder (portable) and the app-data folder, copying the live data over.
 #[tauri::command]
@@ -345,14 +350,19 @@ fn set_portable_storage(
 
 /// Moves a queued track's audio file to the Recycle Bin and removes it.
 #[tauri::command]
-fn delete_track(state: State<'_, CoreState>, index: usize) -> Result<(), String> {
-    lock_core(&state)?.delete_track_to_trash(index)
+fn delete_track(state: State<'_, CoreState>, index: usize, to_trash: bool) -> Result<(), String> {
+    lock_core(&state)?.delete_track_with_mode(index, to_trash)
 }
 
-/// Moves all audio files of a folder group to the Recycle Bin and removes them.
+/// Removes all queued tracks of a folder group; with `to_trash` their audio
+/// files are moved to the Recycle Bin first.
 #[tauri::command]
-fn delete_folder(state: State<'_, CoreState>, folder_key: String) -> Result<usize, String> {
-    lock_core(&state)?.delete_folder_to_trash(&folder_key)
+fn delete_folder(
+    state: State<'_, CoreState>,
+    folder_key: String,
+    to_trash: bool,
+) -> Result<usize, String> {
+    lock_core(&state)?.delete_folder_with_mode(&folder_key, to_trash)
 }
 
 #[tauri::command]
@@ -821,6 +831,7 @@ pub fn run() {
             set_close_to_tray,
             set_track_color,
             set_confirm_delete,
+            set_delete_to_trash,
             set_portable_storage,
             delete_track,
             delete_folder,

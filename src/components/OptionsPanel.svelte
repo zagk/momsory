@@ -191,10 +191,10 @@
             aria-label="종료 시 트레이"
           />
         </label>
-        <label class="opt-switch-row" title="켜면 곡·폴더를 삭제할 때 확인 창이 뜨고, 확인하면 Windows 휴지통으로 이동합니다. 끄면 확인 없이 바로 휴지통으로 이동합니다">
+        <label class="opt-switch-row" title="켜면 곡·폴더를 삭제할 때 확인 메시지를 표시합니다. 끄면 확인 없이 바로 삭제합니다">
           <span class="opt-switch-text">
             <span class="opt-name">삭제 시 확인</span>
-            <span class="opt-sub">삭제 전에 확인 창을 띄우고, 확인하면 Windows 휴지통으로 이동합니다 (기본 켜짐)</span>
+            <span class="opt-sub">삭제 전에 확인 메시지를 표시합니다 (기본 켜짐)</span>
           </span>
           <input
             type="checkbox"
@@ -202,6 +202,19 @@
             checked={player.state.confirmDelete}
             onchange={(event) => void player.setConfirmDelete((event.currentTarget as HTMLInputElement).checked)}
             aria-label="삭제 시 확인"
+          />
+        </label>
+        <label class="opt-switch-row" title="끄면 재생목록에서만 삭제합니다(파일 유지). 켜면 삭제 시 실제 곡·폴더 파일을 Windows 휴지통으로 이동합니다">
+          <span class="opt-switch-text">
+            <span class="opt-name">삭제 시 휴지통으로 이동</span>
+            <span class="opt-sub">끄면 재생목록에서만 삭제 · 켜면 실제 파일을 Windows 휴지통으로 이동 (기본 꺼짐)</span>
+          </span>
+          <input
+            type="checkbox"
+            class="pref-switch"
+            checked={player.state.deleteToTrash}
+            onchange={(event) => void player.setDeleteToTrash((event.currentTarget as HTMLInputElement).checked)}
+            aria-label="삭제 시 휴지통으로 이동"
           />
         </label>
         <label class="opt-switch-row" title="추가한 음악 폴더를 감시해 파일이 추가·삭제·변경되면 재생목록에 자동 반영합니다">

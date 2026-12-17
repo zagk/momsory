@@ -52,8 +52,8 @@
       {#if dialog.detail}
         <div class="confirm-detail">{dialog.detail}</div>
       {/if}
-      {#if dialog.tone === "danger"}
-        <div class="confirm-note">Windows 휴지통으로 이동하며, 휴지통에서 복원할 수 있습니다.</div>
+      {#if dialog.note}
+        <div class="confirm-note">{dialog.note}</div>
       {/if}
       <div class="confirm-actions">
         <button

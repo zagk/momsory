@@ -1,27 +1,8 @@
 <script lang="ts">
-  import { getCurrentWindow } from "@tauri-apps/api/window";
   import { player } from "../lib/player.svelte";
   import { formatTime } from "../lib/format";
   import type { Track } from "../lib/ipc/types";
   import CoverImage from "./CoverImage.svelte";
-
-  const appWindow = getCurrentWindow();
-
-  async function minimizeWindow() {
-    try {
-      await appWindow.minimize();
-    } catch {
-      // Window API is optional when the web UI is previewed outside Tauri.
-    }
-  }
-
-  async function closeWindow() {
-    try {
-      await appWindow.close();
-    } catch {
-      // Closing goes through the native close handler (tray hide or exit).
-    }
-  }
 
   type LibraryViewId = "list" | "grid" | "thumbnail";
 
@@ -139,7 +120,7 @@
       <button
         type="button"
         class="win-btn"
-        onclick={() => void minimizeWindow()}
+        onclick={() => void player.minimizeWindow()}
         aria-label="창 최소화"
         title="최소화"
       >
@@ -150,7 +131,7 @@
       <button
         type="button"
         class="win-btn win-close"
-        onclick={() => void closeWindow()}
+        onclick={() => void player.closeWindow()}
         aria-label="창 닫기"
         title="창 닫기 (종료 시 트레이 설정에 따라 트레이로 숨김 / 종료)"
       >
