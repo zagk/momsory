@@ -99,7 +99,26 @@
       <span class="tm-code">{current ?? "기본"}</span>
     </label>
 
-    <div class="tm-hint">곡의 바탕색이 바뀝니다 · 바깥 클릭/Esc 닫기</div>
+    <div class="tm-divider" aria-hidden="true"></div>
+    <button
+      type="button"
+      class="tm-delete"
+      onclick={() => {
+        const track = menu.track;
+        const index = menu.index;
+        player.closeTrackMenu();
+        void player.promptDeleteTrack(track, index);
+      }}
+      aria-label="곡 삭제"
+      title="곡 삭제 (삭제 시 확인·휴지통 설정을 따릅니다)"
+    >
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 10v6M14 10v6" />
+      </svg>
+      삭제
+    </button>
+
+    <div class="tm-hint">바깥 클릭/Esc 닫기</div>
   </div>
 {/if}
 
@@ -249,8 +268,37 @@
     color: #7f90a4;
   }
 
+  .tm-divider {
+    height: 1px;
+    margin: 8px 0 7px;
+    background: #1b2632;
+  }
+
+  .tm-delete {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    width: 100%;
+    height: 28px;
+    border-radius: 7px;
+    background: rgba(255, 112, 112, 0.1);
+    border: 1px solid rgba(255, 112, 112, 0.28);
+    color: #ff9b9b;
+    font-size: 11px;
+    font-weight: 700;
+    transition: background 0.12s, border-color 0.12s, color 0.12s;
+  }
+
+  .tm-delete:hover {
+    background: rgba(255, 112, 112, 0.2);
+    border-color: rgba(255, 112, 112, 0.5);
+    color: #ffb8b8;
+  }
+
   .tm-hint {
-    margin-top: 7px;
+    margin-top: 6px;
+    text-align: center;
     font-size: 9.5px;
     line-height: 1.4;
     color: #66788c;

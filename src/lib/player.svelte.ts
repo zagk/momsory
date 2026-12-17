@@ -168,8 +168,8 @@ class PlayerStore {
   updaterOpen = $state(false);
   /** Options (settings) dialog visibility. */
   optionsOpen = $state(false);
-  /** Color-change popup opened by right-clicking a song row. */
-  trackMenu = $state<{ track: Track; x: number; y: number } | null>(null);
+  /** Color-change / delete popup opened by right-clicking a song row. */
+  trackMenu = $state<{ track: Track; index: number; x: number; y: number } | null>(null);
   /** Global confirmation/alert dialog request (e.g. delete to Recycle Bin). */
   confirmDialog = $state<ConfirmDialogState | null>(null);
   /** JS source of the active visualizer plugin (null = built-in spectrum bars). */
@@ -188,6 +188,8 @@ class PlayerStore {
   private pluginParamTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Highest stateSeq applied; guards against stale snapshots from interleaved replies/events. */
   private lastStateSeq = 0;
+  /** Custom drag-region handling installed once (overrides Tauri's built-in listener). */
+  private dragRegionsInstalled = false;
   /** True after the user asked to cancel the initial scan (drives the notice). */
   private scanCancelRequested = false;
   /** Ignore stale backend EQ echoes while the user is dragging / just changed gains. */
@@ -442,6 +444,7 @@ class PlayerStore {
   }
 
   async init() {
+    this.installDragRegions();
     try {
       await api.onState((state) => this.applyState(state));
       await api.onPosition((update) => this.applyPosition(update));
@@ -774,15 +777,67 @@ class PlayerStore {
     } as Partial<AppearanceSettings>);
   }
 
-  /** Opens the song color menu at the pointer (clamped inside the viewport). */
-  openTrackMenu(event: MouseEvent, track: Track) {
+  /**
+   * Window dragging / double-click maximize for every `[data-tauri-drag-region]`
+   * element (capture phase, so Tauri's built-in script does not also run).
+   *
+   * The built-in handler ignores mousedown events with `detail >= 3` (which is
+   * what the next press gets right after a double-click) and tries to start a
+   * drag on the first click of a double-click while maximized, which left the
+   * window undraggable after double-click maximize → double-click restore.
+   * Here exactly `detail === 2` toggles maximize; every other press starts a
+   * drag unless the window is currently maximized (so the second click of a
+   * double-click can restore it cleanly).
+   */
+  private installDragRegions() {
+    if (this.dragRegionsInstalled) return;
+    this.dragRegionsInstalled = true;
+    const clickable =
+      "button, a, input, select, textarea, label, summary, [contenteditable='true'], " +
+      "[role='button'], [role='link'], [role='menuitem'], [role='tab'], " +
+      "[role='checkbox'], [role='radio'], [role='switch']";
+    window.addEventListener(
+      "mousedown",
+      (event) => {
+        if (event.button !== 0) return;
+        const target = event.target;
+        if (!(target instanceof Element)) return;
+        if (target.closest(clickable)) return;
+        const region = target.closest("[data-tauri-drag-region]");
+        if (!region || region.getAttribute("data-tauri-drag-region") === "false") return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        const win = getCurrentWindow();
+        if (event.detail === 2) {
+          void win.toggleMaximize().catch(() => {});
+          return;
+        }
+        void (async () => {
+          try {
+            if (await win.isMaximized()) return;
+            await win.startDragging();
+          } catch {
+            // Window API is unavailable outside the Tauri shell.
+          }
+        })();
+      },
+      true,
+    );
+  }
+
+  /** Opens the song color/delete menu at the pointer (clamped inside the viewport). */
+  openTrackMenu(event: MouseEvent, track: Track, index?: number) {
     event.preventDefault();
     event.stopPropagation();
     const width = 236;
-    const height = 174;
+    const height = 214;
     const x = Math.max(8, Math.min(event.clientX, window.innerWidth - width - 8));
     const y = Math.max(8, Math.min(event.clientY, window.innerHeight - height - 8));
-    this.trackMenu = { track, x, y };
+    const resolved =
+      index !== undefined && index >= 0 && index < this.state.queue.length
+        ? index
+        : this.state.queue.findIndex((item) => item.id === track.id);
+    this.trackMenu = { track, index: resolved, x, y };
   }
 
   closeTrackMenu() {

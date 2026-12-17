@@ -231,7 +231,7 @@
                         class:custom-color={Boolean(bg)}
                         style={bg ? `--track-bg:${bg};` : undefined}
                         onclick={() => player.playIndex(item.index)}
-                        oncontextmenu={(event) => player.openTrackMenu(event, item.track)}
+                        oncontextmenu={(event) => player.openTrackMenu(event, item.track, item.index)}
                         title={`${item.track.title}\n${item.track.fileName}`}
                       >
                         {#if player.state.currentIndex === item.index}

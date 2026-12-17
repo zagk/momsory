@@ -35,19 +35,6 @@
 
 <section class="now-playing" data-tauri-drag-region="true">
   <div class="np-topbar" data-tauri-drag-region="true">
-    <button
-      type="button"
-      class="np-delete"
-      onclick={() => void player.promptDeleteTrack(track, player.state.currentIndex)}
-      disabled={!track || player.state.currentIndex === null}
-      aria-label="현재 곡 삭제"
-      title="현재 곡 삭제 (삭제 시 확인·휴지통 설정을 따릅니다)"
-    >
-      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 10v6M14 10v6" />
-      </svg>
-      삭제
-    </button>
     <div class="np-topbar-drag" data-tauri-drag-region="true" aria-hidden="true"></div>
     <div class="np-win-controls">
       <button
@@ -165,30 +152,6 @@
   .np-topbar-drag {
     flex: 1;
     align-self: stretch;
-  }
-
-  .np-delete {
-    flex: none;
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    height: 22px;
-    padding: 0 8px;
-    border-radius: 6px;
-    color: #93a4b8;
-    font-size: 10.5px;
-    font-weight: 600;
-    transition: background 0.12s, color 0.12s;
-  }
-
-  .np-delete:hover:not(:disabled) {
-    color: #ff9b9b;
-    background: rgba(255, 112, 112, 0.14);
-  }
-
-  .np-delete:disabled {
-    opacity: 0.35;
-    cursor: default;
   }
 
   .np-win-controls {

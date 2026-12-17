@@ -574,7 +574,7 @@
           class:custom-color={Boolean(bg)}
           style={bg ? `--track-bg:${bg};` : undefined}
           onclick={() => player.playIndex(item.index)}
-          oncontextmenu={(event) => player.openTrackMenu(event, item.track)}
+          oncontextmenu={(event) => player.openTrackMenu(event, item.track, item.index)}
           title={`${item.track.title}${item.track.artist ? ` — ${item.track.artist}` : ""}`}
         >
           <span class="g-marker">
@@ -920,7 +920,7 @@
                   class:custom-color={Boolean(bg)}
                   style={bg ? `--track-bg:${bg};` : undefined}
                   onclick={() => player.playIndex(row.item.index)}
-                  oncontextmenu={(event) => player.openTrackMenu(event, row.item.track)}
+                  oncontextmenu={(event) => player.openTrackMenu(event, row.item.track, row.item.index)}
                   title={`${row.item.track.title} — ${row.item.track.relativePath}`}
                 >
                   <span class="tl-idx">
@@ -1016,7 +1016,7 @@
               class:custom-color={Boolean(bg)}
               style={bg ? `--track-bg:${bg};` : undefined}
               onclick={() => player.playIndex(row.index)}
-              oncontextmenu={(event) => player.openTrackMenu(event, row.track)}
+              oncontextmenu={(event) => player.openTrackMenu(event, row.track, row.index)}
               title={`${row.track.title} — ${row.track.relativePath}`}
             >
               <span class="col-idx">

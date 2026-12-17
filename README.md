@@ -118,7 +118,7 @@
   `delete_custom_template`
 - `read_cover`은 `tauri::ipc::Response`로 원시 이미지 바이트를 반환 → JS에서 `ArrayBuffer`/Blob URL
 - `get_skin_bundle`은 활성 스킨의 매니페스트와 에셋(data URL)을 돌려줌 → WebView는 파일시스템 접근 없음
-- **테두리 없는 창(타이틀 바 제거, `decorations: false`)**: Windows 기본 상단 타이틀 바를 제거하고(`GetWindowRect` 높이 729 vs 클라이언트 720, 9px 프레임만 유지), 사이드바 브랜드 헤더에 **드래그 영역**(`data-tauri-drag-region` — 브랜드/텍스트)과 **최소화(`─`)·닫기(`✕`)** 커스텀 버튼을 둠. `@tauri-apps/api/window`의 `minimize()`/`close()`를 사용하며 `capabilities/default.json`에 `core:window:allow-close`/`allow-minimize`/`allow-start-dragging`/`allow-toggle-maximize` 권한 추가. 닫기 버튼은 네이티브 close 핸들러를 타서 `종료 시 트레이` 설정을 그대로 따름(켜짐 → 숨김, 끄짐 → 완전 종료). `WS_THICKFRAME` 리사이즈 프레임은 유지
+- **테두리 없는 창(타이틀 바 제거, `decorations: false`)**: Windows 기본 상단 타이틀 바를 제거하고(`GetWindowRect` 높이 729 vs 클라이언트 720, 9px 프레임만 유지), 사이드바 브랜드 헤더에 **드래그 영역**(`data-tauri-drag-region` — 브랜드/텍스트)과 **최소화(`─`)·닫기(`✕`)** 커스텀 버튼을 둠. `@tauri-apps/api/window`의 `minimize()`/`close()`/`startDragging()`/`isMaximized()`/`toggleMaximize()`를 사용하며 `capabilities/default.json`에 `core:window:allow-close`/`allow-minimize`/`allow-start-dragging`/`allow-toggle-maximize`/`allow-is-maximized` 권한 추가. 닫기 버튼은 네이티브 close 핸들러를 타서 `종료 시 트레이` 설정을 그대로 따름(켜짐 → 숨김, 끄짐 → 완전 종료). `WS_THICKFRAME` 리사이즈 프레임은 유지
 - **시스템 트레이** (`tray-icon`, `종료 시 트레이` 설정 연동): **켜짐**이면 트레이 아이콘을 만들고 아이콘 좌클릭 → 창 복원·포커스, 메뉴(열기 / 재생·일시정지 / 다음 곡 / 이전 곡 / 종료), 창 닫기(Alt+F4 포함)는 종료하지 않고 **트레이로 숨김** — 종료는 트레이 "종료" 메뉴 또는 `Ctrl+Q`(창 상태 저장 후 종료). **끄짐**이면 트레이 아이콘을 제거(`remove_tray_by_id`)하고 창 닫기 요청 시 `exit_app`으로 완전 종료. `set_close_to_tray` 커맨드가 즉시 트레이 생성/제거를 동기화하고 상태 스냅샷을 보냄(`[tray] 트레이 아이콘 표시/제거` 로그)
 - **Windows SMTC** (`smtc.rs`, `windows` 0.62 WinRT 직접 구현 — 기존 `souvlaki` 대체): OS 미디어 오버레이(Win+G·잠금 화면·빠른 설정)에 곡 제목/아티스트/앨범/커버(없으면 앱 아이콘)/재생 상태/타임라인 표시. 하드웨어 미디어 키(재생·일시정지 / 다음 / 이전 / 정지 / 앞으로·뒤로 감기)와 오버레이의 재생 제어·시크가 코어로 전달됨
   - **버튼 활성 상태**: `SetIsPlayEnabled`/`Pause`/`Stop`/`Next`/`Previous`/`FastForward`/`Rewind`를 큐 길이·반복 모드·재생 상태·트랙 유/무·길이에 따라 갱신(빈 큐는 모두 비활성, 한 곡·반복 off면 다음/이전 비활성, 정지 중에는 정지·시크 비활성). 상태가 바뀔 때만 호출하고 `[smtc] 버튼 …` 로그로 남김
@@ -152,8 +152,9 @@
   - **창 너비 드래그 조절**: 사이드바 오른쪽 경계의 핸들(`.lib-resizer`, `role="separator"`, `col-resize` 커서)을 좌우로 드래그하면 라이브러리 창이 220~560px 범위에서 실시간으로 조절되고(`App.svelte`가 그리드 열 너비를 직접 갱신, 드래그 중 주황색 핸들 강조), 놓을 때 `set_library_width`로 설정 저장. **더블클릭**하면 310px로 초기화. 창 너비 변경은 라이브러리 보기·메이슨리 열 수·반응형 스킨이 즉시 재계산됨
   - 하단 풋터에는 **옵션** 버튼만 두고(기존 `Space` 키 힌트 텍스트 제거), 플러그인·자동 시작·폴더 감시·스킨·업데이트는 모두 옵션 패널로 이동
   - 브랜드 헤더가 테두리 없는 창의 타이틀 바 역할 — 드래그로 창 이동, 우측 `─`/`✕` 버튼으로 최소화/닫기(닫기는 `종료 시 트레이` 설정에 따라 트레이 숨김 또는 완전 종료)
-  - **Now Playing 상단 바**: 패널 전체(상단 바·커버·제목/아티스트/파일·스펙트럼)에 `data-tauri-drag-region`을 지정해 Now Playing 영역을 클릭·드래그해도 창 이동 가능. 상단 바 왼쪽에 `삭제` 버튼(현재 곡을 `삭제 시 확인`/`삭제 시 휴지통으로 이동` 설정에 따라 삭제, 현재 곡 없으면 비활성), 오른쪽에 `─`(최소화)·`✕`(닫기) 버튼 추가(사이드바 브랜드 헤더의 기존 버튼과 동일 동작). `CoverImage`에 `dragRegion` prop 추가
-- **곡 우클릭 색 변경** (`TrackColorMenu.svelte`): 사이드바 트리 곡과 재생목록의 모든 곡 행(리스트·섬네일 리스트·갤러리/메이슨리 카드)을 **우클릭**하면 커서 위치(화면 안으로 클램프)에 `색 변경` 팝업 표시 — 기본 배경색 + 8색 프리셋(빨강·주황·노랑·초록·청록·파랑·보라·분홍) 스와치와 `직접 선택` 색상 선택기, 현재 색 강조, 바깥 클릭/Esc/✕로 닫기, 우클릭은 재생을 시작하지 않음. 색 선택 시 해당 곡의 바탕색(`--track-bg` → `.track-btn`/`.track-row`/`.tl-row`/`.g-track` 배경)이 즉시 바뀌고 `set_track_color`로 `trackColors`에 저장되어 재시작 후에도 유지(기본 배경색 선택 시 해제)
+  - **Now Playing 상단 바**: 패널 전체(상단 바·커버·제목/아티스트/파일·스펙트럼)에 `data-tauri-drag-region`을 지정해 Now Playing 영역을 클릭·드래그해도 창 이동 가능. 상단 바 왼쪽은 드래그 영역만 두고(삭제 버튼 없음), 오른쪽에 `─`(최소화)·`✕`(닫기) 버튼만 추가(사이드바 브랜드 헤더의 기존 버튼과 동일 동작). `CoverImage`에 `dragRegion` prop 추가
+  - **드래그 영역 더블클릭 최대화/복원 후 드래그 수정**: Tauri 기본 드래그 스크립트 대신 `player.installDragRegions()`가 window 캡처 단계 `mousedown`을 직접 처리 — `detail === 2`만 `toggleMaximize()`(최대화 ↔ 원위치 복원)로 처리하고, 그 외 클릭(`detail` 1·3 이상 포함)은 최대화 상태가 아닐 때 `startDragging()` 실행(최대화 상태의 첫 클릭은 복원 더블클릭을 위해 건너뜀). 이로써 "더블클릭 최대화 → 더블클릭 복원 → 바로 드래그"가 항상 동작(기본 스크립트가 `detail >= 3`을 무시하거나 최대화 중 드래그를 시작해 멈추던 문제 해결). 버튼·입력 등 클릭 가능한 요소는 드래그 영역에서 제외
+- **곡 우클릭 색 변경** (`TrackColorMenu.svelte`): 사이드바 트리 곡과 재생목록의 모든 곡 행(리스트·섬네일 리스트·갤러리/메이슨리 카드)을 **우클릭**하면 커서 위치(화면 안으로 클램프)에 `색 변경` 팝업 표시 — 기본 배경색 + 8색 프리셋(빨강·주황·노랑·초록·청록·파랑·보라·분홍) 스와치와 `직접 선택` 색상 선택기, 현재 색 강조, 바깥 클릭/Esc/✕로 닫기, 우클릭은 재생을 시작하지 않음. 색 선택 시 해당 곡의 바탕색(`--track-bg` → `.track-btn`/`.track-row`/`.tl-row`/`.g-track` 배경)이 즉시 바뀌고 `set_track_color`로 `trackColors`에 저장되어 재시작 후에도 유지(기본 배경색 선택 시 해제). 팝업 하단 구분선 아래에 **`삭제` 버튼**(휴지통 아이콘 + `삭제`, 붉은 톤)을 추가 — 클릭하면 팝업이 닫히고 `삭제 시 확인`/`삭제 시 휴지통으로 이동` 설정을 따르는 확인 창(`promptDeleteTrack`)이 뜸
   - **색 지정한 곡만 보기** (검색창 왼쪽, 스마트 재생목록 북마크 아이콘 바로 왼쪽의 팔레트 아이콘 `.color-filter-btn`): 토글 시 `trackColors`에 색이 지정된 곡만 모든 보기(리스트·갤러리·메이슨리·섬네일 리스트)에 표시. 검색어와 AND 결합, 헤더 개수 `N/전체`, 색 지정 곡이 없으면 `색을 지정한 곡이 없습니다` 안내, 켜짐 동안 드래그 재정렬 비활성, 토글/검색 변경 시 스크롤 맨 위로
 - **삭제 확인 · 휴지통** (`ConfirmDialog.svelte`): 재생목록 곡/폴더 ✕·Now Playing `삭제` 클릭 시 `삭제 시 확인`이 켜져 있으면 공용 확인 창(`role="alertdialog"`, 기본 포커스 = 주 버튼 `삭제`)이 뜸. `삭제 시 휴지통으로 이동`이 꺼져 있으면 `“곡” 곡을 재생목록에서 삭제할까요?` + `파일은 삭제되지 않고 재생목록에서만 제거됩니다.` 안내 후 목록에서만 제거, 켜져 있으면 `“곡” 곡 파일을 삭제할까요?` + `Windows 휴지통으로 이동하며, 휴지통에서 복원할 수 있습니다.` 안내 후 실제 파일을 Windows 휴지통으로 이동. `삭제 시 확인`이 꺼져 있으면 확인 없이 휴지통 설정에 따라 바로 삭제. 취소·Esc·바깥 클릭으로 닫기. 옵션의 음악 폴더 ✕는 `음악 폴더 제외` 확인 창(파일은 삭제되지 않음) 후 라이브러리에서만 제외
 - **옵션 패널** (`OptionsPanel.svelte`): 사이드바 **옵션** 버튼 → 모달(Esc·바깥 클릭·✕ 닫기)
@@ -299,9 +300,9 @@ momsory/
 │  └─ components/
 │     ├─ Sidebar.svelte        # 커스텀 타이틀 바(드래그·최소화·닫기), 라이브러리 3개 보기, 옵션 버튼
 │     ├─ OptionsPanel.svelte   # 옵션 모달(음악 폴더·환경 설정(종료 시 트레이·삭제 시 확인·삭제 시 휴지통으로 이동)·화면 설정(슬라이더 더블클릭 초기화)·설정 저장·스킨·플러그인·업데이트)
-│     ├─ TrackColorMenu.svelte # 곡 우클릭 색 변경 팝업(프리셋 스와치 + 직접 색 선택)
+│     ├─ TrackColorMenu.svelte # 곡 우클릭 팝업(색상 프리셋·직접 선택 + 삭제 버튼)
 │     ├─ ConfirmDialog.svelte  # 공용 확인 창(확인 메시지·Esc/바깥 클릭 취소, 휴지통 안내는 삭제 모드에 따라 표시)
-│     ├─ NowPlaying.svelte     # 커버/바이닐, 메타, 스펙트럼 + 상단 드래그 바(왼쪽 삭제 · 오른쪽 최소화/닫기)
+│     ├─ NowPlaying.svelte     # 커버/바이닐, 메타, 스펙트럼 + 상단 드래그 바(오른쪽 최소화/닫기)
 │     ├─ Equalizer.svelte      # 10밴드 EQ 패널
 │     ├─ Transport.svelte      # 재생 제어 + 모드 + 볼륨
 │     ├─ Playlist.svelte       # 리스트/갤러리/썸네일 리스트/메이슨리 뷰 + 곡 우클릭 색상 연결
@@ -503,6 +504,11 @@ target\debug\skin.exe validate skins\classic-demo
     - 리스트 `Red 2` ✕(휴지통 off) → 목록에서만 제거(파일 유지, `excludedTracks` 2, 휴지통 개수 변화 없음). 옵션에서 `삭제 시 휴지통으로 이동` on 저장 → `Blue 1` ✕ 확인 창이 `“Blue 1” 곡 파일을 삭제할까요?`·`Windows 휴지통으로 이동하며…` 안내·주 버튼 `삭제`·스크린샷 → 큐 8·파일 제거·휴지통 0→1·`excludedTracks` 2 유지·토스트 `휴지통으로 이동: Blue 1`
     - `삭제 시 확인` off(휴지통 on) 저장 → `Blue 2` ✕ 시 확인 창 없이 즉시 큐 7·휴지통 0→1·토스트 `휴지통으로 이동: Blue 2`. 확인 다시 on → 갤러리 `04 No Cover` 카드 ✕ → `“04 No Cover” 폴더의 3곡 파일을 삭제할까요?` 확인 창(일반 경로 표시) → 3파일 휴지통 이동·큐 4·카드 `[02 Blue, 03 Green]` 확인
     - Now Playing 우측 `─` 클릭 → `IsIconic=true` 후 Win32 복원, `✕` 클릭(종료 시 트레이 on) → 프로세스 유지·창 숨김 → 두 번째 실행으로 복원 → `Ctrl+Q` 종료 확인. 검증 중 사용자 기존 설정·실행 파일 폴더 상태는 백업 후 원상 복구됨
+  - 18차(더블클릭 최대화/복원 후 드래그 수정 + Now Playing 왼쪽 삭제 버튼 제거 + 우클릭 메뉴 삭제): 6곡·4폴더 픽스처 + CDP + Win32 실제 마우스 입력(`SetCursorPos`/`mouse_event`) + 스크린샷:
+    - Now Playing 상단 바: `.np-delete` 0개, 패널 내 버튼 텍스트 없음, 상단 바 버튼은 `[창 최소화, 창 닫기]`뿐이며 왼쪽은 드래그 영역(`.np-topbar-drag`, x 351~1044)만 존재·오른쪽 버튼(x 1050/1075)·사이드바 브랜드 버튼 유지 확인·스크린샷
+    - 우클릭 메뉴 `삭제`: 리스트 `Red 1` 우클릭 → 색상 스와치 9개 아래 구분선 + `삭제` 버튼(붉은 톤, `aria-label=곡 삭제`, `title`에 확인·휴지통 설정 안내)·스크린샷 → 클릭 시 메뉴 닫힘·확인 창(`“Red 1” 곡을 재생목록에서 삭제할까요?`, 목록만 안내, 주 버튼 `삭제` 기본 포커스) → 취소 시 6곡·파일 유지, 다시 확인 시 5곡·`Red 1.wav` 유지·`excludedTracks` 1·토스트 `재생목록에서 삭제: Red 1`
+    - 사이드바 트리 `Blue 1` 우클릭 메뉴 `삭제`(휴지통 on): 확인 창 `“Blue 1” 곡 파일을 삭제할까요?`+휴지통 안내 → 확인 시 `Blue 1.wav` 제거·휴지통 2→3·`excludedTracks` 1 유지
+    - 더블클릭/드래그: 실제 마우스 더블클릭(Now Playing 드래그 영역) → 최대화(`IsZoomed=true`, 창 `-8,-8 2576×1408`) → 0.75초 후 다시 더블클릭 → 원위치 복원(`720,336 1136×729`) → **바로** 실제 마우스로 드래그(+74,+46) → 창이 정확히 `(794,382)`로 이동(+74,+46). 이어서 사이드바 브랜드 헤더 드래그(-48,+28) → `(746,410)`로 이동 확인 후 `Ctrl+Q` 종료. 사용자 기존 설정은 백업 후 원상 복구됨
 
 - **옵션 패널 · 보기 방식 · 음악 폴더 관리**:
   - 사이드바 하단의 플러그인·자동 시작·폴더 감시·스킨·업데이트를 모두 **옵션** 모달(`OptionsPanel.svelte`)로 이동(풋터에는 옵션 버튼만, `Space` 힌트 텍스트 제거). 옵션에서 플러그인 관리자·스킨 메이커·업데이트 모달을 열면 옵션은 자동으로 닫힘
@@ -511,7 +517,7 @@ target\debug\skin.exe validate skins\classic-demo
   - 오른쪽 재생목록: 헤더의 4개 아이콘 토글 — **리스트형**(폴더별 그룹 헤더 + 접기/펼치기, 고정 높이 가상 스크롤) / **섬네일 그리드**(폴더 카드) / **섬네일 리스트형**(앨범당 사진 한 장 위에 헤더+전체 곡 행, 가상화) / **메이슨리 그리드**(폴더 카드에 전체 곡 목록, 가장 짧은 열 우선 배치)
   - 옵션의 `종료 시 트레이`(기본 켜짐)와 `화면 설정`(라이브러리·재생목록 각각 썸네일 60~160%, 앨범 제목·노래 목록 크기/색, 슬라이더 더블클릭으로 해당 값 기본값 초기화, 전체 `기본값` 초기화)이 `closeToTray`·`appearance` 설정으로 저장되어 재시작 후에도 유지
   - 곡 우클릭 `색 변경`(프리셋 8색+직접 선택)으로 바꾼 곡 배경색이 `trackColors`에 저장·재시작 복원, Windows 상단 타이틀 바를 제거하고 브랜드 헤더의 커스텀 최소화/닫기 버튼·드래그 영역으로 대체
-  - 옵션 `삭제 시 확인`(기본 켜짐)으로 삭제 전 확인 메시지를 띄우고, `삭제 시 휴지통으로 이동`(기본 꺼짐)이 꺼져 있으면 재생목록에서만 삭제·켜져 있으면 실제 파일을 Windows 휴지통으로 이동. Now Playing 상단 바에서 바로 창 이동·현재 곡 삭제·최소화/닫기 가능
+  - 옵션 `삭제 시 확인`(기본 켜짐)으로 삭제 전 확인 메시지를 띄우고, `삭제 시 휴지통으로 이동`(기본 꺼짐)이 꺼져 있으면 재생목록에서만 삭제·켜져 있으면 실제 파일을 Windows 휴지통으로 이동. 곡 우클릭 팝업의 `삭제` 버튼으로 모든 보기·사이드바에서 삭제 가능하며 Now Playing 상단 바로 창 이동/최대화·최소화/닫기 가능
   - 검색창의 북마크 왼쪽 팔레트 아이콘으로 우클릭 색 지정한 곡만 보기(검색과 AND)
   - `설정 저장` 섹션의 `실행 파일과 같은 폴더에 저장`으로 `settings.json`·`library-index.sqlite3`를 실행 파일 옆에 두거나 앱 데이터 폴더로 되돌림
   - 사이드바 상단의 중복 `음악 폴더 추가` 버튼은 제거(폴더 추가는 옵션 모달 또는 창 드래그&드롭), 왼쪽 라이브러리 창은 오른쪽 경계 드래그로 220~560px 조절·더블클릭으로 310px 초기화
@@ -538,7 +544,7 @@ target\debug\skin.exe validate skins\classic-demo
 | UI → Rust | `invoke("set_confirm_delete(enabled)")` | 삭제 시 확인 메시지 토글(기본 켜짐) → `confirmDelete` 저장 |
 | UI → Rust | `invoke("set_delete_to_trash(enabled)")` | 삭제 시 휴지통으로 이동 토글(기본 꺼짐) → `deleteToTrash` 저장 |
 | UI → Rust | `invoke("set_portable_storage(enabled)")` | 설정·라이브러리 인덱스를 실행 파일 폴더 ↔ 앱 데이터 폴더로 복사·전환(`portable`, `storageDir` 반영) |
-| UI → Rust | `data-tauri-drag-region` / `getCurrentWindow().minimize()` / `.close()` | 테두리 없는 창 드래그(브랜드 헤더)와 커스텀 최소화·닫기 버튼 — capabilities `core:window:allow-start-dragging`/`allow-minimize`/`allow-close`/`allow-toggle-maximize` |
+| UI → Rust | `data-tauri-drag-region` / `getCurrentWindow().{minimize,close,isMaximized,toggleMaximize,startDragging}()` | 테두리 없는 창 드래그·더블클릭 최대화/복원(커스텀 캡처 핸들러)과 최소화·닫기 버튼 — capabilities `core:window:allow-start-dragging`/`allow-is-maximized`/`allow-minimize`/`allow-close`/`allow-toggle-maximize` |
 | UI → Rust | `invoke("remove_source(path)")` | 지정한 음악 폴더/파일 소스와 그 안의 곡 제거(설정 저장) → 제거 여부 `bool` |
 | UI → Rust | `invoke("sort_queue(key, descending)")` | 대기열 정렬(제목/아티스트/앨범/시간/파일명/폴더) — 현재 곡 유지, 순서 저장 |
 | UI → Rust | `invoke("search_tracks(query)")` | 고급 검색식(필드·문구·제외) → 일치하는 대기열 인덱스 배열 |
