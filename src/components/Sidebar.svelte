@@ -2,14 +2,30 @@
   import { player } from "../lib/player.svelte";
   import { formatTime } from "../lib/format";
   import type { Track } from "../lib/ipc/types";
+  import CoverImage from "./CoverImage.svelte";
+
+  type LibraryViewId = "list" | "grid" | "thumbnail";
 
   type FolderGroup = {
     key: string;
     label: string;
+    coverPath: string | null;
+    totalMs: number;
     items: { track: Track; index: number }[];
   };
 
+  const LIBRARY_VIEWS: { id: LibraryViewId; label: string; title: string }[] = [
+    { id: "list", label: "리스트형", title: "리스트형 – 폴더와 곡 목록" },
+    { id: "grid", label: "섬네일 그리드", title: "섬네일 – 사각 그리드" },
+    {
+      id: "thumbnail",
+      label: "섬네일 리스트형",
+      title: "섬네일 리스트형 – 가로로 길게 제목 바탕에 섬네일",
+    },
+  ];
+
   let collapsed = $state<Record<string, boolean>>({});
+  const libraryView = $derived(player.state.libraryView);
 
   function leafName(path: string): string {
     const parts = path.split(/[\\/]/).filter(Boolean);
@@ -23,9 +39,11 @@
       if (!group) {
         const label =
           track.folderLabel === "." ? leafName(track.folderKey) : track.folderLabel;
-        group = { key: track.folderKey, label, items: [] };
+        group = { key: track.folderKey, label, coverPath: null, totalMs: 0, items: [] };
         map.set(track.folderKey, group);
       }
+      if (!group.coverPath && track.coverPath) group.coverPath = track.coverPath;
+      group.totalMs += track.durationMs;
       group.items.push({ track, index });
     });
     return [...map.values()];
@@ -42,9 +60,16 @@
     collapsed = { ...collapsed, [key]: !collapsed[key] };
   }
 
-  const enabledPluginCount = $derived(
-    player.state.plugins.filter((plugin) => plugin.enabled).length,
-  );
+  /** Folder cards (grid / wide thumbnail) play the first track of the folder. */
+  function playFolder(group: FolderGroup) {
+    const first = group.items[0];
+    if (first) void player.playIndex(first.index);
+  }
+
+  function groupHasCurrent(group: FolderGroup): boolean {
+    const current = player.state.currentIndex;
+    return current !== null && group.items.some((item) => item.index === current);
+  }
 
   const scanPercent = $derived.by(() => {
     const progress = player.state.scanProgress;
@@ -52,6 +77,29 @@
     return Math.max(0, Math.min(100, Math.round((progress.scanned / progress.total) * 100)));
   });
 </script>
+
+{#snippet viewIcon(id: LibraryViewId)}
+  {#if id === "list"}
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+      <path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01" />
+    </svg>
+  {:else if id === "grid"}
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true">
+      <rect x="3" y="3" width="7" height="7" rx="1.6" />
+      <rect x="14" y="3" width="7" height="7" rx="1.6" />
+      <rect x="3" y="14" width="7" height="7" rx="1.6" />
+      <rect x="14" y="14" width="7" height="7" rx="1.6" />
+    </svg>
+  {:else}
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
+      <rect x="2.5" y="5" width="19" height="6" rx="2" />
+      <rect x="2.5" y="13" width="19" height="6" rx="2" />
+      <circle cx="6.3" cy="8" r="1.5" fill="currentColor" stroke="none" />
+      <circle cx="6.3" cy="16" r="1.5" fill="currentColor" stroke="none" />
+      <path d="M10 8h8M10 16h8" stroke-width="1.6" />
+    </svg>
+  {/if}
+{/snippet}
 
 <aside class="sidebar">
   <header class="brand">
@@ -83,7 +131,19 @@
 
   <div class="library">
     <div class="section-head">
-      <span>Library</span>
+      <span class="section-label">Library</span>
+      <div class="lib-views" role="group" aria-label="라이브러리 보기 방식">
+        {#each LIBRARY_VIEWS as view (view.id)}
+          <button
+            type="button"
+            class:active={libraryView === view.id}
+            onclick={() => void player.setLibraryView(view.id)}
+            aria-pressed={libraryView === view.id}
+            aria-label={view.label}
+            title={view.title}
+          >{@render viewIcon(view.id)}</button>
+        {/each}
+      </div>
       <span class="count">
         {#if player.state.scanning && player.state.queue.length === 0}
           <span class="scan-label">
@@ -117,125 +177,136 @@
       <div class="root-path" title={player.state.sources.join("\n")}>
         <span class="root-icon" aria-hidden="true">▸</span>{sourceSummary}
       </div>
-      <div class="tree">
-        {#each groups as group (group.key)}
-          <div class="dir">
+
+      {#if libraryView === "list"}
+        <div class="tree">
+          {#each groups as group (group.key)}
+            <div class="dir">
+              <button
+                class="dir-head"
+                onclick={() => toggle(group.key)}
+                aria-expanded={!collapsed[group.key]}
+                title={group.key}
+              >
+                <span class="chevron" class:collapsed={collapsed[group.key]}>▾</span>
+                <span class="folder-icon" aria-hidden="true">
+                  <svg
+                    width="13"
+                    height="13"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linejoin="round"
+                  >
+                    <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+                  </svg>
+                </span>
+                <span class="dir-name">{group.label}</span>
+                <span class="dir-count">{group.items.length}</span>
+              </button>
+
+              {#if !collapsed[group.key]}
+                <ul class="tracks">
+                  {#each group.items as item (item.track.id)}
+                    <li>
+                      <button
+                        class="track-btn"
+                        class:active={player.state.currentIndex === item.index}
+                        onclick={() => player.playIndex(item.index)}
+                        title={`${item.track.title}\n${item.track.fileName}`}
+                      >
+                        {#if player.state.currentIndex === item.index}
+                          <span
+                            class="playing-dot"
+                            class:paused={player.state.status !== "playing"}
+                          ></span>
+                        {:else}
+                          <span class="dot"></span>
+                        {/if}
+                        <span class="track-title">{item.track.title}</span>
+                        <span class="track-time">
+                          {item.track.durationMs > 0 ? formatTime(item.track.durationMs) : "--:--"}
+                        </span>
+                      </button>
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
+            </div>
+          {/each}
+        </div>
+      {:else if libraryView === "grid"}
+        <div class="lib-grid" role="group" aria-label="음악 폴더 섬네일 그리드">
+          {#each groups as group (group.key)}
             <button
-              class="dir-head"
-              onclick={() => toggle(group.key)}
-              aria-expanded={!collapsed[group.key]}
-              title={group.key}
+              type="button"
+              class="lib-tile"
+              class:has-current={groupHasCurrent(group)}
+              onclick={() => playFolder(group)}
+              aria-label={`${group.label} 첫 곡 재생`}
+              title={`${group.key} · 첫 곡 재생 (${group.items.length}곡)`}
             >
-              <span class="chevron" class:collapsed={collapsed[group.key]}>▾</span>
-              <span class="folder-icon" aria-hidden="true">
-                <svg
-                  width="13"
-                  height="13"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linejoin="round"
-                >
-                  <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-                </svg>
+              <span class="lib-cover">
+                <CoverImage path={group.coverPath} alt={`${group.label} 커버`} />
+                <span class="lib-play" aria-hidden="true">
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M8 5.6v12.8a.9.9 0 0 0 1.4.75l9.5-6.4a.9.9 0 0 0 0-1.5l-9.5-6.4A.9.9 0 0 0 8 5.6z" />
+                  </svg>
+                </span>
+                <span class="lib-badge">{group.items.length}곡</span>
               </span>
-              <span class="dir-name">{group.label}</span>
-              <span class="dir-count">{group.items.length}</span>
+              <span class="lib-meta">
+                <span class="lib-title">{group.label}</span>
+                <span class="lib-sub">
+                  {group.totalMs > 0 ? formatTime(group.totalMs) : "--:--"} · {group.items.length}곡
+                </span>
+              </span>
             </button>
-
-            {#if !collapsed[group.key]}
-              <ul class="tracks">
-                {#each group.items as item (item.track.id)}
-                  <li>
-                    <button
-                      class="track-btn"
-                      class:active={player.state.currentIndex === item.index}
-                      onclick={() => player.playIndex(item.index)}
-                      title={`${item.track.title}\n${item.track.fileName}`}
-                    >
-                      {#if player.state.currentIndex === item.index}
-                        <span
-                          class="playing-dot"
-                          class:paused={player.state.status !== "playing"}
-                        ></span>
-                      {:else}
-                        <span class="dot"></span>
-                      {/if}
-                      <span class="track-title">{item.track.title}</span>
-                      <span class="track-time">
-                        {item.track.durationMs > 0 ? formatTime(item.track.durationMs) : "--:--"}
-                      </span>
-                    </button>
-                  </li>
-                {/each}
-              </ul>
-            {/if}
-          </div>
-        {/each}
-      </div>
+          {/each}
+        </div>
+      {:else}
+        <div class="lib-thumbs" role="group" aria-label="음악 폴더 섬네일 리스트">
+          {#each groups as group (group.key)}
+            <button
+              type="button"
+              class="lib-thumb"
+              class:has-current={groupHasCurrent(group)}
+              onclick={() => playFolder(group)}
+              aria-label={`${group.label} 첫 곡 재생`}
+              title={`${group.key} · 첫 곡 재생 (${group.items.length}곡)`}
+            >
+              <span class="lib-thumb-bg" aria-hidden="true">
+                <CoverImage path={group.coverPath} alt="" />
+              </span>
+              <span class="lib-thumb-shade" aria-hidden="true"></span>
+              <span class="lib-thumb-fore">
+                <span class="lib-thumb-title">{group.label}</span>
+                <span class="lib-thumb-sub">
+                  {group.items.length}곡{group.totalMs > 0 ? ` · ${formatTime(group.totalMs)}` : ""}
+                </span>
+              </span>
+            </button>
+          {/each}
+        </div>
+      {/if}
     {/if}
-  </div>
-
-  <button class="plugins-entry" onclick={() => player.openPluginPanel()} title="WASM DSP 플러그인 관리">
-    <span class="plugins-title">
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true">
-        <path d="M9 3v4M15 3v4M7 7h10v5a5 5 0 0 1-5 5 5 5 0 0 1-5-5zM12 17v4" />
-      </svg>
-      플러그인
-    </span>
-    <span class="plugins-count">{enabledPluginCount}/{player.state.plugins.length} 사용</span>
-  </button>
-
-  <div class="prefs" aria-label="환경 설정">
-    <label class="pref" title="로그인할 때 momsory를 트레이에서 자동으로 시작합니다">
-      <span class="pref-name">로그인 시 자동 시작</span>
-      <input
-        type="checkbox"
-        class="pref-switch"
-        checked={player.autostart}
-        onchange={(event) => player.setAutostart((event.currentTarget as HTMLInputElement).checked)}
-      />
-    </label>
-    <label class="pref" title="추가한 음악 폴더를 감시해 파일이 추가·삭제되면 재생목록에 자동 반영합니다">
-      <span class="pref-name">폴더 변경 감시</span>
-      <input
-        type="checkbox"
-        class="pref-switch"
-        checked={player.state.watchFolders}
-        onchange={(event) => player.setWatchFolders((event.currentTarget as HTMLInputElement).checked)}
-      />
-    </label>
-  </div>
-
-  <div class="skin-picker">
-    <label class="skin-label" for="skin-select">Skin</label>
-    <select
-      id="skin-select"
-      value={player.state.activeSkin}
-      onchange={(event) => player.setSkin((event.currentTarget as HTMLSelectElement).value)}
-      title="플레이어 스킨 선택 (사용자 스킨은 앱 설정 폴더의 skins/<id>/ 에 추가)"
-    >
-      {#each player.state.skins as item (item.id)}
-        <option value={item.id}>{item.name}</option>
-      {/each}
-    </select>
-    <button
-      class="skin-edit"
-      onclick={() => player.openSkinEditor()}
-      title="스킨 메이커 열기 (편집·제작)"
-      aria-label="스킨 메이커 열기"
-    >편집</button>
   </div>
 
   <footer class="sidebar-foot">
     <span class="foot-keys"><kbd>Space</kbd> 재생 / 일시정지</span>
     <button
-      class="update-open"
-      onclick={() => player.openUpdater()}
-      title="새 버전 확인 및 자동 업데이트"
-      aria-label="업데이트 확인"
-    >업데이트</button>
+      class="options-open"
+      onclick={() => player.openOptions()}
+      title="옵션 – 음악 폴더 · 환경 설정 · 스킨 · 플러그인 · 업데이트"
+      aria-label="옵션"
+    >
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="3" />
+        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+      </svg>
+      옵션
+    </button>
   </footer>
 </aside>
 
@@ -344,7 +415,7 @@
   .section-head {
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    gap: 6px;
     padding: 8px 8px 6px;
     font-size: 10.5px;
     font-weight: 700;
@@ -353,7 +424,45 @@
     color: var(--muted);
   }
 
+  .section-label {
+    flex: none;
+  }
+
+  .lib-views {
+    display: flex;
+    gap: 1px;
+    padding: 2px;
+    border-radius: 7px;
+    background: #0d1217;
+    border: 1px solid #1f2935;
+    flex: none;
+  }
+
+  .lib-views button {
+    width: 23px;
+    height: 20px;
+    display: grid;
+    place-items: center;
+    border-radius: 5px;
+    color: #6f8196;
+    transition: background 0.12s, color 0.12s;
+  }
+
+  .lib-views button:hover {
+    color: #c6d2e0;
+  }
+
+  .lib-views button.active {
+    background: #1e2a37;
+    color: var(--accent);
+  }
+
   .section-head .count {
+    margin-left: auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-family: var(--mono);
     font-size: 10.5px;
     font-weight: 500;
@@ -516,6 +625,190 @@
     color: rgba(255, 208, 138, 0.75);
   }
 
+  /* ---- Library: square thumbnail grid ---- */
+  .lib-grid {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    align-content: start;
+    padding: 2px 4px 10px;
+  }
+
+  .lib-tile {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 0;
+    padding: 6px;
+    border-radius: 10px;
+    background: #101821;
+    border: 1px solid #1d2733;
+    text-align: left;
+    transition: border-color 0.12s, transform 0.12s, background 0.12s;
+  }
+
+  .lib-tile:hover {
+    border-color: #2c3b4c;
+    transform: translateY(-1px);
+    background: #131c26;
+  }
+
+  .lib-tile.has-current {
+    border-color: rgba(255, 164, 43, 0.55);
+    box-shadow: 0 0 0 1px rgba(255, 164, 43, 0.15);
+  }
+
+  .lib-cover {
+    position: relative;
+    display: block;
+    width: 100%;
+    aspect-ratio: 1 / 1;
+    border-radius: 7px;
+    overflow: hidden;
+    background: #0c1116;
+  }
+
+  .lib-play {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    color: #fff;
+    background: rgba(6, 9, 13, 0.42);
+    opacity: 0;
+    transition: opacity 0.12s;
+  }
+
+  .lib-tile:hover .lib-play {
+    opacity: 1;
+  }
+
+  .lib-badge {
+    position: absolute;
+    right: 4px;
+    bottom: 4px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(8, 12, 17, 0.82);
+    color: #ffd08a;
+    font-family: var(--mono);
+    font-size: 9px;
+    font-weight: 600;
+  }
+
+  .lib-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+    padding: 0 1px 1px;
+  }
+
+  .lib-title {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #e3eaf2;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .lib-tile.has-current .lib-title {
+    color: #ffd08a;
+  }
+
+  .lib-sub {
+    font-family: var(--mono);
+    font-size: 9px;
+    color: var(--dim);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* ---- Library: wide thumbnail list (title over the cover background) ---- */
+  .lib-thumbs {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 2px 4px 10px;
+  }
+
+  .lib-thumb {
+    position: relative;
+    display: block;
+    width: 100%;
+    height: 56px;
+    flex: none;
+    border-radius: 9px;
+    overflow: hidden;
+    border: 1px solid #1f2a36;
+    background: #0c1116;
+    text-align: left;
+    transition: border-color 0.12s, transform 0.12s;
+  }
+
+  .lib-thumb:hover {
+    border-color: #314255;
+    transform: translateY(-1px);
+  }
+
+  .lib-thumb.has-current {
+    border-color: rgba(255, 164, 43, 0.6);
+    box-shadow: 0 0 0 1px rgba(255, 164, 43, 0.18);
+  }
+
+  .lib-thumb-bg {
+    position: absolute;
+    inset: 0;
+    display: block;
+    opacity: 0.85;
+  }
+
+  .lib-thumb-shade {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, rgba(8, 12, 17, 0.94) 0%, rgba(8, 12, 17, 0.8) 46%, rgba(8, 12, 17, 0.38) 100%);
+  }
+
+  .lib-thumb-fore {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 2px;
+    padding: 0 12px;
+    min-width: 0;
+    pointer-events: none;
+  }
+
+  .lib-thumb-title {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: #f2f6fb;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+  }
+
+  .lib-thumb.has-current .lib-thumb-title {
+    color: #ffd08a;
+  }
+
+  .lib-thumb-sub {
+    font-family: var(--mono);
+    font-size: 9.5px;
+    color: #b7c5d6;
+  }
+
   .empty {
     padding: 18px 10px;
     text-align: center;
@@ -539,175 +832,6 @@
     color: #93a4b8;
   }
 
-  .plugins-entry {
-    flex: none;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    margin: 0 14px 10px;
-    padding: 8px 10px;
-    border-radius: 9px;
-    background: #101821;
-    border: 1px solid #1d2733;
-    color: #9fb0c4;
-    font-size: 11.5px;
-    font-weight: 600;
-    transition: color 0.12s, border-color 0.12s, background 0.12s;
-  }
-
-  .plugins-entry:hover {
-    color: #fff;
-    background: #16202b;
-    border-color: #2a3848;
-  }
-
-  .plugins-title {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-
-  .plugins-title svg {
-    color: #7f93a9;
-  }
-
-  .plugins-count {
-    font-family: var(--mono);
-    font-size: 9.5px;
-    font-weight: 500;
-    color: var(--dim);
-    white-space: nowrap;
-  }
-
-  .prefs {
-    flex: none;
-    display: grid;
-    gap: 1px;
-    padding: 6px 14px 8px;
-    border-top: 1px solid var(--border-soft);
-  }
-
-  .pref {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 5px 0;
-    color: #93a4b8;
-    font-size: 11.5px;
-    cursor: pointer;
-    user-select: none;
-    transition: color 0.12s;
-  }
-
-  .pref:hover {
-    color: #d7e2ee;
-  }
-
-  .pref-switch {
-    appearance: none;
-    -webkit-appearance: none;
-    position: relative;
-    flex: none;
-    width: 30px;
-    height: 16px;
-    margin: 0;
-    border-radius: 999px;
-    background: #1c2530;
-    border: 1px solid #2c3948;
-    cursor: pointer;
-    transition: background 0.15s, border-color 0.15s;
-  }
-
-  .pref-switch::after {
-    content: "";
-    position: absolute;
-    top: 2px;
-    left: 2px;
-    width: 10px;
-    height: 10px;
-    border-radius: 50%;
-    background: #7b8ca0;
-    transition: transform 0.15s, background 0.15s;
-  }
-
-  .pref-switch:checked {
-    background: rgba(255, 164, 43, 0.28);
-    border-color: rgba(255, 164, 43, 0.6);
-  }
-
-  .pref-switch:checked::after {
-    transform: translateX(14px);
-    background: #ffbe5c;
-  }
-
-  .pref-switch:focus-visible {
-    outline: 2px solid rgba(255, 164, 43, 0.55);
-    outline-offset: 2px;
-  }
-
-  .skin-picker {
-    flex: none;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 10px 14px;
-    border-top: 1px solid var(--border-soft);
-  }
-
-  .skin-label {
-    flex: none;
-    font-family: var(--mono);
-    font-size: 9.5px;
-    font-weight: 700;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
-    color: var(--muted);
-  }
-
-  .skin-picker select {
-    flex: 1;
-    min-width: 0;
-    height: 30px;
-    padding: 0 8px;
-    border-radius: 8px;
-    background: #0d1217;
-    border: 1px solid #202b37;
-    color: #c6d2e0;
-    font-size: 12px;
-    outline: none;
-    cursor: pointer;
-  }
-
-  .skin-picker select:focus-visible {
-    border-color: rgba(255, 164, 43, 0.55);
-  }
-
-  .skin-picker option {
-    background: #0f151c;
-    color: #e6edf5;
-  }
-
-  .skin-edit {
-    flex: none;
-    height: 30px;
-    padding: 0 9px;
-    border-radius: 8px;
-    background: #121922;
-    border: 1px solid #202b37;
-    color: #93a4b8;
-    font-size: 11px;
-    font-weight: 600;
-    transition: color 0.12s, border-color 0.12s, background 0.12s;
-  }
-
-  .skin-edit:hover {
-    color: #ffd08a;
-    border-color: rgba(255, 164, 43, 0.4);
-    background: rgba(255, 164, 43, 0.06);
-  }
-
   .sidebar-foot {
     flex: none;
     display: flex;
@@ -724,19 +848,23 @@
     white-space: nowrap;
   }
 
-  .update-open {
+  .options-open {
     flex: none;
-    height: 22px;
-    padding: 0 8px;
-    border-radius: 6px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    height: 24px;
+    padding: 0 9px;
+    border-radius: 7px;
     background: #131c26;
     border: 1px solid #243140;
-    color: #9fb0c4;
-    font-size: 10.5px;
+    color: #c6d2e0;
+    font-size: 11px;
     font-weight: 600;
+    transition: color 0.12s, border-color 0.12s, background 0.12s;
   }
 
-  .update-open:hover {
+  .options-open:hover {
     background: #1a2632;
     border-color: rgba(255, 164, 43, 0.45);
     color: #ffd08a;

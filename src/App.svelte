@@ -11,6 +11,7 @@
   import SkinEditor from "./components/skin/SkinEditor.svelte";
   import PluginPanel from "./components/PluginPanel.svelte";
   import UpdateDialog from "./components/UpdateDialog.svelte";
+  import OptionsPanel from "./components/OptionsPanel.svelte";
 
   onMount(() => {
     void player.init();
@@ -93,6 +94,10 @@
 
   {#if player.pluginPanelOpen}
     <PluginPanel />
+  {/if}
+
+  {#if player.optionsOpen}
+    <OptionsPanel />
   {/if}
 
   {#if player.updaterOpen}

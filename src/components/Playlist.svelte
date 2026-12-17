@@ -167,6 +167,7 @@
   });
 
   const isGallery = $derived(player.state.playlistView === "gallery");
+  const isThumbList = $derived(player.state.playlistView === "thumbnail");
 
   // ---- Virtual scrolling for large lists (list view only) ----
   // Row height is fixed in CSS (.track-row height: 46px) and the sticky header is
@@ -200,6 +201,38 @@
     scrollTop = (event.currentTarget as HTMLDivElement).scrollTop;
   }
 
+  // ---- Virtual scrolling for the wide thumbnail list (thumbnail view) ----
+  // Row stride is fixed in CSS (.tl-wrap height: 68px); there is no header row.
+  const TL_STRIDE = 68;
+  const TL_OVERSCAN = 6;
+  let thumbTableEl: HTMLDivElement | undefined = $state();
+  let thumbTableHeight = $state(0);
+  let thumbScrollTop = $state(0);
+
+  const thumbVirtual = $derived(filtered.length > VIRTUAL_THRESHOLD);
+  const thumbWindowStart = $derived.by(() => {
+    if (!thumbVirtual) return 0;
+    const first = Math.floor(Math.max(0, thumbScrollTop) / TL_STRIDE);
+    return Math.max(0, Math.min(filtered.length, first - TL_OVERSCAN));
+  });
+  const thumbWindowEnd = $derived.by(() => {
+    if (!thumbVirtual) return filtered.length;
+    const height = thumbTableHeight > 0 ? thumbTableHeight : 600;
+    const visible = Math.ceil(height / TL_STRIDE) + 1;
+    return Math.min(filtered.length, thumbWindowStart + visible + TL_OVERSCAN * 2);
+  });
+  const thumbVisibleRows = $derived(
+    thumbVirtual ? filtered.slice(thumbWindowStart, thumbWindowEnd) : filtered,
+  );
+  const thumbTopSpacer = $derived(thumbVirtual ? thumbWindowStart * TL_STRIDE : 0);
+  const thumbBottomSpacer = $derived(
+    thumbVirtual ? (filtered.length - thumbWindowEnd) * TL_STRIDE : 0,
+  );
+
+  function onThumbScroll(event: Event) {
+    thumbScrollTop = (event.currentTarget as HTMLDivElement).scrollTop;
+  }
+
   // A new filter starts at the top of the list.
   let lastResetQuery = "";
   $effect(() => {
@@ -207,7 +240,9 @@
     if (query === lastResetQuery) return;
     lastResetQuery = query;
     scrollTop = 0;
+    thumbScrollTop = 0;
     if (tableEl) tableEl.scrollTop = 0;
+    if (thumbTableEl) thumbTableEl.scrollTop = 0;
   });
 
   // ---- Pointer-based reordering (HTML5 DnD is reserved by Tauri for file drops) ----
@@ -363,11 +398,11 @@
 
       <div class="view-toggle" role="group" aria-label="재생목록 보기 방식">
         <button
-          class:active={!isGallery}
-          onclick={() => player.setPlaylistView("list")}
-          aria-pressed={!isGallery}
-          aria-label="리스트 보기"
-          title="리스트 보기"
+          class:active={!isGallery && !isThumbList}
+          onclick={() => void player.setPlaylistView("list")}
+          aria-pressed={!isGallery && !isThumbList}
+          aria-label="리스트형"
+          title="리스트형 – 표 형식 목록"
         >
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
             <path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01" />
@@ -375,16 +410,31 @@
         </button>
         <button
           class:active={isGallery}
-          onclick={() => player.setPlaylistView("gallery")}
+          onclick={() => void player.setPlaylistView("gallery")}
           aria-pressed={isGallery}
-          aria-label="갤러리 보기"
-          title="갤러리 보기 (폴더 커버)"
+          aria-label="섬네일 그리드"
+          title="섬네일 – 사각 그리드 (폴더 커버)"
         >
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true">
             <rect x="3" y="3" width="7" height="7" rx="1.6" />
             <rect x="14" y="3" width="7" height="7" rx="1.6" />
             <rect x="3" y="14" width="7" height="7" rx="1.6" />
             <rect x="14" y="14" width="7" height="7" rx="1.6" />
+          </svg>
+        </button>
+        <button
+          class:active={isThumbList}
+          onclick={() => void player.setPlaylistView("thumbnail")}
+          aria-pressed={isThumbList}
+          aria-label="섬네일 리스트형"
+          title="섬네일 리스트형 – 가로로 길게 제목 바탕에 섬네일"
+        >
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
+            <rect x="2.5" y="5" width="19" height="6" rx="2" />
+            <rect x="2.5" y="13" width="19" height="6" rx="2" />
+            <circle cx="6.3" cy="8" r="1.5" fill="currentColor" stroke="none" />
+            <circle cx="6.3" cy="16" r="1.5" fill="currentColor" stroke="none" />
+            <path d="M10 8h8M10 16h8" stroke-width="1.6" />
           </svg>
         </button>
       </div>
@@ -567,6 +617,64 @@
           </div>
         </article>
       {/each}
+    </div>
+  {:else if isThumbList}
+    <div
+      class="thumb-list"
+      bind:this={thumbTableEl}
+      bind:clientHeight={thumbTableHeight}
+      onscroll={onThumbScroll}
+    >
+      {#if thumbVirtual && thumbTopSpacer > 0}
+        <div class="v-spacer" style={`height:${thumbTopSpacer}px`} aria-hidden="true"></div>
+      {/if}
+      {#each thumbVisibleRows as row (row.track.id)}
+        <div class="tl-wrap" class:current={player.state.currentIndex === row.index}>
+          <button
+            type="button"
+            class="tl-row"
+            onclick={() => player.playIndex(row.index)}
+            title={`${row.track.title} — ${row.track.relativePath}`}
+          >
+            <span class="tl-bg" aria-hidden="true">
+              <CoverImage path={row.track.coverPath} alt="" />
+            </span>
+            <span class="tl-shade" aria-hidden="true"></span>
+            <span class="tl-fore">
+              <span class="tl-idx">
+                {#if player.state.currentIndex === row.index}
+                  <span
+                    class="eq"
+                    class:running={player.state.status === "playing"}
+                    aria-hidden="true"
+                  ><i></i><i></i><i></i></span>
+                {:else}
+                  {row.index + 1}
+                {/if}
+              </span>
+              <span class="tl-text">
+                <span class="tl-title">{row.track.title}</span>
+                <span class="tl-sub">
+                  {row.track.artist ?? "알 수 없는 아티스트"}{#if row.track.album} · {row.track.album}{/if}
+                </span>
+              </span>
+              <span class="tl-time">
+                {row.track.durationMs > 0 ? formatTime(row.track.durationMs) : "--:--"}
+              </span>
+            </span>
+          </button>
+          <button
+            type="button"
+            class="tl-remove"
+            onclick={() => void player.removeTrack(row.index)}
+            aria-label={`${row.track.title} 재생목록에서 제거`}
+            title="재생목록에서 제거"
+          >✕</button>
+        </div>
+      {/each}
+      {#if thumbVirtual && thumbBottomSpacer > 0}
+        <div class="v-spacer" style={`height:${thumbBottomSpacer}px`} aria-hidden="true"></div>
+      {/if}
     </div>
   {:else}
     <div
@@ -1083,6 +1191,142 @@
   .scan-cancel:hover:not(:disabled) {
     background: #223040;
     color: #fff;
+  }
+
+  /* ---------------- Thumbnail list view (wide cover-background rows) ---------------- */
+  .thumb-list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 2px 0;
+  }
+
+  .tl-wrap {
+    position: relative;
+    height: 68px;
+    padding: 4px 12px;
+  }
+
+  .tl-row {
+    position: relative;
+    display: block;
+    width: 100%;
+    height: 60px;
+    border-radius: 10px;
+    overflow: hidden;
+    border: 1px solid #1f2a36;
+    background: #0c1116;
+    text-align: left;
+    transition: border-color 0.12s, box-shadow 0.12s;
+  }
+
+  .tl-row:hover {
+    border-color: #314255;
+  }
+
+  .tl-wrap.current .tl-row {
+    border-color: rgba(255, 164, 43, 0.6);
+    box-shadow: 0 0 0 1px rgba(255, 164, 43, 0.18);
+  }
+
+  .tl-bg {
+    position: absolute;
+    inset: 0;
+    display: block;
+    opacity: 0.8;
+  }
+
+  .tl-shade {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, rgba(8, 12, 17, 0.94) 0%, rgba(8, 12, 17, 0.8) 46%, rgba(8, 12, 17, 0.34) 100%);
+  }
+
+  .tl-fore {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 0 42px 0 14px;
+    min-width: 0;
+    pointer-events: none;
+  }
+
+  .tl-idx {
+    flex: none;
+    width: 24px;
+    display: flex;
+    align-items: center;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: #a9b8ca;
+  }
+
+  .tl-text {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .tl-title {
+    color: #f4f8fd;
+    font-size: 13.5px;
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+  }
+
+  .tl-wrap.current .tl-title {
+    color: #ffd08a;
+  }
+
+  .tl-sub {
+    color: #b7c5d6;
+    font-size: 11px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
+  }
+
+  .tl-time {
+    flex: none;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: #d7e2ee;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
+  }
+
+  .tl-remove {
+    position: absolute;
+    right: 16px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 24px;
+    height: 24px;
+    display: grid;
+    place-items: center;
+    border-radius: 6px;
+    color: #8b9bb0;
+    font-size: 10px;
+    opacity: 0;
+    transition: opacity 0.12s, color 0.12s, background 0.12s;
+    z-index: 2;
+  }
+
+  .tl-wrap:hover .tl-remove,
+  .tl-wrap:focus-within .tl-remove {
+    opacity: 1;
+  }
+
+  .tl-remove:hover {
+    color: #ff9b9b;
+    background: rgba(255, 112, 112, 0.16);
   }
 
   /* ---------------- List view ---------------- */

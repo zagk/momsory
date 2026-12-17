@@ -90,9 +90,26 @@ pub enum RepeatMode {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum PlaylistView {
+    /// Classic table rows with sorting/search and drag reordering.
     #[default]
     List,
+    /// Square folder cover cards.
     Gallery,
+    /// Wide horizontal rows with the cover as the row background.
+    Thumbnail,
+}
+
+/// Presentation of the left library pane.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum LibraryView {
+    /// Folder tree with expandable track rows.
+    #[default]
+    List,
+    /// Square folder cover tiles.
+    Grid,
+    /// Wide folder rows with the cover as the row background.
+    Thumbnail,
 }
 
 /// A named search query saved as a reusable "smart playlist".
@@ -151,6 +168,8 @@ pub struct PlayerState {
     pub eq_enabled: bool,
     pub eq_gains: [f32; EQ_BANDS],
     pub playlist_view: PlaylistView,
+    /// Left library pane presentation: list | grid | thumbnail.
+    pub library_view: LibraryView,
     /// Saved smart playlists (named search queries); not active until applied in the UI.
     pub smart_playlists: Vec<SmartPlaylist>,
     /// User-defined container templates ("symbols") saved from the skin maker.
@@ -308,6 +327,8 @@ struct Settings {
     eq_enabled: bool,
     eq_gains: [f32; EQ_BANDS],
     playlist_view: PlaylistView,
+    /// Left library pane presentation: list | grid | thumbnail.
+    library_view: LibraryView,
     /// Reusable named search queries ("smart playlists").
     smart_playlists: Vec<SmartPlaylist>,
     /// User-defined container templates saved from the skin maker.
@@ -337,6 +358,7 @@ impl Default for Settings {
             eq_enabled: false,
             eq_gains: [0.0; EQ_BANDS],
             playlist_view: PlaylistView::List,
+            library_view: LibraryView::List,
             smart_playlists: Vec::new(),
             custom_templates: Vec::new(),
             skin: skins::DEFAULT_SKIN_ID.to_string(),
@@ -400,6 +422,7 @@ pub struct AppCore {
     eq_gains: [f32; EQ_BANDS],
     spectrum_active: bool,
     playlist_view: PlaylistView,
+    library_view: LibraryView,
     active_skin: String,
     plugin_host: PluginHost,
     replay_gain: ReplayGainMode,
@@ -450,6 +473,7 @@ impl AppCore {
         let repeat_mode = settings.repeat_mode;
         let shuffle = settings.shuffle;
         let playlist_view = settings.playlist_view;
+        let library_view = settings.library_view;
         let replay_gain = settings.replay_gain;
         let skins_dir = config_path
             .as_ref()
@@ -487,6 +511,7 @@ impl AppCore {
             eq_gains,
             spectrum_active: false,
             playlist_view,
+            library_view,
             active_skin,
             plugin_host,
             replay_gain,
@@ -586,6 +611,7 @@ impl AppCore {
             eq_enabled: self.eq_enabled,
             eq_gains: self.eq_gains,
             playlist_view: self.playlist_view,
+            library_view: self.library_view,
             smart_playlists: self.settings.smart_playlists.clone(),
             custom_templates: self.settings.custom_templates.clone(),
             active_skin: self.active_skin.clone(),
@@ -985,7 +1011,15 @@ impl AppCore {
                 self.state_dirty = true;
                 return Err(message);
             }
-            if exclusions_changed {
+            // Re-adding an already-queued path must still register it as a source
+            // if it was missing from the configured source list.
+            let sources_changed = new_sources.len() != self.settings.sources.len()
+                || new_sources
+                    .iter()
+                    .zip(&self.settings.sources)
+                    .any(|(left, right)| !left.eq_ignore_ascii_case(right));
+            if exclusions_changed || sources_changed {
+                self.settings.sources = new_sources;
                 self.state_dirty = true;
                 self.save_settings();
             }
@@ -1304,6 +1338,14 @@ impl AppCore {
     pub fn set_playlist_view(&mut self, view: PlaylistView) -> Result<(), String> {
         self.playlist_view = view;
         self.settings.playlist_view = view;
+        self.state_dirty = true;
+        self.save_settings();
+        Ok(())
+    }
+
+    pub fn set_library_view(&mut self, view: LibraryView) -> Result<(), String> {
+        self.library_view = view;
+        self.settings.library_view = view;
         self.state_dirty = true;
         self.save_settings();
         Ok(())
@@ -1926,6 +1968,41 @@ impl AppCore {
         }
         self.remove_indices(&indices);
         Ok(())
+    }
+
+    /// Removes a configured music folder (or single-file source) from the
+    /// library: every queued track inside it is removed and the source is
+    /// dropped from settings so it stays gone after restart. Unknown paths are
+    /// a no-op. Returns true when a source was removed.
+    pub fn remove_source(&mut self, path: &str) -> Result<bool, String> {
+        // Compare normalized (verbatim prefix stripped) lower-case keys: sources
+        // restored from settings may be plain paths while queued tracks carry
+        // canonical `\\?\` paths.
+        let target = comparable_path(path);
+        if target.is_empty() {
+            return Ok(false);
+        }
+        let before = self.settings.sources.len();
+        self.settings
+            .sources
+            .retain(|source| comparable_path(source) != target);
+        if self.settings.sources.len() == before {
+            return Ok(false);
+        }
+        let indices: Vec<usize> = self
+            .queue
+            .iter()
+            .enumerate()
+            .filter(|(_, track)| is_within(&comparable_path(&track.path), &target))
+            .map(|(index, _)| index)
+            .collect();
+        if !indices.is_empty() {
+            // remove_indices also stops/adjusts playback and saves settings.
+            self.remove_indices(&indices);
+        }
+        self.state_dirty = true;
+        self.save_settings();
+        Ok(true)
     }
 
     /// Sorts the queue in place by `key` (ascending or descending) and saves the
@@ -2710,6 +2787,19 @@ fn clean_lower(path: &Path) -> String {
         raw
     } else {
         trimmed.to_string()
+    }
+}
+
+/// Lower-cased path key with Windows verbatim prefixes (`\\?\`, `\\?\UNC\`)
+/// removed so plain configured sources and canonicalized track paths compare equal.
+fn comparable_path(raw: &str) -> String {
+    let cleaned = clean_lower(Path::new(raw));
+    if let Some(rest) = cleaned.strip_prefix(r"\\?\unc\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = cleaned.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        cleaned
     }
 }
 

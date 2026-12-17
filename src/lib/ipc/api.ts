@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  LibraryView,
   PlayerState,
   PlaylistView,
   PositionUpdate,
@@ -32,6 +33,8 @@ export const api = {
   setEqEnabled: (enabled: boolean) => invoke<void>("set_eq_enabled", { enabled }),
   setEqGains: (gains: number[]) => invoke<void>("set_eq_gains", { gains }),
   setPlaylistView: (view: PlaylistView) => invoke<void>("set_playlist_view", { view }),
+  setLibraryView: (view: LibraryView) => invoke<void>("set_library_view", { view }),
+  removeSource: (path: string) => invoke<boolean>("remove_source", { path }),
   setSpectrumActive: (active: boolean) => invoke<void>("set_spectrum_active", { active }),
   clearError: () => invoke<void>("clear_error"),
   removeTrack: (index: number) => invoke<void>("remove_track", { index }),

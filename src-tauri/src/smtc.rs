@@ -257,9 +257,23 @@ mod imp {
             .map(|path| (format!("fallback:{}", path.display()), path.to_path_buf()))
     }
 
+    /// Strips the Windows verbatim prefix (`\\?\`, `\\?\UNC\`): WinRT storage
+    /// APIs reject verbatim paths (UNABLE_TO_MASK_PATH / path too long).
+    fn normalize_winrt_path(raw: &str) -> String {
+        if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{rest}")
+        } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+            rest.to_string()
+        } else {
+            raw.to_string()
+        }
+    }
+
     fn stream_from_file(path: &Path) -> Result<RandomAccessStreamReference, windows::core::Error> {
         let raw = path.to_string_lossy();
-        let loader = windows::Storage::StorageFile::GetFileFromPathAsync(&HSTRING::from(raw.as_ref()))?;
+        let normalized = normalize_winrt_path(&raw);
+        let loader =
+            windows::Storage::StorageFile::GetFileFromPathAsync(&HSTRING::from(normalized.as_str()))?;
         let file = loader.join()?;
         let _ = loader.Close();
         RandomAccessStreamReference::CreateFromFile(&file)
@@ -554,6 +568,19 @@ mod imp {
             let repeat_all = button_state(PlaybackStatus::Paused, 3, RepeatMode::All);
             assert!(repeat_all.can_play && !repeat_all.can_pause && repeat_all.can_stop);
             assert!(repeat_all.can_step);
+        }
+
+        #[test]
+        fn winrt_paths_strip_verbatim_prefix() {
+            assert_eq!(
+                normalize_winrt_path(r"\\?\C:\Music\cover.png"),
+                r"C:\Music\cover.png"
+            );
+            assert_eq!(
+                normalize_winrt_path(r"\\?\UNC\server\share\cover.png"),
+                r"\\server\share\cover.png"
+            );
+            assert_eq!(normalize_winrt_path(r"C:\Music\cover.png"), r"C:\Music\cover.png");
         }
 
         #[test]

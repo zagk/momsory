@@ -1,0 +1,621 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import { api } from "../lib/ipc/api";
+  import { player } from "../lib/player.svelte";
+
+  let version = $state("");
+  let folderBusy = $state(false);
+
+  const enabledPluginCount = $derived(
+    player.state.plugins.filter((plugin) => plugin.enabled).length,
+  );
+
+  onMount(() => {
+    void api
+      .appVersion()
+      .then((value) => {
+        version = value;
+      })
+      .catch(() => {});
+  });
+
+  function onKeydown(event: KeyboardEvent) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      player.closeOptions();
+    }
+  }
+
+  async function addFolder() {
+    if (folderBusy || player.scanning) return;
+    folderBusy = true;
+    try {
+      await player.chooseFolder();
+    } finally {
+      folderBusy = false;
+    }
+  }
+
+  function openPlugins() {
+    player.closeOptions();
+    player.openPluginPanel();
+  }
+
+  function openSkinEditor() {
+    player.closeOptions();
+    player.openSkinEditor();
+  }
+
+  function openUpdater() {
+    player.closeOptions();
+    player.openUpdater();
+  }
+</script>
+
+<svelte:window onkeydown={onKeydown} />
+
+<div class="options-overlay">
+  <div class="options-backdrop" role="presentation" onclick={() => player.closeOptions()}></div>
+  <div class="options-card" role="dialog" aria-modal="true" aria-label="옵션">
+    <header class="options-head">
+      <div class="options-heading">
+        <span class="options-badge">OPTIONS</span>
+        <h2>옵션</h2>
+      </div>
+      <button
+        class="options-close"
+        onclick={() => player.closeOptions()}
+        aria-label="옵션 닫기"
+        title="닫기 (Esc)"
+      >✕</button>
+    </header>
+
+    <div class="options-body">
+      <!-- 음악 폴더 -->
+      <section class="opt-section">
+        <div class="opt-title-row">
+          <h3>음악 폴더</h3>
+          <button
+            type="button"
+            class="opt-primary"
+            onclick={() => void addFolder()}
+            disabled={player.scanning || folderBusy}
+            title="음악 폴더를 선택하면 하위 폴더의 오디오 파일을 모두 읽어 폴더별로 정리합니다"
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+              <path d="M12 11v5M9.5 13.5h5" />
+            </svg>
+            {player.scanning ? "불러오는 중…" : "음악 폴더 추가"}
+          </button>
+        </div>
+        <p class="opt-desc">
+          음악 폴더를 지정하면 하위 폴더까지 모든 오디오 파일을 자동으로 읽어 폴더별로 정리합니다.
+          (mp3 · flac · wav · ogg · m4a · aac, 창으로 끌어다 놓아도 추가됩니다)
+        </p>
+        {#if player.state.sources.length === 0}
+          <div class="source-empty">지정된 음악 폴더가 없습니다. “음악 폴더 추가”로 폴더를 선택하세요.</div>
+        {:else}
+          <ul class="source-list">
+            {#each player.state.sources as source (source)}
+              <li class="source-row">
+                <span class="source-icon" aria-hidden="true">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
+                    <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+                  </svg>
+                </span>
+                <span class="source-name" title={source}>{source}</span>
+                <button
+                  type="button"
+                  class="source-remove"
+                  onclick={() => void player.removeSource(source)}
+                  aria-label={`${source} 음악 폴더 제거`}
+                  title="이 음악 폴더와 곡을 라이브러리에서 제거"
+                >✕</button>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+        {#if player.state.queue.length > 0}
+          <div class="opt-meta">현재 {player.state.queue.length}곡 · 음악 폴더 {player.state.sources.length}개</div>
+        {/if}
+      </section>
+
+      <!-- 환경 설정 -->
+      <section class="opt-section">
+        <h3>환경 설정</h3>
+        <label class="opt-switch-row" title="로그인할 때 momsory를 트레이에서 자동으로 시작합니다">
+          <span class="opt-switch-text">
+            <span class="opt-name">로그인 시 자동 시작</span>
+            <span class="opt-sub">Windows 로그인 시 트레이에서 자동으로 시작합니다</span>
+          </span>
+          <input
+            type="checkbox"
+            class="pref-switch"
+            checked={player.autostart}
+            onchange={(event) => player.setAutostart((event.currentTarget as HTMLInputElement).checked)}
+          />
+        </label>
+        <label class="opt-switch-row" title="추가한 음악 폴더를 감시해 파일이 추가·삭제·변경되면 재생목록에 자동 반영합니다">
+          <span class="opt-switch-text">
+            <span class="opt-name">폴더 변경 감시</span>
+            <span class="opt-sub">음악 폴더의 파일 추가·삭제·변경을 감지해 자동으로 반영합니다</span>
+          </span>
+          <input
+            type="checkbox"
+            class="pref-switch"
+            checked={player.state.watchFolders}
+            onchange={(event) => player.setWatchFolders((event.currentTarget as HTMLInputElement).checked)}
+          />
+        </label>
+      </section>
+
+      <!-- 스킨 -->
+      <section class="opt-section">
+        <h3>스킨</h3>
+        <div class="opt-row">
+          <select
+            class="opt-select"
+            value={player.state.activeSkin}
+            onchange={(event) => void player.setSkin((event.currentTarget as HTMLSelectElement).value)}
+            aria-label="스킨 선택"
+            title="플레이어 스킨 선택 (사용자 스킨은 앱 설정 폴더의 skins/<id>/ 에 추가)"
+          >
+            {#each player.state.skins as item (item.id)}
+              <option value={item.id}>{item.name}</option>
+            {/each}
+          </select>
+          <button
+            type="button"
+            class="opt-btn"
+            onclick={openSkinEditor}
+            title="스킨 메이커 열기 (편집·제작)"
+            aria-label="스킨 메이커 열기"
+          >편집</button>
+        </div>
+        <p class="opt-desc">스킨 메이커에서 레이아웃·중첩 컨테이너·템플릿(심볼)을 편집할 수 있습니다.</p>
+      </section>
+
+      <!-- 플러그인 · 업데이트 -->
+      <section class="opt-section">
+        <h3>플러그인 · 업데이트</h3>
+        <div class="opt-entry-grid">
+          <button
+            type="button"
+            class="opt-entry"
+            onclick={openPlugins}
+            title="WASM DSP · 시각화 플러그인 관리"
+          >
+            <span class="opt-entry-title">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true">
+                <path d="M9 3v4M15 3v4M7 7h10v5a5 5 0 0 1-5 5 5 5 0 0 1-5-5zM12 17v4" />
+              </svg>
+              플러그인
+            </span>
+            <span class="opt-entry-meta">{enabledPluginCount}/{player.state.plugins.length} 사용</span>
+          </button>
+          <button
+            type="button"
+            class="opt-entry"
+            onclick={openUpdater}
+            title="새 버전 확인 및 자동 업데이트"
+          >
+            <span class="opt-entry-title">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 12a9 9 0 0 1-15.5 6.2M3 12a9 9 0 0 1 15.5-6.2" />
+                <path d="M21 3v6h-6M3 21v-6h6" />
+              </svg>
+              업데이트
+            </span>
+            <span class="opt-entry-meta">{version ? `v${version}` : ""}</span>
+          </button>
+        </div>
+        <p class="opt-desc opt-keys">
+          <kbd>Space</kbd> 재생 / 일시정지 · <kbd>Ctrl+Q</kbd> 앱 완전 종료 · <kbd>Esc</kbd> 옵션 닫기
+        </p>
+      </section>
+    </div>
+  </div>
+</div>
+
+<style>
+  .options-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 210;
+    display: grid;
+    place-items: center;
+    padding: 20px;
+  }
+
+  .options-backdrop {
+    position: absolute;
+    inset: 0;
+    background: rgba(5, 8, 12, 0.72);
+    backdrop-filter: blur(4px);
+  }
+
+  .options-card {
+    position: relative;
+    width: min(540px, 100%);
+    max-height: calc(100vh - 40px);
+    display: flex;
+    flex-direction: column;
+    border-radius: 16px;
+    background: #111821;
+    border: 1px solid #273443;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+    overflow: hidden;
+  }
+
+  .options-head {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 16px;
+    border-bottom: 1px solid #1b2531;
+    background: linear-gradient(180deg, #151e29, #111821);
+  }
+
+  .options-heading {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
+
+  .options-badge {
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    border: 1px solid rgba(255, 164, 43, 0.4);
+    color: var(--accent);
+    font-family: var(--mono);
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+  }
+
+  .options-heading h2 {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 700;
+  }
+
+  .options-close {
+    width: 28px;
+    height: 28px;
+    display: grid;
+    place-items: center;
+    border-radius: 8px;
+    color: #93a4b8;
+    font-size: 13px;
+  }
+
+  .options-close:hover {
+    background: #1c2632;
+    color: #fff;
+  }
+
+  .options-body {
+    padding: 14px 16px 16px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .opt-section {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    padding: 11px 12px;
+    border-radius: 11px;
+    background: #0e141c;
+    border: 1px solid #1b2632;
+  }
+
+  .opt-section h3 {
+    margin: 0;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    color: #a9b8ca;
+  }
+
+  .opt-title-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .opt-primary {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 8px;
+    background: linear-gradient(135deg, #ffb43a, #ff7a18);
+    color: #1a1208;
+    font-size: 11.5px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+
+  .opt-primary:hover:not(:disabled) {
+    filter: brightness(1.06);
+  }
+
+  .opt-primary:disabled {
+    opacity: 0.5;
+  }
+
+  .opt-desc {
+    margin: 0;
+    color: #7f90a4;
+    font-size: 11.5px;
+    line-height: 1.55;
+  }
+
+  .opt-keys {
+    margin-top: 2px;
+  }
+
+  .opt-keys kbd {
+    font-family: var(--mono);
+    font-size: 9.5px;
+    color: #b9c6d6;
+    background: #0c1218;
+    border: 1px solid #1e2935;
+    border-radius: 4px;
+    padding: 1px 5px;
+    margin-right: 3px;
+  }
+
+  .opt-meta {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: #7f90a4;
+  }
+
+  .source-empty {
+    padding: 9px 10px;
+    border-radius: 8px;
+    background: #0b1016;
+    border: 1px dashed #1f2b38;
+    color: #7f90a4;
+    font-size: 11.5px;
+  }
+
+  .source-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    max-height: 160px;
+    overflow-y: auto;
+  }
+
+  .source-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 7px;
+    border-radius: 8px;
+    background: #0b1118;
+    border: 1px solid #1a2531;
+  }
+
+  .source-icon {
+    flex: none;
+    display: grid;
+    place-items: center;
+    color: var(--accent);
+  }
+
+  .source-name {
+    flex: 1;
+    min-width: 0;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: #c6d2e0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    user-select: text;
+  }
+
+  .source-remove {
+    flex: none;
+    width: 22px;
+    height: 22px;
+    display: grid;
+    place-items: center;
+    border-radius: 6px;
+    color: #6d7d90;
+    font-size: 10px;
+  }
+
+  .source-remove:hover {
+    color: #ff9b9b;
+    background: rgba(255, 112, 112, 0.12);
+  }
+
+  .opt-switch-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 5px 2px;
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .opt-switch-row + .opt-switch-row {
+    border-top: 1px solid #16202b;
+    padding-top: 9px;
+  }
+
+  .opt-switch-text {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+  }
+
+  .opt-name {
+    color: #d7e2ee;
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+
+  .opt-sub {
+    color: #738498;
+    font-size: 10.5px;
+  }
+
+  .pref-switch {
+    appearance: none;
+    -webkit-appearance: none;
+    position: relative;
+    flex: none;
+    width: 32px;
+    height: 17px;
+    margin: 0;
+    border-radius: 999px;
+    background: #1c2530;
+    border: 1px solid #2c3948;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s;
+  }
+
+  .pref-switch::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: #7b8ca0;
+    transition: transform 0.15s, background 0.15s;
+  }
+
+  .pref-switch:checked {
+    background: rgba(255, 164, 43, 0.28);
+    border-color: rgba(255, 164, 43, 0.6);
+  }
+
+  .pref-switch:checked::after {
+    transform: translateX(15px);
+    background: #ffbe5c;
+  }
+
+  .pref-switch:focus-visible {
+    outline: 2px solid rgba(255, 164, 43, 0.55);
+    outline-offset: 2px;
+  }
+
+  .opt-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .opt-select {
+    flex: 1;
+    min-width: 0;
+    height: 30px;
+    padding: 0 8px;
+    border-radius: 8px;
+    background: #0b1016;
+    border: 1px solid #223040;
+    color: #d7e2ee;
+    font-size: 12px;
+    outline: none;
+    cursor: pointer;
+  }
+
+  .opt-select:focus-visible {
+    border-color: rgba(255, 164, 43, 0.55);
+  }
+
+  .opt-select option {
+    background: #0f151c;
+    color: #e6edf5;
+  }
+
+  .opt-btn {
+    flex: none;
+    height: 30px;
+    padding: 0 11px;
+    border-radius: 8px;
+    background: #131c26;
+    border: 1px solid #243140;
+    color: #c6d2e0;
+    font-size: 11.5px;
+    font-weight: 600;
+  }
+
+  .opt-btn:hover {
+    color: #ffd08a;
+    border-color: rgba(255, 164, 43, 0.45);
+    background: #1a2632;
+  }
+
+  .opt-entry-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+  }
+
+  .opt-entry {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    height: 34px;
+    padding: 0 10px;
+    border-radius: 9px;
+    background: #101822;
+    border: 1px solid #1f2b39;
+    color: #c6d2e0;
+    font-size: 12px;
+    font-weight: 600;
+    transition: border-color 0.12s, background 0.12s, color 0.12s;
+  }
+
+  .opt-entry:hover {
+    border-color: #2e3e50;
+    background: #141e29;
+    color: #fff;
+  }
+
+  .opt-entry-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+  }
+
+  .opt-entry-title svg {
+    color: #8da0b6;
+  }
+
+  .opt-entry:hover .opt-entry-title svg {
+    color: var(--accent);
+  }
+
+  .opt-entry-meta {
+    font-family: var(--mono);
+    font-size: 10px;
+    font-weight: 500;
+    color: #8496aa;
+    white-space: nowrap;
+  }
+</style>

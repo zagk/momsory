@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use app_core::{
-    read_cover_bytes, AppCore, CustomTemplate, PlayerState, PlaylistView, RepeatMode,
+    read_cover_bytes, AppCore, CustomTemplate, LibraryView, PlayerState, PlaylistView, RepeatMode,
     ReplayGainMode, SkinBundle, SortKey, TickResult, Track,
 };
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -235,6 +235,17 @@ fn set_eq_gains(state: State<'_, CoreState>, gains: [f32; 10]) -> Result<(), Str
 #[tauri::command]
 fn set_playlist_view(state: State<'_, CoreState>, view: PlaylistView) -> Result<(), String> {
     lock_core(&state)?.set_playlist_view(view)
+}
+
+#[tauri::command]
+fn set_library_view(state: State<'_, CoreState>, view: LibraryView) -> Result<(), String> {
+    lock_core(&state)?.set_library_view(view)
+}
+
+/// Removes a configured music folder/file source and its queued tracks.
+#[tauri::command]
+fn remove_source(state: State<'_, CoreState>, path: String) -> Result<bool, String> {
+    lock_core(&state)?.remove_source(&path)
 }
 
 #[tauri::command]
@@ -691,6 +702,8 @@ pub fn run() {
             set_eq_enabled,
             set_eq_gains,
             set_playlist_view,
+            set_library_view,
+            remove_source,
             set_spectrum_active,
             clear_error,
             remove_track,

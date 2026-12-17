@@ -4,6 +4,7 @@ import { api } from "./ipc/api";
 import {
   EQ_BANDS,
   SPECTRUM_BANDS,
+  type LibraryView,
   type PlayerState,
   type PlaylistView,
   type PositionUpdate,
@@ -39,6 +40,7 @@ function emptyState(): PlayerState {
     eqEnabled: false,
     eqGains: new Array(EQ_BANDS).fill(0),
     playlistView: "list",
+    libraryView: "list",
     smartPlaylists: [],
     customTemplates: [],
     activeSkin: "default",
@@ -81,6 +83,8 @@ class PlayerStore {
   pluginPanelOpen = $state(false);
   /** Auto-updater dialog visibility. */
   updaterOpen = $state(false);
+  /** Options (settings) dialog visibility. */
+  optionsOpen = $state(false);
   /** JS source of the active visualizer plugin (null = built-in spectrum bars). */
   visualizerScript = $state<{ id: string; source: string } | null>(null);
   /** OS login autostart registration (fetched from Rust; not part of PlayerState). */
@@ -302,6 +306,14 @@ class PlayerStore {
 
   closeUpdater() {
     this.updaterOpen = false;
+  }
+
+  openOptions() {
+    this.optionsOpen = true;
+  }
+
+  closeOptions() {
+    this.optionsOpen = false;
   }
 
   async setPluginEnabled(id: string, enabled: boolean) {
@@ -581,6 +593,16 @@ class PlayerStore {
     }
   }
 
+  async setLibraryView(view: LibraryView) {
+    if (this.state.libraryView === view) return;
+    this.state.libraryView = view;
+    try {
+      await api.setLibraryView(view);
+    } catch (error) {
+      this.reportError(error);
+    }
+  }
+
   dismissError() {
     this.state.error = null;
     api.clearError().catch(() => {});
@@ -598,6 +620,16 @@ class PlayerStore {
   async removeFolder(folderKey: string) {
     try {
       await api.removeFolder(folderKey);
+      await this.refreshState();
+    } catch (error) {
+      this.reportError(error);
+    }
+  }
+
+  /** Removes a configured music folder/file source and all of its tracks. */
+  async removeSource(path: string) {
+    try {
+      await api.removeSource(path);
       await this.refreshState();
     } catch (error) {
       this.reportError(error);

@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use app_core::{
-    read_cover_bytes, AppCore, PlaybackStatus, PlaylistView, RepeatMode, ReplayGainMode,
-    ScanProgress, SmartPlaylist, SortKey,
+    read_cover_bytes, AppCore, LibraryView, PlaybackStatus, PlaylistView, RepeatMode,
+    ReplayGainMode, ScanProgress, SmartPlaylist, SortKey,
 };
 
 fn write_wav(path: &Path, sample_rate: u32, duration_ms: u32, freq: f32) {
@@ -1736,6 +1736,140 @@ fn custom_templates_save_overwrite_delete_and_persist() {
     let persisted: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&config).expect("read settings")).expect("settings json");
     assert_eq!(persisted["customTemplates"].as_array().map(Vec::len), Some(19));
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn library_and_playlist_views_persist() {
+    let root = unique_root("views-test");
+    let config = root.join("config").join("settings.json");
+    let mut core = AppCore::new(Some(config.clone())).expect("audio device is required for this test");
+    assert_eq!(core.state().library_view, LibraryView::List, "default library view");
+    assert_eq!(core.state().playlist_view, PlaylistView::List, "default playlist view");
+    assert_eq!(core.state().playlist_view, PlaylistView::List, "default playlist view");
+
+    // New library views + the third playlist view round-trip through snapshots and settings.
+    core.set_library_view(LibraryView::Grid).expect("grid");
+    core.set_playlist_view(PlaylistView::Thumbnail).expect("thumbnail playlist");
+    let emitted = core.tick().state.expect("view change marks state dirty");
+    assert_eq!(emitted.library_view, LibraryView::Grid);
+    assert_eq!(emitted.playlist_view, PlaylistView::Thumbnail);
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("read settings")).expect("settings json");
+    assert_eq!(saved["libraryView"], "grid");
+    assert_eq!(saved["playlistView"], "thumbnail");
+
+    // Restored on restart; every combination serializes with the expected names.
+    let mut reopened = AppCore::new(Some(config.clone())).expect("reopen core");
+    assert_eq!(reopened.state().library_view, LibraryView::Grid);
+    assert_eq!(reopened.state().playlist_view, PlaylistView::Thumbnail);
+    reopened.set_library_view(LibraryView::Thumbnail).expect("thumbnail library");
+    reopened.set_playlist_view(PlaylistView::Gallery).expect("gallery playlist");
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("read settings")).expect("settings json");
+    assert_eq!(saved["libraryView"], "thumbnail");
+    assert_eq!(saved["playlistView"], "gallery");
+    let reopened = AppCore::new(Some(config.clone())).expect("reopen again");
+    assert_eq!(reopened.state().library_view, LibraryView::Thumbnail);
+    assert_eq!(reopened.state().playlist_view, PlaylistView::Gallery);
+
+    // Settings without the new keys (older files) fall back to the list views.
+    fs::write(&config, r#"{"volume":0.5,"skin":"default"}"#).expect("legacy settings");
+    let legacy = AppCore::new(Some(config)).expect("legacy core");
+    assert_eq!(legacy.state().library_view, LibraryView::List);
+    assert_eq!(legacy.state().playlist_view, PlaylistView::List);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn remove_source_drops_folder_tracks_and_persists() {
+    let root = unique_root("remove-source-test");
+    let music = root.join("music");
+    let extra = root.join("extra");
+    write_wav(&music.join("a.wav"), 44_100, 300, 440.0);
+    write_wav(&music.join("sub").join("b.wav"), 44_100, 300, 550.0);
+    write_wav(&extra.join("c.wav"), 44_100, 300, 660.0);
+    let config = root.join("config").join("settings.json");
+    let mut core = AppCore::new(Some(config.clone())).expect("audio device is required for this test");
+    core.set_volume(0.0).expect("mute");
+    core.add_paths(&[music.to_string_lossy().to_string()]).expect("add music");
+    core.add_paths(&[extra.to_string_lossy().to_string()]).expect("add extra");
+    assert_eq!(core.state().queue.len(), 3);
+    core.play_index(2).expect("play c.wav (extra)");
+    assert_eq!(core.playback_status(), PlaybackStatus::Playing);
+
+    // Removing the music folder drops both of its tracks while playback continues.
+    let music_source = core
+        .state()
+        .sources
+        .iter()
+        .find(|source| source.to_lowercase().contains("music"))
+        .cloned()
+        .expect("music source recorded");
+    assert!(core.remove_source(&music_source).expect("remove music source"));
+    let state = core.state();
+    assert_eq!(state.queue.len(), 1, "nested folder tracks removed too");
+    assert_eq!(state.queue[0].file_name, "c.wav");
+    assert_eq!(state.sources.len(), 1);
+    assert_eq!(state.current_index, Some(0), "playing extra/c.wav keeps its slot");
+    assert_eq!(state.status, PlaybackStatus::Playing);
+    assert!(!core.remove_source("C:\\no-such-folder\\momsory").expect("noop"), "unknown source is a no-op");
+
+    // Removing the source of the playing track stops playback and empties the queue.
+    let extra_source = state.sources[0].clone();
+    assert!(core.remove_source(&extra_source).expect("remove extra source"));
+    let state = core.state();
+    assert!(state.queue.is_empty());
+    assert!(state.sources.is_empty());
+    assert_eq!(state.status, PlaybackStatus::Stopped);
+    assert!(state.current_index.is_none());
+
+    // Persisted: restart does not bring the removed folders back.
+    let reopened = AppCore::new(Some(config.clone())).expect("reopen core");
+    assert!(reopened.state().queue.is_empty());
+    assert!(reopened.state().sources.is_empty());
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("read settings")).expect("settings json");
+    assert_eq!(saved["sources"].as_array().map(Vec::len), Some(0));
+
+    // Re-adding the folder restores its tracks (removal exclusions are cleared by add).
+    let mut core = AppCore::new(Some(config.clone())).expect("reopen mutable core");
+    core.add_paths(&[music.to_string_lossy().to_string()]).expect("re-add music");
+    assert_eq!(core.state().queue.len(), 2);
+    assert_eq!(core.state().sources.len(), 1);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn remove_source_matches_plain_configured_paths() {
+    let root = unique_root("remove-source-plain-test");
+    let music = root.join("music");
+    write_wav(&music.join("one.wav"), 44_100, 250, 440.0);
+    write_wav(&music.join("sub").join("two.wav"), 44_100, 250, 550.0);
+    let config = root.join("config").join("settings.json");
+    fs::create_dir_all(root.join("config")).expect("create config dir");
+    // Plain (non-verbatim) path in settings, as if hand-written or migrated from an older build.
+    fs::write(
+        &config,
+        serde_json::json!({ "sources": [music.to_string_lossy()], "volume": 0.0 }).to_string(),
+    )
+    .expect("write settings");
+    let mut core = AppCore::new(Some(config)).expect("audio device is required for this test");
+    assert_eq!(core.state().queue.len(), 2, "restored from the plain source path");
+    assert!(
+        !core.state().sources[0].starts_with(r"\\?\"),
+        "plain source path is kept as written"
+    );
+    let source = core.state().sources[0].clone();
+    assert!(core.remove_source(&source).expect("remove source"));
+    assert!(
+        core.state().queue.is_empty(),
+        "canonical (\\\\?\\) track paths are matched by the plain source path"
+    );
+    assert!(core.state().sources.is_empty());
 
     let _ = fs::remove_dir_all(&root);
 }

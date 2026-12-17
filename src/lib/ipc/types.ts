@@ -5,7 +5,8 @@ import type { SkinInfo } from "../skin/types";
 
 export type PlaybackStatus = "stopped" | "playing" | "paused";
 export type RepeatMode = "off" | "all" | "one";
-export type PlaylistView = "list" | "gallery";
+export type PlaylistView = "list" | "gallery" | "thumbnail";
+export type LibraryView = "list" | "grid" | "thumbnail";
 export type ReplayGainMode = "off" | "track" | "album";
 
 export const EQ_BANDS = 10;
@@ -69,6 +70,8 @@ export interface PlayerState {
   eqEnabled: boolean;
   eqGains: number[];
   playlistView: PlaylistView;
+  /** Left library pane presentation. */
+  libraryView: LibraryView;
   smartPlaylists: SmartPlaylist[];
   /** User-defined container templates ("symbols"). */
   customTemplates: CustomTemplate[];
