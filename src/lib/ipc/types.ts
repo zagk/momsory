@@ -110,6 +110,12 @@ export interface PlayerState {
   closeToTray: boolean;
   /** Per-track custom row background colors (#rrggbb) keyed by Track.id. */
   trackColors: Record<string, string>;
+  /** Settings + library index are stored next to the executable (portable). */
+  portable: boolean;
+  /** Folder currently holding settings.json / library-index.sqlite3. */
+  storageDir: string | null;
+  /** Ask before moving songs/folders to the Recycle Bin (default on). */
+  confirmDelete: boolean;
 }
 
 export interface PluginParamInfo {

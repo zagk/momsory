@@ -318,13 +318,41 @@ fn clear_error(state: State<'_, CoreState>) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn remove_track(state: State<'_, CoreState>, index: usize) -> Result<(), String> {
-    lock_core(&state)?.remove_track(index)
+fn set_confirm_delete(state: State<'_, CoreState>, enabled: bool) -> Result<(), String> {
+    lock_core(&state)?.set_confirm_delete(enabled)
 }
 
+/// Switches settings.json + library-index.sqlite3 between the executable's
+/// folder (portable) and the app-data folder, copying the live data over.
 #[tauri::command]
-fn remove_folder(state: State<'_, CoreState>, folder_key: String) -> Result<(), String> {
-    lock_core(&state)?.remove_folder(&folder_key)
+fn set_portable_storage(
+    app: AppHandle,
+    state: State<'_, CoreState>,
+    enabled: bool,
+) -> Result<(), String> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(|parent| parent.to_path_buf()))
+        .ok_or_else(|| "실행 파일 경로를 찾을 수 없습니다".to_string())?;
+    let app_dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|error| error.to_string())?;
+    lock_core(&state)?.set_portable_storage(enabled, &exe_dir, &app_dir)?;
+    app.emit("player:state", lock_core(&state)?.state())
+        .map_err(|error| error.to_string())
+}
+
+/// Moves a queued track's audio file to the Recycle Bin and removes it.
+#[tauri::command]
+fn delete_track(state: State<'_, CoreState>, index: usize) -> Result<(), String> {
+    lock_core(&state)?.delete_track_to_trash(index)
+}
+
+/// Moves all audio files of a folder group to the Recycle Bin and removes them.
+#[tauri::command]
+fn delete_folder(state: State<'_, CoreState>, folder_key: String) -> Result<usize, String> {
+    lock_core(&state)?.delete_folder_to_trash(&folder_key)
 }
 
 #[tauri::command]
@@ -515,15 +543,25 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
-            let config_path = app
-                .path()
-                .app_config_dir()
+            // Portable storage: when settings.json exists next to the executable
+            // it wins over the Windows app-data folder (which keeps user
+            // skins/plugins either way).
+            let app_data_dir = app.path().app_config_dir().ok();
+            let exe_dir = std::env::current_exe()
                 .ok()
-                .map(|dir| dir.join("settings.json"));
+                .and_then(|path| path.parent().map(|parent| parent.to_path_buf()));
+            let portable = exe_dir
+                .as_ref()
+                .is_some_and(|dir| dir.join("settings.json").is_file());
+            let config_path = if portable {
+                exe_dir.as_ref().map(|dir| dir.join("settings.json"))
+            } else {
+                app_data_dir.as_ref().map(|dir| dir.join("settings.json"))
+            };
             // Start with an empty queue and scan the configured sources on a
             // worker thread: the window shows immediately with a loading state
             // (`PlayerState.scanning`), which matters for large libraries.
-            let core = AppCore::new_deferred(config_path)
+            let core = AppCore::new_deferred_with_storage(config_path, app_data_dir, portable)
                 .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
             app.manage(CoreState(Mutex::new(core)));
 
@@ -782,11 +820,13 @@ pub fn run() {
             set_appearance,
             set_close_to_tray,
             set_track_color,
+            set_confirm_delete,
+            set_portable_storage,
+            delete_track,
+            delete_folder,
             remove_source,
             set_spectrum_active,
             clear_error,
-            remove_track,
-            remove_folder,
             move_track,
             sort_queue,
             search_tracks,

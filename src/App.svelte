@@ -13,6 +13,7 @@
   import UpdateDialog from "./components/UpdateDialog.svelte";
   import OptionsPanel from "./components/OptionsPanel.svelte";
   import TrackColorMenu from "./components/TrackColorMenu.svelte";
+  import ConfirmDialog from "./components/ConfirmDialog.svelte";
 
   onMount(() => {
     void player.init();
@@ -178,6 +179,7 @@
 </div>
 
 <TrackColorMenu />
+<ConfirmDialog />
 
 <style>
   .app {

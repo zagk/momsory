@@ -406,6 +406,44 @@
       `--tl-row-h:${thumbRowHeight}px;`,
   );
 
+  /** Delete a track/folder after an optional confirmation (default: ask). */
+  async function confirmAndDeleteTrack(row: { track: Track; index: number }) {
+    if (player.state.confirmDelete) {
+      const ok = await player.askConfirm({
+        title: "곡 삭제",
+        message: `“${row.track.title}” 곡 파일을 휴지통으로 이동할까요?`,
+        detail: row.track.relativePath,
+        confirmLabel: "휴지통으로 이동",
+        cancelLabel: "취소",
+        tone: "danger",
+      });
+      if (!ok) return;
+    }
+    await player.deleteTrack(row.index);
+  }
+
+  /** Windows verbatim prefixes are noisy in UI text; show plain drive/UNC paths. */
+  function plainPath(path: string): string {
+    if (path.startsWith("\\\\?\\UNC\\")) return `\\\\${path.slice(8)}`;
+    if (path.startsWith("\\\\?\\")) return path.slice(4);
+    return path;
+  }
+
+  async function confirmAndDeleteFolder(group: GalleryGroup) {
+    if (player.state.confirmDelete) {
+      const ok = await player.askConfirm({
+        title: "폴더 삭제",
+        message: `“${group.title}” 폴더의 ${group.items.length}곡 파일을 모두 휴지통으로 이동할까요?`,
+        detail: plainPath(group.key),
+        confirmLabel: "휴지통으로 이동",
+        cancelLabel: "취소",
+        tone: "danger",
+      });
+      if (!ok) return;
+    }
+    await player.deleteFolder(group.key, group.title);
+  }
+
   // A new filter starts at the top of the list.
   let lastResetQuery = "";
   $effect(() => {
@@ -546,9 +584,9 @@
       </div>
       <button
         class="g-remove"
-        onclick={() => player.removeFolder(group.key)}
-        aria-label={`${group.title} 폴더 제거`}
-        title="이 폴더를 재생목록에서 제거"
+        onclick={() => void confirmAndDeleteFolder(group)}
+        aria-label={`${group.title} 폴더 삭제`}
+        title="이 폴더의 곡을 휴지통으로 이동"
       >✕</button>
     </div>
 
@@ -910,9 +948,9 @@
                 <button
                   type="button"
                   class="tl-remove"
-                  onclick={() => void player.removeTrack(row.item.index)}
-                  aria-label={`${row.item.track.title} 재생목록에서 제거`}
-                  title="재생목록에서 제거"
+                  onclick={() => void confirmAndDeleteTrack(row.item)}
+                  aria-label={`${row.item.track.title} 삭제`}
+                  title="곡을 휴지통으로 이동"
                 >✕</button>
               </div>
             {/each}
@@ -1016,9 +1054,9 @@
 
             <button
               class="row-remove"
-              onclick={() => player.removeTrack(row.index)}
-              aria-label={`${row.track.title} 재생목록에서 제거`}
-              title="재생목록에서 제거"
+              onclick={() => void confirmAndDeleteTrack(row)}
+              aria-label={`${row.track.title} 삭제`}
+              title="곡을 휴지통으로 이동"
             >✕</button>
           </div>
         {/if}

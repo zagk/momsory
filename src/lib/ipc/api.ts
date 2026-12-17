@@ -43,11 +43,14 @@ export const api = {
     invoke<void>("set_close_to_tray", { enabled }),
   setTrackColor: (trackId: string, color: string | null) =>
     invoke<void>("set_track_color", { trackId, color }),
+  setConfirmDelete: (enabled: boolean) => invoke<void>("set_confirm_delete", { enabled }),
+  setPortableStorage: (enabled: boolean) =>
+    invoke<void>("set_portable_storage", { enabled }),
+  deleteTrack: (index: number) => invoke<void>("delete_track", { index }),
+  deleteFolder: (folderKey: string) => invoke<number>("delete_folder", { folderKey }),
   removeSource: (path: string) => invoke<boolean>("remove_source", { path }),
   setSpectrumActive: (active: boolean) => invoke<void>("set_spectrum_active", { active }),
   clearError: () => invoke<void>("clear_error"),
-  removeTrack: (index: number) => invoke<void>("remove_track", { index }),
-  removeFolder: (folderKey: string) => invoke<void>("remove_folder", { folderKey }),
   moveTrack: (from: number, to: number) => invoke<void>("move_track", { from, to }),
   sortQueue: (key: SortKey, descending: boolean) =>
     invoke<void>("sort_queue", { key, descending }),

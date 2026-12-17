@@ -36,6 +36,25 @@ const DEFAULT_APPEARANCE: Appearance = {
 };
 const APPEARANCE_SCOPES: AppearanceScope[] = ["library", "playlist"];
 
+interface ConfirmDialogState {
+  title: string;
+  message: string;
+  detail?: string;
+  confirmLabel: string;
+  cancelLabel: string;
+  tone: "danger" | "normal";
+  resolve: (confirmed: boolean) => void;
+}
+
+interface ConfirmOptions {
+  title: string;
+  message: string;
+  detail?: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  tone?: "danger" | "normal";
+}
+
 function clampNumber(value: number, min: number, max: number, fallback: number): number {
   return Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
 }
@@ -107,6 +126,9 @@ function emptyState(): PlayerState {
     },
     closeToTray: true,
     trackColors: {},
+    portable: false,
+    storageDir: null,
+    confirmDelete: true,
   };
 }
 
@@ -137,6 +159,8 @@ class PlayerStore {
   optionsOpen = $state(false);
   /** Color-change popup opened by right-clicking a song row. */
   trackMenu = $state<{ track: Track; x: number; y: number } | null>(null);
+  /** Global confirmation/alert dialog request (e.g. delete to Recycle Bin). */
+  confirmDialog = $state<ConfirmDialogState | null>(null);
   /** JS source of the active visualizer plugin (null = built-in spectrum bars). */
   visualizerScript = $state<{ id: string; source: string } | null>(null);
   /** OS login autostart registration (fetched from Rust; not part of PlayerState). */
@@ -797,21 +821,96 @@ class PlayerStore {
     api.clearError().catch(() => {});
   }
 
-  async removeTrack(index: number) {
+  /** "삭제 시 확인": on = ask before moving files to the Recycle Bin. */
+  async setConfirmDelete(enabled: boolean) {
+    if (this.state.confirmDelete === enabled) return;
+    const previous = this.state.confirmDelete;
+    this.state.confirmDelete = enabled;
     try {
-      await api.removeTrack(index);
-      await this.refreshState();
+      await api.setConfirmDelete(enabled);
+      this.showNotice(
+        enabled
+          ? "삭제 시 확인을 켰습니다 · 삭제 전에 확인 창이 뜹니다"
+          : "삭제 시 확인을 껐습니다 · 삭제하면 바로 휴지통으로 이동합니다",
+      );
     } catch (error) {
+      this.state.confirmDelete = previous;
       this.reportError(error);
     }
   }
 
-  async removeFolder(folderKey: string) {
+  /** Opens the shared confirmation dialog and resolves with the user's choice. */
+  askConfirm(options: ConfirmOptions): Promise<boolean> {
+    if (this.confirmDialog) {
+      const pending = this.confirmDialog;
+      this.confirmDialog = null;
+      pending.resolve(false);
+    }
+    return new Promise((resolve) => {
+      this.confirmDialog = {
+        title: options.title,
+        message: options.message,
+        detail: options.detail,
+        confirmLabel: options.confirmLabel ?? "확인",
+        cancelLabel: options.cancelLabel ?? "취소",
+        tone: options.tone ?? "danger",
+        resolve,
+      };
+    });
+  }
+
+  resolveConfirm(confirmed: boolean) {
+    const dialog = this.confirmDialog;
+    if (!dialog) return;
+    this.confirmDialog = null;
+    dialog.resolve(confirmed);
+  }
+
+  /**
+   * Moves settings.json + library-index.sqlite3 next to the executable
+   * (portable) or back to the app-data folder. Skins/plugins stay in AppData.
+   */
+  async setPortableStorage(enabled: boolean) {
+    if (this.state.portable === enabled) return;
+    const previous = { portable: this.state.portable, storageDir: this.state.storageDir };
+    this.state.portable = enabled;
     try {
-      await api.removeFolder(folderKey);
+      await api.setPortableStorage(enabled);
       await this.refreshState();
+      this.showNotice(
+        enabled
+          ? "설정과 라이브러리를 실행 파일 폴더에 저장합니다"
+          : "설정과 라이브러리를 앱 데이터 폴더에 저장합니다",
+      );
+    } catch (error) {
+      this.state.portable = previous.portable;
+      this.state.storageDir = previous.storageDir;
+      this.reportError(error);
+    }
+  }
+
+  /** Moves a queued track's audio file to the Windows Recycle Bin. */
+  async deleteTrack(index: number) {
+    const title = this.state.queue[index]?.title ?? "곡";
+    try {
+      await api.deleteTrack(index);
+      await this.refreshState();
+      this.showNotice(`휴지통으로 이동: ${title}`);
     } catch (error) {
       this.reportError(error);
+      await this.refreshState();
+    }
+  }
+
+  /** Moves every audio file of a folder group to the Recycle Bin. */
+  async deleteFolder(folderKey: string, title: string) {
+    try {
+      const removed = await api.deleteFolder(folderKey);
+      await this.refreshState();
+      if (removed > 0) this.showNotice(`휴지통으로 이동: ${title} (${removed}곡)`);
+    } catch (error) {
+      this.reportError(error);
+      await this.refreshState();
     }
   }
 

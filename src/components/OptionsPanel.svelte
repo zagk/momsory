@@ -15,6 +15,38 @@
 
   let version = $state("");
   let folderBusy = $state(false);
+  let storageBusy = $state(false);
+
+  async function removeSource(path: string) {
+    if (player.state.confirmDelete) {
+      const ok = await player.askConfirm({
+        title: "음악 폴더 제외",
+        message: `“${path}” 폴더를 라이브러리에서 제거할까요?`,
+        detail: "음악 파일은 삭제되지 않고 라이브러리에서만 제외됩니다.",
+        confirmLabel: "라이브러리에서 제거",
+        cancelLabel: "취소",
+        tone: "normal",
+      });
+      if (!ok) return;
+    }
+    await player.removeSource(path);
+  }
+
+  async function togglePortable(event: Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    const enabled = input.checked;
+    if (storageBusy || player.state.scanning || player.scanning) {
+      input.checked = player.state.portable;
+      return;
+    }
+    storageBusy = true;
+    try {
+      await player.setPortableStorage(enabled);
+    } finally {
+      storageBusy = false;
+      input.checked = player.state.portable;
+    }
+  }
 
   const enabledPluginCount = $derived(
     player.state.plugins.filter((plugin) => plugin.enabled).length,
@@ -118,9 +150,9 @@
                 <button
                   type="button"
                   class="source-remove"
-                  onclick={() => void player.removeSource(source)}
-                  aria-label={`${source} 음악 폴더 제거`}
-                  title="이 음악 폴더와 곡을 라이브러리에서 제거"
+                  onclick={() => void removeSource(source)}
+                  aria-label={`${source} 음악 폴더 제외`}
+                  title="이 음악 폴더와 곡을 라이브러리에서 제외 (파일은 삭제하지 않음)"
                 >✕</button>
               </li>
             {/each}
@@ -157,6 +189,19 @@
             checked={player.state.closeToTray}
             onchange={(event) => void player.setCloseToTray((event.currentTarget as HTMLInputElement).checked)}
             aria-label="종료 시 트레이"
+          />
+        </label>
+        <label class="opt-switch-row" title="켜면 곡·폴더를 삭제할 때 확인 창이 뜨고, 확인하면 Windows 휴지통으로 이동합니다. 끄면 확인 없이 바로 휴지통으로 이동합니다">
+          <span class="opt-switch-text">
+            <span class="opt-name">삭제 시 확인</span>
+            <span class="opt-sub">삭제 전에 확인 창을 띄우고, 확인하면 Windows 휴지통으로 이동합니다 (기본 켜짐)</span>
+          </span>
+          <input
+            type="checkbox"
+            class="pref-switch"
+            checked={player.state.confirmDelete}
+            onchange={(event) => void player.setConfirmDelete((event.currentTarget as HTMLInputElement).checked)}
+            aria-label="삭제 시 확인"
           />
         </label>
         <label class="opt-switch-row" title="추가한 음악 폴더를 감시해 파일이 추가·삭제·변경되면 재생목록에 자동 반영합니다">
@@ -266,6 +311,35 @@
             </div>
           {/each}
         </div>
+      </section>
+
+      <!-- 설정 저장 -->
+      <section class="opt-section">
+        <h3>설정 저장</h3>
+        <label class="opt-switch-row" title="켜면 설정(settings.json)과 라이브러리(library-index.sqlite3)를 실행 파일이 있는 폴더에 저장합니다. 끄면 Windows 앱 데이터 폴더에 저장합니다">
+          <span class="opt-switch-text">
+            <span class="opt-name">실행 파일과 같은 폴더에 저장</span>
+            <span class="opt-sub">설정과 라이브러리 인덱스를 실행 파일이 있는 폴더에 저장합니다 · 끄면 앱 데이터 폴더에 저장합니다</span>
+          </span>
+          <input
+            type="checkbox"
+            class="pref-switch"
+            checked={player.state.portable}
+            disabled={storageBusy || player.scanning || player.state.scanning}
+            onchange={togglePortable}
+            aria-label="실행 파일과 같은 폴더에 저장"
+          />
+        </label>
+        <div class="storage-path">
+          <span class="storage-badge" class:portable={player.state.portable}>
+            {player.state.portable ? "실행 파일 폴더" : "앱 데이터 폴더"}
+          </span>
+          <code title={player.state.storageDir ?? ""}>{player.state.storageDir ?? "-"}</code>
+        </div>
+        <p class="opt-desc">
+          켜면 현재 설정과 라이브러리 인덱스를 실행 파일 옆으로 복사해 휴대용으로 사용할 수 있습니다.
+          사용자 스킨·플러그인은 계속 Windows 앱 데이터 폴더에 보관합니다.
+        </p>
       </section>
 
       <!-- 스킨 -->
@@ -646,6 +720,47 @@
     height: 24px;
     padding: 0 9px;
     font-size: 10.5px;
+  }
+
+  .storage-path {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    padding: 7px 8px;
+    border-radius: 8px;
+    background: #0b1118;
+    border: 1px solid #1a2531;
+  }
+
+  .storage-badge {
+    flex: none;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: #18222e;
+    border: 1px solid #263445;
+    color: #9fb0c4;
+    font-size: 9.5px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+
+  .storage-badge.portable {
+    background: rgba(255, 164, 43, 0.12);
+    border-color: rgba(255, 164, 43, 0.42);
+    color: #ffbe5c;
+  }
+
+  .storage-path code {
+    flex: 1;
+    min-width: 0;
+    font-family: var(--mono);
+    font-size: 9.5px;
+    color: #9fb0c4;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    user-select: text;
   }
 
   @media (max-width: 620px) {

@@ -2112,3 +2112,202 @@ fn track_colors_set_clear_and_persist() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn confirm_delete_defaults_on_and_persists() {
+    let root = unique_root("confirm-delete-test");
+    let config = root.join("config").join("settings.json");
+    let mut core = AppCore::new(Some(config.clone())).expect("audio device is required for this test");
+    assert!(core.state().confirm_delete, "confirm-before-delete defaults on");
+
+    core.set_confirm_delete(false).expect("disable confirm delete");
+    let emitted = core.tick().state.expect("confirm-delete change marks state dirty");
+    assert!(!emitted.confirm_delete);
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("read settings")).expect("settings json");
+    assert_eq!(saved["confirmDelete"], serde_json::json!(false));
+
+    let reopened = AppCore::new(Some(config.clone())).expect("reopen core");
+    assert!(!reopened.state().confirm_delete, "setting persists across restart");
+
+    fs::write(&config, r#"{"volume":0.5}"#).expect("write legacy settings");
+    let legacy = AppCore::new(Some(config)).expect("reopen legacy");
+    assert!(legacy.state().confirm_delete, "legacy settings default on");
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn portable_storage_moves_settings_and_index_and_restores() {
+    let root = unique_root("portable-storage-test");
+    let appdata = root.join("appdata");
+    let exe_dir = root.join("exe");
+    let music = root.join("music");
+    fs::create_dir_all(&appdata).expect("create appdata");
+    fs::create_dir_all(&exe_dir).expect("create exe dir");
+    write_wav(&music.join("alpha.wav"), 44_100, 300, 440.0);
+    write_wav(&music.join("beta.wav"), 44_100, 320, 550.0);
+    let default_config = appdata.join("settings.json");
+    let appdata_str = appdata.to_string_lossy().to_string();
+    let exe_str = exe_dir.to_string_lossy().to_string();
+
+    let mut core = AppCore::new(Some(default_config.clone())).expect("audio device is required for this test");
+    core.set_volume(0.0).expect("mute");
+    core.add_paths(&[music.to_string_lossy().to_string()]).expect("add music");
+    core.set_close_to_tray(false).expect("close to tray off");
+    core.set_confirm_delete(false).expect("confirm delete off");
+    let first_id = core.state().queue[0].id.clone();
+    core.set_track_color(&first_id, Some("#112233")).expect("track color");
+    assert!(appdata.join("library-index.sqlite3").is_file(), "index lives next to settings.json");
+    let state = core.state();
+    assert!(!state.portable);
+    assert_eq!(state.storage_dir.as_deref(), Some(appdata_str.as_str()));
+
+    // Enable portable storage: settings + index are copied next to the "exe".
+    core.set_portable_storage(true, &exe_dir, &appdata).expect("enable portable");
+    let state = core.state();
+    assert!(state.portable, "portable flag on");
+    assert_eq!(state.storage_dir.as_deref(), Some(exe_str.as_str()));
+    assert!(exe_dir.join("settings.json").is_file(), "settings.json copied to exe dir");
+    assert!(exe_dir.join("library-index.sqlite3").is_file(), "library index copied to exe dir");
+    let exe_saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(exe_dir.join("settings.json")).expect("read exe settings"))
+            .expect("exe settings json");
+    assert_eq!(exe_saved["sources"].as_array().map(Vec::len), Some(1));
+    assert_eq!(exe_saved["closeToTray"], serde_json::json!(false));
+    assert_eq!(exe_saved["confirmDelete"], serde_json::json!(false));
+    assert_eq!(exe_saved["trackColors"][&first_id], serde_json::json!("#112233"));
+
+    // Later changes go to the portable settings, leaving the old appdata copy stale.
+    core.set_confirm_delete(true).expect("confirm delete on after portable");
+    let exe_saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(exe_dir.join("settings.json")).expect("read exe settings"))
+            .expect("exe settings json");
+    let app_saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&default_config).expect("read app settings"))
+            .expect("app settings json");
+    assert_eq!(exe_saved["confirmDelete"], serde_json::json!(true));
+    assert_eq!(app_saved["confirmDelete"], serde_json::json!(false), "old appdata copy untouched while portable");
+    drop(core);
+
+    // Startup in portable mode (host resolves exe/settings.json when present).
+    let mut core = AppCore::new_with_storage(
+        Some(exe_dir.join("settings.json")),
+        Some(appdata.clone()),
+        true,
+    )
+    .expect("reopen portable core");
+    core.set_volume(0.0).expect("mute portable");
+    let reopened = core.state();
+    assert!(reopened.portable);
+    assert_eq!(reopened.storage_dir.as_deref(), Some(exe_str.as_str()));
+    assert_eq!(reopened.queue.len(), 2, "library restored from portable settings");
+    assert!(reopened.confirm_delete, "latest portable setting restored");
+
+    // Disable portable storage: latest settings move back to appdata, exe copies removed.
+    core.set_volume(0.0).expect("mute portable");
+    core.set_portable_storage(false, &exe_dir, &appdata).expect("disable portable");
+    let state = core.state();
+    assert!(!state.portable);
+    assert_eq!(state.storage_dir.as_deref(), Some(appdata_str.as_str()));
+    assert!(!exe_dir.join("settings.json").exists(), "exe settings removed after moving back");
+    assert!(!exe_dir.join("library-index.sqlite3").exists(), "exe index removed after moving back");
+    assert!(appdata.join("library-index.sqlite3").is_file(), "index restored in appdata");
+    let app_saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&default_config).expect("read app settings"))
+            .expect("app settings json");
+    assert_eq!(app_saved["confirmDelete"], serde_json::json!(true), "latest setting copied back");
+    assert_eq!(app_saved["sources"].as_array().map(Vec::len), Some(1));
+
+    // Normal startup later loads the appdata folder again.
+    let normal = AppCore::new(Some(default_config.clone())).expect("reopen normal core");
+    assert!(!normal.state().portable);
+    assert_eq!(normal.state().storage_dir.as_deref(), Some(appdata_str.as_str()));
+    assert_eq!(normal.state().queue.len(), 2);
+
+    // A blocked exe folder fails cleanly and keeps the previous non-portable state.
+    let blocked = root.join("blocked");
+    fs::write(&blocked, b"not a folder").expect("create blocking file");
+    let mut blocked_core = AppCore::new(Some(default_config)).expect("reopen for failure test");
+    assert!(blocked_core.set_portable_storage(true, &blocked, &appdata).is_err());
+    assert!(!blocked_core.state().portable);
+    assert_eq!(blocked_core.state().storage_dir.as_deref(), Some(appdata_str.as_str()));
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn delete_track_and_folder_move_files_to_recycle_bin() {
+    let root = unique_root("delete-to-trash-test");
+    let music = root.join("music");
+    let folder_a = music.join("a-folder");
+    let folder_b = music.join("b-folder");
+    let single = root.join("single").join("solo.wav");
+    write_wav(&folder_a.join("alpha.wav"), 44_100, 300, 440.0);
+    write_wav(&folder_a.join("beta.wav"), 44_100, 300, 500.0);
+    write_wav(&folder_b.join("gamma.wav"), 44_100, 300, 600.0);
+    write_wav(&folder_b.join("delta.wav"), 44_100, 300, 700.0);
+    write_wav(&single, 44_100, 300, 800.0);
+    let config = root.join("config").join("settings.json");
+    let mut core = AppCore::new(Some(config.clone())).expect("audio device is required for this test");
+    core.set_volume(0.0).expect("mute");
+    core.add_paths(&[music.to_string_lossy().to_string(), single.to_string_lossy().to_string()])
+        .expect("add music + single file");
+    let state = core.state();
+    assert_eq!(state.queue.len(), 5);
+
+    let alpha_index = state.queue.iter().position(|t| t.file_name == "alpha.wav").expect("alpha queued");
+    let alpha_id = state.queue[alpha_index].id.clone();
+    let alpha_path = state.queue[alpha_index].path.clone();
+    core.set_track_color(&alpha_id, Some("#112233")).expect("color alpha");
+    core.play_index(alpha_index).expect("play alpha");
+    assert_eq!(core.playback_status(), PlaybackStatus::Playing);
+
+    // Deleting the playing track stops playback first, moves the file to the
+    // Recycle Bin, drops it from the queue and does not exclude it forever.
+    core.delete_track_to_trash(alpha_index).expect("delete alpha to trash");
+    let state = core.state();
+    assert!(!fs::exists(&alpha_path).expect("exists check"), "alpha.wav moved out of the folder");
+    assert!(!folder_a.join("alpha.wav").exists());
+    assert_eq!(state.queue.len(), 4);
+    assert!(state.queue.iter().all(|t| t.file_name != "alpha.wav"));
+    assert_eq!(state.status, PlaybackStatus::Stopped);
+    assert!(state.current_index.is_none());
+    assert!(!state.track_colors.contains_key(&alpha_id), "track color removed with the track");
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("read settings")).expect("settings json");
+    assert!(saved["excludedTracks"].as_array().map(Vec::len).unwrap_or(0) == 0, "trash deletion is not permanently excluded");
+    assert!(saved.get("trackColors").and_then(|v| v.get(&alpha_id)).is_none());
+
+    // Deleting a folder group moves all of its audio files to the Recycle Bin.
+    let gamma_path = state.queue.iter().find(|t| t.file_name == "gamma.wav").expect("gamma queued").path.clone();
+    let delta_path = state.queue.iter().find(|t| t.file_name == "delta.wav").expect("delta queued").path.clone();
+    let folder_key = state.queue.iter().find(|t| t.file_name == "gamma.wav").unwrap().folder_key.clone();
+    let removed = core.delete_folder_to_trash(&folder_key).expect("delete folder to trash");
+    assert_eq!(removed, 2);
+    assert!(!fs::exists(&gamma_path).expect("exists gamma"));
+    assert!(!fs::exists(&delta_path).expect("exists delta"));
+    assert!(!folder_b.join("gamma.wav").exists());
+    assert!(!folder_b.join("delta.wav").exists());
+    assert_eq!(core.state().queue.len(), 2);
+
+    // Deleting a single-file track also drops its single-file source entry.
+    let state = core.state();
+    let solo_index = state.queue.iter().position(|t| t.file_name == "solo.wav").expect("solo queued");
+    let solo_path = state.queue[solo_index].path.clone();
+    core.delete_track_to_trash(solo_index).expect("delete solo to trash");
+    assert!(!fs::exists(&solo_path).expect("exists solo"));
+    let state = core.state();
+    assert_eq!(state.queue.len(), 1);
+    assert_eq!(state.queue[0].file_name, "beta.wav");
+    assert_eq!(state.sources.len(), 1, "only the folder source remains");
+    assert!(state.sources.iter().all(|source| !source.to_lowercase().contains("solo.wav")), "single-file source removed with its track");
+    assert!(folder_a.join("beta.wav").is_file(), "other tracks stay on disk");
+
+    // Reopening keeps only the remaining file.
+    let reopened = AppCore::new(Some(config)).expect("reopen core");
+    assert_eq!(reopened.state().queue.len(), 1);
+    assert_eq!(reopened.state().queue[0].file_name, "beta.wav");
+
+    let _ = fs::remove_dir_all(&root);
+}

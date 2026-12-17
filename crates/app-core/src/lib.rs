@@ -21,6 +21,7 @@ use walkdir::WalkDir;
 
 mod index;
 use index::{LibraryIndex, ScanContext, TrackMeta};
+mod recycle;
 mod search;
 mod plugins;
 pub use plugins::PluginInfo;
@@ -340,6 +341,12 @@ pub struct PlayerState {
     pub close_to_tray: bool,
     /// Per-track custom row background colors keyed by `Track.id` (`#rrggbb`).
     pub track_colors: BTreeMap<String, String>,
+    /// True when settings + library index live next to the executable.
+    pub portable: bool,
+    /// Active settings/library folder (next to the exe or the app data folder).
+    pub storage_dir: Option<String>,
+    /// Ask before moving songs/folders to the Recycle Bin (default on).
+    pub confirm_delete: bool,
 }
 
 /// Result of reconciling the queue with the configured sources on disk.
@@ -506,6 +513,8 @@ struct Settings {
     close_to_tray: bool,
     /// Per-track custom row background colors keyed by `Track.id` (`#rrggbb`).
     track_colors: BTreeMap<String, String>,
+    /// Confirm before moving files to the Recycle Bin (default on).
+    confirm_delete: bool,
 }
 
 impl Default for Settings {
@@ -533,6 +542,7 @@ impl Default for Settings {
             appearance: Appearance::default(),
             close_to_tray: true,
             track_colors: BTreeMap::new(),
+            confirm_delete: true,
         }
     }
 }
@@ -570,6 +580,10 @@ struct PendingAdvance {
 pub struct AppCore {
     engine: AudioEngine,
     config_path: Option<PathBuf>,
+    /// App data folder holding user skins/plugins (stays in AppData in portable mode).
+    data_dir: Option<PathBuf>,
+    /// True when config_path/index live next to the executable.
+    portable: bool,
     /// SQLite metadata cache next to settings.json (best-effort; None if unavailable).
     index: Option<LibraryIndex>,
     settings: Settings,
@@ -593,6 +607,7 @@ pub struct AppCore {
     appearance: Appearance,
     close_to_tray: bool,
     track_colors: BTreeMap<String, String>,
+    confirm_delete: bool,
     active_skin: String,
     plugin_host: PluginHost,
     replay_gain: ReplayGainMode,
@@ -610,7 +625,7 @@ impl AppCore {
     /// Creates the core and restores the library immediately (blocking; used by
     /// tests and tools that need a ready queue).
     pub fn new(config_path: Option<PathBuf>) -> Result<Self, String> {
-        Self::create(config_path, false)
+        Self::create(config_path, false, false, None)
     }
 
     /// Creates the core without scanning sources: the queue starts empty and
@@ -619,10 +634,36 @@ impl AppCore {
     /// [`Self::finish_background_scan`] to populate the queue while keeping the
     /// UI responsive (used by the Tauri host).
     pub fn new_deferred(config_path: Option<PathBuf>) -> Result<Self, String> {
-        Self::create(config_path, true)
+        Self::create(config_path, true, false, None)
     }
 
-    fn create(config_path: Option<PathBuf>, defer_scan: bool) -> Result<Self, String> {
+    /// Creates the core with an explicit app-data folder (user skins/plugins)
+    /// and portable-storage flag (settings + library index next to the exe).
+    pub fn new_with_storage(
+        config_path: Option<PathBuf>,
+        data_dir: Option<PathBuf>,
+        portable: bool,
+    ) -> Result<Self, String> {
+        Self::create(config_path, false, portable, data_dir)
+    }
+
+    /// Deferred variant of [`Self::new_with_storage`] used by the Tauri host.
+    pub fn new_deferred_with_storage(
+        config_path: Option<PathBuf>,
+        data_dir: Option<PathBuf>,
+        portable: bool,
+    ) -> Result<Self, String> {
+        Self::create(config_path, true, portable, data_dir)
+    }
+
+    fn create(
+        config_path: Option<PathBuf>,
+        defer_scan: bool,
+        portable: bool,
+        data_dir: Option<PathBuf>,
+    ) -> Result<Self, String> {
+        let data_dir = data_dir
+            .or_else(|| config_path.as_ref().and_then(|path| path.parent().map(Path::to_path_buf)));
         let mut settings = config_path
             .as_ref()
             .and_then(|path| fs::read_to_string(path).ok())
@@ -650,10 +691,9 @@ impl AppCore {
         let appearance = settings.appearance.clone();
         let close_to_tray = settings.close_to_tray;
         let track_colors = settings.track_colors.clone();
+        let confirm_delete = settings.confirm_delete;
         let replay_gain = settings.replay_gain;
-        let skins_dir = config_path
-            .as_ref()
-            .and_then(|path| path.parent().map(|parent| parent.join("skins")));
+        let skins_dir = data_dir.as_ref().map(|dir| dir.join("skins"));
         let mut active_skin = settings.skin.clone();
         if active_skin != skins::DEFAULT_SKIN_ID
             && skins::load_bundle(skins_dir.as_deref(), &active_skin).is_err()
@@ -670,6 +710,8 @@ impl AppCore {
         let mut core = Self {
             engine,
             config_path,
+            data_dir,
+            portable,
             index,
             settings,
             queue: Vec::new(),
@@ -692,6 +734,7 @@ impl AppCore {
             appearance,
             close_to_tray,
             track_colors,
+            confirm_delete,
             active_skin,
             plugin_host,
             replay_gain,
@@ -804,19 +847,22 @@ impl AppCore {
             appearance: self.appearance.clone(),
             close_to_tray: self.close_to_tray,
             track_colors: self.track_colors.clone(),
+            portable: self.portable,
+            storage_dir: self
+                .config_path
+                .as_ref()
+                .and_then(|path| path.parent())
+                .map(|dir| dir.to_string_lossy().to_string()),
+            confirm_delete: self.confirm_delete,
         }
     }
 
     fn skins_dir(&self) -> Option<PathBuf> {
-        self.config_path
-            .as_ref()
-            .and_then(|path| path.parent().map(|parent| parent.join("skins")))
+        self.data_dir.as_ref().map(|dir| dir.join("skins"))
     }
 
     fn plugins_dir(&self) -> Option<PathBuf> {
-        self.config_path
-            .as_ref()
-            .and_then(|path| path.parent().map(|parent| parent.join("plugins")))
+        self.data_dir.as_ref().map(|dir| dir.join("plugins"))
     }
 
     pub fn list_plugins(&self) -> Vec<PluginInfo> {
@@ -1621,6 +1667,215 @@ impl AppCore {
         Ok(())
     }
 
+    /// Confirm-before-delete preference (default on, persisted).
+    pub fn set_confirm_delete(&mut self, enabled: bool) -> Result<(), String> {
+        if self.confirm_delete != enabled {
+            self.confirm_delete = enabled;
+            self.settings.confirm_delete = enabled;
+            self.state_dirty = true;
+            self.save_settings();
+        }
+        Ok(())
+    }
+
+    /// Enables portable storage (settings.json + library-index.sqlite3 next to
+    /// the executable) or switches back to the app-data folder. The current
+    /// settings and SQLite index are copied so nothing is lost, and user
+    /// skins/plugins stay in `data_dir` either way.
+    pub fn set_portable_storage(
+        &mut self,
+        enabled: bool,
+        portable_dir: &Path,
+        default_dir: &Path,
+    ) -> Result<(), String> {
+        if self.portable == enabled {
+            return Ok(());
+        }
+        let target_dir = if enabled { portable_dir } else { default_dir };
+        fs::create_dir_all(target_dir)
+            .map_err(|error| format!("저장 폴더를 만들 수 없습니다: {error}"))?;
+        let target_config = target_dir.join("settings.json");
+        self.save_settings();
+        let source_config = self.config_path.clone();
+        let source_dir = source_config
+            .as_ref()
+            .and_then(|path| path.parent().map(Path::to_path_buf));
+        let index_files = [
+            "library-index.sqlite3",
+            "library-index.sqlite3-wal",
+            "library-index.sqlite3-shm",
+            "library-index.sqlite3-journal",
+        ];
+
+        // Close the live SQLite connection before copying its files.
+        self.index = None;
+        let mut error: Option<String> = None;
+        if let Some(src_dir) = source_dir.as_ref().filter(|dir| *dir != target_dir) {
+            for name in index_files {
+                let src = src_dir.join(name);
+                if src.is_file() {
+                    let dst = target_dir.join(name);
+                    let _ = fs::remove_file(&dst);
+                    if let Err(copy_error) = fs::copy(&src, &dst) {
+                        error = Some(format!(
+                            "라이브러리 인덱스를 복사할 수 없습니다: {copy_error}"
+                        ));
+                        break;
+                    }
+                }
+            }
+        }
+        if error.is_none() {
+            if let Some(src) = source_config
+                .as_ref()
+                .filter(|path| *path != &target_config && path.is_file())
+            {
+                if let Err(copy_error) = fs::copy(src, &target_config) {
+                    error = Some(format!("설정 파일을 복사할 수 없습니다: {copy_error}"));
+                }
+            }
+            if error.is_none() && !target_config.is_file() {
+                match serde_json::to_string_pretty(&self.settings) {
+                    Ok(json) => {
+                        if let Err(write_error) = fs::write(&target_config, json) {
+                            error =
+                                Some(format!("설정 파일을 저장할 수 없습니다: {write_error}"));
+                        }
+                    }
+                    Err(serialize_error) => error = Some(serialize_error.to_string()),
+                }
+            }
+        }
+        if let Some(message) = error {
+            // Reopen the index at the original location and keep the old mode.
+            self.index = source_config
+                .as_ref()
+                .and_then(|path| LibraryIndex::open_default(path));
+            return Err(message);
+        }
+
+        let index = LibraryIndex::open_default(&target_config);
+        self.config_path = Some(target_config);
+        self.index = index;
+        self.portable = enabled;
+        self.save_settings();
+
+        if !enabled {
+            // Leaving portable mode: remove the executable-folder copies so the
+            // next launch resolves back to the app-data folder.
+            for name in std::iter::once("settings.json").chain(index_files) {
+                let path = portable_dir.join(name);
+                if path.is_file() {
+                    let _ = fs::remove_file(path);
+                }
+            }
+        }
+        self.state_dirty = true;
+        Ok(())
+    }
+
+    /// Moves one queued track's audio file to the Recycle Bin and removes it
+    /// from the queue (without adding it to `excludedTracks`, so restoring the
+    /// file from the Recycle Bin lets the next scan pick it up again).
+    pub fn delete_track_to_trash(&mut self, index: usize) -> Result<(), String> {
+        let track = self
+            .queue
+            .get(index)
+            .cloned()
+            .ok_or_else(|| format!("invalid queue index: {index}"))?;
+        // A single-file source equal to this track is dropped as well.
+        let track_key = comparable_path(&track.path);
+        self.settings
+            .sources
+            .retain(|source| comparable_path(source) != track_key);
+        self.prepare_paths_for_trash(&[index]);
+        let path = PathBuf::from(&track.path);
+        if path.is_file() {
+            recycle::move_to_recycle_bin(&[path])?;
+        }
+        self.remove_indices(&[index], false);
+        let mut colors_changed = self.track_colors.remove(&track.id).is_some();
+        colors_changed |= self.settings.track_colors.remove(&track.id).is_some();
+        if colors_changed {
+            self.state_dirty = true;
+            self.save_settings();
+        }
+        Ok(())
+    }
+
+    /// Moves every queued audio file of `folder_key` to the Recycle Bin and
+    /// removes those tracks. Returns how many tracks were removed.
+    pub fn delete_folder_to_trash(&mut self, folder_key: &str) -> Result<usize, String> {
+        let indices: Vec<usize> = self
+            .queue
+            .iter()
+            .enumerate()
+            .filter(|(_, track)| track.folder_key.eq_ignore_ascii_case(folder_key))
+            .map(|(index, _)| index)
+            .collect();
+        if indices.is_empty() {
+            return Ok(0);
+        }
+        let ids: Vec<String> = indices
+            .iter()
+            .filter_map(|&index| self.queue.get(index).map(|track| track.id.clone()))
+            .collect();
+        self.prepare_paths_for_trash(&indices);
+        let mut paths: Vec<PathBuf> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        for &index in &indices {
+            if let Some(track) = self.queue.get(index) {
+                let path = PathBuf::from(&track.path);
+                let key = path.to_string_lossy().to_lowercase();
+                if path.is_file() && seen.insert(key) {
+                    paths.push(path);
+                }
+            }
+        }
+        if !paths.is_empty() {
+            recycle::move_to_recycle_bin(&paths)?;
+            let deleted_keys: HashSet<String> = paths
+                .iter()
+                .map(|path| comparable_path(&path.to_string_lossy()))
+                .collect();
+            self.settings
+                .sources
+                .retain(|source| !deleted_keys.contains(&comparable_path(source)));
+        }
+        self.remove_indices(&indices, false);
+        let mut colors_changed = false;
+        for id in ids {
+            colors_changed |= self.track_colors.remove(&id).is_some();
+            colors_changed |= self.settings.track_colors.remove(&id).is_some();
+        }
+        if colors_changed {
+            self.state_dirty = true;
+            self.save_settings();
+        }
+        Ok(indices.len())
+    }
+
+    /// Releases audio handles on files that are about to be moved to the
+    /// Recycle Bin (stops playback if the current track is affected).
+    fn prepare_paths_for_trash(&mut self, indices: &[usize]) {
+        let set: HashSet<usize> = indices.iter().copied().collect();
+        if self.current_index.is_some_and(|current| set.contains(&current)) {
+            self.engine.stop();
+            self.serial = self.allocate_serial();
+            self.status = PlaybackStatus::Stopped;
+            self.current_index = None;
+            self.pending_advance = None;
+            self.last_position = None;
+        } else if self
+            .pending_advance
+            .as_ref()
+            .is_some_and(|pending| set.contains(&pending.next_index))
+        {
+            let _ = self.engine.set_next_track(None);
+            self.pending_advance = None;
+        }
+    }
+
     /// Saves (or overwrites by case-insensitive name) a named search query.
     /// Returns the full saved list so the caller can update its UI immediately.
     pub fn save_smart_playlist(
@@ -2220,7 +2475,7 @@ impl AppCore {
                 self.settings.sources.remove(pos);
             }
         }
-        self.remove_indices(&[index]);
+        self.remove_indices(&[index], true);
         Ok(())
     }
 
@@ -2236,7 +2491,7 @@ impl AppCore {
         if indices.is_empty() {
             return Ok(());
         }
-        self.remove_indices(&indices);
+        self.remove_indices(&indices, true);
         Ok(())
     }
 
@@ -2268,7 +2523,7 @@ impl AppCore {
             .collect();
         if !indices.is_empty() {
             // remove_indices also stops/adjusts playback and saves settings.
-            self.remove_indices(&indices);
+            self.remove_indices(&indices, true);
         }
         self.state_dirty = true;
         self.save_settings();
@@ -2405,7 +2660,7 @@ impl AppCore {
         self.add_paths_inner(&entries, true)
     }
 
-    fn remove_indices(&mut self, indices: &[usize]) {
+    fn remove_indices(&mut self, indices: &[usize], remember_excluded: bool) {
         let remove_set: HashSet<usize> = indices
             .iter()
             .copied()
@@ -2419,16 +2674,18 @@ impl AppCore {
             .current_index
             .is_some_and(|current| remove_set.contains(&current));
 
-        for &index in &remove_set {
-            if let Some(track) = self.queue.get(index) {
-                let lower = track.path.to_lowercase();
-                if !self
-                    .settings
-                    .excluded_tracks
-                    .iter()
-                    .any(|entry| entry.eq_ignore_ascii_case(&lower))
-                {
-                    self.settings.excluded_tracks.push(lower);
+        if remember_excluded {
+            for &index in &remove_set {
+                if let Some(track) = self.queue.get(index) {
+                    let lower = track.path.to_lowercase();
+                    if !self
+                        .settings
+                        .excluded_tracks
+                        .iter()
+                        .any(|entry| entry.eq_ignore_ascii_case(&lower))
+                    {
+                        self.settings.excluded_tracks.push(lower);
+                    }
                 }
             }
         }
