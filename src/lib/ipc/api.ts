@@ -41,6 +41,8 @@ export const api = {
     invoke<void>("set_appearance", { scope, settings }),
   setCloseToTray: (enabled: boolean) =>
     invoke<void>("set_close_to_tray", { enabled }),
+  setTrackColor: (trackId: string, color: string | null) =>
+    invoke<void>("set_track_color", { trackId, color }),
   removeSource: (path: string) => invoke<boolean>("remove_source", { path }),
   setSpectrumActive: (active: boolean) => invoke<void>("set_spectrum_active", { active }),
   clearError: () => invoke<void>("clear_error"),

@@ -12,6 +12,7 @@
   import PluginPanel from "./components/PluginPanel.svelte";
   import UpdateDialog from "./components/UpdateDialog.svelte";
   import OptionsPanel from "./components/OptionsPanel.svelte";
+  import TrackColorMenu from "./components/TrackColorMenu.svelte";
 
   onMount(() => {
     void player.init();
@@ -175,6 +176,8 @@
     <UpdateDialog />
   {/if}
 </div>
+
+<TrackColorMenu />
 
 <style>
   .app {

@@ -1,0 +1,258 @@
+<script lang="ts">
+  import { player } from "../lib/player.svelte";
+
+  /** Dark, text-friendly row backgrounds; any #rrggbb can be picked below. */
+  const PRESET_COLORS: { name: string; value: string }[] = [
+    { name: "빨강", value: "#7a2b3a" },
+    { name: "주황", value: "#7a4e1e" },
+    { name: "노랑", value: "#6b6420" },
+    { name: "초록", value: "#245f43" },
+    { name: "청록", value: "#1f5866" },
+    { name: "파랑", value: "#274c8a" },
+    { name: "보라", value: "#523a86" },
+    { name: "분홍", value: "#7a3563" },
+  ];
+
+  let menuEl: HTMLDivElement | undefined = $state();
+
+  function applyColor(trackId: string, color: string | null) {
+    void player.setTrackColor(trackId, color);
+    player.closeTrackMenu();
+  }
+
+  function onWindowPointerDown(event: PointerEvent) {
+    if (!player.trackMenu) return;
+    const target = event.target as Node | null;
+    if (target && menuEl?.contains(target)) return;
+    player.closeTrackMenu();
+  }
+
+  function onWindowKeydown(event: KeyboardEvent) {
+    if (event.key === "Escape" && player.trackMenu) {
+      event.preventDefault();
+      player.closeTrackMenu();
+    }
+  }
+</script>
+
+<svelte:window onpointerdown={onWindowPointerDown} onkeydown={onWindowKeydown} />
+
+{#if player.trackMenu}
+  {@const menu = player.trackMenu}
+  {@const current = player.state.trackColors[menu.track.id] ?? null}
+  <div
+    class="track-menu"
+    bind:this={menuEl}
+    style={`left:${menu.x}px;top:${menu.y}px;`}
+    role="dialog"
+    aria-label="곡 배경색 변경"
+    tabindex="-1"
+    oncontextmenu={(event) => event.preventDefault()}
+  >
+    <div class="tm-head">
+      <div class="tm-heading">
+        <span class="tm-title">색 변경</span>
+        <span class="tm-track" title={menu.track.relativePath}>{menu.track.title}</span>
+      </div>
+      <button
+        type="button"
+        class="tm-close"
+        onclick={() => player.closeTrackMenu()}
+        aria-label="색 변경 닫기"
+        title="닫기 (Esc)"
+      >✕</button>
+    </div>
+
+    <div class="tm-swatches" role="group" aria-label="배경색 선택">
+      <button
+        type="button"
+        class="tm-swatch tm-none"
+        class:selected={current === null}
+        onclick={() => applyColor(menu.track.id, null)}
+        aria-label="기본 배경색"
+        aria-pressed={current === null}
+        title="기본 배경색"
+      ><span></span></button>
+      {#each PRESET_COLORS as preset (preset.value)}
+        <button
+          type="button"
+          class="tm-swatch"
+          class:selected={current === preset.value}
+          style={`--sw:${preset.value};`}
+          onclick={() => applyColor(menu.track.id, preset.value)}
+          aria-label={`${preset.name} 배경색`}
+          aria-pressed={current === preset.value}
+          title={preset.name}
+        ></button>
+      {/each}
+    </div>
+
+    <label class="tm-custom">
+      <span class="tm-custom-label">직접 선택</span>
+      <input
+        type="color"
+        value={current ?? "#3b5998"}
+        oninput={(event) => void player.setTrackColor(menu.track.id, (event.currentTarget as HTMLInputElement).value)}
+        aria-label="직접 배경색 선택"
+        title="원하는 배경색 직접 선택"
+      />
+      <span class="tm-code">{current ?? "기본"}</span>
+    </label>
+
+    <div class="tm-hint">곡의 바탕색이 바뀝니다 · 바깥 클릭/Esc 닫기</div>
+  </div>
+{/if}
+
+<style>
+  .track-menu {
+    position: fixed;
+    z-index: 190;
+    width: 236px;
+    padding: 10px 11px 9px;
+    border-radius: 12px;
+    border: 1px solid #2c3a4b;
+    background: #111821;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.6);
+    color: #cbd7e4;
+    font-size: 12px;
+    text-align: left;
+  }
+
+  .tm-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+
+  .tm-heading {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .tm-title {
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #ffd08a;
+    letter-spacing: 0.02em;
+  }
+
+  .tm-track {
+    font-size: 10.5px;
+    color: #8496aa;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .tm-close {
+    flex: none;
+    width: 20px;
+    height: 20px;
+    display: grid;
+    place-items: center;
+    border-radius: 6px;
+    color: #6d7d90;
+    font-size: 9px;
+  }
+
+  .tm-close:hover {
+    color: #fff;
+    background: #1c2734;
+  }
+
+  .tm-swatches {
+    display: grid;
+    grid-template-columns: repeat(9, 1fr);
+    gap: 5px;
+    margin-bottom: 9px;
+  }
+
+  .tm-swatch {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 1 / 1;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: var(--sw, #2a3440);
+    transition: transform 0.1s, box-shadow 0.1s, border-color 0.1s;
+  }
+
+  .tm-swatch:hover {
+    transform: scale(1.1);
+    border-color: rgba(255, 255, 255, 0.45);
+  }
+
+  .tm-swatch.selected {
+    border-color: #ffd08a;
+    box-shadow: 0 0 0 2px rgba(255, 164, 43, 0.45);
+  }
+
+  .tm-none {
+    background: #141c26;
+    overflow: hidden;
+  }
+
+  .tm-none span {
+    position: absolute;
+    left: -2px;
+    right: -2px;
+    top: 50%;
+    height: 2px;
+    background: #ff6b6b;
+    transform: rotate(-45deg);
+  }
+
+  .tm-custom {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 7px;
+    border-radius: 8px;
+    background: #0b1118;
+    border: 1px solid #1c2733;
+    cursor: pointer;
+  }
+
+  .tm-custom-label {
+    font-size: 11px;
+    color: #a9b8ca;
+    font-weight: 600;
+  }
+
+  .tm-custom input[type="color"] {
+    width: 26px;
+    height: 21px;
+    padding: 0;
+    border: 1px solid #2a3747;
+    border-radius: 5px;
+    background: #0b1016;
+    cursor: pointer;
+  }
+
+  .tm-custom input[type="color"]::-webkit-color-swatch-wrapper {
+    padding: 2px;
+  }
+
+  .tm-custom input[type="color"]::-webkit-color-swatch {
+    border: none;
+    border-radius: 3px;
+  }
+
+  .tm-code {
+    margin-left: auto;
+    font-family: var(--mono);
+    font-size: 9.5px;
+    color: #7f90a4;
+  }
+
+  .tm-hint {
+    margin-top: 7px;
+    font-size: 9.5px;
+    line-height: 1.4;
+    color: #66788c;
+  }
+</style>

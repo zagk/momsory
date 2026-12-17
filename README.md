@@ -35,6 +35,7 @@
 - **라이브러리 창 너비**: `libraryWidth`(기본 310px, 220~560px 클램프, `set_library_width(width)`로 저장·재시작 복원, 비정상 값 거부·범위 밖 설정은 로드 시 클램프)
 - **화면 설정 (`appearance`)**: `Appearance { library, playlist }` 각각 `AppearanceSettings { titleSize(10~24px), titleColor(#rrggbb), trackSize(9~22px), trackColor(#rrggbb), thumbnailScale(60~160%, 기본 100) }`(기본 `13px / #e3eaf2 / 12.5px / #c6d2e0 / 100%`). `set_appearance(scope, settings)`가 범위 클램프·비정상 수치 기본값 폴백·색상 `#rrggbb` 소문자 정규화(잘못된 색은 기본값) 후 `settings.json`의 `appearance`에 저장하고 `PlayerState.appearance`로 전달. 잘못된 저장값도 로드 시 정규화
 - **종료 시 트레이 (`closeToTray`)**: 기본 켜짐(이전 설정 파일 호환). `set_close_to_tray(enabled)`로 저장. 켜짐이면 창 닫기(Alt+F4 포함)는 종료하지 않고 트레이로 숨김(트레이 "종료" 메뉴·`Ctrl+Q`는 완전 종료), 끄면 트레이 아이콘을 제거하고 창을 닫을 때 프로세스가 완전히 종료됨
+- **곡 배경색 (`trackColors`)**: `BTreeMap<Track.id, "#rrggbb">` — 재생목록 곡(및 사이드바 트리 곡)을 우클릭해 지정한 바탕색. `set_track_color(track_id, color: Option)`은 대기열에 있는 `Track.id`만 허용, `Some("#rrggbb")`는 소문자로 정규화해 저장(잘못된 색은 오류), `None`/빈 문자열은 지정 해제. 설정 `trackColors`에 저장·`PlayerState.trackColors`로 전달하며, 로드 시 잘못된 색 항목은 제거
 - **재생목록 관리**: 곡 제거(제외 목록에 기록 → 재시작 후에도 유지, 해당 폴더를 다시 추가하면 복원), 폴더 단위 제거, **소스 제거**(`remove_source(path)` — 지정한 음악 폴더/파일 소스를 설정에서 제거하고 그 안의 모든 곡(하위 폴더 포함)을 대기열에서 제거, 재시작 후에도 유지, 일반 경로와 `\\?\` 경로 모두 매칭), 수동 드래그 순서 저장, M3U 저장·불러오기(절대경로·`file://` URL·상대경로 지원, UTF-8 확장 M3U)
 - **재생목록 정렬**: `sort_queue(key, descending)` — `title` / `artist` / `album` / `duration` / `fileName` / `folder`. 대소문자 무시 비교, 2차 기준(아티스트→제목, 앨범→아티스트→제목 등)으로 안정 정렬, 아티스트·앨범이 없는 곡은 방향과 무관하게 뒤로. 현재 곡은 `current_index`가 따라가 재생/일시정지가 유지되고, 셔플 순서 재구성·갭리스 다음 곡 재예약 후 `trackOrder` 저장
 - **고급 검색** (`search.rs`): 공백 구분 다중어(AND), `"문구"`, `-단어`(제외), 필드 지정 `title:` `artist:` `album:` `file:`(파일명+상대경로) `path:`(절대+상대경로) `folder:`(폴더 라벨+절대 폴더) `ext:`(확장자 정확 일치), 필드에 큰따옴표 값(`artist:"Pink Floyd"`), 알 수 없는 접두사(`foo:bar`)는 일반 텍스트로 검색. `search_queue(query)`가 대기열 순서의 일치 인덱스 목록 반환
@@ -57,7 +58,7 @@
 - **플러그인 관리**: `<config>/plugins/<id>/plugin.json` + `.wasm`(DSP) / `.js`(시각화) 사용자 플러그인과 내장 예제(DSP 1 + 시각화 1). `pluginsEnabled` 순서대로 엔진 체인을 재구성하며, 활성화는 실제 로드·ABI 검증·파라미터 초기화를 통과해야만 적용. 런타임 트랩은 오류 배너로 알리고 엔진이 해당 플러그인을 우회. 재시작 시 사라진 플러그인 id/시각화 id는 종류별로 정리
 - **플러그인 파라미터**: `pluginParams`(플러그인 id → 파라미터 id → 값)에 저장, 범위 클램프, 체인 인스턴스 생성 시 `set_param`으로 초기화하고 활성 중 변경은 `set_plugin_param`으로 **재생성 없이 라이브 반영**
 - **시각화 플러그인**: `activeVisualizer`(최대 1개 활성) 설정 저장, `get_visualizer_script`로 JS 소스 제공. 활성 시 DSP 체인과 독립적으로 동작
-- 설정 저장(JSON): 볼륨, 추가한 소스 목록, 반복/셔플, EQ, 재생목록 보기 방식, 활성 스킨, 폴더 감시(`watchFolders`), 종료 시 트레이(`closeToTray`), 화면 설정(`appearance.library`/`appearance.playlist`), 스마트 재생목록(`smartPlaylists`), 사용자 컨테이너 템플릿(`customTemplates`) → 재시작 시 복원
+- 설정 저장(JSON): 볼륨, 추가한 소스 목록, 반복/셔플, EQ, 재생목록 보기 방식, 활성 스킨, 폴더 감시(`watchFolders`), 종료 시 트레이(`closeToTray`), 화면 설정(`appearance.library`/`appearance.playlist`), 곡 배경색(`trackColors`), 스마트 재생목록(`smartPlaylists`), 사용자 컨테이너 템플릿(`customTemplates`) → 재시작 시 복원
 - `tick()`은 dirty 플래그로 상태 변경 시에만 전체 스냅샷을 만들고, 위치/스펙트럼은 별도로 반환
 
 ### Rust — `crates/skin-core` (선언형 스킨 포맷 v1 + AI 친화 툴링)
@@ -99,11 +100,11 @@
 
 ### Tauri — `src-tauri` (얇은 어댑터)
 - 호스트 루프 ~30Hz: `tick()` 호출 → `player:state`(변경 시), `player:position`(~10Hz 앵커), `player:spectrum`(재생 중 32밴드)
-- 커맨드 49개:
+- 커맨드 50개:
   `get_state`, `add_paths`, `read_cover`, `play_index`, `toggle_pause`, `next_track`, `prev_track`,
   `stop`, `seek`, `set_volume`, `set_repeat_mode`, `set_shuffle`, `set_eq_enabled`, `set_eq_gains`,
   `set_playlist_view`, `set_library_view`, `set_library_width`, `set_appearance`, `set_close_to_tray`,
-  `remove_source`, `set_spectrum_active`, `clear_error`, `remove_track`, `remove_folder`,
+  `set_track_color`, `remove_source`, `set_spectrum_active`, `clear_error`, `remove_track`, `remove_folder`,
   `move_track`, `sort_queue`, `search_tracks`, `save_smart_playlist`, `delete_smart_playlist`,
   `export_m3u`, `import_m3u`, `get_skin_bundle`, `set_skin`, `get_skin_bundle_for`, `save_skin`,
   `set_plugin_enabled`, `set_plugin_param`, `get_visualizer_script`, `set_replay_gain_mode`,
@@ -112,6 +113,7 @@
   `delete_custom_template`
 - `read_cover`은 `tauri::ipc::Response`로 원시 이미지 바이트를 반환 → JS에서 `ArrayBuffer`/Blob URL
 - `get_skin_bundle`은 활성 스킨의 매니페스트와 에셋(data URL)을 돌려줌 → WebView는 파일시스템 접근 없음
+- **테두리 없는 창(타이틀 바 제거, `decorations: false`)**: Windows 기본 상단 타이틀 바를 제거하고(`GetWindowRect` 높이 729 vs 클라이언트 720, 9px 프레임만 유지), 사이드바 브랜드 헤더에 **드래그 영역**(`data-tauri-drag-region` — 브랜드/텍스트)과 **최소화(`─`)·닫기(`✕`)** 커스텀 버튼을 둠. `@tauri-apps/api/window`의 `minimize()`/`close()`를 사용하며 `capabilities/default.json`에 `core:window:allow-close`/`allow-minimize`/`allow-start-dragging`/`allow-toggle-maximize` 권한 추가. 닫기 버튼은 네이티브 close 핸들러를 타서 `종료 시 트레이` 설정을 그대로 따름(켜짐 → 숨김, 끄짐 → 완전 종료). `WS_THICKFRAME` 리사이즈 프레임은 유지
 - **시스템 트레이** (`tray-icon`, `종료 시 트레이` 설정 연동): **켜짐**이면 트레이 아이콘을 만들고 아이콘 좌클릭 → 창 복원·포커스, 메뉴(열기 / 재생·일시정지 / 다음 곡 / 이전 곡 / 종료), 창 닫기(Alt+F4 포함)는 종료하지 않고 **트레이로 숨김** — 종료는 트레이 "종료" 메뉴 또는 `Ctrl+Q`(창 상태 저장 후 종료). **끄짐**이면 트레이 아이콘을 제거(`remove_tray_by_id`)하고 창 닫기 요청 시 `exit_app`으로 완전 종료. `set_close_to_tray` 커맨드가 즉시 트레이 생성/제거를 동기화하고 상태 스냅샷을 보냄(`[tray] 트레이 아이콘 표시/제거` 로그)
 - **Windows SMTC** (`smtc.rs`, `windows` 0.62 WinRT 직접 구현 — 기존 `souvlaki` 대체): OS 미디어 오버레이(Win+G·잠금 화면·빠른 설정)에 곡 제목/아티스트/앨범/커버(없으면 앱 아이콘)/재생 상태/타임라인 표시. 하드웨어 미디어 키(재생·일시정지 / 다음 / 이전 / 정지 / 앞으로·뒤로 감기)와 오버레이의 재생 제어·시크가 코어로 전달됨
   - **버튼 활성 상태**: `SetIsPlayEnabled`/`Pause`/`Stop`/`Next`/`Previous`/`FastForward`/`Rewind`를 큐 길이·반복 모드·재생 상태·트랙 유/무·길이에 따라 갱신(빈 큐는 모두 비활성, 한 곡·반복 off면 다음/이전 비활성, 정지 중에는 정지·시크 비활성). 상태가 바뀔 때만 호출하고 `[smtc] 버튼 …` 로그로 남김
@@ -143,11 +145,13 @@
   - **섬네일 – 사각 그리드**(`grid`): 정사각 커버 타일(폴더 커버·곡 수 배지·호버 재생 아이콘·폴더명·총 길이/곡 수), 타일 클릭 시 폴더 첫 곡 재생, 현재 곡이 속한 폴더 강조. 열은 `repeat(auto-fill, minmax(calc(124px × 썸네일 배율), 1fr))`로 사이드바 너비·썸네일 크기 설정에 따라 자동 변경(310px·100%에서 2열)
   - **섬네일 리스트형 – 가로로 길게 제목 바탕에 섬네일**(`thumbnail`): 가로로 긴 행(`56px × 썸네일 배율`, 제목 크기에 맞춘 최소 높이)의 배경에 커버를 깔고 어두운 그라데이션 위에 폴더명·곡 수·총 길이를 겹쳐 표시, 클릭 시 첫 곡 재생
   - **창 너비 드래그 조절**: 사이드바 오른쪽 경계의 핸들(`.lib-resizer`, `role="separator"`, `col-resize` 커서)을 좌우로 드래그하면 라이브러리 창이 220~560px 범위에서 실시간으로 조절되고(`App.svelte`가 그리드 열 너비를 직접 갱신, 드래그 중 주황색 핸들 강조), 놓을 때 `set_library_width`로 설정 저장. **더블클릭**하면 310px로 초기화. 창 너비 변경은 라이브러리 보기·메이슨리 열 수·반응형 스킨이 즉시 재계산됨
-  - 하단 풋터에는 `Space` 힌트와 **옵션** 버튼만 두고, 플러그인·자동 시작·폴더 감시·스킨·업데이트는 모두 옵션 패널로 이동
+  - 하단 풋터에는 **옵션** 버튼만 두고(기존 `Space` 키 힌트 텍스트 제거), 플러그인·자동 시작·폴더 감시·스킨·업데이트는 모두 옵션 패널로 이동
+  - 브랜드 헤더가 테두리 없는 창의 타이틀 바 역할 — 드래그로 창 이동, 우측 `─`/`✕` 버튼으로 최소화/닫기(닫기는 `종료 시 트레이` 설정에 따라 트레이 숨김 또는 완전 종료)
+- **곡 우클릭 색 변경** (`TrackColorMenu.svelte`): 사이드바 트리 곡과 재생목록의 모든 곡 행(리스트·섬네일 리스트·갤러리/메이슨리 카드)을 **우클릭**하면 커서 위치(화면 안으로 클램프)에 `색 변경` 팝업 표시 — 기본 배경색 + 8색 프리셋(빨강·주황·노랑·초록·청록·파랑·보라·분홍) 스와치와 `직접 선택` 색상 선택기, 현재 색 강조, 바깥 클릭/Esc/✕로 닫기, 우클릭은 재생을 시작하지 않음. 색 선택 시 해당 곡의 바탕색(`--track-bg` → `.track-btn`/`.track-row`/`.tl-row`/`.g-track` 배경)이 즉시 바뀌고 `set_track_color`로 `trackColors`에 저장되어 재시작 후에도 유지(기본 배경색 선택 시 해제)
 - **옵션 패널** (`OptionsPanel.svelte`): 사이드바 **옵션** 버튼 → 모달(Esc·바깥 클릭·✕ 닫기)
   - **음악 폴더**: 지정된 소스 폴더 목록(경로·✕ 제거)과 `음악 폴더 추가` 버튼 — 폴더를 지정하면 하위 폴더까지 모든 오디오 파일을 자동으로 읽어 폴더별로 정리(`add_paths`), 현재 곡 수·폴더 수 표시. 소스가 없으면 안내 표시
   - **환경 설정**: **로그인 시 자동 시작**, **종료 시 트레이**, **폴더 변경 감시** 스위치 — 낙관적 반영·실패 시 롤백, 성공 시 토스트. `종료 시 트레이`를 끄면 트레이 아이콘이 제거되고 창 닫기 시 바로 종료, 켜면 창 닫기 시 트레이로 숨김(트레이 "종료"/`Ctrl+Q`로 완전 종료)
-  - **화면 설정**: `라이브러리`·`재생목록` 두 카드에서 각각 **썸네일 크기(60~160%)**, **앨범 제목 크기(10~24px)·색**, **노래 목록 크기(9~22px)·색**을 슬라이더·색상 선택기로 조절(즉시 반영, 90ms 디바운스 후 `set_appearance`로 저장), `기본값` 버튼으로 두 팬 모두 초기화
+  - **화면 설정**: `라이브러리`·`재생목록` 두 카드에서 각각 **썸네일 크기(60~160%)**, **앨범 제목 크기(10~24px)·색**, **노래 목록 크기(9~22px)·색**을 슬라이더·색상 선택기로 조절(즉시 반영, 90ms 디바운스 후 `set_appearance`로 저장). **슬라이더를 두 번 클릭하면 그 슬라이더만 기본값**(썸네일 100%, 제목 13px, 노래 12.5px)으로 초기화(`resetAppearanceField`), `기본값` 버튼은 두 팬 모두 초기화
   - **스킨**: 스킨 드롭다운(Modern(기본) / Classic Demo / 사용자 스킨) + `편집`(스킨 메이커 열기)
   - **플러그인 · 업데이트**: `플러그인`(사용/전체 개수 → 플러그인 관리자), `업데이트`(현재 버전 표시 → 업데이트 확인 모달). 옵션에서 다른 패널을 열면 옵션은 닫힘
   - 단축키 안내(`Space`, `Ctrl+Q`, `Esc`)
@@ -200,7 +204,7 @@
 - 위치 보간: Rust 앵커 + `requestAnimationFrame` 로컬 시계
 - `Space`: 재생/일시정지 (창이 보일 때)
 - `Ctrl+Q`: 앱 완전 종료 (트레이 메뉴 "종료"와 동일, 창 상태 저장 후 종료)
-- **시스템 통합**: `종료 시 트레이`가 켜져 있으면 트레이 상주(창 닫기는 숨김) — 끄면 트레이 아이콘 제거 후 창 닫기 시 완전 종료, Windows SMTC 미디어 오버레이·하드웨어 미디어 키, 단일 인스턴스, 창 크기/위치 복원
+- **시스템 통합**: `종료 시 트레이`가 켜져 있으면 트레이 상주(창 닫기는 숨김) — 끄면 트레이 아이콘 제거 후 창 닫기 시 완전 종료, 테두리 없는 창(브랜드 헤더 커스텀 최소화·닫기·드래그 영역), Windows SMTC 미디어 오버레이·하드웨어 미디어 키, 단일 인스턴스, 창 크기/위치 복원
 
 ## 스킨 만들기
 
@@ -284,12 +288,13 @@ momsory/
 │  ├─ lib/{ipc/{types,api}.ts, player.svelte.ts, covers.ts, eq-presets.ts, format.ts}
 │  ├─ lib/skin/{types.ts, runtime.ts, tree.ts, catalog.ts}
 │  └─ components/
-│     ├─ Sidebar.svelte        # 폴더 추가, 라이브러리 3개 보기(리스트·섬네일 그리드·섬네일 리스트), 옵션 버튼
-│     ├─ OptionsPanel.svelte   # 옵션 모달(음악 폴더·환경 설정(종료 시 트레이 포함)·화면 설정·스킨·플러그인·업데이트)
+│     ├─ Sidebar.svelte        # 커스텀 타이틀 바(드래그·최소화·닫기), 라이브러리 3개 보기, 옵션 버튼
+│     ├─ OptionsPanel.svelte   # 옵션 모달(음악 폴더·환경 설정(종료 시 트레이 포함)·화면 설정(슬라이더 더블클릭 초기화)·스킨·플러그인·업데이트)
+│     ├─ TrackColorMenu.svelte # 곡 우클릭 색 변경 팝업(프리셋 스와치 + 직접 색 선택)
 │     ├─ NowPlaying.svelte     # 커버/바이닐, 메타, 스펙트럼
 │     ├─ Equalizer.svelte      # 10밴드 EQ 패널
 │     ├─ Transport.svelte      # 재생 제어 + 모드 + 볼륨
-│     ├─ Playlist.svelte       # 리스트/갤러리 뷰
+│     ├─ Playlist.svelte       # 리스트/갤러리/썸네일 리스트/메이슨리 뷰 + 곡 우클릭 색상 연결
 │     ├─ CoverImage.svelte     # 커버 로더(Blob URL 캐시)
 │     ├─ Spectrum.svelte       # 캔버스 스펙트럼 렌더(기본)
 │     ├─ VisualizerHost.svelte # 활성 시각화 플러그인 ↔ 기본 스펙트럼 폴백
@@ -384,7 +389,7 @@ cargo test -p momsory --lib
 target\debug\skin.exe validate skins\classic-demo
 ```
 
-> 현재 자동 테스트 **66개 통과**: `app-core` 30(단위 6 + 통합 24), `audio-core` 11, `skin-core` 16, `plugin-host` 6, `momsory` 라이브러리 3(SMTC). `npm run check` 0 errors / 0 warnings.
+> 현재 자동 테스트 **67개 통과**: `app-core` 31(단위 6 + 통합 25), `audio-core` 11, `skin-core` 16, `plugin-host` 6, `momsory` 라이브러리 3(SMTC). `npm run check` 0 errors / 0 warnings.
 - `audio-core` 테스트는 실제 출력 장치가 필요하며, 볼륨 0으로 생성한 WAV를 재생해
   디코딩→리샘플→EQ→스펙트럼→출력→종료→일시정지→시크를 검증합니다.
 - `audio-core`의 ReplayGain 단위 테스트(감쇠 변환·피크 리미팅·부스트 무시), 갭리스 E2E(예약한 다음 WAV가 같은 ring에서 이어지고 `TrackAdvanced` 경계가 맞으며 첫 스트림에 `TrackEnded`가 오지 않음, 경계 후 위치 리셋), 플러그인 체인 E2E를 포함합니다.
@@ -402,6 +407,7 @@ target\debug\skin.exe validate skins\classic-demo
 - `app-core`의 `library_width_clamps_and_persists`는 기본 너비 310, `set_library_width(432)` 후 스냅샷·설정 파일(`"libraryWidth":432.0`), 220/560 클램프, `NaN` 거부(이전 값 유지), 재시작 복원, 설정 파일의 범위 밖 값(9999→560) 로드 시 클램프, 필드 없는 이전 설정의 기본값 310을 검증합니다.
 - `app-core`의 `appearance_settings_are_sanitized_and_persist`는 두 팬의 기본값(`13px / #e3eaf2 / 12.5px / #c6d2e0 / 100%`), 라이브러리 범위 클램프(제목 99→24, 트랙 1→9, 썸네일 999→160)·색 정규화(`#AbCdEf`→`#abcdef`)·잘못된 색 기본값 폴백, 다른 팬 미변경, 재생목록 유효 값 저장(`"appearance"`의 `titleSize/titleColor/...`), 재시작 복원, `NaN` 크기 기본값 폴백·잘못된 색 기본값·범위 밖 클램프, 설정 파일의 잘못된 저장값 로드 시 정규화, 이전 설정 파일의 기본값을 검증합니다.
 - `app-core`의 `close_to_tray_defaults_on_and_persists`는 기본 `true`, `set_close_to_tray(false)` 후 스냅샷·`closeToTray:false` 저장·재시작 복원, 다시 켜기, 필드 없는 이전 설정 파일의 기본 `true`를 검증합니다.
+- `app-core`의 `track_colors_set_clear_and_persist`는 기본 색 없음, `set_track_color(id, Some("#AbCdEf"))` 후 스냅샷·`"trackColors"`에 `#abcdef` 정규화 저장, 두 번째 곡 색, 잘못된 색(`red`)·없는 `track_id` 거부(이전 값 유지), `None`·빈 문자열로 해제, 재시작 복원, 저장 파일의 잘못된 색 항목 제거·유효 색 정규화, `trackColors` 없는 이전 설정 파일의 빈 맵 기본값을 검증합니다.
 - `app-core`의 `remove_source_drops_folder_tracks_and_persists`·`remove_source_matches_plain_configured_paths`는 소스 제거 시 하위 폴더 곡까지 제거·재생 중이 아닌 곡 유지, 재생 중인 곡의 소스 제거 시 정지, 알 수 없는 경로 무동작, 설정 `sources` 저장·재시작 시 미복원, 폴더 재추가 시 곡 복원, 설정에 일반(비 verbatim) 경로가 저장돼 있어도 canonical `\\?\` 트랙 경로가 제거되는지 검증합니다.
 - **반응형 스킨 수동 E2E**(디버그 standalone + WebView2 CDP + 스크린샷): `responsive: true` 중첩 컨테이너 스킨(560×236, main/transport 앵커)으로 기본 창(1120)에서 `wrap=768` → 뷰포트 `768×236`, `main=736px`, `transport=688px`, `prev.left=24` / `play.left=320`(가운데) / `next.left=628`(우측 고정) 확인 → 창을 1440으로 키우면 `wrap=1072` → 뷰포트 `1072×236`, `main=1040`, `transport=992`, `play.left=472`, `next.left=932` → 900으로 줄이면(컴팩트 사이드바) `wrap=604` → 뷰포트 `604×236`, `main=572`, `transport=524`, `play.left=238`, `next.left=464` → 내장 `classic-demo`(비반응형)는 `wrap=1072`에서도 뷰포트 `560×236` 유지 → 스킨 메이커의 `responsive` 체크박스가 켜짐으로 표시되고 편집 미리보기는 `560×236` → 체크 해제 후 저장 시 메인 뷰포트가 `560×236`으로 고정되고 저장된 `skin.json`에 `responsive` 키가 없음 확인. 스크린샷(1120/1440)을 직접 열어 확장 레이아웃 확인
 - **스킨 통합 수동 E2E**(디버그 standalone 빌드 + WebView2 CDP + 스크린샷 확인): 중첩 컨테이너 사용자 스킨을 활성화해 메인 렌더러의 `.sk-container` 2개·560×236 렌더 확인 → 스킨 메이커에서 레이어 15개(중첩 13, 들여쓰기 6/18/30px) 확인 → `main` 컨테이너 선택 시 앵커 4개 활성·clip·자식 수 표시 → `play`(transport 자식) 선택 시 부모 배지·로컬 좌표 표시, 오른쪽 앵커 On/Off에 따라 요약 문구 변경 → 스킨 크기를 760×300으로 키우면 `title` 폭 620·`accent-line` 폭 696(높이 2 유지)·`transport` 680×56·우측 고정 `volume`/`signal-bars`/`next` 이동·`play` 가운데 유지 확인 → `transport` W를 600으로 줄이면 `next` 우측 고정 이동·`play` 중앙 이동·`file` 폭 축소, **Undo로 원복** 확인 → 선택한 컨테이너 안에 새 Text(`text-16`, 로컬 102,8,180×24) 추가 → 저장 후 편집기 닫힘, **메인 렌더러가 760×300 새 번들로 즉시 갱신**, 저장된 `skin.json`의 재배치된 rect·anchor·중첩 `text-16` 확인. 별도로 `skin preview --size 760x300` PNG를 직접 열어 클리핑·둥근 모서리·앵커 재배치를 시각 확인했습니다.
@@ -461,13 +467,21 @@ target\debug\skin.exe validate skins\classic-demo
     - 종료 시 트레이: 토글 off → `closeToTray=false` 저장·`[tray] 트레이 아이콘 제거` 로그, 창에 WM_CLOSE 보내면 프로세스 완전 종료. 꺼진 상태로 재실행 → `closeToTray=false` 복원·트레이 생성 로그 없음. 토글 on → 저장·`[tray] 트레이 아이콘 표시` 로그, WM_CLOSE 시 프로세스 유지·창 숨김(visible=false), 두 번째 실행으로 창 복원(단일 인스턴스), `Ctrl+Q`로 완전 종료 확인
     - 가상화(101곡): 리스트형은 상단 14행만 렌더(전체 높이 4830px), 중간 스크롤 시 `02 Mid` 행만 정확한 오프셋으로 25행 렌더, 하단에서 `04 Last`·`Last 6`(오프셋 4784px) 표시, `01 Big` 접기 시 높이 2990px로 축소, 가상 행에서 포인터 드래그 재정렬 동작. 썸네일 리스트형은 캔버스 5660px·상단 `01 Big` 13행만 렌더, 중간(5000px)에서 `03 Small`+`04 Last`만 렌더(각 1개 배경 사진), 하단에서 `04 Last` 6행 완전 표시·`Last 6` 재생 확인
     - 검증 중 사용자 기존 설정(`%APPDATA%\com.momsory.desktop`)은 백업 후 원상 복구됨
+  - 15차(상단 타이틀 바 제거 + 풋터 텍스트 삭제 + 곡 우클릭 색 변경 + 조절바 더블클릭 초기화): 6곡·4폴더 픽스처 + CDP + Win32 + 데스크톱/페이지 스크린샷:
+    - 테두리 없는 창: `decorations:false`로 외곽 1136×729 vs 클라이언트 1120×720(9px 프레임만, 타이틀 캡션 높이 없음)·`WS_THICKFRAME` 유지 확인, 데스크톱 스크린샷에서 OS 타이틀 바 없이 사이드바 브랜드 헤더에 드래그 영역(`data-tauri-drag-region`)과 `─`(최소화)·`✕`(닫기) 버튼 표시. 커스텀 최소화 클릭 → `IsIconic=true` → Win32 복원 정상. 풋터는 `옵션` 버튼만 남고 `Space` 힌트/`kbd` 제거 확인
+    - 곡 우클릭: 리스트행 `Red 1` 우클릭 → `color:preventDefault`(재생 시작 안 함, `status=stopped`), 커서 위치(499,462)에 `색 변경` 팝업(236px, 프리셋 9개 `[기본,빨강,주황,노랑,초록,청록,파랑,보라,분홍]`, 직접 선택 색상 입력) 표시·스크린샷. `빨강` 선택 → 리스트 행·사이드바 행 배경 `rgb(122,43,58)`·`--track-bg:#7a2b3a`·`settings.json` `trackColors[Track.id]=#7a2b3a`. `Red 2`는 직접 선택 `#123456` 입력 중 라이브 반영(`rgb(18,52,86)`, 팝업 유지), 바깥 클릭과 Esc 닫기 확인
+    - 뷰별 색상: 섬네일 리스트형 `Blue 3` → 보라 `#523a86`(사진 위 행 배경 `rgb(82,58,134)`), 갤러리 `Red 2` → 초록 `#245f43`(카드 곡 행 `rgb(36,95,67)`·스크린샷), 리스트 복귀 시 커스텀 배경 3행·`trackColors` 3개 저장 확인. 재실행 후 `closeToTray=false`와 함께 3곡 색이 복원(리스트 3행·사이드바 3행 `rgb(122,43,58)/rgb(36,95,67)/rgb(82,58,134)`)되는지 확인
+    - 조절바 더블클릭: 재생목록 썸네일 140→더블클릭 시 100(제목 18·노래 16·라이브러리 값 유지), 제목 18→13, 노래 16→12.5, 라이브러리 제목 18→13·썸네일 150→100 각각 해당 슬라이더만 초기화·`settings.json` 저장·DOM 입력값 `[100,13,12.5,100,13,12.5]` 확인
+    - 커스텀 `✕` 닫기 버튼: `종료 시 트레이` 켜짐 → 프로세스 유지·창 숨김, 두 번째 실행으로 창 복원. 옵션에서 트레이 끄고 `✕` 클릭 → 프로세스 완전 종료. 재실행(`closeToTray=false`) 후 `✕` 클릭 → 즉시 종료 확인
+    - 검증 중 사용자 기존 설정(`%APPDATA%\com.momsory.desktop`)은 백업 후 원상 복구됨
 
 - **옵션 패널 · 보기 방식 · 음악 폴더 관리**:
-  - 사이드바 하단의 플러그인·자동 시작·폴더 감시·스킨·업데이트를 모두 **옵션** 모달(`OptionsPanel.svelte`)로 이동(사이드바 풋터에는 `Space` 힌트와 옵션 버튼만). 옵션에서 플러그인 관리자·스킨 메이커·업데이트 모달을 열면 옵션은 자동으로 닫힘
+  - 사이드바 하단의 플러그인·자동 시작·폴더 감시·스킨·업데이트를 모두 **옵션** 모달(`OptionsPanel.svelte`)로 이동(풋터에는 옵션 버튼만, `Space` 힌트 텍스트 제거). 옵션에서 플러그인 관리자·스킨 메이커·업데이트 모달을 열면 옵션은 자동으로 닫힘
   - 옵션의 `음악 폴더 추가`는 네이티브 폴더 선택 다이얼로그(다중 선택)로 `add_paths`를 호출해 하위 폴더의 모든 오디오 파일을 폴더별로 자동 인식, 소스 목록의 ✕는 `remove_source`로 소스와 곡을 제거하고 설정에 저장
   - 왼쪽 라이브러리: **리스트형 / 섬네일 – 사각 그리드 / 섬네일 리스트형(가로로 길게 제목 바탕에 섬네일)** 3개 아이콘 토글. 그리드 타일·썸네일 행 클릭 시 폴더 첫 곡 재생, 현재 폴더 강조, 실제 폴더 커버(없으면 CoverImage 폴백) 표시
   - 오른쪽 재생목록: 헤더의 4개 아이콘 토글 — **리스트형**(폴더별 그룹 헤더 + 접기/펼치기, 고정 높이 가상 스크롤) / **섬네일 그리드**(폴더 카드) / **섬네일 리스트형**(앨범당 사진 한 장 위에 헤더+전체 곡 행, 가상화) / **메이슨리 그리드**(폴더 카드에 전체 곡 목록, 가장 짧은 열 우선 배치)
-  - 옵션의 `종료 시 트레이`(기본 켜짐)와 `화면 설정`(라이브러리·재생목록 각각 썸네일 60~160%, 앨범 제목·노래 목록 크기/색, 기본값 초기화)이 `closeToTray`·`appearance` 설정으로 저장되어 재시작 후에도 유지
+  - 옵션의 `종료 시 트레이`(기본 켜짐)와 `화면 설정`(라이브러리·재생목록 각각 썸네일 60~160%, 앨범 제목·노래 목록 크기/색, 슬라이더 더블클릭으로 해당 값 기본값 초기화, 전체 `기본값` 초기화)이 `closeToTray`·`appearance` 설정으로 저장되어 재시작 후에도 유지
+  - 곡 우클릭 `색 변경`(프리셋 8색+직접 선택)으로 바꾼 곡 배경색이 `trackColors`에 저장·재시작 복원, Windows 상단 타이틀 바를 제거하고 브랜드 헤더의 커스텀 최소화/닫기 버튼·드래그 영역으로 대체
   - 사이드바 상단의 중복 `음악 폴더 추가` 버튼은 제거(폴더 추가는 옵션 모달 또는 창 드래그&드롭), 왼쪽 라이브러리 창은 오른쪽 경계 드래그로 220~560px 조절·더블클릭으로 310px 초기화
 - **SMTC 커버 경로 정규화**: WinRT `StorageFile.GetFileFromPathAsync`가 `\\?\` verbatim 경로를 거부(UNABLE_TO_MASK_PATH)하는 문제를 수정 — 커버 파일 경로에서 `\\?\`/`\\?\UNC\` 접두사를 제거해 폴더 커버가 OS 미디어 오버레이에 실제로 표시되도록 함(`normalize_winrt_path`)
 
@@ -486,6 +500,8 @@ target\debug\skin.exe validate skins\classic-demo
 | UI → Rust | `invoke("set_library_width(width)")` | 라이브러리 창 너비(220~560px로 클램프·저장, 설정 `libraryWidth`) |
 | UI → Rust | `invoke("set_appearance(scope, settings)")` | `scope`=`library`/`playlist`, `settings`=`AppearanceSettings`(범위 클램프·색 정규화 후 `appearance` 저장) |
 | UI → Rust | `invoke("set_close_to_tray(enabled)")` | 종료 시 트레이(기본 켜짐) 저장 + 트레이 아이콘 생성/제거(끄면 창 닫기 시 완전 종료) |
+| UI → Rust | `invoke("set_track_color(trackId, color)")` | 곡 배경색 설정(`#rrggbb`, 소문자 정규화) 또는 해제(`null`) → `trackColors` 저장 |
+| UI → Rust | `data-tauri-drag-region` / `getCurrentWindow().minimize()` / `.close()` | 테두리 없는 창 드래그(브랜드 헤더)와 커스텀 최소화·닫기 버튼 — capabilities `core:window:allow-start-dragging`/`allow-minimize`/`allow-close`/`allow-toggle-maximize` |
 | UI → Rust | `invoke("remove_source(path)")` | 지정한 음악 폴더/파일 소스와 그 안의 곡 제거(설정 저장) → 제거 여부 `bool` |
 | UI → Rust | `invoke("sort_queue(key, descending)")` | 대기열 정렬(제목/아티스트/앨범/시간/파일명/폴더) — 현재 곡 유지, 순서 저장 |
 | UI → Rust | `invoke("search_tracks(query)")` | 고급 검색식(필드·문구·제외) → 일치하는 대기열 인덱스 배열 |
@@ -508,7 +524,7 @@ target\debug\skin.exe validate skins\classic-demo
 | UI → Rust | `invoke("check_update")` | 업데이트 확인 → 최신이면 `null`, 새 버전이면 `UpdateInfo { currentVersion, version, notes, date, target }` |
 | UI → Rust | `invoke("install_update")` | 업데이트 재확인 → 다운로드·서명 검증·설치기 실행(Windows는 설치기 실행 후 종료) |
 | Rust → UI | `updater:progress` | `{ phase: "downloading", downloaded, total }` / `{ phase: "installing", downloaded: 0, total: null }` |
-| Rust → UI | `player:state` | `PlayerState` (stateSeq, scanning, scanProgress, status, currentTrack, queue, sources, repeatMode, shuffle, eqEnabled, eqGains, playlistView, libraryView, libraryWidth, appearance, closeToTray, smartPlaylists, customTemplates, activeSkin, skins, plugins, activeVisualizer, replayGain …) |
+| Rust → UI | `player:state` | `PlayerState` (stateSeq, scanning, scanProgress, status, currentTrack, queue, sources, repeatMode, shuffle, eqEnabled, eqGains, playlistView, libraryView, libraryWidth, appearance, closeToTray, trackColors, smartPlaylists, customTemplates, activeSkin, skins, plugins, activeVisualizer, replayGain …) |
 | Rust → UI | `player:position` | `{ positionMs, durationMs }` (~10Hz 앵커) |
 | Rust → UI | `player:spectrum` | 32개 밴드 값 배열 (재생 중 ~30Hz) |
 

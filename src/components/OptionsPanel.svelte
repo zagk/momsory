@@ -186,6 +186,7 @@
         </div>
         <p class="opt-desc">
           앨범(폴더) 제목과 노래 목록의 크기(px)·색, 썸네일 크기(%)를 라이브러리와 재생목록 각각 조절합니다.
+          슬라이더를 <strong>두 번 클릭</strong>하면 그 값이 기본값으로 돌아갑니다.
         </p>
         <div class="appearance-grid">
           {#each APPEARANCE_SCOPES as item (item.id)}
@@ -201,7 +202,12 @@
                   step="5"
                   value={a.thumbnailScale}
                   oninput={(event) => player.setAppearance(item.id, { thumbnailScale: Number((event.currentTarget as HTMLInputElement).value) })}
+                  ondblclick={(event) => {
+                    event.preventDefault();
+                    player.resetAppearanceField(item.id, "thumbnailScale");
+                  }}
                   aria-label={`${item.label} 썸네일 크기`}
+                  title="더블클릭하면 기본값 100%로 초기화"
                 />
                 <output class="range-value">{Math.round(a.thumbnailScale)}%</output>
               </label>
@@ -214,7 +220,12 @@
                   step="0.5"
                   value={a.titleSize}
                   oninput={(event) => player.setAppearance(item.id, { titleSize: Number((event.currentTarget as HTMLInputElement).value) })}
+                  ondblclick={(event) => {
+                    event.preventDefault();
+                    player.resetAppearanceField(item.id, "titleSize");
+                  }}
                   aria-label={`${item.label} 앨범 제목 크기`}
+                  title="더블클릭하면 기본값 13px로 초기화"
                 />
                 <output class="range-value">{formatNumber(a.titleSize)}px</output>
                 <input
@@ -235,7 +246,12 @@
                   step="0.5"
                   value={a.trackSize}
                   oninput={(event) => player.setAppearance(item.id, { trackSize: Number((event.currentTarget as HTMLInputElement).value) })}
+                  ondblclick={(event) => {
+                    event.preventDefault();
+                    player.resetAppearanceField(item.id, "trackSize");
+                  }}
                   aria-label={`${item.label} 노래 목록 크기`}
+                  title="더블클릭하면 기본값 12.5px로 초기화"
                 />
                 <output class="range-value">{formatNumber(a.trackSize)}px</output>
                 <input

@@ -2049,3 +2049,66 @@ fn close_to_tray_defaults_on_and_persists() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn track_colors_set_clear_and_persist() {
+    let root = unique_root("track-colors-test");
+    let music = root.join("music");
+    write_wav(&music.join("alpha.wav"), 44_100, 300, 440.0);
+    write_wav(&music.join("beta.wav"), 44_100, 320, 550.0);
+    let config = root.join("config").join("settings.json");
+    let mut core = AppCore::new(Some(config.clone())).expect("audio device is required for this test");
+    core.set_volume(0.0).expect("mute");
+    core.add_paths(&[music.to_string_lossy().to_string()]).expect("add music");
+    core.tick();
+    let state = core.state();
+    assert_eq!(state.queue.len(), 2);
+    assert!(state.track_colors.is_empty(), "no custom colors by default");
+    let first = state.queue[0].id.clone();
+    let second = state.queue[1].id.clone();
+
+    // Colors are normalized to lower-case #rrggbb and persisted by track id.
+    core.set_track_color(&first, Some("#AbCdEf")).expect("set color");
+    let emitted = core.tick().state.expect("color change marks state dirty");
+    assert_eq!(emitted.track_colors.get(&first).map(String::as_str), Some("#abcdef"));
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("read settings")).expect("settings json");
+    assert_eq!(saved["trackColors"][&first], serde_json::json!("#abcdef"));
+
+    core.set_track_color(&second, Some("#123456")).expect("set second color");
+    assert!(core.set_track_color(&first, Some("red")).is_err(), "invalid color rejected");
+    assert_eq!(core.state().track_colors.get(&first).map(String::as_str), Some("#abcdef"));
+    assert!(core.set_track_color("not-a-track", Some("#111111")).is_err(), "unknown track rejected");
+
+    // Passing None (or an empty string) clears the custom background again.
+    core.set_track_color(&first, None).expect("clear first");
+    assert!(!core.state().track_colors.contains_key(&first));
+    core.set_track_color(&second, Some("")).expect("empty color clears");
+    assert!(core.state().track_colors.is_empty());
+
+    // Restored on restart.
+    core.set_track_color(&first, Some("#AABBCC")).expect("set first again");
+    core.set_track_color(&second, Some("#112233")).expect("set second again");
+    let reopened = AppCore::new(Some(config.clone())).expect("reopen core");
+    assert_eq!(reopened.state().track_colors.get(&first).map(String::as_str), Some("#aabbcc"));
+    assert_eq!(reopened.state().track_colors.get(&second).map(String::as_str), Some("#112233"));
+
+    // Stored values are sanitized on load (invalid colors dropped, valid normalized).
+    let bad = serde_json::json!({
+        "sources": [music.to_string_lossy().to_string()],
+        "volume": 0.0,
+        "trackColors": { first.clone(): "oops", second.clone(): "#00FF00" }
+    });
+    fs::write(&config, bad.to_string()).expect("write invalid colors");
+    let sanitized = AppCore::new(Some(config.clone())).expect("reopen sanitized");
+    let colors = sanitized.state().track_colors;
+    assert!(!colors.contains_key(&first), "invalid stored color dropped");
+    assert_eq!(colors.get(&second).map(String::as_str), Some("#00ff00"));
+
+    // Legacy settings files without trackColors start with no custom colors.
+    fs::write(&config, r#"{"sources": []}"#).expect("write legacy settings");
+    let legacy = AppCore::new(Some(config)).expect("reopen legacy");
+    assert!(legacy.state().track_colors.is_empty());
+
+    let _ = fs::remove_dir_all(&root);
+}

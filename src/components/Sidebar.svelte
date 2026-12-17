@@ -1,8 +1,27 @@
 <script lang="ts">
+  import { getCurrentWindow } from "@tauri-apps/api/window";
   import { player } from "../lib/player.svelte";
   import { formatTime } from "../lib/format";
   import type { Track } from "../lib/ipc/types";
   import CoverImage from "./CoverImage.svelte";
+
+  const appWindow = getCurrentWindow();
+
+  async function minimizeWindow() {
+    try {
+      await appWindow.minimize();
+    } catch {
+      // Window API is optional when the web UI is previewed outside Tauri.
+    }
+  }
+
+  async function closeWindow() {
+    try {
+      await appWindow.close();
+    } catch {
+      // Closing goes through the native close handler (tray hide or exit).
+    }
+  }
 
   type LibraryViewId = "list" | "grid" | "thumbnail";
 
@@ -110,11 +129,35 @@
 {/snippet}
 
 <aside class="sidebar" style={sidebarStyle}>
-  <header class="brand">
-    <div class="brand-mark" aria-hidden="true">▶</div>
-    <div class="brand-text">
-      <span class="brand-name">mom<span>sory</span></span>
-      <span class="brand-sub">FOLDER AUDIO PLAYER</span>
+  <header class="brand" data-tauri-drag-region>
+    <div class="brand-mark" aria-hidden="true" data-tauri-drag-region>▶</div>
+    <div class="brand-text" data-tauri-drag-region>
+      <span class="brand-name" data-tauri-drag-region>mom<span>sory</span></span>
+      <span class="brand-sub" data-tauri-drag-region>FOLDER AUDIO PLAYER</span>
+    </div>
+    <div class="window-controls">
+      <button
+        type="button"
+        class="win-btn"
+        onclick={() => void minimizeWindow()}
+        aria-label="창 최소화"
+        title="최소화"
+      >
+        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+          <path d="M1 5h8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+        </svg>
+      </button>
+      <button
+        type="button"
+        class="win-btn win-close"
+        onclick={() => void closeWindow()}
+        aria-label="창 닫기"
+        title="창 닫기 (종료 시 트레이 설정에 따라 트레이로 숨김 / 종료)"
+      >
+        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">
+          <path d="M1.5 1.5l7 7M8.5 1.5l-7 7" />
+        </svg>
+      </button>
     </div>
   </header>
 
@@ -199,11 +242,15 @@
               {#if !collapsed[group.key]}
                 <ul class="tracks">
                   {#each group.items as item (item.track.id)}
+                    {@const bg = player.state.trackColors[item.track.id]}
                     <li>
                       <button
                         class="track-btn"
                         class:active={player.state.currentIndex === item.index}
+                        class:custom-color={Boolean(bg)}
+                        style={bg ? `--track-bg:${bg};` : undefined}
                         onclick={() => player.playIndex(item.index)}
+                        oncontextmenu={(event) => player.openTrackMenu(event, item.track)}
                         title={`${item.track.title}\n${item.track.fileName}`}
                       >
                         {#if player.state.currentIndex === item.index}
@@ -284,7 +331,6 @@
   </div>
 
   <footer class="sidebar-foot">
-    <span class="foot-keys"><kbd>Space</kbd> 재생 / 일시정지</span>
     <button
       class="options-open"
       onclick={() => player.openOptions()}
@@ -315,8 +361,9 @@
   .brand {
     display: flex;
     align-items: center;
-    gap: 11px;
-    padding: 18px 16px 14px;
+    gap: 10px;
+    min-width: 0;
+    padding: 14px 10px 12px 16px;
   }
 
   .brand-mark {
@@ -333,10 +380,40 @@
   }
 
   .brand-text {
+    flex: 1;
     display: flex;
     flex-direction: column;
     gap: 1px;
     min-width: 0;
+  }
+
+  .window-controls {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 1px;
+    align-self: flex-start;
+    margin-top: -4px;
+  }
+
+  .win-btn {
+    width: 24px;
+    height: 24px;
+    display: grid;
+    place-items: center;
+    border-radius: 6px;
+    color: #7c8da2;
+    transition: background 0.12s, color 0.12s;
+  }
+
+  .win-btn:hover {
+    background: #1a2430;
+    color: #fff;
+  }
+
+  .win-close:hover {
+    background: rgba(255, 112, 112, 0.18);
+    color: #ff9b9b;
   }
 
   .brand-name {
@@ -355,6 +432,9 @@
     font-size: 8.5px;
     letter-spacing: 0.2em;
     color: var(--dim);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .library {
@@ -532,9 +612,27 @@
     color: var(--lib-title-color);
   }
 
+  .track-btn.custom-color {
+    background: var(--track-bg);
+    color: #f4f8fd;
+  }
+
+  .track-btn.custom-color:hover {
+    background: var(--track-bg);
+    color: #fff;
+    filter: brightness(1.1);
+  }
+
   .track-btn.active {
     background: var(--accent-soft);
     color: #ffd08a;
+  }
+
+  .track-btn.custom-color.active {
+    background: var(--track-bg);
+    color: #ffd08a;
+    box-shadow: inset 2px 0 0 var(--accent);
+    filter: none;
   }
 
   .dot,
@@ -792,16 +890,12 @@
     flex: none;
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    justify-content: flex-end;
     gap: 8px;
     padding: 10px 14px;
     border-top: 1px solid var(--border-soft);
     color: var(--dim);
     font-size: 11px;
-  }
-
-  .foot-keys {
-    white-space: nowrap;
   }
 
   .options-open {
@@ -824,16 +918,5 @@
     background: #1a2632;
     border-color: rgba(255, 164, 43, 0.45);
     color: #ffd08a;
-  }
-
-  kbd {
-    font-family: var(--mono);
-    font-size: 10px;
-    color: #a8b6c8;
-    background: #1c2530;
-    border: 1px solid #2a3644;
-    border-radius: 4px;
-    padding: 1px 5px;
-    margin-right: 4px;
   }
 </style>

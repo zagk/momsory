@@ -14,6 +14,7 @@ import {
   type RepeatMode,
   type ReplayGainMode,
   type SortKey,
+  type Track,
 } from "./ipc/types";
 import type { SkinBundle } from "./skin/types";
 
@@ -105,6 +106,7 @@ function emptyState(): PlayerState {
       playlist: { ...DEFAULT_APPEARANCE.playlist },
     },
     closeToTray: true,
+    trackColors: {},
   };
 }
 
@@ -133,6 +135,8 @@ class PlayerStore {
   updaterOpen = $state(false);
   /** Options (settings) dialog visibility. */
   optionsOpen = $state(false);
+  /** Color-change popup opened by right-clicking a song row. */
+  trackMenu = $state<{ track: Track; x: number; y: number } | null>(null);
   /** JS source of the active visualizer plugin (null = built-in spectrum bars). */
   visualizerScript = $state<{ id: string; source: string } | null>(null);
   /** OS login autostart registration (fetched from Rust; not part of PlayerState). */
@@ -726,6 +730,45 @@ class PlayerStore {
   resetAppearance(scope?: AppearanceScope) {
     const scopes = scope ? [scope] : APPEARANCE_SCOPES;
     for (const id of scopes) this.setAppearance(id, { ...DEFAULT_APPEARANCE[id] });
+  }
+
+  /** Restores a single appearance field (e.g. double-click on a slider) to default. */
+  resetAppearanceField(scope: AppearanceScope, field: keyof AppearanceSettings) {
+    this.setAppearance(scope, {
+      [field]: DEFAULT_APPEARANCE[scope][field],
+    } as Partial<AppearanceSettings>);
+  }
+
+  /** Opens the song color menu at the pointer (clamped inside the viewport). */
+  openTrackMenu(event: MouseEvent, track: Track) {
+    event.preventDefault();
+    event.stopPropagation();
+    const width = 236;
+    const height = 174;
+    const x = Math.max(8, Math.min(event.clientX, window.innerWidth - width - 8));
+    const y = Math.max(8, Math.min(event.clientY, window.innerHeight - height - 8));
+    this.trackMenu = { track, x, y };
+  }
+
+  closeTrackMenu() {
+    this.trackMenu = null;
+  }
+
+  /** Sets or clears one track's custom row background color (persisted). */
+  async setTrackColor(trackId: string, color: string | null) {
+    const previous = this.state.trackColors;
+    const normalized = color ? color.toLowerCase() : null;
+    const next = { ...previous };
+    if (normalized) next[trackId] = normalized;
+    else delete next[trackId];
+    this.state = { ...this.state, trackColors: next };
+    try {
+      await api.setTrackColor(trackId, normalized);
+    } catch (error) {
+      this.state = { ...this.state, trackColors: previous };
+      this.reportError(error);
+      await this.refreshState();
+    }
   }
 
   /**

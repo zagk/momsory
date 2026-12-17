@@ -242,6 +242,18 @@ fn normalize_hex_color(value: &str) -> Option<String> {
     }
 }
 
+/// Drops entries whose value is not a `#rrggbb` color and normalizes the rest.
+fn sanitize_track_colors(
+    colors: BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    colors
+        .into_iter()
+        .filter_map(|(track_id, color)| {
+            normalize_hex_color(&color).map(|normalized| (track_id, normalized))
+        })
+        .collect()
+}
+
 /// Appearance settings for both UI panes.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -326,6 +338,8 @@ pub struct PlayerState {
     pub appearance: Appearance,
     /// Closing the window hides it to the system tray instead of exiting.
     pub close_to_tray: bool,
+    /// Per-track custom row background colors keyed by `Track.id` (`#rrggbb`).
+    pub track_colors: BTreeMap<String, String>,
 }
 
 /// Result of reconciling the queue with the configured sources on disk.
@@ -490,6 +504,8 @@ struct Settings {
     appearance: Appearance,
     /// Closing the window keeps the app alive in the tray (default on).
     close_to_tray: bool,
+    /// Per-track custom row background colors keyed by `Track.id` (`#rrggbb`).
+    track_colors: BTreeMap<String, String>,
 }
 
 impl Default for Settings {
@@ -516,6 +532,7 @@ impl Default for Settings {
             watch_folders: true,
             appearance: Appearance::default(),
             close_to_tray: true,
+            track_colors: BTreeMap::new(),
         }
     }
 }
@@ -575,6 +592,7 @@ pub struct AppCore {
     library_width: f32,
     appearance: Appearance,
     close_to_tray: bool,
+    track_colors: BTreeMap<String, String>,
     active_skin: String,
     plugin_host: PluginHost,
     replay_gain: ReplayGainMode,
@@ -611,6 +629,7 @@ impl AppCore {
             .and_then(|text| serde_json::from_str::<Settings>(&text).ok())
             .unwrap_or_default();
         settings.appearance = settings.appearance.sanitized();
+        settings.track_colors = sanitize_track_colors(settings.track_colors);
 
         let engine = AudioEngine::new().map_err(|e| e.to_string())?;
         let plugin_host = PluginHost::new()
@@ -630,6 +649,7 @@ impl AppCore {
         let library_width = clamp_library_width(settings.library_width);
         let appearance = settings.appearance.clone();
         let close_to_tray = settings.close_to_tray;
+        let track_colors = settings.track_colors.clone();
         let replay_gain = settings.replay_gain;
         let skins_dir = config_path
             .as_ref()
@@ -671,6 +691,7 @@ impl AppCore {
             library_width,
             appearance,
             close_to_tray,
+            track_colors,
             active_skin,
             plugin_host,
             replay_gain,
@@ -782,6 +803,7 @@ impl AppCore {
             watch_folders: self.settings.watch_folders,
             appearance: self.appearance.clone(),
             close_to_tray: self.close_to_tray,
+            track_colors: self.track_colors.clone(),
         }
     }
 
@@ -1562,6 +1584,41 @@ impl AppCore {
     /// Current close-to-tray preference (read by the window close handler).
     pub fn close_to_tray(&self) -> bool {
         self.close_to_tray
+    }
+
+    /// Sets (`Some("#rrggbb")`) or clears (`None`) the custom background color
+    /// of one queued track. The color is persisted by `Track.id`.
+    pub fn set_track_color(
+        &mut self,
+        track_id: &str,
+        color: Option<&str>,
+    ) -> Result<(), String> {
+        if !self.queue.iter().any(|track| track.id == track_id) {
+            return Err("재생목록에서 곡을 찾을 수 없습니다".to_string());
+        }
+        match color {
+            Some(value) if !value.trim().is_empty() => {
+                let normalized = normalize_hex_color(value)
+                    .ok_or_else(|| "색상 값이 올바르지 않습니다 (#rrggbb)".to_string())?;
+                if self.track_colors.get(track_id) == Some(&normalized) {
+                    return Ok(());
+                }
+                self.track_colors
+                    .insert(track_id.to_string(), normalized.clone());
+                self.settings
+                    .track_colors
+                    .insert(track_id.to_string(), normalized);
+            }
+            _ => {
+                if self.track_colors.remove(track_id).is_none() {
+                    return Ok(());
+                }
+                self.settings.track_colors.remove(track_id);
+            }
+        }
+        self.state_dirty = true;
+        self.save_settings();
+        Ok(())
     }
 
     /// Saves (or overwrites by case-insensitive name) a named search query.

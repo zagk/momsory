@@ -554,10 +554,14 @@
 
     <div class="g-tracks">
       {#each group.items as item (item.track.id)}
+        {@const bg = player.state.trackColors[item.track.id]}
         <button
           class="g-track"
           class:active={player.state.currentIndex === item.index}
+          class:custom-color={Boolean(bg)}
+          style={bg ? `--track-bg:${bg};` : undefined}
           onclick={() => player.playIndex(item.index)}
+          oncontextmenu={(event) => player.openTrackMenu(event, item.track)}
           title={`${item.track.title}${item.track.artist ? ` — ${item.track.artist}` : ""}`}
         >
           <span class="g-marker">
@@ -867,6 +871,7 @@
               </span>
             </header>
             {#each album.rows as row (row.item.track.id)}
+              {@const bg = player.state.trackColors[row.item.track.id]}
               <div
                 class="tl-wrap"
                 class:current={player.state.currentIndex === row.item.index}
@@ -875,7 +880,10 @@
                 <button
                   type="button"
                   class="tl-row"
+                  class:custom-color={Boolean(bg)}
+                  style={bg ? `--track-bg:${bg};` : undefined}
                   onclick={() => player.playIndex(row.item.index)}
+                  oncontextmenu={(event) => player.openTrackMenu(event, row.item.track)}
                   title={`${row.item.track.title} — ${row.item.track.relativePath}`}
                 >
                   <span class="tl-idx">
@@ -957,6 +965,7 @@
           </div>
         {:else}
           {@const row = entry.row}
+          {@const bg = player.state.trackColors[row.track.id]}
           <div
             class="row-wrap"
             class:dragging={draggingIndex === row.index}
@@ -967,7 +976,10 @@
             <button
               class="pl-row track-row"
               class:current={player.state.currentIndex === row.index}
+              class:custom-color={Boolean(bg)}
+              style={bg ? `--track-bg:${bg};` : undefined}
               onclick={() => player.playIndex(row.index)}
+              oncontextmenu={(event) => player.openTrackMenu(event, row.track)}
               title={`${row.track.title} — ${row.track.relativePath}`}
             >
               <span class="col-idx">
@@ -1604,6 +1616,23 @@
     box-shadow: inset 3px 0 0 var(--accent);
   }
 
+  .tl-row.custom-color,
+  .tl-row.custom-color:hover {
+    background: var(--track-bg);
+  }
+
+  .tl-row.custom-color:hover {
+    filter: brightness(1.1);
+  }
+
+  .tl-wrap.current .tl-row.custom-color {
+    background:
+      linear-gradient(90deg, rgba(255, 164, 43, 0.22), rgba(255, 164, 43, 0.04)),
+      var(--track-bg);
+    box-shadow: inset 3px 0 0 var(--accent);
+    filter: none;
+  }
+
   .tl-idx {
     flex: none;
     width: 24px;
@@ -1834,6 +1863,15 @@
 
   .track-row.current .cell-title {
     color: #ffd08a;
+  }
+
+  .track-row.custom-color,
+  .track-row.custom-color:hover {
+    background: var(--track-bg);
+  }
+
+  .track-row.custom-color:hover {
+    filter: brightness(1.1);
   }
 
   .drag-handle {
@@ -2111,6 +2149,24 @@
   .g-track.active {
     background: var(--accent-soft);
     color: #ffd08a;
+  }
+
+  .g-track.custom-color {
+    background: var(--track-bg);
+    color: #f4f8fd;
+  }
+
+  .g-track.custom-color:hover {
+    background: var(--track-bg);
+    color: #fff;
+    filter: brightness(1.1);
+  }
+
+  .g-track.custom-color.active {
+    background: var(--track-bg);
+    color: #ffd08a;
+    box-shadow: inset 2px 0 0 var(--accent);
+    filter: none;
   }
 
   .g-marker {

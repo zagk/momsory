@@ -108,6 +108,8 @@ export interface PlayerState {
   appearance: Appearance;
   /** Closing the window keeps the app in the system tray (off = exit on close). */
   closeToTray: boolean;
+  /** Per-track custom row background colors (#rrggbb) keyed by Track.id. */
+  trackColors: Record<string, string>;
 }
 
 export interface PluginParamInfo {

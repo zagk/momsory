@@ -289,6 +289,16 @@ fn set_close_to_tray(
         .map_err(|error| error.to_string())
 }
 
+/// Sets or clears the custom background color of one queued track.
+#[tauri::command]
+fn set_track_color(
+    state: State<'_, CoreState>,
+    track_id: String,
+    color: Option<String>,
+) -> Result<(), String> {
+    lock_core(&state)?.set_track_color(&track_id, color.as_deref())
+}
+
 /// Removes a configured music folder/file source and its queued tracks.
 #[tauri::command]
 fn remove_source(state: State<'_, CoreState>, path: String) -> Result<bool, String> {
@@ -771,6 +781,7 @@ pub fn run() {
             set_library_width,
             set_appearance,
             set_close_to_tray,
+            set_track_color,
             remove_source,
             set_spectrum_active,
             clear_error,
