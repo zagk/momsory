@@ -404,15 +404,22 @@
     thumbScrollTop = (event.currentTarget as HTMLDivElement).scrollTop;
   }
 
-  const playlistStyle = $derived(
-    `--pl-title-size:${appearance.titleSize}px;` +
-      `--pl-title-color:${appearance.titleColor};` +
+  const playlistStyle = $derived.by(() => {
+    const odyssey = player.state.activeSkin === "odyssey";
+    const titleColor =
+      odyssey && appearance.titleColor === "#e3eaf2" ? "#2b2523" : appearance.titleColor;
+    const trackColor =
+      odyssey && appearance.trackColor === "#c6d2e0" ? "#51463d" : appearance.trackColor;
+    return (
+      `--pl-title-size:${appearance.titleSize}px;` +
+      `--pl-title-color:${titleColor};` +
       `--pl-track-size:${appearance.trackSize}px;` +
-      `--pl-track-color:${appearance.trackColor};` +
+      `--pl-track-color:${trackColor};` +
       `--pl-thumb-scale:${thumbScale};` +
       `--tl-head-h:${thumbHeaderHeight}px;` +
-      `--tl-row-h:${thumbRowHeight}px;`,
-  );
+      `--tl-row-h:${thumbRowHeight}px;`
+    );
+  });
 
   // A new filter (search text or colored-only toggle) starts at the top.
   let lastResetQuery = "";

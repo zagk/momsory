@@ -2401,7 +2401,9 @@ fn odyssey_builtin_skin_loads_with_all_assets() {
         .expect("odyssey bundle present");
     assert_eq!(bundle.id, "odyssey");
     assert_eq!(bundle.skin.name, "Odyssey Synth");
-    assert!(bundle.skin.responsive);
+    assert!(!bundle.skin.responsive, "fixed size like the base skin");
+    assert_eq!(bundle.skin.size.width, 560.0);
+    assert_eq!(bundle.skin.size.height, 236.0);
     assert_eq!(bundle.skin.elements.len(), 40);
     assert_eq!(bundle.assets.len(), 13);
     for (src, _) in skin_core::builtin::odyssey_assets() {

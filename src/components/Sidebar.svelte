@@ -27,13 +27,22 @@
   let collapsed = $state<Record<string, boolean>>({});
   const libraryView = $derived(player.state.libraryView);
   const libAppearance = $derived(player.state.appearance.library);
-  const sidebarStyle = $derived(
-    `--lib-title-size:${libAppearance.titleSize}px;` +
-      `--lib-title-color:${libAppearance.titleColor};` +
+  // The Odyssey skin paints the chrome cream; its default light text colors
+  // are swapped to ink so un-customized text stays readable (custom picks kept).
+  const sidebarStyle = $derived.by(() => {
+    const odyssey = player.state.activeSkin === "odyssey";
+    const titleColor =
+      odyssey && libAppearance.titleColor === "#e3eaf2" ? "#2b2523" : libAppearance.titleColor;
+    const trackColor =
+      odyssey && libAppearance.trackColor === "#c6d2e0" ? "#51463d" : libAppearance.trackColor;
+    return (
+      `--lib-title-size:${libAppearance.titleSize}px;` +
+      `--lib-title-color:${titleColor};` +
       `--lib-track-size:${libAppearance.trackSize}px;` +
-      `--lib-track-color:${libAppearance.trackColor};` +
-      `--lib-thumb-scale:${libAppearance.thumbnailScale / 100};`,
-  );
+      `--lib-track-color:${trackColor};` +
+      `--lib-thumb-scale:${libAppearance.thumbnailScale / 100};`
+    );
+  });
 
   function leafName(path: string): string {
     const parts = path.split(/[\\/]/).filter(Boolean);

@@ -111,6 +111,7 @@
 <div
   class="app"
   class:resizing={resizing}
+  data-skin={player.state.activeSkin}
   style={`grid-template-columns:${sidebarWidth}px minmax(0, 1fr);`}
 >
   <div class="sidebar-col">
@@ -176,10 +177,10 @@
   {#if player.updaterOpen}
     <UpdateDialog />
   {/if}
-</div>
 
-<TrackColorMenu />
-<ConfirmDialog />
+  <TrackColorMenu />
+  <ConfirmDialog />
+</div>
 
 <style>
   .app {

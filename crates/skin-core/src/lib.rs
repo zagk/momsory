@@ -262,7 +262,9 @@ mod tests {
     fn odyssey_builtin_skin_is_valid_and_renders() {
         let skin = validate_skin(builtin::ODYSSEY_JSON, None).expect("odyssey skin must be valid");
         assert_eq!(skin.id, "odyssey");
-        assert!(skin.responsive, "odyssey stretches with the stage");
+        assert!(!skin.responsive, "odyssey uses the same fixed 560x236 box as classic-demo");
+        assert_eq!(skin.size.width, 560.0);
+        assert_eq!(skin.size.height, 236.0);
         assert_eq!(skin.elements.len(), 40);
         let assets: std::collections::BTreeMap<String, Vec<u8>> = builtin::odyssey_assets()
             .into_iter()
