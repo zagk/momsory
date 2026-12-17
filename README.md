@@ -58,8 +58,8 @@
 - **백그라운드 초기 스캔**: `new_deferred(config)`는 대기열이 빈 상태 + `PlayerState.scanning=true`로 시작. 호스트가 `begin_scan()`(소스·제외 목록·수동 순서 스냅샷, `scanProgress={0,0}`) → `run_background_scan(request, &cancel, &mut on_progress)`(워커 스레드, 자체 SQLite 연결로 락 밖에서 태그/인덱스 읽기·정리) → `finish_background_scan(request, BackgroundScan { tracks, cancelled, scanned, total })`로 대기열을 반영. `on_progress(0,total)`로 시작해 오디오 파일마다 `(scanned,total)`을 보고하고, `cancel`(AtomicBool)이 켜지면 다음 파일 경계에서 중단(부분 트랙 반환, 인덱스 `retain` 생략). 취소된 스캔은 부분 대기열만 반영하고 전체 재스캔을 하지 않으며, 완료 스캔이 중간에 소스·제외·순서가 바뀌었으면 `rescan_sources()`로 재조정. 결과가 그대로여도 `state_dirty`로 `scanning=false`·`scanProgress=None` 스냅샷을 UI에 보냄(빈 라이브러리 포함). `set_scan_progress(scanned,total)`은 스캔 중에만 `PlayerState.scanProgress`를 갱신. `new()`는 기존처럼 동기 복원(테스트/도구용). 큐 조정 로직은 `reconcile_queue`로 공유
 - **사용자 템플릿(심볼)**: `CustomTemplate { name, element }`를 설정(`customTemplates`)에 저장하고 `PlayerState.customTemplates`로 UI에 전달. `save_custom_template(name, element)` — 이름(공백 제거 1~40자, 제어 문자 금지), `skin-core` `Element` 역직렬화로 **Container만** 허용(크기 8~4000px), 정규화된 요소 JSON으로 저장, 이름 대소문자 무시 덮어쓰기, 최대 20개. `delete_custom_template(name)` — 대소문자 무시 삭제(없으면 무동작). 설정 저장으로 재시작 후에도 유지
 - **폴더 감시 설정**: `watchFolders`(기본 켜짐, 이전 설정 파일에 없으면 켜짐으로 간주) — 변경 시 설정 저장 + 상태 스냅샷으로 호스트에 전달
-- **스킨 상태**: 활성 스킨 id, 사용 가능한 스킨 목록. 내장 "Modern (기본)" + 내장 `classic-demo` + `<app config>/skins/<id>/` 사용자 스킨. 저장된 스킨이 없어지면 기본 UI로 폴백
-- **스킨 저장(메이커용)**: `save_user_skin` — 스킨 JSON을 `skin-core`로 검증(진단 메시지 반환)하고 에셋 data URL을 디코드·경로 검증 후 `<config>/skins/<id>/`에 기록, 다시 로드해 무결성 확인. 내장 id(`classic-demo`)와 `default`는 예약되어 거부, 실패 시 새로 만든 폴더 롤백
+- **스킨 상태**: 활성 스킨 id, 사용 가능한 스킨 목록. 내장 "Modern (기본)" + 내장 `classic-demo` + 내장 `odyssey`(Odyssey Synth) + `<app config>/skins/<id>/` 사용자 스킨. 저장된 스킨이 없어지면 기본 UI로 폴백
+- **스킨 저장(메이커용)**: `save_user_skin` — 스킨 JSON을 `skin-core`로 검증(진단 메시지 반환)하고 에셋 data URL을 디코드·경로 검증 후 `<config>/skins/<id>/`에 기록, 다시 로드해 무결성 확인. 내장 id(`classic-demo`·`odyssey`)와 `default`는 예약되어 거부, 실패 시 새로 만든 폴더 롤백
 - **플러그인 관리**: `<config>/plugins/<id>/plugin.json` + `.wasm`(DSP) / `.js`(시각화) 사용자 플러그인과 내장 예제(DSP 1 + 시각화 1). `pluginsEnabled` 순서대로 엔진 체인을 재구성하며, 활성화는 실제 로드·ABI 검증·파라미터 초기화를 통과해야만 적용. 런타임 트랩은 오류 배너로 알리고 엔진이 해당 플러그인을 우회. 재시작 시 사라진 플러그인 id/시각화 id는 종류별로 정리
 - **플러그인 파라미터**: `pluginParams`(플러그인 id → 파라미터 id → 값)에 저장, 범위 클램프, 체인 인스턴스 생성 시 `set_param`으로 초기화하고 활성 중 변경은 `set_plugin_param`으로 **재생성 없이 라이브 반영**
 - **시각화 플러그인**: `activeVisualizer`(최대 1개 활성) 설정 저장, `get_visualizer_script`로 JS 소스 제공. 활성 시 DSP 체인과 독립적으로 동작
@@ -85,7 +85,8 @@
 - 바인딩/액션 카탈로그: 텍스트 8종(`track.*`, `player.positionText` …), 불리언 8종(`player.playing`, `player.queueEmpty`, `player.shuffle` …), 숫자 4종(`player.positionMs`, `player.durationMs`, `player.volume` …), 액션 11종(`player.togglePlay`, `player.next`, `player.seek` …)
 - `validate.rs`: 경로·힌트가 붙은 진단 코드(예: `UNKNOWN_BINDING`, `UNKNOWN_COLOR_TOKEN`, `DUPLICATE_ELEMENT_ID` — 트리 전체에서 고유, `RECT_OUT_OF_BOUNDS` — 부모(스킨/컨테이너) 경계 기준, `DUPLICATE_ANCHOR`, `CONTAINER_TOO_DEEP`, `TOO_MANY_ELEMENTS`, `MISSING_ASSET`, `ACTION_KIND_MISMATCH`, `SLIDER_BINDING_MISMATCH`) + 에셋 존재/경로 안전성 검사
 - `format_skin`: 결정적 정규 포맷(2스페이스, 키 정렬, 후행 개행, 기본 앵커 생략)
-- 내장 데모 `skins/classic-demo/`(560×236, SVG 6개)를 `include_str!`로 앱에 임베드
+- 내장 데모 `skins/classic-demo/`(560×236, SVG 7개)를 `include_str!`로 앱에 임베드
+- 내장 **Odyssey Synth** `skins/odyssey/`(680×252, `responsive: true`, 요소 40개, SVG 에셋 13개) — 크림빛 1970s 아날로그 신시사이저 패널 스타일: 9-slice 모듈 박스(`module.svg` inset 5), 컬러 패더 장식(`faders.svg`), 브랜드 스트립(`panel-bg.svg`·`brand.svg`·`badge.svg`), 컬러 키캡 버튼 7종. `builtin::ODYSSEY_JSON`/`odyssey_assets()`/`builtin_assets(id)`로 임베드하고 `builtin_skins()`가 `classic-demo`와 함께 나열
 - CLI `skin`:
   - `skin inspect` — 위젯/바인딩/액션/앵커 규칙 카탈로그 JSON
   - `skin validate <path>` — JSON 진단 리포트(종료 코드 1 = 실패, `elementCount`는 중첩 자식 포함)
@@ -162,7 +163,7 @@
   - **환경 설정**: **로그인 시 자동 시작**, **종료 시 트레이**, **삭제 시 확인**, **삭제 시 휴지통으로 이동**, **폴더 변경 감시** 스위치 — 낙관적 반영·실패 시 롤백, 성공 시 토스트. `종료 시 트레이`를 끄면 트레이 아이콘이 제거되고 창 닫기 시 바로 종료, 켜면 창 닫기 시 트레이로 숨김(트레이 "종료"/`Ctrl+Q`로 완전 종료). `삭제 시 확인`(기본 켜짐)은 삭제 전 확인 메시지 표시 여부, `삭제 시 휴지통으로 이동`(기본 꺼짐)은 목록에서만 삭제할지 실제 파일을 Windows 휴지통으로 이동할지 결정
   - **화면 설정**: `라이브러리`·`재생목록` 두 카드에서 각각 **썸네일 크기(60~160%)**, **앨범 제목 크기(10~24px)·색**, **노래 목록 크기(9~22px)·색**을 슬라이더·색상 선택기로 조절(즉시 반영, 90ms 디바운스 후 `set_appearance`로 저장). **슬라이더를 두 번 클릭하면 그 슬라이더만 기본값**(썸네일 100%, 제목 13px, 노래 12.5px)으로 초기화(`resetAppearanceField`), `기본값` 버튼은 두 팬 모두 초기화
   - **설정 저장**: `실행 파일과 같은 폴더에 저장` 스위치 — 켜면 `settings.json`과 `library-index.sqlite3`를 실행 파일이 있는 폴더로 복사해 휴대용으로 사용(현재 저장 폴더 경로·`앱 데이터 폴더`/`실행 파일 폴더` 배지 표시), 끄면 최신 설정·인덱스를 `%APPDATA%\com.momsory.desktop`으로 되돌리고 실행 파일 폴더 사본 제거. 다음 실행부터는 실행 파일 옆 `settings.json` 존재 여부로 자동 판별하며 스킨·플러그인은 계속 앱 데이터 폴더 사용
-  - **스킨**: 스킨 드롭다운(Modern(기본) / Classic Demo / 사용자 스킨) + `편집`(스킨 메이커 열기)
+  - **스킨**: 스킨 드롭다운(Modern(기본) / Classic Demo / Odyssey Synth / 사용자 스킨) + `편집`(스킨 메이커 열기)
   - **플러그인 · 업데이트**: `플러그인`(사용/전체 개수 → 플러그인 관리자), `업데이트`(현재 버전 표시 → 업데이트 확인 모달). 옵션에서 다른 패널을 열면 옵션은 닫힘
   - 단축키 안내(`Space`, `Ctrl+Q`, `Esc`)
 - **백그라운드 스캔 진행률/취소 표시**: `PlayerState.scanning`이면 사이드바(`불러오는 중… N%` + 진행률 바 + `n / total곡`), 재생목록(`n / total곡 · N%` + 결정적 진행률 바 + **스캔 취소** 버튼), Now Playing(`n / total곡 (N%)`)이 로딩 상태를 표시하고 완료 스냅샷이 오면 실제 목록으로 교체. `scanProgress`가 없으면 인디터미닛 바로 폴백, `player.cancelScan()`은 `cancel_scan` 호출 후 스캔이 끝나면 `스캔을 취소했습니다 (N곡 불러옴)` 토스트 표시
@@ -184,7 +185,14 @@
   - **섬네일 리스트형 보기(앨범당 사진 한 장)**: 폴더(앨범)별로 **하나의 커버 이미지**(`.tl-album-bg` — 자동 인식 커버, 없으면 CoverImage 폴백)를 앨범 블록 전체 배경으로 깔고, 상단 헤더(폴더 제목 `--pl-title-*` + `N곡 · 총 길이`)와 그 아래 **모든 곡 행**이 같은 사진 위에 겹쳐 표시됨(같은 앨범 곡마다 사진이 반복되지 않음). 행 클릭 재생, 현재 앨범·행 강조, 호버/포커스 시 ✕ 제거. 행 높이 `max(36px, 54px × 썸네일 배율, 노래 크기+24px)`·헤더 `max(34px, 제목 크기+18px)`로 화면 설정에 따라 커지고, 앨범 블록을 캔버스에 절대 배치해 80곡 초과 시 앨범·행 창(+overscan)만 렌더(큰 앨범은 보이는 행만, 배경 사진은 블록 전체를 덮음). 필터 변경 시 스크롤 맨 위로
   - 헤더의 **4개 아이콘 토글**(리스트형 / 섬네일 그리드 / 섬네일 리스트형 / 메이슨리 그리드 — 앞 3개는 라이브러리와 동일한 아이콘, 선택은 `playlistView` 설정에 저장)
   - 헤더의 **M3U 저장 / M3U 열기** 버튼(네이티브 저장/열기 다이얼로그, 결과는 토스트로 표시)
-- **스킨 선택**: 옵션 패널의 `스킨` 드롭다운 (Modern(기본) / Classic Demo / 사용자 스킨) + `편집` 버튼
+- **스킨 선택**: 옵션 패널의 `스킨` 드롭다운 (Modern(기본) / Classic Demo / Odyssey Synth / 사용자 스킨) + `편집` 버튼
+- **Odyssey Synth 내장 스킨** (`skins/odyssey/`): 첨부된 1970s 아날로그 신시사이저(ARP Odyssey) 패널 이미지에서 영감을 받은 크림·다크브라운 패널 스킨
+  - `responsive: true`, 680×252 기준: 스테이지가 넓으면(라이브러리 창을 220px까지 줄이면) 가로로 늘어나고 `PROGRAM DISPLAY`·`VOICE / PROGRAM`·`ENVELOPE / TRANSPORT` 모듈과 9-slice 모듈 배경이 함께 확장되며, `OUTPUT / VCA`·`MODULATION` 패더 모듈·하단 브랜드 스트립은 오른쪽/아래에 고정. 스테이지가 680px보다 좁아지면 선언 크기를 유지하고 가로 스크롤
+  - 왼쪽 `PROGRAM DISPLAY`: 커버 아트(다크 스크린 베젤) + 하단 실시간 스펙트럼(18밴드, amber→cream)
+  - 가운데 `VOICE / PROGRAM`: 상태·제목·아티스트·앨범·파일명 바인딩 텍스트, 우상단 `SYNTH` 레드 탭
+  - `ENVELOPE / TRANSPORT`: 현재/전체 시간, 시크 슬라이더(주황 fill·노랑 thumb), 컬러 키캡 버튼 `이전`(파랑)·`재생/일시정지`(주황, 재생 중엔 붉은 pause 아이콘)·`다음`(파랑)·`정지`(다크), 토글 키 `셔플`(amber)·`반복 모드`(teal)·`이퀄라이저`(coral, EQ 패널 열기; active 표시는 `eqEnabled`)
+  - 오른쪽 `OUTPUT / VCA`: 볼륨 슬라이더(LOW/HIGH 라벨), `MOMSORY ANALOG PLAYER` 레드 배지, POWER LED. `MODULATION` 장식 패널: LFO/VCO 세로 패더 2개(amber/red 캡), SYNC/S&H/RING 스위치 장식
+  - 하단 다크 스트립: `MOMSORY · ODYSSEY · MODEL 2813` + `momsory / ODYSSEY` 브랜드 이미지. 모든 색·폰트는 테마 토큰만 사용하며 `skin validate`·`skin preview --size 768x300`로 검증
 - **스킨 렌더러** (`components/skin/`): 활성 스킨이 있으면 Now Playing + Transport 대신 선언형 스킨 패널을 렌더
   - `SkinRenderer`가 요소 트리를 재귀 렌더링(최상위는 절대좌표, `Container`는 자식 좌표의 기준이 되는 `position:absolute` 래퍼 — `clip` 기본 true, `radius`로 둥근 클리핑), `SkinImage`(일반 이미지/단색/9-slice 프레임), `SkinButton`(disabled/누름/hover/alternate 리소스 전환, disabled/active 바인딩), `SkinSlider`(드래그 중 미리보기 후 놓을 때 시크 커밋, 볼륨은 실시간), `SkinSpectrum`(캔버스), `SkinAnimator`(스프라이트 스트립 rAF 애니메이션, `playWhen` 불리언 바인딩), `CoverArt`
   - **반응형 렌더링**: `SkinRenderer`는 래퍼를 자체 `ResizeObserver`(`content-box` — 스크롤바 표시/숨김에도 콜백)로 측정해 `responsive: true`이면 목표 크기 = `max(선언 크기, floor(측정값) - 안전 여백 1px)`(가로·세로)로 `resolvedElements`(tree.ts — 요소를 클론하고 앵커 규칙으로 재배치)를 계산해 렌더. 래퍼는 `flex: 1 1 0` + `min-height: 선언 높이+2px`로 재생목록과 스테이지 세로 여유를 절반씩 나눠 성장하고 가로는 스테이지 폭을 채우며, `overflow-y: hidden`으로 스크롤바 발생을 억제(좁은 창에서는 `overflow-x: auto`로 가로 스크롤). 일반 스킨·편집 캔버스 미리보기·오프라인 프리뷰는 선언 크기 고정
@@ -218,7 +226,7 @@
 
 ## 스킨 만들기
 
-포맷 예시는 `skins/classic-demo/skin.json`, 스키마 카탈로그는 아래 명령으로 확인:
+포맷 예시는 `skins/classic-demo/skin.json`, 반응형·9-slice·컬러 패널 예시는 `skins/odyssey/skin.json`, 스키마 카탈로그는 아래 명령으로 확인:
 
 ```powershell
 target\debug\skin.exe inspect
@@ -291,6 +299,7 @@ momsory/
 │  └─ example-visualizer/      # 내장 예제 시각화 (plugin.json + visualizer.js)
 ├─ plugins-src/example-dsp/    # 예제 DSP 소스 (독립 crate, wasm32 타깃으로 빌드)
 ├─ skins/classic-demo/         # 레퍼런스 스킨 (skin.json + assets/*.svg, 앱에 임베드)
+├─ skins/odyssey/              # 내장 Odyssey Synth 스킨 (responsive 680×252, 13 SVG 에셋, 앱에 임베드)
 ├─ src-tauri/                  # Tauri 2 앱 (커맨드/호스트 루프/트레이/SMTC/폴더 감시/자동 업데이터/자동 시작·단일 인스턴스·창 상태)
 │  └─ src/{lib,watcher,smtc,updater}.rs
 ├─ src/                        # Svelte 5
@@ -400,7 +409,7 @@ cargo test -p momsory --lib
 target\debug\skin.exe validate skins\classic-demo
 ```
 
-> 현재 자동 테스트 **71개 통과**: `app-core` 35(단위 6 + 통합 29), `audio-core` 11, `skin-core` 16, `plugin-host` 6, `momsory` 라이브러리 3(SMTC). `npm run check` 0 errors / 0 warnings.
+> 현재 자동 테스트 **73개 통과**: `app-core` 36(단위 6 + 통합 30), `audio-core` 11, `skin-core` 17, `plugin-host` 6, `momsory` 라이브러리 3(SMTC). `npm run check` 0 errors / 0 warnings.
 - `audio-core` 테스트는 실제 출력 장치가 필요하며, 볼륨 0으로 생성한 WAV를 재생해
   디코딩→리샘플→EQ→스펙트럼→출력→종료→일시정지→시크를 검증합니다.
 - `audio-core`의 ReplayGain 단위 테스트(감쇠 변환·피크 리미팅·부스트 무시), 갭리스 E2E(예약한 다음 WAV가 같은 ring에서 이어지고 `TrackAdvanced` 경계가 맞으며 첫 스트림에 `TrackEnded`가 오지 않음, 경계 후 위치 리셋), 플러그인 체인 E2E를 포함합니다.
@@ -423,6 +432,7 @@ target\debug\skin.exe validate skins\classic-demo
 - `app-core`의 `portable_storage_moves_settings_and_index_and_restores`는 기본 앱 데이터 저장소 경로, `set_portable_storage(true)` 시 `settings.json`·`library-index.sqlite3`를 실행 파일 폴더로 복사·최신 설정 반영·`portable=true`/`storageDir` 전환, 휴대용 중 변경한 설정이 실행 파일 폴더에만 기록되고 앱 데이터 사본은 그대로인지, `new_with_storage` 재시작 복원, `set_portable_storage(false)` 시 최신 설정·인덱스를 앱 데이터로 되돌리고 실행 파일 폴더 사본 제거·일반 시작 복원, 디렉터리를 만들 수 없는 대상에서 오류 후 이전 상태 유지를 검증합니다.
 - `app-core`의 `delete_track_and_folder_move_files_to_recycle_bin`은 재생 중 곡 삭제 시 정지 후 파일이 휴지통으로 이동(`SHFileOperationW`+`FOF_ALLOWUNDO`, 원본 경로 사라짐)·대기열 제거·`excludedTracks`에 남기지 않음·`trackColors` 정리, 폴더 삭제 시 소속 곡 파일 전체 이동·카운트 반환, 단일 파일 소스 삭제 시 소스 항목도 제거, 남은 곡만 재시작 복원을 검증합니다.
 - `app-core`의 `delete_to_trash_defaults_off_and_list_only_delete_keeps_files`는 `confirmDelete` 기본 켜짐·`deleteToTrash` 기본 꺼짐, `set_delete_to_trash(true)` 후 스냅샷·`"deleteToTrash":true` 저장·재시작 복원·끄기, 이전 설정 파일 기본 꺼짐을 검증하고, `delete_track_with_mode(false)`/`delete_folder_with_mode(false)`가 파일을 유지한 채 목록에서만 제거하고 `excludedTracks`에 기록해 폴더 재추가 시 복원되는지 확인합니다.
+- `app-core`의 `odyssey_builtin_skin_loads_with_all_assets`·`skin-core`의 `odyssey_builtin_skin_is_valid_and_renders`는 내장 목록에 `odyssey`/`Odyssey Synth`가 포함되는지, 활성화 시 40개 요소·13개 SVG 에셋 data URL 번들·`responsive=true`가 로드되는지, 재시작 후 활성 스킨이 유지되는지, 오프라인 프리뷰가 PNG로 렌더되는지, `builtin_skins()`/`builtin_assets()`가 classic-demo(7개)와 odyssey(13개)를 구분해 반환하는지 검증합니다.
 - `app-core`의 `remove_source_drops_folder_tracks_and_persists`·`remove_source_matches_plain_configured_paths`는 소스 제거 시 하위 폴더 곡까지 제거·재생 중이 아닌 곡 유지, 재생 중인 곡의 소스 제거 시 정지, 알 수 없는 경로 무동작, 설정 `sources` 저장·재시작 시 미복원, 폴더 재추가 시 곡 복원, 설정에 일반(비 verbatim) 경로가 저장돼 있어도 canonical `\\?\` 트랙 경로가 제거되는지 검증합니다.
 - **반응형 스킨 수동 E2E**(디버그 standalone + WebView2 CDP + 스크린샷): `responsive: true` 중첩 컨테이너 스킨(560×236, main/transport 앵커)으로 기본 창(1120)에서 `wrap=768` → 뷰포트 `768×236`, `main=736px`, `transport=688px`, `prev.left=24` / `play.left=320`(가운데) / `next.left=628`(우측 고정) 확인 → 창을 1440으로 키우면 `wrap=1072` → 뷰포트 `1072×236`, `main=1040`, `transport=992`, `play.left=472`, `next.left=932` → 900으로 줄이면(컴팩트 사이드바) `wrap=604` → 뷰포트 `604×236`, `main=572`, `transport=524`, `play.left=238`, `next.left=464` → 내장 `classic-demo`(비반응형)는 `wrap=1072`에서도 뷰포트 `560×236` 유지 → 스킨 메이커의 `responsive` 체크박스가 켜짐으로 표시되고 편집 미리보기는 `560×236` → 체크 해제 후 저장 시 메인 뷰포트가 `560×236`으로 고정되고 저장된 `skin.json`에 `responsive` 키가 없음 확인. 스크린샷(1120/1440)을 직접 열어 확장 레이아웃 확인
 - **스킨 통합 수동 E2E**(디버그 standalone 빌드 + WebView2 CDP + 스크린샷 확인): 중첩 컨테이너 사용자 스킨을 활성화해 메인 렌더러의 `.sk-container` 2개·560×236 렌더 확인 → 스킨 메이커에서 레이어 15개(중첩 13, 들여쓰기 6/18/30px) 확인 → `main` 컨테이너 선택 시 앵커 4개 활성·clip·자식 수 표시 → `play`(transport 자식) 선택 시 부모 배지·로컬 좌표 표시, 오른쪽 앵커 On/Off에 따라 요약 문구 변경 → 스킨 크기를 760×300으로 키우면 `title` 폭 620·`accent-line` 폭 696(높이 2 유지)·`transport` 680×56·우측 고정 `volume`/`signal-bars`/`next` 이동·`play` 가운데 유지 확인 → `transport` W를 600으로 줄이면 `next` 우측 고정 이동·`play` 중앙 이동·`file` 폭 축소, **Undo로 원복** 확인 → 선택한 컨테이너 안에 새 Text(`text-16`, 로컬 102,8,180×24) 추가 → 저장 후 편집기 닫힘, **메인 렌더러가 760×300 새 번들로 즉시 갱신**, 저장된 `skin.json`의 재배치된 rect·anchor·중첩 `text-16` 확인. 별도로 `skin preview --size 760x300` PNG를 직접 열어 클리핑·둥근 모서리·앵커 재배치를 시각 확인했습니다.
@@ -509,6 +519,11 @@ target\debug\skin.exe validate skins\classic-demo
     - 우클릭 메뉴 `삭제`: 리스트 `Red 1` 우클릭 → 색상 스와치 9개 아래 구분선 + `삭제` 버튼(붉은 톤, `aria-label=곡 삭제`, `title`에 확인·휴지통 설정 안내)·스크린샷 → 클릭 시 메뉴 닫힘·확인 창(`“Red 1” 곡을 재생목록에서 삭제할까요?`, 목록만 안내, 주 버튼 `삭제` 기본 포커스) → 취소 시 6곡·파일 유지, 다시 확인 시 5곡·`Red 1.wav` 유지·`excludedTracks` 1·토스트 `재생목록에서 삭제: Red 1`
     - 사이드바 트리 `Blue 1` 우클릭 메뉴 `삭제`(휴지통 on): 확인 창 `“Blue 1” 곡 파일을 삭제할까요?`+휴지통 안내 → 확인 시 `Blue 1.wav` 제거·휴지통 2→3·`excludedTracks` 1 유지
     - 더블클릭/드래그: 실제 마우스 더블클릭(Now Playing 드래그 영역) → 최대화(`IsZoomed=true`, 창 `-8,-8 2576×1408`) → 0.75초 후 다시 더블클릭 → 원위치 복원(`720,336 1136×729`) → **바로** 실제 마우스로 드래그(+74,+46) → 창이 정확히 `(794,382)`로 이동(+74,+46). 이어서 사이드바 브랜드 헤더 드래그(-48,+28) → `(746,410)`로 이동 확인 후 `Ctrl+Q` 종료. 사용자 기존 설정은 백업 후 원상 복구됨
+  - 19차(내장 Odyssey Synth 스킨): `skin validate`(valid, 40요소) + `skin preview`(680×252 / 768×300 PNG 확인) + 디버그 앱 6곡·4폴더 픽스처 + CDP + 스크린샷:
+    - 옵션 스킨 드롭다운 `[default=Modern (기본), classic-demo=Classic Demo, odyssey=Odyssey Synth]` 확인·스크린샷 → `odyssey` 선택 시 `activeSkin=odyssey`, 스킨 목록에 내장 `Odyssey Synth` 포함
+    - 렌더 DOM: `.skin-wrap.responsive` 뷰포트 767×336(기본 창), 가로 오버플로 0, 이미지 11개(9-slice 모듈 4개는 `.nine` div) 정상 로드, 커버 슬롯 + 스펙트럼 캔버스, 키캡 버튼 7개(`이전 곡, 재생/일시정지, 다음 곡, 정지, 셔플, 반복 모드, 이퀄라이저`)와 슬라이더 2개(`seek`, `volume`), 패널 라벨(`PROGRAM DISPLAY`·`VOICE / PROGRAM`·`ENVELOPE / TRANSPORT`·`OUTPUT / VCA`·`MASTER VOLUME`·`MOMSORY · ODYSSEY · MODEL 2813`)·빈 상태 텍스트 확인·스크린샷
+    - `Red 1` 재생 → 스킨 제목/파일명·커버(및 pause 아이콘)·시크 슬라이더 갱신 확인·스크린샷. `재생/일시정지` 일시정지→재개, `다음 곡` → `Red 2.wav`, `정지` → stopped, `셔플` on/off + active 표시, `반복 모드` → `all` + active, `이퀄라이저` → EQ 패널 열기/닫기, 볼륨 슬라이더 25% 클릭 → `volume≈0.25` 확인
+    - 반응형: 라이브러리 310→220px 드래그(스테이지 확장) 시 뷰포트 767×336 → 857×336(+90), 오버플로 0·이미지 12개(커버 포함) 유지·스크린샷 → 더블클릭으로 310px 복원 → 767×336. 라이브러리 430px(스테이지 648 < 선언 680)에서는 뷰포트 680px 최소 폭 유지·가로 스크롤 32px(왜곡 없음)·스크린샷. `Ctrl+Q` 종료 후 사용자 설정 원상 복구
 
 - **옵션 패널 · 보기 방식 · 음악 폴더 관리**:
   - 사이드바 하단의 플러그인·자동 시작·폴더 감시·스킨·업데이트를 모두 **옵션** 모달(`OptionsPanel.svelte`)로 이동(풋터에는 옵션 버튼만, `Space` 힌트 텍스트 제거). 옵션에서 플러그인 관리자·스킨 메이커·업데이트 모달을 열면 옵션은 자동으로 닫힘

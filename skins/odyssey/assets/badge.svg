@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="84" height="26" viewBox="0 0 84 26">
+  <defs>
+    <linearGradient id="b" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#d64733"/>
+      <stop offset="1" stop-color="#b13226"/>
+    </linearGradient>
+  </defs>
+  <rect x="0.7" y="0.7" width="82.6" height="24.6" rx="3" fill="url(#b)" stroke="#7a2119" stroke-width="1.2"/>
+  <rect x="2.2" y="2.2" width="80" height="5" rx="2" fill="#ffffff" fill-opacity="0.14"/>
+  <text x="42" y="12.5" text-anchor="middle" font-family="'Segoe UI', 'Malgun Gothic', sans-serif" font-size="9.5" font-weight="800" letter-spacing="1.8" fill="#f8ebd3">MOMSORY</text>
+  <text x="42" y="21" text-anchor="middle" font-family="'Segoe UI', sans-serif" font-size="5.4" font-weight="700" letter-spacing="1.7" fill="#f3c4a8">ANALOG PLAYER</text>
+</svg>

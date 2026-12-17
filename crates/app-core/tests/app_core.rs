@@ -2377,3 +2377,44 @@ fn delete_to_trash_defaults_off_and_list_only_delete_keeps_files() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn odyssey_builtin_skin_loads_with_all_assets() {
+    let root = unique_root("odyssey-skin-test");
+    let config = root.join("config").join("settings.json");
+    let mut core = AppCore::new(Some(config.clone())).expect("audio device is required for this test");
+    let listed = core
+        .state()
+        .skins
+        .iter()
+        .find(|skin| skin.id == "odyssey")
+        .cloned()
+        .expect("odyssey listed among built-in skins");
+    assert!(listed.built_in);
+    assert_eq!(listed.name, "Odyssey Synth");
+    assert_eq!(listed.author.as_deref(), Some("momsory"));
+
+    core.set_skin("odyssey").expect("activate odyssey skin");
+    let bundle = core
+        .get_skin_bundle()
+        .expect("bundle query")
+        .expect("odyssey bundle present");
+    assert_eq!(bundle.id, "odyssey");
+    assert_eq!(bundle.skin.name, "Odyssey Synth");
+    assert!(bundle.skin.responsive);
+    assert_eq!(bundle.skin.elements.len(), 40);
+    assert_eq!(bundle.assets.len(), 13);
+    for (src, _) in skin_core::builtin::odyssey_assets() {
+        assert!(bundle.assets.contains_key(src), "asset {src} embedded");
+        assert!(
+            bundle.assets[src].starts_with("data:image/svg+xml;base64,"),
+            "{src} must be an SVG data URL"
+        );
+    }
+    assert_eq!(core.state().active_skin, "odyssey");
+    drop(core);
+
+    let reopened = AppCore::new(Some(config)).expect("reopen with odyssey skin");
+    assert_eq!(reopened.state().active_skin, "odyssey");
+    let _ = fs::remove_dir_all(&root);
+}

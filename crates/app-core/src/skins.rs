@@ -126,7 +126,7 @@ pub fn load_bundle(skins_dir: Option<&Path>, id: &str) -> Result<Option<SkinBund
             let skin =
                 validate_skin(source, None).map_err(|diagnostics| format_diagnostics(&diagnostics))?;
             let mut assets = BTreeMap::new();
-            for (src, content) in builtin::classic_demo_assets() {
+            for (src, content) in builtin::builtin_assets(builtin_id) {
                 assets.insert(src.to_string(), data_url(src, content.as_bytes()));
             }
             return Ok(Some(SkinBundle {

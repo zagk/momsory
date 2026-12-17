@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="72" height="200" viewBox="0 0 72 200">
+  <defs>
+    <linearGradient id="capA" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f2bd52"/>
+      <stop offset="1" stop-color="#c98725"/>
+    </linearGradient>
+    <linearGradient id="capB" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#e2654d"/>
+      <stop offset="1" stop-color="#b3382f"/>
+    </linearGradient>
+    <linearGradient id="capC" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5b8fbd"/>
+      <stop offset="1" stop-color="#2f5d88"/>
+    </linearGradient>
+  </defs>
+  <rect x="0.5" y="0.5" width="71" height="199" rx="3" fill="#f2ede1" stroke="#3d342e"/>
+  <rect x="2.5" y="2.5" width="67" height="195" rx="1.8" fill="none" stroke="#fffaf0" stroke-opacity="0.7" stroke-width="0.8"/>
+  <text x="36" y="15" text-anchor="middle" font-family="'Segoe UI', sans-serif" font-size="5.4" font-weight="700" letter-spacing="0.9" fill="#50453b">MODULATION</text>
+  <path d="M10 21h52" stroke="#c8beac" stroke-width="0.8"/>
+
+  <g font-family="'Segoe UI', sans-serif" font-size="5.6" font-weight="700" fill="#5c4f43" text-anchor="middle">
+    <text x="21" y="31">LFO</text>
+    <text x="21" y="38">FREQ</text>
+    <text x="51" y="31">VCO</text>
+    <text x="51" y="38">PITCH</text>
+  </g>
+
+  <g fill="#3a332e">
+    <rect x="19.7" y="50" width="2.6" height="104" rx="1.3"/>
+    <rect x="49.7" y="50" width="2.6" height="104" rx="1.3"/>
+  </g>
+  <g stroke="#7d7061" stroke-width="0.6" stroke-linecap="round">
+    <path d="M16.8 56h8.4M16.8 68h8.4M16.8 80h8.4M16.8 92h8.4M16.8 104h8.4M16.8 116h8.4M16.8 128h8.4M16.8 140h8.4M16.8 152h8.4"/>
+    <path d="M46.8 56h8.4M46.8 68h8.4M46.8 80h8.4M46.8 92h8.4M46.8 104h8.4M46.8 116h8.4M46.8 128h8.4M46.8 140h8.4M46.8 152h8.4"/>
+  </g>
+
+  <rect x="12.2" y="90" width="18.2" height="11.4" rx="2.2" fill="url(#capA)" stroke="#332a24" stroke-width="0.9"/>
+  <rect x="15" y="92.2" width="12.6" height="1.5" rx="0.75" fill="#ffffff" fill-opacity="0.35"/>
+  <rect x="20" y="95.2" width="2.6" height="1" rx="0.5" fill="#6c4a1b" fill-opacity="0.55"/>
+
+  <rect x="41.6" y="121" width="18.2" height="11.4" rx="2.2" fill="url(#capB)" stroke="#332a24" stroke-width="0.9"/>
+  <rect x="44.4" y="123.2" width="12.6" height="1.5" rx="0.75" fill="#ffffff" fill-opacity="0.3"/>
+  <rect x="49.4" y="126.2" width="2.6" height="1" rx="0.5" fill="#621b17" fill-opacity="0.5"/>
+
+  <rect x="14" y="168" width="8" height="8" rx="1.6" fill="url(#capC)" stroke="#2c2521" stroke-width="0.8"/>
+  <text x="26" y="175" font-family="'Segoe UI', sans-serif" font-size="5.4" font-weight="700" fill="#5c4f43">SYNC</text>
+  <rect x="47" y="168" width="8" height="8" rx="1.6" fill="url(#capB)" stroke="#2c2521" stroke-width="0.8"/>
+  <text x="14" y="183.5" font-family="'Segoe UI', sans-serif" font-size="5.2" font-weight="700" fill="#5c4f43">S&amp;H</text>
+  <text x="36" y="175" font-family="'Segoe UI', sans-serif" font-size="5.4" font-weight="700" fill="#5c4f43">RING</text>
+
+  <path d="M10 188h52" stroke="#c8beac" stroke-width="0.8"/>
+  <text x="36" y="196" text-anchor="middle" font-family="'Segoe UI', sans-serif" font-size="4.8" font-weight="700" letter-spacing="0.6" fill="#7c6e5e">VOLTAGE CONTROLLED</text>
+</svg>

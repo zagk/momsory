@@ -1,0 +1,474 @@
+{
+  "$schema": "https://momsory.app/schema/skin-v1.json",
+  "formatVersion": 1,
+  "id": "odyssey",
+  "name": "Odyssey Synth",
+  "author": "momsory",
+  "description": "크림빛 1970s 아날로그 신시사이저 패널에서 영감을 받은 스킨 — 컬러 패더, 모듈 박스, 브랜드 스트립.",
+  "size": {
+    "width": 680,
+    "height": 252
+  },
+  "responsive": true,
+  "theme": {
+    "colors": {
+      "paper": "#e8e2d4",
+      "paper-light": "#f2ede1",
+      "ink": "#2b2523",
+      "ink-soft": "#51463d",
+      "muted": "#7d6f5f",
+      "line": "#3d342e",
+      "slider-track": "#3a332e",
+      "amber": "#e3a83a",
+      "yellow": "#e6c04a",
+      "brand-orange": "#d8692c",
+      "brand-red": "#c8392b",
+      "cream": "#fff4dc",
+      "screen": "#161b1f",
+      "strip": "#2a2423",
+      "strip-text": "#e9dfcb"
+    },
+    "fonts": {
+      "title": "800 21px 'Segoe UI', 'Malgun Gothic', sans-serif",
+      "body": "600 12.5px 'Segoe UI', 'Malgun Gothic', sans-serif",
+      "mono": "700 10px 'Cascadia Mono', Consolas, monospace",
+      "label": "700 8.5px 'Segoe UI', 'Malgun Gothic', sans-serif",
+      "tiny": "700 7px 'Segoe UI', 'Malgun Gothic', sans-serif"
+    }
+  },
+  "resources": {
+    "panel-bg": { "src": "assets/panel-bg.svg" },
+    "module": { "src": "assets/module.svg" },
+    "faders": { "src": "assets/faders.svg" },
+    "brand": { "src": "assets/brand.svg" },
+    "badge": { "src": "assets/badge.svg" },
+    "play": { "src": "assets/play.svg" },
+    "pause": { "src": "assets/pause.svg" },
+    "prev": { "src": "assets/prev.svg" },
+    "next": { "src": "assets/next.svg" },
+    "stop": { "src": "assets/stop.svg" },
+    "shuffle": { "src": "assets/shuffle.svg" },
+    "repeat": { "src": "assets/repeat.svg" },
+    "eq": { "src": "assets/eq.svg" }
+  },
+  "elements": [
+    {
+      "type": "Image",
+      "id": "bg",
+      "rect": [0, 0, 680, 252],
+      "anchor": ["left", "top", "right", "bottom"],
+      "resource": "panel-bg"
+    },
+
+    {
+      "type": "Image",
+      "id": "mod-display",
+      "rect": [14, 14, 150, 200],
+      "anchor": ["left", "top", "bottom"],
+      "resource": "module",
+      "inset": [5, 5, 5, 5]
+    },
+    {
+      "type": "Text",
+      "id": "txt-display",
+      "rect": [24, 20, 130, 12],
+      "text": "PROGRAM DISPLAY",
+      "style": {
+        "font": "mono",
+        "color": "ink-soft",
+        "letterSpacing": "0.08em",
+        "uppercase": true
+      }
+    },
+    {
+      "type": "Image",
+      "id": "rule-display",
+      "rect": [24, 36, 130, 1],
+      "color": "line",
+      "opacity": 0.45
+    },
+    {
+      "type": "Image",
+      "id": "cover-recess",
+      "rect": [28, 41, 122, 122],
+      "color": "screen",
+      "radius": 6
+    },
+    {
+      "type": "CoverArt",
+      "id": "cover",
+      "rect": [32, 45, 114, 114],
+      "radius": 4
+    },
+    {
+      "type": "Image",
+      "id": "spec-recess",
+      "rect": [24, 162, 130, 42],
+      "anchor": ["left", "bottom"],
+      "color": "screen",
+      "radius": 5
+    },
+    {
+      "type": "Spectrum",
+      "id": "spectrum",
+      "rect": [30, 166, 118, 34],
+      "anchor": ["left", "bottom"],
+      "bars": 18,
+      "style": {
+        "lowColor": "amber",
+        "highColor": "cream",
+        "gap": 2
+      }
+    },
+
+    {
+      "type": "Image",
+      "id": "mod-program",
+      "rect": [176, 14, 284, 102],
+      "anchor": ["left", "top", "right", "bottom"],
+      "resource": "module",
+      "inset": [5, 5, 5, 5]
+    },
+    {
+      "type": "Text",
+      "id": "txt-program",
+      "rect": [187, 20, 170, 12],
+      "text": "VOICE / PROGRAM",
+      "style": {
+        "font": "mono",
+        "color": "ink-soft",
+        "letterSpacing": "0.08em",
+        "uppercase": true
+      }
+    },
+    {
+      "type": "Image",
+      "id": "tab-red",
+      "rect": [426, 20, 22, 10],
+      "anchor": ["right", "top"],
+      "color": "brand-red",
+      "radius": 2
+    },
+    {
+      "type": "Text",
+      "id": "txt-tab",
+      "rect": [426, 21, 22, 8],
+      "anchor": ["right", "top"],
+      "text": "SYNTH",
+      "style": {
+        "font": "tiny",
+        "color": "cream",
+        "align": "center",
+        "letterSpacing": "0.05em"
+      }
+    },
+    {
+      "type": "Text",
+      "id": "title",
+      "rect": [187, 36, 262, 30],
+      "anchor": ["left", "top", "right"],
+      "bind": "track.title",
+      "fallback": "재생할 곡을 선택하세요",
+      "style": {
+        "font": "title",
+        "color": "ink"
+      }
+    },
+    {
+      "type": "Text",
+      "id": "artist",
+      "rect": [187, 68, 262, 18],
+      "anchor": ["left", "top", "right"],
+      "bind": "track.artist",
+      "fallback": "아티스트 정보 없음",
+      "style": {
+        "font": "body",
+        "color": "ink-soft"
+      }
+    },
+    {
+      "type": "Text",
+      "id": "album",
+      "rect": [187, 88, 155, 14],
+      "bind": "track.album",
+      "fallback": "앨범 정보 없음",
+      "style": {
+        "font": "mono",
+        "color": "muted"
+      }
+    },
+    {
+      "type": "Text",
+      "id": "file",
+      "rect": [345, 88, 104, 14],
+      "anchor": ["right", "top"],
+      "bind": "track.fileName",
+      "style": {
+        "font": "mono",
+        "color": "muted",
+        "align": "right"
+      }
+    },
+
+    {
+      "type": "Image",
+      "id": "mod-transport",
+      "rect": [176, 124, 284, 90],
+      "anchor": ["left", "top", "right", "bottom"],
+      "resource": "module",
+      "inset": [5, 5, 5, 5]
+    },
+    {
+      "type": "Text",
+      "id": "txt-transport",
+      "rect": [187, 130, 180, 12],
+      "text": "ENVELOPE / TRANSPORT",
+      "style": {
+        "font": "mono",
+        "color": "ink-soft",
+        "letterSpacing": "0.08em",
+        "uppercase": true
+      }
+    },
+    {
+      "type": "Text",
+      "id": "time-current",
+      "rect": [187, 146, 42, 14],
+      "bind": "player.positionText",
+      "fallback": "0:00",
+      "style": {
+        "font": "mono",
+        "color": "ink",
+        "align": "left"
+      }
+    },
+    {
+      "type": "SeekBar",
+      "id": "seek",
+      "rect": [233, 146, 166, 16],
+      "anchor": ["left", "top", "right"],
+      "bind": "player.positionMs",
+      "maxBind": "player.durationMs",
+      "action": "player.seek",
+      "style": {
+        "trackColor": "slider-track",
+        "fillColor": "brand-orange",
+        "thumbColor": "yellow",
+        "thumbSize": 12,
+        "trackHeight": 6
+      }
+    },
+    {
+      "type": "Text",
+      "id": "time-total",
+      "rect": [408, 146, 40, 14],
+      "anchor": ["right", "top"],
+      "bind": "player.durationText",
+      "fallback": "0:00",
+      "style": {
+        "font": "mono",
+        "color": "ink",
+        "align": "right"
+      }
+    },
+    {
+      "type": "Button",
+      "id": "btn-prev",
+      "rect": [186, 170, 34, 34],
+      "anchor": ["left", "bottom"],
+      "resource": "prev",
+      "action": "player.previous",
+      "tooltip": "이전 곡",
+      "disabledWhen": "player.queueEmpty"
+    },
+    {
+      "type": "Button",
+      "id": "btn-play",
+      "rect": [227, 167, 40, 40],
+      "anchor": ["left", "bottom"],
+      "resource": "play",
+      "alternate": { "when": "player.playing", "resource": "pause" },
+      "action": "player.togglePlay",
+      "tooltip": "재생/일시정지",
+      "disabledWhen": "player.queueEmpty"
+    },
+    {
+      "type": "Button",
+      "id": "btn-next",
+      "rect": [274, 170, 34, 34],
+      "anchor": ["left", "bottom"],
+      "resource": "next",
+      "action": "player.next",
+      "tooltip": "다음 곡",
+      "disabledWhen": "player.queueEmpty"
+    },
+    {
+      "type": "Button",
+      "id": "btn-stop",
+      "rect": [315, 170, 34, 34],
+      "anchor": ["left", "bottom"],
+      "resource": "stop",
+      "action": "player.stop",
+      "tooltip": "정지",
+      "disabledWhen": "player.stopped"
+    },
+    {
+      "type": "Button",
+      "id": "btn-shuffle",
+      "rect": [357, 175, 26, 26],
+      "anchor": ["right", "bottom"],
+      "resource": "shuffle",
+      "action": "player.toggleShuffle",
+      "tooltip": "셔플",
+      "activeWhen": "player.shuffle"
+    },
+    {
+      "type": "Button",
+      "id": "btn-repeat",
+      "rect": [390, 175, 26, 26],
+      "anchor": ["right", "bottom"],
+      "resource": "repeat",
+      "action": "player.cycleRepeat",
+      "tooltip": "반복 모드",
+      "activeWhen": "player.repeatActive"
+    },
+    {
+      "type": "Button",
+      "id": "btn-eq",
+      "rect": [423, 175, 26, 26],
+      "anchor": ["right", "bottom"],
+      "resource": "eq",
+      "action": "player.toggleEq",
+      "tooltip": "이퀄라이저",
+      "activeWhen": "player.eqEnabled"
+    },
+
+    {
+      "type": "Image",
+      "id": "mod-output",
+      "rect": [472, 14, 112, 200],
+      "anchor": ["right", "top", "bottom"],
+      "resource": "module",
+      "inset": [5, 5, 5, 5]
+    },
+    {
+      "type": "Text",
+      "id": "txt-output",
+      "rect": [482, 20, 92, 12],
+      "anchor": ["right", "top"],
+      "text": "OUTPUT / VCA",
+      "style": {
+        "font": "mono",
+        "color": "ink-soft",
+        "letterSpacing": "0.08em",
+        "uppercase": true
+      }
+    },
+    {
+      "type": "Slider",
+      "id": "volume",
+      "rect": [484, 64, 88, 18],
+      "anchor": ["right", "top"],
+      "bind": "player.volume",
+      "action": "player.setVolume",
+      "style": {
+        "trackColor": "slider-track",
+        "fillColor": "brand-orange",
+        "thumbColor": "yellow",
+        "thumbSize": 14,
+        "trackHeight": 6
+      }
+    },
+    {
+      "type": "Text",
+      "id": "txt-low",
+      "rect": [484, 86, 26, 10],
+      "anchor": ["right", "top"],
+      "text": "LOW",
+      "style": {
+        "font": "tiny",
+        "color": "muted",
+        "align": "left"
+      }
+    },
+    {
+      "type": "Text",
+      "id": "txt-high",
+      "rect": [546, 86, 26, 10],
+      "anchor": ["right", "top"],
+      "text": "HIGH",
+      "style": {
+        "font": "tiny",
+        "color": "muted",
+        "align": "right"
+      }
+    },
+    {
+      "type": "Text",
+      "id": "txt-volume",
+      "rect": [482, 100, 92, 12],
+      "anchor": ["right", "top"],
+      "text": "MASTER VOLUME",
+      "style": {
+        "font": "mono",
+        "color": "muted",
+        "align": "center"
+      }
+    },
+    {
+      "type": "Image",
+      "id": "badge",
+      "rect": [486, 122, 84, 26],
+      "anchor": ["right", "bottom"],
+      "resource": "badge"
+    },
+    {
+      "type": "Image",
+      "id": "power-led",
+      "rect": [488, 166, 9, 9],
+      "anchor": ["right", "bottom"],
+      "color": "brand-orange",
+      "radius": 4.5
+    },
+    {
+      "type": "Text",
+      "id": "txt-power",
+      "rect": [503, 164, 62, 12],
+      "anchor": ["right", "bottom"],
+      "text": "POWER",
+      "style": {
+        "font": "tiny",
+        "color": "ink-soft",
+        "letterSpacing": "0.1em"
+      }
+    },
+
+    {
+      "type": "Image",
+      "id": "mod-faders",
+      "rect": [594, 14, 72, 200],
+      "anchor": ["right", "top", "bottom"],
+      "resource": "faders"
+    },
+
+    {
+      "type": "Text",
+      "id": "txt-strip",
+      "rect": [16, 234, 330, 14],
+      "anchor": ["left", "bottom"],
+      "text": "MOMSORY  ·  ODYSSEY  ·  MODEL 2813",
+      "style": {
+        "font": "mono",
+        "color": "strip-text",
+        "letterSpacing": "0.12em"
+      }
+    },
+    {
+      "type": "Image",
+      "id": "brand",
+      "rect": [530, 230, 134, 18],
+      "anchor": ["right", "bottom"],
+      "resource": "brand"
+    }
+  ]
+}

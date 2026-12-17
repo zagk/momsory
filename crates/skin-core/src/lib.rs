@@ -259,6 +259,28 @@ mod tests {
     }
 
     #[test]
+    fn odyssey_builtin_skin_is_valid_and_renders() {
+        let skin = validate_skin(builtin::ODYSSEY_JSON, None).expect("odyssey skin must be valid");
+        assert_eq!(skin.id, "odyssey");
+        assert!(skin.responsive, "odyssey stretches with the stage");
+        assert_eq!(skin.elements.len(), 40);
+        let assets: std::collections::BTreeMap<String, Vec<u8>> = builtin::odyssey_assets()
+            .into_iter()
+            .map(|(src, content)| (src.to_string(), content.as_bytes().to_vec()))
+            .collect();
+        assert_eq!(assets.len(), 13);
+        for resource in skin.resources.values() {
+            assert!(assets.contains_key(&resource.src), "missing asset {}", resource.src);
+        }
+        let png = preview::render_preview(&skin, &assets, 1.0).expect("render odyssey preview");
+        assert_eq!(&png[..4], &[0x89, b'P', b'N', b'G']);
+        let ids: Vec<&str> = builtin::builtin_skins().iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, vec!["classic-demo", "odyssey"]);
+        assert_eq!(builtin::builtin_assets("odyssey").len(), 13);
+        assert_eq!(builtin::builtin_assets("classic-demo").len(), 7);
+    }
+
+    #[test]
     fn invalid_skin_reports_actionable_diagnostics() {
         let source = r##"{
           "formatVersion": 1,
