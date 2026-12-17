@@ -41,6 +41,7 @@ function emptyState(): PlayerState {
     eqGains: new Array(EQ_BANDS).fill(0),
     playlistView: "list",
     libraryView: "list",
+    libraryWidth: 310,
     smartPlaylists: [],
     customTemplates: [],
     activeSkin: "default",
@@ -598,6 +599,19 @@ class PlayerStore {
     this.state.libraryView = view;
     try {
       await api.setLibraryView(view);
+    } catch (error) {
+      this.reportError(error);
+    }
+  }
+
+  /** Persists the resized library pane width (220..560 px). */
+  async setLibraryWidth(width: number) {
+    if (!Number.isFinite(width)) return;
+    const next = Math.round(Math.min(560, Math.max(220, width)));
+    if (this.state.libraryWidth === next) return;
+    this.state.libraryWidth = next;
+    try {
+      await api.setLibraryWidth(next);
     } catch (error) {
       this.reportError(error);
     }

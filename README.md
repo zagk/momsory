@@ -31,7 +31,8 @@
 - **ReplayGain 모드**: `off`/`track`/`album` (설정 저장). 태그에서 `ReplayGainTrackGain/Peak`, `ReplayGainAlbumGain/Peak` 파싱(`"-7.13 dB"` 등), 앨범 모드는 앨범 태그가 없으면 트랙 태그로 폴백. 재생 시작·모드 변경·갭리스 다음 곡 예약 시 각 트랙의 선형 게인을 계산해 엔진에 전달
 - **갭리스 예약/핸드오프**: 현재 곡 재생 시 다음 곡(반복/셔플 규칙 반영: 한 곡 반복은 같은 곡, 전체 반복은 순환)의 경로·게인·serial을 미리 예약. `TrackAdvanced` 이벤트로 받은 경계 프레임에 재생이 도달하면 UI의 현재 곡/셔플 위치를 전환하고 그 다음 곡을 이어서 예약. 시크·큐 변경·반복/셔플 변경 시 예약을 갱신
 - **EQ 상태**: enabled, 10밴드 게인
-- **보기 방식**: 재생목록 보기 `playlistView` = `list` / `gallery` / `thumbnail`, 라이브러리 보기 `libraryView` = `list` / `grid` / `thumbnail` (설정에 저장·재시작 복원). 왼쪽 라이브러리는 폴더별 그룹(폴더 라벨·커버·곡 수·총 길이)
+- **보기 방식**: 재생목록 보기 `playlistView` = `list` / `gallery` / `thumbnail` / `masonry`, 라이브러리 보기 `libraryView` = `list` / `grid` / `thumbnail` (설정에 저장·재시작 복원). 왼쪽 라이브러리는 폴더별 그룹(폴더 라벨·커버·곡 수·총 길이)
+- **라이브러리 창 너비**: `libraryWidth`(기본 310px, 220~560px 클램프, `set_library_width(width)`로 저장·재시작 복원, 비정상 값 거부·범위 밖 설정은 로드 시 클램프)
 - **재생목록 관리**: 곡 제거(제외 목록에 기록 → 재시작 후에도 유지, 해당 폴더를 다시 추가하면 복원), 폴더 단위 제거, **소스 제거**(`remove_source(path)` — 지정한 음악 폴더/파일 소스를 설정에서 제거하고 그 안의 모든 곡(하위 폴더 포함)을 대기열에서 제거, 재시작 후에도 유지, 일반 경로와 `\\?\` 경로 모두 매칭), 수동 드래그 순서 저장, M3U 저장·불러오기(절대경로·`file://` URL·상대경로 지원, UTF-8 확장 M3U)
 - **재생목록 정렬**: `sort_queue(key, descending)` — `title` / `artist` / `album` / `duration` / `fileName` / `folder`. 대소문자 무시 비교, 2차 기준(아티스트→제목, 앨범→아티스트→제목 등)으로 안정 정렬, 아티스트·앨범이 없는 곡은 방향과 무관하게 뒤로. 현재 곡은 `current_index`가 따라가 재생/일시정지가 유지되고, 셔플 순서 재구성·갭리스 다음 곡 재예약 후 `trackOrder` 저장
 - **고급 검색** (`search.rs`): 공백 구분 다중어(AND), `"문구"`, `-단어`(제외), 필드 지정 `title:` `artist:` `album:` `file:`(파일명+상대경로) `path:`(절대+상대경로) `folder:`(폴더 라벨+절대 폴더) `ext:`(확장자 정확 일치), 필드에 큰따옴표 값(`artist:"Pink Floyd"`), 알 수 없는 접두사(`foo:bar`)는 일반 텍스트로 검색. `search_queue(query)`가 대기열 순서의 일치 인덱스 목록 반환
@@ -96,11 +97,11 @@
 
 ### Tauri — `src-tauri` (얇은 어댑터)
 - 호스트 루프 ~30Hz: `tick()` 호출 → `player:state`(변경 시), `player:position`(~10Hz 앵커), `player:spectrum`(재생 중 32밴드)
-- 커맨드 46개:
+- 커맨드 47개:
   `get_state`, `add_paths`, `read_cover`, `play_index`, `toggle_pause`, `next_track`, `prev_track`,
   `stop`, `seek`, `set_volume`, `set_repeat_mode`, `set_shuffle`, `set_eq_enabled`, `set_eq_gains`,
-  `set_playlist_view`, `set_library_view`, `remove_source`, `set_spectrum_active`, `clear_error`,
-  `remove_track`, `remove_folder`,
+  `set_playlist_view`, `set_library_view`, `set_library_width`, `remove_source`,
+  `set_spectrum_active`, `clear_error`, `remove_track`, `remove_folder`,
   `move_track`, `sort_queue`, `search_tracks`, `save_smart_playlist`, `delete_smart_playlist`,
   `export_m3u`, `import_m3u`, `get_skin_bundle`, `set_skin`, `get_skin_bundle_for`, `save_skin`,
   `set_plugin_enabled`, `set_plugin_param`, `get_visualizer_script`, `set_replay_gain_mode`,
@@ -135,10 +136,11 @@
   - `cancel_scan` 커맨드는 스캔 중일 때 `ScanState`의 취소 플래그를 세우고 `true` 반환. 워커는 다음 파일 경계에서 중단하고 stderr에 `[scan] 초기 스캔 취소: n/total곡 (+a -r ~u)`, 완료 시 `[scan] 초기 스캔 완료: n/total곡 (...)` 기록
 
 ### Svelte 5 — `src/`
-- **라이브러리 사이드바**: 폴더별 그룹(자동 인식 커버 포함). 헤더의 **3개 아이콘 토글**로 보기 전환(선택은 `libraryView` 설정에 저장)
+- **라이브러리 사이드바**: 폴더별 그룹(자동 인식 커버 포함). 헤더의 **3개 아이콘 토글**로 보기 전환(선택은 `libraryView` 설정에 저장). 상단의 "음악 폴더 추가" 버튼은 옵션과 중복되어 제거(폴더 추가는 옵션 또는 창 드래그&드롭)
   - **리스트형**(`list`): 폴더 트리 + 접기/펼치기 + 곡 목록(제목·시간), 클릭 재생
   - **섬네일 – 사각 그리드**(`grid`): 2열 정사각 커버 타일(폴더 커버·곡 수 배지·호버 재생 아이콘·폴더명·총 길이/곡 수), 타일 클릭 시 폴더 첫 곡 재생, 현재 곡이 속한 폴더 강조
   - **섬네일 리스트형 – 가로로 길게 제목 바탕에 섬네일**(`thumbnail`): 가로로 긴 56px 행의 배경에 커버를 깔고 어두운 그라데이션 위에 폴더명·곡 수·총 길이를 겹쳐 표시, 클릭 시 첫 곡 재생
+  - **창 너비 드래그 조절**: 사이드바 오른쪽 경계의 핸들(`.lib-resizer`, `role="separator"`, `col-resize` 커서)을 좌우로 드래그하면 라이브러리 창이 220~560px 범위에서 실시간으로 조절되고(`App.svelte`가 그리드 열 너비를 직접 갱신, 드래그 중 주황색 핸들 강조), 놓을 때 `set_library_width`로 설정 저장. **더블클릭**하면 310px로 초기화. 창 너비 변경은 라이브러리 보기·메이슨리 열 수·반응형 스킨이 즉시 재계산됨
   - 하단 풋터에는 `Space` 힌트와 **옵션** 버튼만 두고, 플러그인·자동 시작·폴더 감시·스킨·업데이트는 모두 옵션 패널로 이동
 - **옵션 패널** (`OptionsPanel.svelte`): 사이드바 **옵션** 버튼 → 모달(Esc·바깥 클릭·✕ 닫기)
   - **음악 폴더**: 지정된 소스 폴더 목록(경로·✕ 제거)과 `음악 폴더 추가` 버튼 — 폴더를 지정하면 하위 폴더까지 모든 오디오 파일을 자동으로 읽어 폴더별로 정리(`add_paths`), 현재 곡 수·폴더 수 표시. 소스가 없으면 안내 표시
@@ -148,7 +150,7 @@
   - 단축키 안내(`Space`, `Ctrl+Q`, `Esc`)
 - **백그라운드 스캔 진행률/취소 표시**: `PlayerState.scanning`이면 사이드바(`불러오는 중… N%` + 진행률 바 + `n / total곡`), 재생목록(`n / total곡 · N%` + 결정적 진행률 바 + **스캔 취소** 버튼), Now Playing(`n / total곡 (N%)`)이 로딩 상태를 표시하고 완료 스냅샷이 오면 실제 목록으로 교체. `scanProgress`가 없으면 인디터미닛 바로 폴백, `player.cancelScan()`은 `cancel_scan` 호출 후 스캔이 끝나면 `스캔을 취소했습니다 (N곡 불러옴)` 토스트 표시
 - **자동 업데이트 UI** (`UpdateDialog.svelte`): 옵션 → **업데이트** → 모달에서 `확인 중` / `최신 버전(vX)` / `새 버전 vY 사용 가능`(현재 버전·게시일·릴리스 노트·`지금 설치`) / `다운로드 중`(진행률 바 `role="progressbar"`·`aria-valuenow`·MB) / `설치 프로그램을 실행하는 중` / `완료` / `오류`(한국어 메시지 + `다시 확인`)를 표시. `updater:progress` 이벤트 구독, Esc·✕ 닫기(다운로드·설치 중에는 잠금), 오류 화면에 엔드포인트 설정·`MOMSORY_UPDATER_ENDPOINT` 안내 표시
-- **폴더 추가**: "음악 폴더 추가" 버튼(다중 선택) 또는 **창으로 폴더/파일 드래그&드롭** → 대기열에 추가(기존 재생 유지). 드래그 중 오버레이 표시
+- **폴더 추가**: 옵션의 "음악 폴더 추가" 버튼(다중 선택) 또는 **창으로 폴더/파일 드래그&드롭** → 대기열에 추가(기존 재생 유지). 드래그 중 오버레이 표시
 - **Now Playing**: 커버 아트(자동 인식) 또는 회전 바이닐, 메타데이터, 형식 배지, 실시간 스펙트럼 캔버스(기본 바 또는 **활성 시각화 플러그인**)
 - **Transport**: 이전/재생·일시정지/다음/정지, 시크, 볼륨(뮤트), **셔플·반복(off→all→one)·EQ 토글·ReplayGain 전환(끔→트랙 `T`→앨범 `A`)**
 - **이퀄라이저 패널**: 10밴드 세로 슬라이더(±12dB, 실시간 반영), 프리셋 8종 + 초기화, ON/OFF
@@ -161,9 +163,10 @@
   - **고급 검색**(헤더 검색창): 입력한 검색식을 Rust `search_tracks`로 보내 일치하는 **대기열 인덱스**를 받아 모든 보기(리스트형·섬네일 그리드·섬네일 리스트형)에 적용(입력/대기열 내용 변경 시 재검색, 오래된 응답 무시). 결과 개수 `3/4` 표시, 결과 없음 안내에 검색 문법 힌트 표시
   - **스마트 재생목록**(검색창 왼쪽 북마크 버튼): 저장된 검색식 목록 팝업 — 항목 클릭으로 필터 적용, 현재 검색식을 이름으로 저장(같은 이름 덮어쓰기, 최대 20개), 항목별 삭제. 현재 필터와 같은 검색식은 북마크 강조·이름 입력 자동 채움. Esc·바깥 클릭으로 닫기, 저장/삭제는 토스트와 `smartPlaylists` 상태로 반영
   - **정렬 도구**(헤더): 기준 선택(`제목순`/`아티스트순`/`앨범순`/`시간순`/`파일명순`/`폴더순`) 시 즉시 정렬, ↑/↓ 버튼으로 방향 전환(기준 유지). 현재 곡·재생 상태 유지, 정렬 결과는 토스트로 알리고 순서는 Rust 설정에 저장. 필터 중에도 전체 대기열이 정렬되며 결과 순서도 함께 갱신
-  - **갤러리(섬네일 그리드) 보기**: 폴더별 카드 그리드. 카드 커버(자동 인식, 없으면 플레이스홀더), 폴더 내 곡 목록, 커버 클릭 시 폴더 첫 곡 재생, 카드의 ✕로 **폴더 제거**
+  - **갤러리(섬네일 그리드) 보기**: 폴더별 카드 그리드. 카드 커버(자동 인식, 없으면 플레이스홀더), 폴더 내 곡 목록(최대 152px 내 스크롤), 커버 클릭 시 폴더 첫 곡 재생, 카드의 ✕로 **폴더 제거**
+  - **메이슨리 그리드 보기**: [react-photo-gallery(column layout)](https://github.com/iceikiru/react-masonry-gallery)의 "가장 짧은 열에 다음 항목 삽입" 방식과 [masonry-snap-grid-layout](https://github.com/khachatryan-dev/masonry-snap-grid-layout)의 JS 메이슨리(고정 최소 열 폭·간격·반응형 열 수·가상화)를 참고한 **가장 짧은 열 우선(shortest-column-first) JS 레이아웃**. 폴더 카드(정사각 커버+곡 수 배지+제목/총 길이/곡 수+**전체 곡 목록** — 내부 스크롤 없이 모든 곡 행 표시, 현재 곡 강조)를 카드 높이 추정치(커버 폭+메타+곡 수×28px)로 계산해 매 카드를 현재 가장 낮은 열에 배치. 열 수 = `floor((컨테이너 폭+14)/(236+14))` (최소 1열), 컨테이너 폭은 `bind:clientWidth`로 측정해 창 크기·**라이브러리 창 너비 드래그** 시 자동 재배치. 헤더에 `N개 폴더 · M열` 표시, 폴더 카드·곡 행은 갤러리와 같은 공용 스니펫(`folderCard`) 사용
   - **섬네일 리스트형 보기**: 가로로 긴 60px 행(행 간격 68px)의 배경에 곡 커버를 깔고 왼쪽 어두운 그라데이션 위에 번호/이퀄라이저·제목·아티스트를, 오른쪽에 시간을 겹쳐 표시. 행 클릭 재생, 현재 곡 강조, 호버/포커스 시 ✕ 제거 버튼. 80곡 초과 시 고정 간격(68px) 가상 스크롤(overscan 6행)로 창만 렌더, 필터 변경 시 스크롤 맨 위로
-  - 헤더의 **3개 아이콘 토글**(리스트형 / 섬네일 그리드 / 섬네일 리스트형 — 라이브러리와 동일한 아이콘, 선택은 `playlistView` 설정에 저장)
+  - 헤더의 **4개 아이콘 토글**(리스트형 / 섬네일 그리드 / 섬네일 리스트형 / 메이슨리 그리드 — 앞 3개는 라이브러리와 동일한 아이콘, 선택은 `playlistView` 설정에 저장)
   - 헤더의 **M3U 저장 / M3U 열기** 버튼(네이티브 저장/열기 다이얼로그, 결과는 토스트로 표시)
 - **스킨 선택**: 옵션 패널의 `스킨` 드롭다운 (Modern(기본) / Classic Demo / 사용자 스킨) + `편집` 버튼
 - **스킨 렌더러** (`components/skin/`): 활성 스킨이 있으면 Now Playing + Transport 대신 선언형 스킨 패널을 렌더
@@ -379,7 +382,7 @@ cargo test -p momsory --lib
 target\debug\skin.exe validate skins\classic-demo
 ```
 
-> 현재 자동 테스트 **63개 통과**: `app-core` 27(단위 6 + 통합 21), `audio-core` 11, `skin-core` 16, `plugin-host` 6, `momsory` 라이브러리 3(SMTC). `npm run check` 0 errors / 0 warnings.
+> 현재 자동 테스트 **64개 통과**: `app-core` 28(단위 6 + 통합 22), `audio-core` 11, `skin-core` 16, `plugin-host` 6, `momsory` 라이브러리 3(SMTC). `npm run check` 0 errors / 0 warnings.
 - `audio-core` 테스트는 실제 출력 장치가 필요하며, 볼륨 0으로 생성한 WAV를 재생해
   디코딩→리샘플→EQ→스펙트럼→출력→종료→일시정지→시크를 검증합니다.
 - `audio-core`의 ReplayGain 단위 테스트(감쇠 변환·피크 리미팅·부스트 무시), 갭리스 E2E(예약한 다음 WAV가 같은 ring에서 이어지고 `TrackAdvanced` 경계가 맞으며 첫 스트림에 `TrackEnded`가 오지 않음, 경계 후 위치 리셋), 플러그인 체인 E2E를 포함합니다.
@@ -393,7 +396,8 @@ target\debug\skin.exe validate skins\classic-demo
 - `app-core`의 `background_scan_reports_progress_and_honors_cancel`은 12곡(3폴더×4) 소스에서 진행 틱 `(0,12)…(5,12)` 중 5번째에서 취소 플래그를 세워 `BackgroundScan { cancelled:true, scanned:5, total:12, tracks:5 }`와 `skip retain`(부분 큐만 반영)을 확인하고, `finish_background_scan` 후 `scanning=false`·`scanProgress=None`·대기열 5곡, 이어서 다시 전체 스캔하면 `added=7`로 총 12곡이 채워지는지 검증합니다.
 - `app-core`의 `custom_templates_save_overwrite_delete_and_persist`는 Container 템플릿 저장(이름 trim, 기본 anchor 생략 정규화, state·tick 스냅샷 반영), 이름 대소문자 무시 덮어쓰기, 빈 이름·40자 초과·제어 문자·비 Container·알 수 없는 type·크기 4px/5000px 거부, 재시작 복원, 최대 20개 제한(제한에서도 기존 이름 덮어쓰기 허용), 대소문자 무시 삭제·없는 이름 무동작, 설정 파일 `customTemplates` 저장을 검증합니다.
 - `momsory` 라이브러리 테스트 `smtc::imp::tests::{button_state_follows_queue_and_playback, thumbnail_key_tracks_cover_identity, winrt_paths_strip_verbatim_prefix}`는 큐 길이·반복 모드·재생 상태별 SMTC 버튼 활성 상태(빈 큐 전부 비활성, 한 곡·반복 off에서 다음/이전 비활성, 반복 시 활성, 재생/일시정지/정지)와 썸네일 식별자(커버 없음/사라진 커버 → 대체 아이콘, 같은 커버를 쓰는 다른 곡은 동일 키=캐시 히트, 커버 파일 내용 변경 시 키 변경), 그리고 WinRT에 넘기는 커버 경로의 `\\?\`·`\\?\UNC\` 접두사 제거를 검증합니다.
-- `app-core`의 `library_and_playlist_views_persist`는 기본 보기(list/list), `set_library_view(Grid)`·`set_playlist_view(Thumbnail)` 후 `tick()` 스냅샷과 설정 파일(`"libraryView":"grid"`, `"playlistView":"thumbnail"`), 재시작 복원, `libraryView=thumbnail`·`playlistView=gallery` 조합 저장, 새 키가 없는 이전 설정 파일의 list 폴백을 검증합니다.
+- `app-core`의 `library_and_playlist_views_persist`는 기본 보기(list/list), `set_library_view(Grid)`·`set_playlist_view(Thumbnail)` 후 `tick()` 스냅샷과 설정 파일(`"libraryView":"grid"`, `"playlistView":"thumbnail"`), 재시작 복원, `libraryView=thumbnail`·`playlistView=masonry`/`gallery` 조합 저장, 새 키가 없는 이전 설정 파일의 list 폴백을 검증합니다.
+- `app-core`의 `library_width_clamps_and_persists`는 기본 너비 310, `set_library_width(432)` 후 스냅샷·설정 파일(`"libraryWidth":432.0`), 220/560 클램프, `NaN` 거부(이전 값 유지), 재시작 복원, 설정 파일의 범위 밖 값(9999→560) 로드 시 클램프, 필드 없는 이전 설정의 기본값 310을 검증합니다.
 - `app-core`의 `remove_source_drops_folder_tracks_and_persists`·`remove_source_matches_plain_configured_paths`는 소스 제거 시 하위 폴더 곡까지 제거·재생 중이 아닌 곡 유지, 재생 중인 곡의 소스 제거 시 정지, 알 수 없는 경로 무동작, 설정 `sources` 저장·재시작 시 미복원, 폴더 재추가 시 곡 복원, 설정에 일반(비 verbatim) 경로가 저장돼 있어도 canonical `\\?\` 트랙 경로가 제거되는지 검증합니다.
 - **반응형 스킨 수동 E2E**(디버그 standalone + WebView2 CDP + 스크린샷): `responsive: true` 중첩 컨테이너 스킨(560×236, main/transport 앵커)으로 기본 창(1120)에서 `wrap=768` → 뷰포트 `768×236`, `main=736px`, `transport=688px`, `prev.left=24` / `play.left=320`(가운데) / `next.left=628`(우측 고정) 확인 → 창을 1440으로 키우면 `wrap=1072` → 뷰포트 `1072×236`, `main=1040`, `transport=992`, `play.left=472`, `next.left=932` → 900으로 줄이면(컴팩트 사이드바) `wrap=604` → 뷰포트 `604×236`, `main=572`, `transport=524`, `play.left=238`, `next.left=464` → 내장 `classic-demo`(비반응형)는 `wrap=1072`에서도 뷰포트 `560×236` 유지 → 스킨 메이커의 `responsive` 체크박스가 켜짐으로 표시되고 편집 미리보기는 `560×236` → 체크 해제 후 저장 시 메인 뷰포트가 `560×236`으로 고정되고 저장된 `skin.json`에 `responsive` 키가 없음 확인. 스크린샷(1120/1440)을 직접 열어 확장 레이아웃 확인
 - **스킨 통합 수동 E2E**(디버그 standalone 빌드 + WebView2 CDP + 스크린샷 확인): 중첩 컨테이너 사용자 스킨을 활성화해 메인 렌더러의 `.sk-container` 2개·560×236 렌더 확인 → 스킨 메이커에서 레이어 15개(중첩 13, 들여쓰기 6/18/30px) 확인 → `main` 컨테이너 선택 시 앵커 4개 활성·clip·자식 수 표시 → `play`(transport 자식) 선택 시 부모 배지·로컬 좌표 표시, 오른쪽 앵커 On/Off에 따라 요약 문구 변경 → 스킨 크기를 760×300으로 키우면 `title` 폭 620·`accent-line` 폭 696(높이 2 유지)·`transport` 680×56·우측 고정 `volume`/`signal-bars`/`next` 이동·`play` 가운데 유지 확인 → `transport` W를 600으로 줄이면 `next` 우측 고정 이동·`play` 중앙 이동·`file` 폭 축소, **Undo로 원복** 확인 → 선택한 컨테이너 안에 새 Text(`text-16`, 로컬 102,8,180×24) 추가 → 저장 후 편집기 닫힘, **메인 렌더러가 760×300 새 번들로 즉시 갱신**, 저장된 `skin.json`의 재배치된 rect·anchor·중첩 `text-16` 확인. 별도로 `skin preview --size 760x300` PNG를 직접 열어 클리핑·둥근 모서리·앵커 재배치를 시각 확인했습니다.
@@ -439,13 +443,20 @@ target\debug\skin.exe validate skins\classic-demo
     - 옵션 모달: 섹션 `[음악 폴더, 환경 설정, 스킨, 플러그인 · 업데이트]`, 소스 1개 표시, `음악 폴더 추가` 버튼, 스위치 `[자동 시작 off, 폴더 감시 on]`, 스킨 `default`/`편집`, 플러그인 `0/2 사용`·업데이트 `v0.1.0`, 메타 `현재 6곡 · 음악 폴더 1개` 확인·스크린샷 → 폴더 감시 스위치 off 시 `watchFolders=false` 저장 → 스킨 `classic-demo` 선택 시 스킨 렌더러 표시·`skin=classic-demo`, `default` 복귀 → `편집` 클릭 시 옵션 닫힘+스킨 메이커 열림 → 플러그인 엔트리 → 플러그인 관리자 열림 → 업데이트 엔트리 → 실제 GitHub HTTPS 조회로 `최신 버전을 사용 중입니다 · 현재 버전 v0.1.0` 확인
     - 음악 폴더 제거/추가: 옵션에서 소스 ✕ → 큐 0·소스 0·사이드바 빈 상태·`settings.json` `sources=[]` 확인 → `add_paths`(폴더 선택 다이얼로그와 동일 경로)로 폴더 추가 → 6곡이 4폴더로 자동 인식·소스 1개 등록·`현재 6곡 · 음악 폴더 1개` 확인. Esc로 옵션 닫힘, 정상 종료. (E2E 중 발견한 `remove_source` verbatim 경로 불일치와 SMTC 커버 `\\?\` 경로 거부 버그를 수정하고 각각 단위/통합 테스트 추가)
     - 검증 중 사용자 기존 설정(`%APPDATA%\com.momsory.desktop`)은 백업 후 원상 복구됨
+  - 13차(라이브러리 너비 드래그 + 메이슨리 그리드 보기 + 상단 폴더 추가 버튼 제거): 같은 6곡·4폴더 픽스처 + CDP + 스크린샷:
+    - 사이드바 상단 `음악 폴더 추가` 버튼 제거 확인(옵션 버튼·모달의 추가 버튼은 유지), 기본 너비 310px·핸들 `col-resize` 커서, 재생목록 보기 토글 4개(`리스트형, 섬네일 그리드, 섬네일 리스트형, 메이슨리 그리드`) 확인
+    - 핸들 드래그: +120 → 드래그 중 430px·`stage` 768→648px·`libraryWidth=430` 저장, -1000 → 220px 클램프, +1500 → 560px 클램프, 더블클릭 → 310px 초기화. 400px로 맞춘 뒤 재시작 시 사이드바 400px·`state.libraryWidth=400` 복원
+    - 메이슨리(3열): `[01 Red:2곡] [02 Blue:5곡] [03 Green:1곡, 04 No Cover:3곡]`로 가장 짧은 열 우선 배치, 4카드 합계 11곡 행 전체 표시(내부 `max-height` 없음·`overflow-y: visible`·잘림 0), 커버 3 + 폴백 1·배지 `2/5/1/3곡`, 헤더 `4개 폴더 · 3열`, `playlistView=masonry` 저장. 카드 안 `Blue 3` 클릭 → `Blue 3.wav` 재생·현재 카드/행 강조
+    - 라이브러리 310px에서 560px로 드래그(스테이지 518px) → 메이슨리 2열 `[01 Red, 03 Green] [02 Blue, 04 No Cover]`·`4개 폴더 · 2열`로 즉시 재배치·잘림 0. 기존 갤러리 보기 4카드 정상, 리스트형 복귀 확인
+    - 검증 중 사용자 기존 설정(`%APPDATA%\com.momsory.desktop`)은 백업 후 원상 복구됨
 
 - **옵션 패널 · 보기 방식 · 음악 폴더 관리**:
   - 사이드바 하단의 플러그인·자동 시작·폴더 감시·스킨·업데이트를 모두 **옵션** 모달(`OptionsPanel.svelte`)로 이동(사이드바 풋터에는 `Space` 힌트와 옵션 버튼만). 옵션에서 플러그인 관리자·스킨 메이커·업데이트 모달을 열면 옵션은 자동으로 닫힘
   - 옵션의 `음악 폴더 추가`는 네이티브 폴더 선택 다이얼로그(다중 선택)로 `add_paths`를 호출해 하위 폴더의 모든 오디오 파일을 폴더별로 자동 인식, 소스 목록의 ✕는 `remove_source`로 소스와 곡을 제거하고 설정에 저장
   - 왼쪽 라이브러리: **리스트형 / 섬네일 – 사각 그리드 / 섬네일 리스트형(가로로 길게 제목 바탕에 섬네일)** 3개 아이콘 토글. 그리드 타일·썸네일 행 클릭 시 폴더 첫 곡 재생, 현재 폴더 강조, 실제 폴더 커버(없으면 CoverImage 폴백) 표시
-  - 오른쪽 재생목록: 헤더의 같은 3개 아이콘 토글에 **섬네일 리스트형** 추가(곡별 커버 배경 + 어두운 그라데이션 + 제목/아티스트/시간 오버레이, 80곡 초과 시 68px 간격 가상 스크롤, 현재 곡 강조, 호버 시 제거 버튼)
+  - 오른쪽 재생목록: 헤더의 4개 아이콘 토글 — **리스트형 / 섬네일 그리드 / 섬네일 리스트형**(곡별 커버 배경 + 어두운 그라데이션 + 제목/아티스트/시간 오버레이, 80곡 초과 시 68px 간격 가상 스크롤, 현재 곡 강조, 호버 시 제거 버튼) / **메이슨리 그리드**(폴더 카드에 전체 곡 목록 표시, 가장 짧은 열 우선 배치, 컨테이너·라이브러리 너비에 따라 열 수 자동 변경)
   - 두 보기 선택은 `libraryView`·`playlistView` 설정으로 저장되어 재시작 후에도 유지
+  - 사이드바 상단의 중복 `음악 폴더 추가` 버튼은 제거(폴더 추가는 옵션 모달 또는 창 드래그&드롭), 왼쪽 라이브러리 창은 오른쪽 경계 드래그로 220~560px 조절·더블클릭으로 310px 초기화
 - **SMTC 커버 경로 정규화**: WinRT `StorageFile.GetFileFromPathAsync`가 `\\?\` verbatim 경로를 거부(UNABLE_TO_MASK_PATH)하는 문제를 수정 — 커버 파일 경로에서 `\\?\`/`\\?\UNC\` 접두사를 제거해 폴더 커버가 OS 미디어 오버레이에 실제로 표시되도록 함(`normalize_winrt_path`)
 
 > Windows PowerShell에서 `npm` 실행 정책 오류가 나면 `npm.cmd`를 사용하세요.
@@ -460,6 +471,7 @@ target\debug\skin.exe validate skins\classic-demo
 | UI → Rust | `invoke("set_repeat_mode" / "set_shuffle" / "set_eq_enabled" / "set_eq_gains" / "set_playlist_view" / "set_spectrum_active" / "clear_error")` | 모드·EQ·뷰·시각화·오류 |
 | UI → Rust | `invoke("remove_track(index)" / "remove_folder(folderKey)" / "move_track(from, to)")` | 재생목록 관리 |
 | UI → Rust | `invoke("set_library_view(view)")` | 왼쪽 라이브러리 보기(`list` / `grid` / `thumbnail`) |
+| UI → Rust | `invoke("set_library_width(width)")` | 라이브러리 창 너비(220~560px로 클램프·저장, 설정 `libraryWidth`) |
 | UI → Rust | `invoke("remove_source(path)")` | 지정한 음악 폴더/파일 소스와 그 안의 곡 제거(설정 저장) → 제거 여부 `bool` |
 | UI → Rust | `invoke("sort_queue(key, descending)")` | 대기열 정렬(제목/아티스트/앨범/시간/파일명/폴더) — 현재 곡 유지, 순서 저장 |
 | UI → Rust | `invoke("search_tracks(query)")` | 고급 검색식(필드·문구·제외) → 일치하는 대기열 인덱스 배열 |
@@ -482,7 +494,7 @@ target\debug\skin.exe validate skins\classic-demo
 | UI → Rust | `invoke("check_update")` | 업데이트 확인 → 최신이면 `null`, 새 버전이면 `UpdateInfo { currentVersion, version, notes, date, target }` |
 | UI → Rust | `invoke("install_update")` | 업데이트 재확인 → 다운로드·서명 검증·설치기 실행(Windows는 설치기 실행 후 종료) |
 | Rust → UI | `updater:progress` | `{ phase: "downloading", downloaded, total }` / `{ phase: "installing", downloaded: 0, total: null }` |
-| Rust → UI | `player:state` | `PlayerState` (stateSeq, scanning, scanProgress, status, currentTrack, queue, sources, repeatMode, shuffle, eqEnabled, eqGains, playlistView, libraryView, smartPlaylists, customTemplates, activeSkin, skins, plugins, activeVisualizer, replayGain …) |
+| Rust → UI | `player:state` | `PlayerState` (stateSeq, scanning, scanProgress, status, currentTrack, queue, sources, repeatMode, shuffle, eqEnabled, eqGains, playlistView, libraryView, libraryWidth, smartPlaylists, customTemplates, activeSkin, skins, plugins, activeVisualizer, replayGain …) |
 | Rust → UI | `player:position` | `{ positionMs, durationMs }` (~10Hz 앵커) |
 | Rust → UI | `player:spectrum` | 32개 밴드 값 배열 (재생 중 ~30Hz) |
 

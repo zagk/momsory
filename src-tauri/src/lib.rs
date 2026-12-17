@@ -242,6 +242,11 @@ fn set_library_view(state: State<'_, CoreState>, view: LibraryView) -> Result<()
     lock_core(&state)?.set_library_view(view)
 }
 
+#[tauri::command]
+fn set_library_width(state: State<'_, CoreState>, width: f32) -> Result<(), String> {
+    lock_core(&state)?.set_library_width(width)
+}
+
 /// Removes a configured music folder/file source and its queued tracks.
 #[tauri::command]
 fn remove_source(state: State<'_, CoreState>, path: String) -> Result<bool, String> {
@@ -703,6 +708,7 @@ pub fn run() {
             set_eq_gains,
             set_playlist_view,
             set_library_view,
+            set_library_width,
             remove_source,
             set_spectrum_active,
             clear_error,

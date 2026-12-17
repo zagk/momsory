@@ -34,6 +34,7 @@ export const api = {
   setEqGains: (gains: number[]) => invoke<void>("set_eq_gains", { gains }),
   setPlaylistView: (view: PlaylistView) => invoke<void>("set_playlist_view", { view }),
   setLibraryView: (view: LibraryView) => invoke<void>("set_library_view", { view }),
+  setLibraryWidth: (width: number) => invoke<void>("set_library_width", { width }),
   removeSource: (path: string) => invoke<boolean>("remove_source", { path }),
   setSpectrumActive: (active: boolean) => invoke<void>("set_spectrum_active", { active }),
   clearError: () => invoke<void>("clear_error"),

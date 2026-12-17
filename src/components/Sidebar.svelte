@@ -110,25 +110,6 @@
     </div>
   </header>
 
-  <button class="open-btn" onclick={() => player.chooseFolder()} disabled={player.scanning}>
-    <svg
-      width="15"
-      height="15"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      stroke-width="2"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-      <path d="M12 11v5M9.5 13.5h5" />
-    </svg>
-    <span class="open-label">{player.scanning ? "폴더 추가 중…" : "음악 폴더 추가"}</span>
-    <kbd class="open-kbd" title="폴더는 창으로 끌어다 놓아도 추가됩니다">드래그 OK</kbd>
-  </button>
-
   <div class="library">
     <div class="section-head">
       <span class="section-label">Library</span>
@@ -169,7 +150,8 @@
         </div>
       {:else}
         <div class="empty">
-          폴더를 추가하거나 창으로 폴더를 끌어다 놓으면<br />
+          옵션에서 음악 폴더를 추가하거나<br />
+          창으로 폴더를 끌어다 놓으면<br />
           하위 폴더의 오디오 파일을 불러옵니다.
         </div>
       {/if}
@@ -314,6 +296,7 @@
   .sidebar {
     display: flex;
     flex-direction: column;
+    width: 100%;
     min-height: 0;
     background: linear-gradient(180deg, #121820, #0e1319);
     border: 1px solid var(--border);
@@ -364,44 +347,6 @@
     font-size: 8.5px;
     letter-spacing: 0.2em;
     color: var(--dim);
-  }
-
-  .open-btn {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 7px;
-    margin: 2px 14px 12px;
-    padding: 10px 10px;
-    border-radius: 10px;
-    border: 1px solid rgba(255, 164, 43, 0.35);
-    background: var(--accent-soft);
-    color: #ffc46b;
-    font-size: 13px;
-    font-weight: 600;
-    transition: background 0.15s, border-color 0.15s;
-  }
-
-  .open-btn:hover:not(:disabled) {
-    background: rgba(255, 164, 43, 0.2);
-    border-color: rgba(255, 164, 43, 0.55);
-  }
-
-  .open-label {
-    white-space: nowrap;
-  }
-
-  .open-kbd {
-    margin: 0 0 0 2px;
-    font-family: var(--mono);
-    font-size: 8.5px;
-    font-weight: 500;
-    color: rgba(255, 196, 107, 0.7);
-    border: 1px solid rgba(255, 164, 43, 0.25);
-    background: rgba(255, 164, 43, 0.08);
-    border-radius: 4px;
-    padding: 1px 4px;
-    white-space: nowrap;
   }
 
   .library {

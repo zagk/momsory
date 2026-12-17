@@ -168,6 +168,47 @@
 
   const isGallery = $derived(player.state.playlistView === "gallery");
   const isThumbList = $derived(player.state.playlistView === "thumbnail");
+  const isMasonry = $derived(player.state.playlistView === "masonry");
+
+  // ---- Masonry layout (shortest-column-first, Pinterest style) ----
+  // Folder cards contain the cover, meta and the FULL track list, so their
+  // heights differ; each card is appended to the currently shortest column
+  // (like react-photo-gallery's column layout / masonry-snap-grid-layout) so
+  // columns stay balanced while reading roughly left-to-right. The column
+  // count follows the measured container width (220px library drag resizes it).
+  const MASONRY_MIN_COL = 236;
+  const MASONRY_GUTTER = 14;
+  const MASONRY_TRACK_ROW = 28;
+  let masonryWidth = $state(0);
+  const masonryColCount = $derived.by(() => {
+    const width = masonryWidth > 0 ? masonryWidth : 560;
+    return Math.max(
+      1,
+      Math.floor((width + MASONRY_GUTTER) / (MASONRY_MIN_COL + MASONRY_GUTTER)),
+    );
+  });
+  /** Estimated card height: square cover + meta + all track rows + paddings. */
+  function masonryCardHeight(group: GalleryGroup): number {
+    const width = masonryWidth > 0 ? masonryWidth : 560;
+    const columnWidth =
+      (width - MASONRY_GUTTER * (masonryColCount - 1)) / masonryColCount;
+    return Math.round(columnWidth + 78 + group.items.length * MASONRY_TRACK_ROW);
+  }
+  const masonryColumns = $derived.by(() => {
+    const columns: { groups: GalleryGroup[]; height: number }[] = Array.from(
+      { length: masonryColCount },
+      () => ({ groups: [], height: 0 }),
+    );
+    for (const group of galleryGroups) {
+      let best = 0;
+      for (let index = 1; index < columns.length; index++) {
+        if (columns[index].height < columns[best].height) best = index;
+      }
+      columns[best].groups.push(group);
+      columns[best].height += masonryCardHeight(group) + MASONRY_GUTTER;
+    }
+    return columns;
+  });
 
   // ---- Virtual scrolling for large lists (list view only) ----
   // Row height is fixed in CSS (.track-row height: 46px) and the sticky header is
@@ -344,6 +385,68 @@
 
 <svelte:window onkeydown={onWindowKeydown} onpointerdown={onWindowPointerDown} />
 
+{#snippet folderCard(group: GalleryGroup)}
+  <article
+    class="g-card"
+    class:has-current={group.items.some((item) => item.index === player.state.currentIndex)}
+  >
+    <button
+      class="g-cover"
+      onclick={() => player.playIndex(group.items[0].index)}
+      aria-label={`${group.title} 첫 곡 재생`}
+      title={`${group.title} · 첫 곡 재생`}
+    >
+      <CoverImage path={group.coverPath} alt={`${group.title} 커버`} />
+      <span class="g-play" aria-hidden="true">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor">
+          <path d="M8 5.6v12.8a.9.9 0 0 0 1.4.75l9.5-6.4a.9.9 0 0 0 0-1.5l-9.5-6.4A.9.9 0 0 0 8 5.6z" />
+        </svg>
+      </span>
+      <span class="g-count">{group.items.length}곡</span>
+    </button>
+
+    <div class="g-meta">
+      <div class="g-title" title={group.key}>{group.title}</div>
+      <div class="g-sub">
+        {group.totalMs > 0 ? formatTime(group.totalMs) : "--:--"} · {group.items.length}곡
+      </div>
+      <button
+        class="g-remove"
+        onclick={() => player.removeFolder(group.key)}
+        aria-label={`${group.title} 폴더 제거`}
+        title="이 폴더를 재생목록에서 제거"
+      >✕</button>
+    </div>
+
+    <div class="g-tracks">
+      {#each group.items as item (item.track.id)}
+        <button
+          class="g-track"
+          class:active={player.state.currentIndex === item.index}
+          onclick={() => player.playIndex(item.index)}
+          title={`${item.track.title}${item.track.artist ? ` — ${item.track.artist}` : ""}`}
+        >
+          <span class="g-marker">
+            {#if player.state.currentIndex === item.index}
+              <span
+                class="eq"
+                class:running={player.state.status === "playing"}
+                aria-hidden="true"
+              ><i></i><i></i><i></i></span>
+            {:else}
+              <span class="g-dot" aria-hidden="true">•</span>
+            {/if}
+          </span>
+          <span class="g-track-title">{item.track.title}</span>
+          <span class="g-track-time">
+            {item.track.durationMs > 0 ? formatTime(item.track.durationMs) : "--:--"}
+          </span>
+        </button>
+      {/each}
+    </div>
+  </article>
+{/snippet}
+
 <section class="playlist panel">
   <header class="playlist-head">
     <div class="pl-title">
@@ -352,8 +455,10 @@
       <span class="count">
         {filter.trim() ? `${filtered.length}/${player.state.queue.length}` : player.state.queue.length}
       </span>
-      {#if isGallery && player.state.queue.length > 0}
-        <span class="sub-count">{galleryGroups.length}개 폴더</span>
+      {#if (isGallery || isMasonry) && player.state.queue.length > 0}
+        <span class="sub-count">
+          {galleryGroups.length}개 폴더{isMasonry ? ` · ${masonryColumns.length}열` : ""}
+        </span>
       {/if}
     </div>
 
@@ -398,9 +503,9 @@
 
       <div class="view-toggle" role="group" aria-label="재생목록 보기 방식">
         <button
-          class:active={!isGallery && !isThumbList}
+          class:active={!isGallery && !isThumbList && !isMasonry}
           onclick={() => void player.setPlaylistView("list")}
-          aria-pressed={!isGallery && !isThumbList}
+          aria-pressed={!isGallery && !isThumbList && !isMasonry}
           aria-label="리스트형"
           title="리스트형 – 표 형식 목록"
         >
@@ -435,6 +540,22 @@
             <circle cx="6.3" cy="8" r="1.5" fill="currentColor" stroke="none" />
             <circle cx="6.3" cy="16" r="1.5" fill="currentColor" stroke="none" />
             <path d="M10 8h8M10 16h8" stroke-width="1.6" />
+          </svg>
+        </button>
+        <button
+          class:active={isMasonry}
+          onclick={() => void player.setPlaylistView("masonry")}
+          aria-pressed={isMasonry}
+          aria-label="메이슨리 그리드"
+          title="메이슨리 그리드 – 폴더별 카드(전체 곡 목록)를 가장 짧은 열부터 채움"
+        >
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="5" height="8" rx="1.2" />
+            <rect x="3" y="13.5" width="5" height="7.5" rx="1.2" />
+            <rect x="9.5" y="3" width="5" height="5" rx="1.2" />
+            <rect x="9.5" y="10.5" width="5" height="10.5" rx="1.2" />
+            <rect x="16" y="3" width="5" height="11" rx="1.2" />
+            <rect x="16" y="16.5" width="5" height="4.5" rx="1.2" />
           </svg>
         </button>
       </div>
@@ -543,7 +664,7 @@
       </div>
     {:else}
       <div class="playlist-empty">
-        표시할 곡이 없습니다. 왼쪽에서 음악 폴더를 추가하거나<br />
+        표시할 곡이 없습니다. 옵션에서 음악 폴더를 추가하거나<br />
         창으로 폴더를 끌어다 놓으세요.
       </div>
     {/if}
@@ -557,65 +678,22 @@
   {:else if isGallery}
     <div class="gallery">
       {#each galleryGroups as group (group.key)}
-        {@const currentInGroup = group.items.some(
-          (item) => item.index === player.state.currentIndex,
-        )}
-        <article class="g-card" class:has-current={currentInGroup}>
-          <button
-            class="g-cover"
-            onclick={() => player.playIndex(group.items[0].index)}
-            aria-label={`${group.title} 첫 곡 재생`}
-            title={`${group.title} · 첫 곡 재생`}
-          >
-            <CoverImage path={group.coverPath} alt={`${group.title} 커버`} />
-            <span class="g-play" aria-hidden="true">
-              <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor">
-                <path d="M8 5.6v12.8a.9.9 0 0 0 1.4.75l9.5-6.4a.9.9 0 0 0 0-1.5l-9.5-6.4A.9.9 0 0 0 8 5.6z" />
-              </svg>
-            </span>
-            <span class="g-count">{group.items.length}곡</span>
-          </button>
-
-          <div class="g-meta">
-            <div class="g-title" title={group.key}>{group.title}</div>
-            <div class="g-sub">
-              {group.totalMs > 0 ? formatTime(group.totalMs) : "--:--"} · {group.items.length}곡
-            </div>
-            <button
-              class="g-remove"
-              onclick={() => player.removeFolder(group.key)}
-              aria-label={`${group.title} 폴더 제거`}
-              title="이 폴더를 재생목록에서 제거"
-            >✕</button>
-          </div>
-
-          <div class="g-tracks">
-            {#each group.items as item (item.track.id)}
-              <button
-                class="g-track"
-                class:active={player.state.currentIndex === item.index}
-                onclick={() => player.playIndex(item.index)}
-                title={`${item.track.title}${item.track.artist ? ` — ${item.track.artist}` : ""}`}
-              >
-                <span class="g-marker">
-                  {#if player.state.currentIndex === item.index}
-                    <span
-                      class="eq"
-                      class:running={player.state.status === "playing"}
-                      aria-hidden="true"
-                    ><i></i><i></i><i></i></span>
-                  {:else}
-                    <span class="g-dot" aria-hidden="true">•</span>
-                  {/if}
-                </span>
-                <span class="g-track-title">{item.track.title}</span>
-                <span class="g-track-time">
-                  {item.track.durationMs > 0 ? formatTime(item.track.durationMs) : "--:--"}
-                </span>
-              </button>
-            {/each}
-          </div>
-        </article>
+        {@render folderCard(group)}
+      {/each}
+    </div>
+  {:else if isMasonry}
+    <div
+      class="masonry"
+      bind:clientWidth={masonryWidth}
+      role="group"
+      aria-label="폴더별 메이슨리 그리드"
+    >
+      {#each masonryColumns as column, columnIndex (columnIndex)}
+        <div class="masonry-col">
+          {#each column.groups as group (group.key)}
+            {@render folderCard(group)}
+          {/each}
+        </div>
       {/each}
     </div>
   {:else if isThumbList}
@@ -1191,6 +1269,35 @@
   .scan-cancel:hover:not(:disabled) {
     background: #223040;
     color: #fff;
+  }
+
+  /* ---------------- Masonry view (shortest-column folder cards) ---------------- */
+  .masonry {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    display: flex;
+    align-items: flex-start;
+    gap: 14px;
+    padding: 14px;
+  }
+
+  .masonry-col {
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .masonry .g-card {
+    width: 100%;
+  }
+
+  /* Masonry shows the complete track list of every folder (no inner scroll). */
+  .masonry .g-tracks {
+    max-height: none;
+    overflow-y: visible;
   }
 
   /* ---------------- Thumbnail list view (wide cover-background rows) ---------------- */

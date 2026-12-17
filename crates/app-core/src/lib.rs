@@ -30,6 +30,18 @@ pub use skins::{SkinBundle, SkinInfo};
 const AUDIO_EXTENSIONS: &[&str] = &["mp3", "flac", "wav", "ogg", "oga", "m4a", "aac"];
 const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp", "bmp", "gif"];
 const MAX_COVER_BYTES: u64 = 12 * 1024 * 1024;
+/// Left library pane width limits (px); the pane is resizable by dragging its edge.
+pub const MIN_LIBRARY_WIDTH: f32 = 220.0;
+pub const MAX_LIBRARY_WIDTH: f32 = 560.0;
+pub const DEFAULT_LIBRARY_WIDTH: f32 = 310.0;
+
+fn clamp_library_width(width: f32) -> f32 {
+    if width.is_finite() {
+        width.clamp(MIN_LIBRARY_WIDTH, MAX_LIBRARY_WIDTH)
+    } else {
+        DEFAULT_LIBRARY_WIDTH
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -93,10 +105,12 @@ pub enum PlaylistView {
     /// Classic table rows with sorting/search and drag reordering.
     #[default]
     List,
-    /// Square folder cover cards.
+    /// Square folder cover cards in a uniform responsive grid.
     Gallery,
-    /// Wide horizontal rows with the cover as the row background.
+    /// Wide horizontal track rows with the cover as the row background.
     Thumbnail,
+    /// Folder cards (cover + meta + full track list) packed into the shortest column.
+    Masonry,
 }
 
 /// Presentation of the left library pane.
@@ -170,6 +184,8 @@ pub struct PlayerState {
     pub playlist_view: PlaylistView,
     /// Left library pane presentation: list | grid | thumbnail.
     pub library_view: LibraryView,
+    /// Left library pane width in CSS pixels (resizable by dragging the pane edge).
+    pub library_width: f32,
     /// Saved smart playlists (named search queries); not active until applied in the UI.
     pub smart_playlists: Vec<SmartPlaylist>,
     /// User-defined container templates ("symbols") saved from the skin maker.
@@ -329,6 +345,8 @@ struct Settings {
     playlist_view: PlaylistView,
     /// Left library pane presentation: list | grid | thumbnail.
     library_view: LibraryView,
+    /// Left library pane width in CSS pixels (MIN_LIBRARY_WIDTH..=MAX_LIBRARY_WIDTH).
+    library_width: f32,
     /// Reusable named search queries ("smart playlists").
     smart_playlists: Vec<SmartPlaylist>,
     /// User-defined container templates saved from the skin maker.
@@ -359,6 +377,7 @@ impl Default for Settings {
             eq_gains: [0.0; EQ_BANDS],
             playlist_view: PlaylistView::List,
             library_view: LibraryView::List,
+            library_width: DEFAULT_LIBRARY_WIDTH,
             smart_playlists: Vec::new(),
             custom_templates: Vec::new(),
             skin: skins::DEFAULT_SKIN_ID.to_string(),
@@ -423,6 +442,7 @@ pub struct AppCore {
     spectrum_active: bool,
     playlist_view: PlaylistView,
     library_view: LibraryView,
+    library_width: f32,
     active_skin: String,
     plugin_host: PluginHost,
     replay_gain: ReplayGainMode,
@@ -474,6 +494,7 @@ impl AppCore {
         let shuffle = settings.shuffle;
         let playlist_view = settings.playlist_view;
         let library_view = settings.library_view;
+        let library_width = clamp_library_width(settings.library_width);
         let replay_gain = settings.replay_gain;
         let skins_dir = config_path
             .as_ref()
@@ -512,6 +533,7 @@ impl AppCore {
             spectrum_active: false,
             playlist_view,
             library_view,
+            library_width,
             active_skin,
             plugin_host,
             replay_gain,
@@ -612,6 +634,7 @@ impl AppCore {
             eq_gains: self.eq_gains,
             playlist_view: self.playlist_view,
             library_view: self.library_view,
+            library_width: self.library_width,
             smart_playlists: self.settings.smart_playlists.clone(),
             custom_templates: self.settings.custom_templates.clone(),
             active_skin: self.active_skin.clone(),
@@ -1346,6 +1369,22 @@ impl AppCore {
     pub fn set_library_view(&mut self, view: LibraryView) -> Result<(), String> {
         self.library_view = view;
         self.settings.library_view = view;
+        self.state_dirty = true;
+        self.save_settings();
+        Ok(())
+    }
+
+    /// Sets the resizable library pane width (clamped to 220..=560 px, persisted).
+    pub fn set_library_width(&mut self, width: f32) -> Result<(), String> {
+        if !width.is_finite() {
+            return Err("라이브러리 너비가 올바르지 않습니다".to_string());
+        }
+        let width = width.clamp(MIN_LIBRARY_WIDTH, MAX_LIBRARY_WIDTH);
+        if (self.library_width - width).abs() < f32::EPSILON {
+            return Ok(());
+        }
+        self.library_width = width;
+        self.settings.library_width = width;
         self.state_dirty = true;
         self.save_settings();
         Ok(())

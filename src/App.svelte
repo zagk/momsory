@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onDestroy, onMount } from "svelte";
   import { player } from "./lib/player.svelte";
   import { api } from "./lib/ipc/api";
   import Sidebar from "./components/Sidebar.svelte";
@@ -40,6 +40,57 @@
     );
   }
 
+  // ---- Resizable library pane (drag the right edge of the sidebar) ----
+  const MIN_LIB_WIDTH = 220;
+  const MAX_LIB_WIDTH = 560;
+  const DEFAULT_LIB_WIDTH = 310;
+  let resizing = $state(false);
+  /** Width shown while dragging; null = use the persisted state width. */
+  let dragWidth = $state<number | null>(null);
+  let resizeStop: (() => void) | null = null;
+  const sidebarWidth = $derived(dragWidth ?? player.state.libraryWidth);
+
+  function startResize(event: PointerEvent) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    resizeStop?.();
+    const startX = event.clientX;
+    const startWidth = sidebarWidth;
+    dragWidth = startWidth;
+    resizing = true;
+    const onMove = (ev: PointerEvent) => {
+      const next = Math.min(
+        MAX_LIB_WIDTH,
+        Math.max(MIN_LIB_WIDTH, Math.round(startWidth + ev.clientX - startX)),
+      );
+      dragWidth = next;
+    };
+    const finish = (save: boolean) => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      resizeStop = null;
+      const finalWidth = dragWidth;
+      dragWidth = null;
+      resizing = false;
+      if (save && finalWidth !== null && finalWidth !== startWidth) {
+        void player.setLibraryWidth(finalWidth);
+      }
+    };
+    const onUp = () => finish(true);
+    const onCancel = () => finish(false);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    resizeStop = () => finish(false);
+  }
+
+  function resetLibraryWidth() {
+    void player.setLibraryWidth(DEFAULT_LIB_WIDTH);
+  }
+
+  onDestroy(() => resizeStop?.());
+
   function handleKeydown(event: KeyboardEvent) {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "q") {
       event.preventDefault();
@@ -55,8 +106,28 @@
 
 <svelte:window onkeydown={handleKeydown} />
 
-<div class="app">
-  <Sidebar />
+<div
+  class="app"
+  class:resizing={resizing}
+  style={`grid-template-columns:${sidebarWidth}px minmax(0, 1fr);`}
+>
+  <div class="sidebar-col">
+    <Sidebar />
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <div
+      class="lib-resizer"
+      class:dragging={resizing}
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="라이브러리 창 너비 조절"
+      aria-valuemin={MIN_LIB_WIDTH}
+      aria-valuemax={MAX_LIB_WIDTH}
+      aria-valuenow={Math.round(sidebarWidth)}
+      title="드래그하여 라이브러리 창 너비 조절 · 더블클릭으로 초기화 (220~560px)"
+      onpointerdown={startResize}
+      ondblclick={resetLibraryWidth}
+    ></div>
+  </div>
   <main class="stage">
     {#if player.skin}
       <SkinRenderer bundle={player.skin} />
@@ -112,6 +183,51 @@
     gap: 14px;
     height: 100vh;
     padding: 14px;
+  }
+
+  .app.resizing {
+    cursor: col-resize;
+  }
+
+  .app.resizing * {
+    cursor: col-resize !important;
+  }
+
+  .sidebar-col {
+    position: relative;
+    display: flex;
+    min-width: 0;
+    min-height: 0;
+  }
+
+  .lib-resizer {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    right: -10px;
+    width: 12px;
+    z-index: 25;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: col-resize;
+    touch-action: none;
+  }
+
+  .lib-resizer::after {
+    content: "";
+    width: 3px;
+    height: 46px;
+    border-radius: 999px;
+    background: #273341;
+    transition: background 0.12s, height 0.12s, box-shadow 0.12s;
+  }
+
+  .lib-resizer:hover::after,
+  .lib-resizer.dragging::after {
+    background: var(--accent);
+    height: 64px;
+    box-shadow: 0 0 10px rgba(255, 164, 43, 0.55);
   }
 
   .stage {
@@ -190,7 +306,6 @@
 
   @media (max-width: 940px) {
     .app {
-      grid-template-columns: 250px minmax(0, 1fr);
       gap: 10px;
       padding: 10px;
     }

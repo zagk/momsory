@@ -5,7 +5,7 @@ import type { SkinInfo } from "../skin/types";
 
 export type PlaybackStatus = "stopped" | "playing" | "paused";
 export type RepeatMode = "off" | "all" | "one";
-export type PlaylistView = "list" | "gallery" | "thumbnail";
+export type PlaylistView = "list" | "gallery" | "thumbnail" | "masonry";
 export type LibraryView = "list" | "grid" | "thumbnail";
 export type ReplayGainMode = "off" | "track" | "album";
 
@@ -72,6 +72,8 @@ export interface PlayerState {
   playlistView: PlaylistView;
   /** Left library pane presentation. */
   libraryView: LibraryView;
+  /** Left library pane width in CSS pixels (resizable 220..560, persisted). */
+  libraryWidth: number;
   smartPlaylists: SmartPlaylist[];
   /** User-defined container templates ("symbols"). */
   customTemplates: CustomTemplate[];

@@ -1765,6 +1765,11 @@ fn library_and_playlist_views_persist() {
     assert_eq!(reopened.state().library_view, LibraryView::Grid);
     assert_eq!(reopened.state().playlist_view, PlaylistView::Thumbnail);
     reopened.set_library_view(LibraryView::Thumbnail).expect("thumbnail library");
+    reopened.set_playlist_view(PlaylistView::Masonry).expect("masonry playlist");
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("read settings")).expect("settings json");
+    assert_eq!(saved["libraryView"], "thumbnail");
+    assert_eq!(saved["playlistView"], "masonry");
     reopened.set_playlist_view(PlaylistView::Gallery).expect("gallery playlist");
     let saved: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&config).expect("read settings")).expect("settings json");
@@ -1870,6 +1875,44 @@ fn remove_source_matches_plain_configured_paths() {
         "canonical (\\\\?\\) track paths are matched by the plain source path"
     );
     assert!(core.state().sources.is_empty());
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn library_width_clamps_and_persists() {
+    let root = unique_root("library-width-test");
+    let config = root.join("config").join("settings.json");
+    let mut core = AppCore::new(Some(config.clone())).expect("audio device is required for this test");
+    assert_eq!(core.state().library_width, 310.0, "default library width");
+
+    core.set_library_width(432.0).expect("set width");
+    let emitted = core.tick().state.expect("width change marks state dirty");
+    assert_eq!(emitted.library_width, 432.0);
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("read settings")).expect("settings json");
+    assert_eq!(saved["libraryWidth"], serde_json::json!(432.0));
+
+    // Clamped to 220..=560 px; non-finite values are rejected.
+    core.set_library_width(100.0).expect("clamp min");
+    assert_eq!(core.state().library_width, 220.0);
+    core.set_library_width(9999.0).expect("clamp max");
+    assert_eq!(core.state().library_width, 560.0);
+    assert!(core.set_library_width(f32::NAN).is_err(), "non-finite width rejected");
+    assert_eq!(core.state().library_width, 560.0, "rejected width keeps the previous value");
+
+    // Restored on restart.
+    core.set_library_width(388.0).expect("set width for restart");
+    let reopened = AppCore::new(Some(config.clone())).expect("reopen core");
+    assert_eq!(reopened.state().library_width, 388.0);
+
+    // Out-of-range value in settings is clamped on load; missing field uses the default.
+    fs::write(&config, r#"{"libraryWidth": 9999, "volume": 0.5}"#).expect("write out-of-range settings");
+    let clamped = AppCore::new(Some(config.clone())).expect("reopen clamped");
+    assert_eq!(clamped.state().library_width, 560.0);
+    fs::write(&config, r#"{"volume": 0.5}"#).expect("write legacy settings");
+    let legacy = AppCore::new(Some(config)).expect("reopen legacy");
+    assert_eq!(legacy.state().library_width, 310.0);
 
     let _ = fs::remove_dir_all(&root);
 }
