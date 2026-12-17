@@ -8,6 +8,26 @@ export type RepeatMode = "off" | "all" | "one";
 export type PlaylistView = "list" | "gallery" | "thumbnail" | "masonry";
 export type LibraryView = "list" | "grid" | "thumbnail";
 export type ReplayGainMode = "off" | "track" | "album";
+export type AppearanceScope = "library" | "playlist";
+
+/** Text sizes/colors and thumbnail scale for one sidebar/playlist pane. */
+export interface AppearanceSettings {
+  /** Folder/album title size in CSS px (10..24). */
+  titleSize: number;
+  /** Folder/album title color as #rrggbb. */
+  titleColor: string;
+  /** Track list size in CSS px (9..22). */
+  trackSize: number;
+  /** Track list color as #rrggbb. */
+  trackColor: string;
+  /** Thumbnail scale percentage (60..160, 100 = default). */
+  thumbnailScale: number;
+}
+
+export interface Appearance {
+  library: AppearanceSettings;
+  playlist: AppearanceSettings;
+}
 
 export const EQ_BANDS = 10;
 export const SPECTRUM_BANDS = 32;
@@ -84,6 +104,10 @@ export interface PlayerState {
   replayGain: ReplayGainMode;
   /** Configured source folders are watched for filesystem changes. */
   watchFolders: boolean;
+  /** Text sizes/colors and thumbnail scale for the library and playlist panes. */
+  appearance: Appearance;
+  /** Closing the window keeps the app in the system tray (off = exit on close). */
+  closeToTray: boolean;
 }
 
 export interface PluginParamInfo {

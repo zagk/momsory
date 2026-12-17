@@ -2,6 +2,16 @@
   import { onMount } from "svelte";
   import { api } from "../lib/ipc/api";
   import { player } from "../lib/player.svelte";
+  import type { AppearanceScope } from "../lib/ipc/types";
+
+  const APPEARANCE_SCOPES: { id: AppearanceScope; label: string }[] = [
+    { id: "library", label: "라이브러리" },
+    { id: "playlist", label: "재생목록" },
+  ];
+
+  function formatNumber(value: number): string {
+    return Number.isInteger(value) ? String(value) : value.toFixed(1);
+  }
 
   let version = $state("");
   let folderBusy = $state(false);
@@ -136,6 +146,19 @@
             onchange={(event) => player.setAutostart((event.currentTarget as HTMLInputElement).checked)}
           />
         </label>
+        <label class="opt-switch-row" title="켜면 창을 닫을 때 종료하지 않고 Windows 트레이에 남습니다. 트레이 메뉴의 '종료'로 완전히 종료합니다. 끄면 트레이 아이콘을 제거하고 창을 닫을 때 바로 종료합니다">
+          <span class="opt-switch-text">
+            <span class="opt-name">종료 시 트레이</span>
+            <span class="opt-sub">켜면 창을 닫아도 트레이에 남고 트레이의 '종료'로 완전히 종료합니다 · 끄면 창을 닫을 때 바로 종료합니다</span>
+          </span>
+          <input
+            type="checkbox"
+            class="pref-switch"
+            checked={player.state.closeToTray}
+            onchange={(event) => void player.setCloseToTray((event.currentTarget as HTMLInputElement).checked)}
+            aria-label="종료 시 트레이"
+          />
+        </label>
         <label class="opt-switch-row" title="추가한 음악 폴더를 감시해 파일이 추가·삭제·변경되면 재생목록에 자동 반영합니다">
           <span class="opt-switch-text">
             <span class="opt-name">폴더 변경 감시</span>
@@ -148,6 +171,85 @@
             onchange={(event) => player.setWatchFolders((event.currentTarget as HTMLInputElement).checked)}
           />
         </label>
+      </section>
+
+      <!-- 화면 설정 -->
+      <section class="opt-section">
+        <div class="opt-title-row">
+          <h3>화면 설정</h3>
+          <button
+            type="button"
+            class="opt-btn opt-reset"
+            onclick={() => player.resetAppearance()}
+            title="라이브러리와 재생목록의 크기·색을 모두 기본값으로 되돌립니다"
+          >기본값</button>
+        </div>
+        <p class="opt-desc">
+          앨범(폴더) 제목과 노래 목록의 크기(px)·색, 썸네일 크기(%)를 라이브러리와 재생목록 각각 조절합니다.
+        </p>
+        <div class="appearance-grid">
+          {#each APPEARANCE_SCOPES as item (item.id)}
+            {@const a = player.state.appearance[item.id]}
+            <div class="appearance-card" role="group" aria-label={`${item.label} 화면 설정`}>
+              <div class="appearance-card-title">{item.label}</div>
+              <label class="range-row">
+                <span class="range-label">썸네일</span>
+                <input
+                  type="range"
+                  min="60"
+                  max="160"
+                  step="5"
+                  value={a.thumbnailScale}
+                  oninput={(event) => player.setAppearance(item.id, { thumbnailScale: Number((event.currentTarget as HTMLInputElement).value) })}
+                  aria-label={`${item.label} 썸네일 크기`}
+                />
+                <output class="range-value">{Math.round(a.thumbnailScale)}%</output>
+              </label>
+              <label class="range-row">
+                <span class="range-label">앨범 제목</span>
+                <input
+                  type="range"
+                  min="10"
+                  max="24"
+                  step="0.5"
+                  value={a.titleSize}
+                  oninput={(event) => player.setAppearance(item.id, { titleSize: Number((event.currentTarget as HTMLInputElement).value) })}
+                  aria-label={`${item.label} 앨범 제목 크기`}
+                />
+                <output class="range-value">{formatNumber(a.titleSize)}px</output>
+                <input
+                  type="color"
+                  class="color-input"
+                  value={a.titleColor}
+                  oninput={(event) => player.setAppearance(item.id, { titleColor: (event.currentTarget as HTMLInputElement).value })}
+                  aria-label={`${item.label} 앨범 제목 색`}
+                  title="앨범 제목 색"
+                />
+              </label>
+              <label class="range-row">
+                <span class="range-label">노래 목록</span>
+                <input
+                  type="range"
+                  min="9"
+                  max="22"
+                  step="0.5"
+                  value={a.trackSize}
+                  oninput={(event) => player.setAppearance(item.id, { trackSize: Number((event.currentTarget as HTMLInputElement).value) })}
+                  aria-label={`${item.label} 노래 목록 크기`}
+                />
+                <output class="range-value">{formatNumber(a.trackSize)}px</output>
+                <input
+                  type="color"
+                  class="color-input"
+                  value={a.trackColor}
+                  oninput={(event) => player.setAppearance(item.id, { trackColor: (event.currentTarget as HTMLInputElement).value })}
+                  aria-label={`${item.label} 노래 목록 색`}
+                  title="노래 목록 색"
+                />
+              </label>
+            </div>
+          {/each}
+        </div>
       </section>
 
       <!-- 스킨 -->
@@ -444,6 +546,96 @@
   .source-remove:hover {
     color: #ff9b9b;
     background: rgba(255, 112, 112, 0.12);
+  }
+
+  .appearance-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .appearance-card {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+    padding: 8px 9px 9px;
+    border-radius: 9px;
+    background: #0b1118;
+    border: 1px solid #1a2531;
+  }
+
+  .appearance-card-title {
+    font-size: 11px;
+    font-weight: 700;
+    color: #cbd7e4;
+    letter-spacing: 0.02em;
+  }
+
+  .range-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .range-label {
+    flex: none;
+    width: 48px;
+    font-size: 10.5px;
+    color: #8c9db1;
+    white-space: nowrap;
+  }
+
+  .range-row input[type="range"] {
+    flex: 1;
+    min-width: 0;
+    height: 16px;
+    margin: 0;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+
+  .range-value {
+    flex: none;
+    width: 34px;
+    text-align: right;
+    font-family: var(--mono);
+    font-size: 9.5px;
+    color: #a9b8ca;
+    white-space: nowrap;
+  }
+
+  .color-input {
+    flex: none;
+    width: 24px;
+    height: 22px;
+    padding: 0;
+    border: 1px solid #2a3747;
+    border-radius: 6px;
+    background: #0b1016;
+    cursor: pointer;
+  }
+
+  .color-input::-webkit-color-swatch-wrapper {
+    padding: 2px;
+  }
+
+  .color-input::-webkit-color-swatch {
+    border: none;
+    border-radius: 4px;
+  }
+
+  .opt-reset {
+    height: 24px;
+    padding: 0 9px;
+    font-size: 10.5px;
+  }
+
+  @media (max-width: 620px) {
+    .appearance-grid {
+      grid-template-columns: 1fr;
+    }
   }
 
   .opt-switch-row {

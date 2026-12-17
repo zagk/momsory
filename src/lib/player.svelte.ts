@@ -4,6 +4,9 @@ import { api } from "./ipc/api";
 import {
   EQ_BANDS,
   SPECTRUM_BANDS,
+  type Appearance,
+  type AppearanceScope,
+  type AppearanceSettings,
   type LibraryView,
   type PlayerState,
   type PlaylistView,
@@ -13,6 +16,45 @@ import {
   type SortKey,
 } from "./ipc/types";
 import type { SkinBundle } from "./skin/types";
+
+const DEFAULT_APPEARANCE: Appearance = {
+  library: {
+    titleSize: 13,
+    titleColor: "#e3eaf2",
+    trackSize: 12.5,
+    trackColor: "#c6d2e0",
+    thumbnailScale: 100,
+  },
+  playlist: {
+    titleSize: 13,
+    titleColor: "#e3eaf2",
+    trackSize: 12.5,
+    trackColor: "#c6d2e0",
+    thumbnailScale: 100,
+  },
+};
+const APPEARANCE_SCOPES: AppearanceScope[] = ["library", "playlist"];
+
+function clampNumber(value: number, min: number, max: number, fallback: number): number {
+  return Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
+}
+
+function sanitizeAppearance(settings: AppearanceSettings): AppearanceSettings {
+  const hexColor = (value: string, fallback: string) =>
+    /^#[0-9a-fA-F]{6}$/.test(value) ? value.toLowerCase() : fallback;
+  return {
+    titleSize: clampNumber(settings.titleSize, 10, 24, DEFAULT_APPEARANCE.library.titleSize),
+    titleColor: hexColor(settings.titleColor, DEFAULT_APPEARANCE.library.titleColor),
+    trackSize: clampNumber(settings.trackSize, 9, 22, DEFAULT_APPEARANCE.library.trackSize),
+    trackColor: hexColor(settings.trackColor, DEFAULT_APPEARANCE.library.trackColor),
+    thumbnailScale: clampNumber(
+      settings.thumbnailScale,
+      60,
+      160,
+      DEFAULT_APPEARANCE.library.thumbnailScale,
+    ),
+  };
+}
 
 const SORT_LABELS: Record<SortKey, string> = {
   title: "제목",
@@ -58,6 +100,11 @@ function emptyState(): PlayerState {
     activeVisualizer: null,
     replayGain: "off",
     watchFolders: true,
+    appearance: {
+      library: { ...DEFAULT_APPEARANCE.library },
+      playlist: { ...DEFAULT_APPEARANCE.playlist },
+    },
+    closeToTray: true,
   };
 }
 
@@ -106,6 +153,10 @@ class PlayerStore {
   private scanCancelRequested = false;
   /** Ignore stale backend EQ echoes while the user is dragging / just changed gains. */
   private eqLocalUntil = 0;
+  /** Debounced appearance updates (sliders/color pickers apply instantly, save after 90ms). */
+  private appearanceTimers = new Map<AppearanceScope, ReturnType<typeof setTimeout>>();
+  private appearancePending = new Map<AppearanceScope, AppearanceSettings>();
+  private appearanceLocalUntil = new Map<AppearanceScope, number>();
 
   get durationMs(): number {
     const fromTrack = this.state.currentTrack?.durationMs ?? 0;
@@ -143,6 +194,22 @@ class PlayerStore {
         eqGains: this.state.eqGains.slice(),
         eqEnabled: this.state.eqEnabled,
       };
+    }
+    // Optimistic appearance edits: keep local values until the backend caught up.
+    {
+      const now = performance.now();
+      const merged = { ...incoming.appearance };
+      let overridden = false;
+      for (const scope of APPEARANCE_SCOPES) {
+        if (
+          this.appearancePending.has(scope) ||
+          now < (this.appearanceLocalUntil.get(scope) ?? 0)
+        ) {
+          merged[scope] = this.state.appearance[scope];
+          overridden = true;
+        }
+      }
+      if (overridden) incoming = { ...incoming, appearance: merged };
     }
     // Optimistic plugin parameter edits: keep local slider values until echoed.
     if (performance.now() < this.pluginParamsUntil) {
@@ -613,6 +680,71 @@ class PlayerStore {
     try {
       await api.setLibraryWidth(next);
     } catch (error) {
+      this.reportError(error);
+    }
+  }
+
+  /**
+   * Updates text size/color or thumbnail scale for the library or playlist
+   * pane. The change is applied optimistically and persisted (debounced).
+   */
+  setAppearance(scope: AppearanceScope, patch: Partial<AppearanceSettings>) {
+    const next = sanitizeAppearance({ ...this.state.appearance[scope], ...patch });
+    this.state = {
+      ...this.state,
+      appearance: { ...this.state.appearance, [scope]: next },
+    };
+    this.appearancePending.set(scope, next);
+    this.appearanceLocalUntil.set(scope, performance.now() + 1500);
+    const existing = this.appearanceTimers.get(scope);
+    if (existing) clearTimeout(existing);
+    this.appearanceTimers.set(
+      scope,
+      setTimeout(async () => {
+        const payload = this.appearancePending.get(scope);
+        if (!payload) return;
+        this.appearancePending.delete(scope);
+        try {
+          await api.setAppearance(scope, payload);
+          if (!this.appearancePending.has(scope)) {
+            this.appearanceLocalUntil.set(
+              scope,
+              Math.max(this.appearanceLocalUntil.get(scope) ?? 0, performance.now() + 120),
+            );
+          }
+        } catch (error) {
+          this.appearancePending.delete(scope);
+          this.appearanceLocalUntil.delete(scope);
+          this.reportError(error);
+          await this.refreshState();
+        }
+      }, 90),
+    );
+  }
+
+  /** Restores default appearance for one pane, or both when omitted. */
+  resetAppearance(scope?: AppearanceScope) {
+    const scopes = scope ? [scope] : APPEARANCE_SCOPES;
+    for (const id of scopes) this.setAppearance(id, { ...DEFAULT_APPEARANCE[id] });
+  }
+
+  /**
+   * "종료 시 트레이": on = closing hides the window to the tray (tray 종료
+   * still quits); off = the tray icon is removed and closing exits the app.
+   */
+  async setCloseToTray(enabled: boolean) {
+    if (this.state.closeToTray === enabled) return;
+    const previous = this.state.closeToTray;
+    this.state.closeToTray = enabled;
+    try {
+      await api.setCloseToTray(enabled);
+      this.showNotice(
+        enabled
+          ? "종료 시 트레이를 켰습니다 · 창을 닫으면 트레이에 남습니다"
+          : "종료 시 트레이를 껐습니다 · 창을 닫으면 바로 종료합니다",
+      );
+    } catch (error) {
+      this.state.closeToTray = previous;
       this.reportError(error);
     }
   }

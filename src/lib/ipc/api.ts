@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  AppearanceScope,
+  AppearanceSettings,
   LibraryView,
   PlayerState,
   PlaylistView,
@@ -35,6 +37,10 @@ export const api = {
   setPlaylistView: (view: PlaylistView) => invoke<void>("set_playlist_view", { view }),
   setLibraryView: (view: LibraryView) => invoke<void>("set_library_view", { view }),
   setLibraryWidth: (width: number) => invoke<void>("set_library_width", { width }),
+  setAppearance: (scope: AppearanceScope, settings: AppearanceSettings) =>
+    invoke<void>("set_appearance", { scope, settings }),
+  setCloseToTray: (enabled: boolean) =>
+    invoke<void>("set_close_to_tray", { enabled }),
   removeSource: (path: string) => invoke<boolean>("remove_source", { path }),
   setSpectrumActive: (active: boolean) => invoke<void>("set_spectrum_active", { active }),
   clearError: () => invoke<void>("clear_error"),

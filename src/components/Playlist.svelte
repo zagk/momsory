@@ -170,21 +170,37 @@
   const isThumbList = $derived(player.state.playlistView === "thumbnail");
   const isMasonry = $derived(player.state.playlistView === "masonry");
 
+  // ---- Appearance (options: album title / track list size+color, thumbnail scale) ----
+  const appearance = $derived(player.state.appearance.playlist);
+  const thumbScale = $derived(appearance.thumbnailScale / 100);
+
+  // ---- Collapsible folder/album groups (playlist list view) ----
+  let collapsedGroups = $state<Record<string, boolean>>({});
+
+  function toggleGroup(key: string) {
+    collapsedGroups = { ...collapsedGroups, [key]: !collapsedGroups[key] };
+  }
+
+  /** While searching, every group with matches is shown expanded. */
+  function isGroupCollapsed(key: string): boolean {
+    return !filter.trim() && Boolean(collapsedGroups[key]);
+  }
+
   // ---- Masonry layout (shortest-column-first, Pinterest style) ----
   // Folder cards contain the cover, meta and the FULL track list, so their
   // heights differ; each card is appended to the currently shortest column
   // (like react-photo-gallery's column layout / masonry-snap-grid-layout) so
   // columns stay balanced while reading roughly left-to-right. The column
-  // count follows the measured container width (220px library drag resizes it).
-  const MASONRY_MIN_COL = 236;
+  // width follows the thumbnail scale option and the measured container width.
   const MASONRY_GUTTER = 14;
-  const MASONRY_TRACK_ROW = 28;
+  const masonryMinCol = $derived(236 * thumbScale);
+  const masonryTrackRow = $derived(Math.max(22, Math.round(appearance.trackSize + 11)));
   let masonryWidth = $state(0);
   const masonryColCount = $derived.by(() => {
     const width = masonryWidth > 0 ? masonryWidth : 560;
     return Math.max(
       1,
-      Math.floor((width + MASONRY_GUTTER) / (MASONRY_MIN_COL + MASONRY_GUTTER)),
+      Math.floor((width + MASONRY_GUTTER) / (masonryMinCol + MASONRY_GUTTER)),
     );
   });
   /** Estimated card height: square cover + meta + all track rows + paddings. */
@@ -192,7 +208,7 @@
     const width = masonryWidth > 0 ? masonryWidth : 560;
     const columnWidth =
       (width - MASONRY_GUTTER * (masonryColCount - 1)) / masonryColCount;
-    return Math.round(columnWidth + 78 + group.items.length * MASONRY_TRACK_ROW);
+    return Math.round(columnWidth + 78 + group.items.length * masonryTrackRow);
   }
   const masonryColumns = $derived.by(() => {
     const columns: { groups: GalleryGroup[]; height: number }[] = Array.from(
@@ -210,69 +226,185 @@
     return columns;
   });
 
-  // ---- Virtual scrolling for large lists (list view only) ----
-  // Row height is fixed in CSS (.track-row height: 46px) and the sticky header is
-  // 32px, so the visible window can be computed from scrollTop without measuring rows.
+  // ---- List view: folder/album groups + virtualized rows ----
+  // Row heights are fixed in CSS (.row-wrap height: 46px, .pl-group height: 38px)
+  // and the sticky header is 32px, so the visible window follows from offsets
+  // without measuring every row.
   const ROW_HEIGHT = 46;
   const HEADER_HEIGHT = 32;
+  const LIST_GROUP_HEIGHT = 38;
   const VIRTUAL_THRESHOLD = 80;
   const OVERSCAN = 8;
+
+  type ListEntry =
+    | { kind: "header"; key: string; group: GalleryGroup; top: number; height: number }
+    | {
+        kind: "track";
+        key: string;
+        row: { track: Track; index: number };
+        top: number;
+        height: number;
+      };
 
   let tableEl: HTMLDivElement | undefined = $state();
   let tableHeight = $state(0);
   let scrollTop = $state(0);
 
-  const virtual = $derived(filtered.length > VIRTUAL_THRESHOLD);
-  const windowStart = $derived.by(() => {
-    if (!virtual) return 0;
-    const first = Math.floor(Math.max(0, scrollTop - HEADER_HEIGHT) / ROW_HEIGHT);
-    return Math.max(0, Math.min(filtered.length, first - OVERSCAN));
+  const listLayout = $derived.by(() => {
+    const entries: ListEntry[] = [];
+    let top = 0;
+    for (const group of galleryGroups) {
+      entries.push({
+        kind: "header",
+        key: `h:${group.key}`,
+        group,
+        top,
+        height: LIST_GROUP_HEIGHT,
+      });
+      top += LIST_GROUP_HEIGHT;
+      if (!isGroupCollapsed(group.key)) {
+        for (const row of group.items) {
+          entries.push({
+            kind: "track",
+            key: `t:${row.track.id}`,
+            row,
+            top,
+            height: ROW_HEIGHT,
+          });
+          top += ROW_HEIGHT;
+        }
+      }
+    }
+    return { entries, totalHeight: top };
   });
-  const windowEnd = $derived.by(() => {
-    if (!virtual) return filtered.length;
-    const height = tableHeight > 0 ? tableHeight : 600;
-    const visible = Math.ceil(height / ROW_HEIGHT) + 1;
-    return Math.min(filtered.length, windowStart + visible + OVERSCAN * 2);
+
+  const listVirtual = $derived(filtered.length > VIRTUAL_THRESHOLD);
+  const listWindow = $derived.by(() => {
+    const { entries, totalHeight } = listLayout;
+    if (!listVirtual || entries.length === 0) {
+      return { start: 0, end: entries.length, topSpacer: 0, bottomSpacer: 0 };
+    }
+    const viewHeight = tableHeight > 0 ? tableHeight : 600;
+    const viewStart = scrollTop - HEADER_HEIGHT;
+    const viewEnd = viewStart + viewHeight;
+    let lo = 0;
+    let hi = entries.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (entries[mid].top + entries[mid].height < viewStart) lo = mid + 1;
+      else hi = mid;
+    }
+    const start = Math.max(0, lo - OVERSCAN);
+    let end = start;
+    while (end < entries.length && entries[end].top <= viewEnd) end++;
+    end = Math.min(entries.length, end + OVERSCAN);
+    const topSpacer = start > 0 ? (entries[start]?.top ?? totalHeight) : 0;
+    const endTop = end < entries.length ? entries[end].top : totalHeight;
+    return { start, end, topSpacer, bottomSpacer: Math.max(0, totalHeight - endTop) };
   });
-  const visibleRows = $derived(virtual ? filtered.slice(windowStart, windowEnd) : filtered);
-  const topSpacer = $derived(virtual ? windowStart * ROW_HEIGHT : 0);
-  const bottomSpacer = $derived(virtual ? (filtered.length - windowEnd) * ROW_HEIGHT : 0);
+  const listVisibleEntries = $derived.by(() => {
+    const { entries } = listLayout;
+    if (!listVirtual) return entries;
+    return entries.slice(listWindow.start, listWindow.end);
+  });
 
   function onTableScroll(event: Event) {
     scrollTop = (event.currentTarget as HTMLDivElement).scrollTop;
   }
 
-  // ---- Virtual scrolling for the wide thumbnail list (thumbnail view) ----
-  // Row stride is fixed in CSS (.tl-wrap height: 68px); there is no header row.
-  const TL_STRIDE = 68;
-  const TL_OVERSCAN = 6;
+  // ---- Thumbnail list view: ONE cover photo per album (folder group) ----
+  // Each album block shows its folder title and all track rows over a single
+  // cover image instead of repeating the cover on every row. Albums live on a
+  // canvas and rows are windowed for very large libraries.
+  const TL_GAP = 10;
+  const TL_PAD_TOP = 8;
+  const TL_PAD_BOTTOM = 8;
+  const TL_ALBUM_BOTTOM = 6;
+  const TL_OVERSCAN = 4;
+
   let thumbTableEl: HTMLDivElement | undefined = $state();
   let thumbTableHeight = $state(0);
   let thumbScrollTop = $state(0);
 
+  const thumbHeaderHeight = $derived(Math.max(34, Math.round(appearance.titleSize + 18)));
+  const thumbRowHeight = $derived(
+    Math.max(36, Math.round(54 * thumbScale), Math.round(appearance.trackSize + 24)),
+  );
+  const thumbLayout = $derived.by(() => {
+    let top = TL_PAD_TOP;
+    const albums = galleryGroups.map((group) => {
+      const height =
+        thumbHeaderHeight + group.items.length * thumbRowHeight + TL_ALBUM_BOTTOM;
+      const album = {
+        group,
+        top,
+        height,
+        headerHeight: thumbHeaderHeight,
+        rowHeight: thumbRowHeight,
+      };
+      top += height + TL_GAP;
+      return album;
+    });
+    const totalHeight = albums.length > 0 ? top - TL_GAP + TL_PAD_BOTTOM : 0;
+    return { albums, totalHeight };
+  });
   const thumbVirtual = $derived(filtered.length > VIRTUAL_THRESHOLD);
-  const thumbWindowStart = $derived.by(() => {
-    if (!thumbVirtual) return 0;
-    const first = Math.floor(Math.max(0, thumbScrollTop) / TL_STRIDE);
-    return Math.max(0, Math.min(filtered.length, first - TL_OVERSCAN));
+  const thumbVisibleAlbums = $derived.by(() => {
+    const { albums } = thumbLayout;
+    const viewHeight = thumbTableHeight > 0 ? thumbTableHeight : 600;
+    const overscanPx = thumbVirtual
+      ? TL_OVERSCAN * thumbRowHeight + 160
+      : Number.POSITIVE_INFINITY;
+    const startY = thumbScrollTop - overscanPx;
+    const endY = thumbScrollTop + viewHeight + overscanPx;
+    const visible: {
+      group: GalleryGroup;
+      top: number;
+      height: number;
+      headerHeight: number;
+      rowHeight: number;
+      rows: { item: { track: Track; index: number }; y: number; height: number }[];
+    }[] = [];
+    for (const album of albums) {
+      if (thumbVirtual && (album.top + album.height < startY || album.top > endY)) {
+        continue;
+      }
+      const count = album.group.items.length;
+      let first = 0;
+      let last = count;
+      if (thumbVirtual) {
+        const rowsTop = album.top + album.headerHeight;
+        const relStart = startY - rowsTop;
+        const relEnd = endY - rowsTop;
+        first = Math.max(0, Math.min(count, Math.floor(relStart / album.rowHeight)));
+        last = Math.max(first, Math.min(count, Math.ceil(relEnd / album.rowHeight)));
+      }
+      const rows = [];
+      for (let index = first; index < last; index++) {
+        rows.push({
+          item: album.group.items[index],
+          y: album.headerHeight + index * album.rowHeight,
+          height: album.rowHeight,
+        });
+      }
+      visible.push({ ...album, rows });
+    }
+    return visible;
   });
-  const thumbWindowEnd = $derived.by(() => {
-    if (!thumbVirtual) return filtered.length;
-    const height = thumbTableHeight > 0 ? thumbTableHeight : 600;
-    const visible = Math.ceil(height / TL_STRIDE) + 1;
-    return Math.min(filtered.length, thumbWindowStart + visible + TL_OVERSCAN * 2);
-  });
-  const thumbVisibleRows = $derived(
-    thumbVirtual ? filtered.slice(thumbWindowStart, thumbWindowEnd) : filtered,
-  );
-  const thumbTopSpacer = $derived(thumbVirtual ? thumbWindowStart * TL_STRIDE : 0);
-  const thumbBottomSpacer = $derived(
-    thumbVirtual ? (filtered.length - thumbWindowEnd) * TL_STRIDE : 0,
-  );
 
   function onThumbScroll(event: Event) {
     thumbScrollTop = (event.currentTarget as HTMLDivElement).scrollTop;
   }
+
+  const playlistStyle = $derived(
+    `--pl-title-size:${appearance.titleSize}px;` +
+      `--pl-title-color:${appearance.titleColor};` +
+      `--pl-track-size:${appearance.trackSize}px;` +
+      `--pl-track-color:${appearance.trackColor};` +
+      `--pl-thumb-scale:${thumbScale};` +
+      `--tl-head-h:${thumbHeaderHeight}px;` +
+      `--tl-row-h:${thumbRowHeight}px;`,
+  );
 
   // A new filter starts at the top of the list.
   let lastResetQuery = "";
@@ -330,30 +462,32 @@
     window.addEventListener("pointercancel", onDragEnd);
   }
 
-  // Target row is derived from the pointer position inside the scrolling table.
-  // This works for both full rendering and the virtualized window (fixed row height).
+  // Target row is derived from the pointer position over the grouped list
+  // offsets (works for both full rendering and the virtualized window).
   function onDragMove(event: PointerEvent) {
     if (dragFrom === null || !tableEl) return;
     dragMoved = true;
-    const total = filtered.length;
-    if (total === 0) return;
+    if (filtered.length === 0) return;
     const rect = tableEl.getBoundingClientRect();
     const y = event.clientY - rect.top + tableEl.scrollTop - HEADER_HEIGHT;
-    let position: number;
-    let within: number;
-    if (y < 0) {
-      position = 0;
-      within = 0;
-    } else if (y >= total * ROW_HEIGHT) {
-      position = total - 1;
-      within = ROW_HEIGHT;
-    } else {
-      position = Math.floor(y / ROW_HEIGHT);
-      within = y - position * ROW_HEIGHT;
+    let target: { track: Track; index: number } | null = null;
+    let lastTrack: { track: Track; index: number } | null = null;
+    let after = false;
+    for (const entry of listLayout.entries) {
+      if (entry.kind !== "track") continue;
+      lastTrack = entry.row;
+      if (y < entry.top + entry.height) {
+        target = entry.row;
+        after = y > entry.top + entry.height / 2;
+        break;
+      }
     }
-    const row = filtered[position];
-    if (!row) return;
-    dragTarget = { index: row.index, after: within > ROW_HEIGHT / 2 };
+    if (!target && lastTrack) {
+      target = lastTrack;
+      after = true;
+    }
+    if (!target) return;
+    dragTarget = { index: target.index, after };
   }
 
   async function onDragEnd() {
@@ -447,7 +581,7 @@
   </article>
 {/snippet}
 
-<section class="playlist panel">
+<section class="playlist panel" style={playlistStyle}>
   <header class="playlist-head">
     <div class="pl-title">
       <span class="pl-icon" aria-hidden="true">≡</span>
@@ -702,57 +836,81 @@
       bind:this={thumbTableEl}
       bind:clientHeight={thumbTableHeight}
       onscroll={onThumbScroll}
+      role="group"
+      aria-label="앨범별 썸네일 리스트"
     >
-      {#if thumbVirtual && thumbTopSpacer > 0}
-        <div class="v-spacer" style={`height:${thumbTopSpacer}px`} aria-hidden="true"></div>
-      {/if}
-      {#each thumbVisibleRows as row (row.track.id)}
-        <div class="tl-wrap" class:current={player.state.currentIndex === row.index}>
-          <button
-            type="button"
-            class="tl-row"
-            onclick={() => player.playIndex(row.index)}
-            title={`${row.track.title} — ${row.track.relativePath}`}
+      <div class="tl-canvas" style={`height:${thumbLayout.totalHeight}px`}>
+        {#each thumbVisibleAlbums as album (album.group.key)}
+          <section
+            class="tl-album"
+            class:has-current={album.group.items.some(
+              (item) => item.index === player.state.currentIndex,
+            )}
+            style={`top:${album.top}px;height:${album.height}px;`}
+            aria-label={`${album.group.title} 앨범`}
           >
-            <span class="tl-bg" aria-hidden="true">
-              <CoverImage path={row.track.coverPath} alt="" />
+            <span class="tl-album-bg" aria-hidden="true">
+              <CoverImage path={album.group.coverPath} alt="" />
             </span>
-            <span class="tl-shade" aria-hidden="true"></span>
-            <span class="tl-fore">
-              <span class="tl-idx">
-                {#if player.state.currentIndex === row.index}
-                  <span
-                    class="eq"
-                    class:running={player.state.status === "playing"}
-                    aria-hidden="true"
-                  ><i></i><i></i><i></i></span>
-                {:else}
-                  {row.index + 1}
-                {/if}
+            <span class="tl-album-shade" aria-hidden="true"></span>
+            <header class="tl-album-head">
+              <span class="tl-album-icon" aria-hidden="true">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
+                  <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+                </svg>
               </span>
-              <span class="tl-text">
-                <span class="tl-title">{row.track.title}</span>
-                <span class="tl-sub">
-                  {row.track.artist ?? "알 수 없는 아티스트"}{#if row.track.album} · {row.track.album}{/if}
-                </span>
+              <span class="tl-album-title" title={album.group.key}>{album.group.title}</span>
+              <span class="tl-album-meta">
+                {album.group.items.length}곡{album.group.totalMs > 0
+                  ? ` · ${formatTime(album.group.totalMs)}`
+                  : ""}
               </span>
-              <span class="tl-time">
-                {row.track.durationMs > 0 ? formatTime(row.track.durationMs) : "--:--"}
-              </span>
-            </span>
-          </button>
-          <button
-            type="button"
-            class="tl-remove"
-            onclick={() => void player.removeTrack(row.index)}
-            aria-label={`${row.track.title} 재생목록에서 제거`}
-            title="재생목록에서 제거"
-          >✕</button>
-        </div>
-      {/each}
-      {#if thumbVirtual && thumbBottomSpacer > 0}
-        <div class="v-spacer" style={`height:${thumbBottomSpacer}px`} aria-hidden="true"></div>
-      {/if}
+            </header>
+            {#each album.rows as row (row.item.track.id)}
+              <div
+                class="tl-wrap"
+                class:current={player.state.currentIndex === row.item.index}
+                style={`top:${row.y}px;height:${row.height}px;`}
+              >
+                <button
+                  type="button"
+                  class="tl-row"
+                  onclick={() => player.playIndex(row.item.index)}
+                  title={`${row.item.track.title} — ${row.item.track.relativePath}`}
+                >
+                  <span class="tl-idx">
+                    {#if player.state.currentIndex === row.item.index}
+                      <span
+                        class="eq"
+                        class:running={player.state.status === "playing"}
+                        aria-hidden="true"
+                      ><i></i><i></i><i></i></span>
+                    {:else}
+                      {row.item.index + 1}
+                    {/if}
+                  </span>
+                  <span class="tl-text">
+                    <span class="tl-title">{row.item.track.title}</span>
+                    <span class="tl-sub">
+                      {row.item.track.artist ?? "알 수 없는 아티스트"}{#if row.item.track.album} · {row.item.track.album}{/if}
+                    </span>
+                  </span>
+                  <span class="tl-time">
+                    {row.item.track.durationMs > 0 ? formatTime(row.item.track.durationMs) : "--:--"}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class="tl-remove"
+                  onclick={() => void player.removeTrack(row.item.index)}
+                  aria-label={`${row.item.track.title} 재생목록에서 제거`}
+                  title="재생목록에서 제거"
+                >✕</button>
+              </div>
+            {/each}
+          </section>
+        {/each}
+      </div>
     </div>
   {:else}
     <div
@@ -770,67 +928,92 @@
         <span class="col-time">시간</span>
       </div>
 
-      {#if virtual && topSpacer > 0}
-        <div class="v-spacer" style={`height:${topSpacer}px`} aria-hidden="true"></div>
+      {#if listVirtual && listWindow.topSpacer > 0}
+        <div class="v-spacer" style={`height:${listWindow.topSpacer}px`} aria-hidden="true"></div>
       {/if}
 
-      {#each visibleRows as row (row.track.id)}
-        <div
-          class="row-wrap"
-          class:dragging={draggingIndex === row.index}
-          class:drop-before={dragTarget?.index === row.index && !dragTarget.after}
-          class:drop-after={dragTarget?.index === row.index && dragTarget.after}
-          data-index={row.index}
-        >
-          <button
-            class="pl-row track-row"
-            class:current={player.state.currentIndex === row.index}
-            onclick={() => player.playIndex(row.index)}
-            title={`${row.track.title} — ${row.track.relativePath}`}
-          >
-            <span class="col-idx">
-              {#if player.state.currentIndex === row.index}
-                <span
-                  class="eq"
-                  class:running={player.state.status === "playing"}
-                  aria-hidden="true"
-                ><i></i><i></i><i></i></span>
-              {:else}
-                {row.index + 1}
-              {/if}
-            </span>
-            <span class="col-title">
-              <span class="cell-title">{row.track.title}</span>
-              <span class="cell-file">{row.track.relativePath}</span>
-            </span>
-            <span class="col-artist">{row.track.artist ?? "—"}</span>
-            <span class="col-album">{row.track.album ?? "—"}</span>
-            <span class="col-time">
-              {row.track.durationMs > 0 ? formatTime(row.track.durationMs) : "--:--"}
-            </span>
-          </button>
-
-          {#if canReorder}
+      {#each listVisibleEntries as entry (entry.key)}
+        {#if entry.kind === "header"}
+          {@const group = entry.group}
+          <div class="pl-group">
             <button
-              class="drag-handle"
-              onpointerdown={(event) => startDrag(event, row.index)}
-              aria-label={`${row.track.title} 순서 변경`}
-              title="끌어서 순서 변경"
-              tabindex="-1"
-            >⋮⋮</button>
-          {/if}
+              type="button"
+              class="pl-group-head"
+              onclick={() => toggleGroup(group.key)}
+              aria-expanded={!isGroupCollapsed(group.key)}
+              title={`${group.title} · ${isGroupCollapsed(group.key) ? "펼치기" : "접기"} (${group.items.length}곡)`}
+            >
+              <span class="pl-chevron" class:collapsed={isGroupCollapsed(group.key)} aria-hidden="true">▾</span>
+              <span class="pl-group-icon" aria-hidden="true">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
+                  <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+                </svg>
+              </span>
+              <span class="pl-group-title">{group.title}</span>
+              <span class="pl-group-meta">
+                {group.items.length}곡{group.totalMs > 0 ? ` · ${formatTime(group.totalMs)}` : ""}
+              </span>
+            </button>
+          </div>
+        {:else}
+          {@const row = entry.row}
+          <div
+            class="row-wrap"
+            class:dragging={draggingIndex === row.index}
+            class:drop-before={dragTarget?.index === row.index && !dragTarget.after}
+            class:drop-after={dragTarget?.index === row.index && dragTarget.after}
+            data-index={row.index}
+          >
+            <button
+              class="pl-row track-row"
+              class:current={player.state.currentIndex === row.index}
+              onclick={() => player.playIndex(row.index)}
+              title={`${row.track.title} — ${row.track.relativePath}`}
+            >
+              <span class="col-idx">
+                {#if player.state.currentIndex === row.index}
+                  <span
+                    class="eq"
+                    class:running={player.state.status === "playing"}
+                    aria-hidden="true"
+                  ><i></i><i></i><i></i></span>
+                {:else}
+                  {row.index + 1}
+                {/if}
+              </span>
+              <span class="col-title">
+                <span class="cell-title">{row.track.title}</span>
+                <span class="cell-file">{row.track.relativePath}</span>
+              </span>
+              <span class="col-artist">{row.track.artist ?? "—"}</span>
+              <span class="col-album">{row.track.album ?? "—"}</span>
+              <span class="col-time">
+                {row.track.durationMs > 0 ? formatTime(row.track.durationMs) : "--:--"}
+              </span>
+            </button>
 
-          <button
-            class="row-remove"
-            onclick={() => player.removeTrack(row.index)}
-            aria-label={`${row.track.title} 재생목록에서 제거`}
-            title="재생목록에서 제거"
-          >✕</button>
-        </div>
+            {#if canReorder}
+              <button
+                class="drag-handle"
+                onpointerdown={(event) => startDrag(event, row.index)}
+                aria-label={`${row.track.title} 순서 변경`}
+                title="끌어서 순서 변경"
+                tabindex="-1"
+              >⋮⋮</button>
+            {/if}
+
+            <button
+              class="row-remove"
+              onclick={() => player.removeTrack(row.index)}
+              aria-label={`${row.track.title} 재생목록에서 제거`}
+              title="재생목록에서 제거"
+            >✕</button>
+          </div>
+        {/if}
       {/each}
 
-      {#if virtual && bottomSpacer > 0}
-        <div class="v-spacer" style={`height:${bottomSpacer}px`} aria-hidden="true"></div>
+      {#if listVirtual && listWindow.bottomSpacer > 0}
+        <div class="v-spacer" style={`height:${listWindow.bottomSpacer}px`} aria-hidden="true"></div>
       {/if}
     </div>
   {/if}
@@ -1300,64 +1483,125 @@
     overflow-y: visible;
   }
 
-  /* ---------------- Thumbnail list view (wide cover-background rows) ---------------- */
+  /* ---------------- Thumbnail list view (one cover photo per album) ---------------- */
   .thumb-list {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: 2px 0;
   }
 
-  .tl-wrap {
+  .tl-canvas {
     position: relative;
-    height: 68px;
-    padding: 4px 12px;
-  }
-
-  .tl-row {
-    position: relative;
-    display: block;
     width: 100%;
-    height: 60px;
-    border-radius: 10px;
-    overflow: hidden;
+  }
+
+  .tl-album {
+    position: absolute;
+    left: 12px;
+    right: 12px;
+    border-radius: 12px;
     border: 1px solid #1f2a36;
     background: #0c1116;
-    text-align: left;
+    overflow: hidden;
     transition: border-color 0.12s, box-shadow 0.12s;
   }
 
-  .tl-row:hover {
+  .tl-album:hover {
     border-color: #314255;
   }
 
-  .tl-wrap.current .tl-row {
-    border-color: rgba(255, 164, 43, 0.6);
-    box-shadow: 0 0 0 1px rgba(255, 164, 43, 0.18);
+  .tl-album.has-current {
+    border-color: rgba(255, 164, 43, 0.55);
+    box-shadow: 0 0 0 1px rgba(255, 164, 43, 0.16);
   }
 
-  .tl-bg {
+  .tl-album-bg {
     position: absolute;
     inset: 0;
     display: block;
-    opacity: 0.8;
+    opacity: 0.78;
+    pointer-events: none;
   }
 
-  .tl-shade {
+  .tl-album-shade {
     position: absolute;
     inset: 0;
-    background: linear-gradient(90deg, rgba(8, 12, 17, 0.94) 0%, rgba(8, 12, 17, 0.8) 46%, rgba(8, 12, 17, 0.34) 100%);
+    pointer-events: none;
+    background:
+      linear-gradient(180deg, rgba(8, 12, 17, 0.5) 0%, rgba(8, 12, 17, 0.12) 40%, rgba(8, 12, 17, 0.32) 100%),
+      linear-gradient(90deg, rgba(8, 12, 17, 0.94) 0%, rgba(8, 12, 17, 0.82) 48%, rgba(8, 12, 17, 0.46) 100%);
   }
 
-  .tl-fore {
+  .tl-album-head {
     position: absolute;
-    inset: 0;
+    left: 0;
+    right: 0;
+    top: 0;
+    height: var(--tl-head-h, 34px);
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 14px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    background: linear-gradient(180deg, rgba(8, 12, 17, 0.42), rgba(8, 12, 17, 0.08));
+    pointer-events: none;
+  }
+
+  .tl-album-icon {
+    flex: none;
+    display: grid;
+    place-items: center;
+    color: var(--accent);
+    opacity: 0.9;
+  }
+
+  .tl-album-title {
+    flex: 1;
+    min-width: 0;
+    font-size: var(--pl-title-size);
+    font-weight: 700;
+    color: var(--pl-title-color);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.7);
+  }
+
+  .tl-album-meta {
+    flex: none;
+    font-family: var(--mono);
+    font-size: 10px;
+    color: var(--pl-track-color);
+    opacity: 0.72;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.65);
+  }
+
+  .tl-wrap {
+    position: absolute;
+    left: 0;
+    right: 0;
+  }
+
+  .tl-row {
     display: flex;
     align-items: center;
     gap: 12px;
-    padding: 0 42px 0 14px;
-    min-width: 0;
-    pointer-events: none;
+    width: 100%;
+    height: 100%;
+    padding: 0 84px 0 14px;
+    background: transparent;
+    text-align: left;
+    transition: background 0.12s;
+  }
+
+  .tl-row:hover {
+    background: rgba(255, 255, 255, 0.07);
+  }
+
+  .tl-wrap.current .tl-row {
+    background: linear-gradient(90deg, rgba(255, 164, 43, 0.22), rgba(255, 164, 43, 0.04));
+    box-shadow: inset 3px 0 0 var(--accent);
   }
 
   .tl-idx {
@@ -1368,6 +1612,7 @@
     font-family: var(--mono);
     font-size: 10.5px;
     color: #a9b8ca;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.65);
   }
 
   .tl-text {
@@ -1379,8 +1624,8 @@
   }
 
   .tl-title {
-    color: #f4f8fd;
-    font-size: 13.5px;
+    color: var(--pl-track-color);
+    font-size: var(--pl-track-size);
     font-weight: 700;
     white-space: nowrap;
     overflow: hidden;
@@ -1393,8 +1638,9 @@
   }
 
   .tl-sub {
-    color: #b7c5d6;
-    font-size: 11px;
+    color: var(--pl-track-color);
+    opacity: 0.72;
+    font-size: max(9px, calc(var(--pl-track-size) - 1.5px));
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1405,13 +1651,14 @@
     flex: none;
     font-family: var(--mono);
     font-size: 11px;
-    color: #d7e2ee;
+    color: var(--pl-track-color);
+    opacity: 0.82;
     text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
   }
 
   .tl-remove {
     position: absolute;
-    right: 16px;
+    right: 10px;
     top: 50%;
     transform: translateY(-50%);
     width: 24px;
@@ -1419,7 +1666,7 @@
     display: grid;
     place-items: center;
     border-radius: 6px;
-    color: #8b9bb0;
+    color: #a7b5c6;
     font-size: 10px;
     opacity: 0;
     transition: opacity 0.12s, color 0.12s, background 0.12s;
@@ -1471,8 +1718,76 @@
     color: var(--dim);
   }
 
+  .pl-group {
+    height: 38px;
+    display: flex;
+    align-items: center;
+    padding: 0 4px 0 6px;
+    background: #101720;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  }
+
+  .pl-group-head {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    width: 100%;
+    height: 30px;
+    padding: 0 8px;
+    border-radius: 8px;
+    text-align: left;
+    transition: background 0.12s;
+  }
+
+  .pl-group-head:hover {
+    background: rgba(255, 255, 255, 0.05);
+  }
+
+  .pl-chevron {
+    flex: none;
+    width: 12px;
+    display: grid;
+    place-items: center;
+    color: var(--dim);
+    font-size: 11px;
+    transition: transform 0.15s;
+  }
+
+  .pl-chevron.collapsed {
+    transform: rotate(-90deg);
+  }
+
+  .pl-group-icon {
+    flex: none;
+    display: grid;
+    place-items: center;
+    color: var(--accent);
+    opacity: 0.85;
+  }
+
+  .pl-group-title {
+    flex: 1;
+    min-width: 0;
+    font-size: var(--pl-title-size);
+    font-weight: 700;
+    color: var(--pl-title-color);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .pl-group-meta {
+    flex: none;
+    font-family: var(--mono);
+    font-size: 10px;
+    color: var(--pl-track-color);
+    opacity: 0.68;
+    white-space: nowrap;
+  }
+
   .row-wrap {
     position: relative;
+    height: 46px;
   }
 
   .row-wrap.dragging {
@@ -1504,8 +1819,8 @@
   .track-row {
     height: 46px;
     border-bottom: 1px solid rgba(255, 255, 255, 0.035);
-    color: #c4d0de;
-    font-size: 12.5px;
+    color: var(--pl-track-color);
+    font-size: var(--pl-track-size);
     transition: background 0.12s;
   }
 
@@ -1600,7 +1915,8 @@
   }
 
   .cell-title {
-    color: #e3eaf2;
+    color: var(--pl-track-color);
+    font-size: var(--pl-track-size);
     font-weight: 500;
     white-space: nowrap;
     overflow: hidden;
@@ -1618,8 +1934,9 @@
 
   .col-artist,
   .col-album {
-    color: #94a3b6;
-    font-size: 12px;
+    color: var(--pl-track-color);
+    opacity: 0.78;
+    font-size: max(9px, calc(var(--pl-track-size) - 0.5px));
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1639,7 +1956,10 @@
     overflow-y: auto;
     padding: 14px;
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(204px, 1fr));
+    grid-template-columns: repeat(
+      auto-fill,
+      minmax(min(100%, calc(204px * var(--pl-thumb-scale))), 1fr)
+    );
     gap: 14px;
     align-content: start;
   }
@@ -1721,9 +2041,9 @@
   }
 
   .g-title {
-    font-size: 13px;
+    font-size: var(--pl-title-size);
     font-weight: 600;
-    color: var(--text);
+    color: var(--pl-title-color);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1766,7 +2086,7 @@
     display: flex;
     flex-direction: column;
     gap: 1px;
-    max-height: 152px;
+    max-height: calc(12 * var(--pl-track-size) + 8px);
     overflow-y: auto;
   }
 
@@ -1777,8 +2097,8 @@
     width: 100%;
     padding: 5px 7px;
     border-radius: 6px;
-    color: #b3c0cf;
-    font-size: 12px;
+    color: var(--pl-track-color);
+    font-size: var(--pl-track-size);
     text-align: left;
     transition: background 0.12s, color 0.12s;
   }

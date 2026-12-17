@@ -26,6 +26,14 @@
 
   let collapsed = $state<Record<string, boolean>>({});
   const libraryView = $derived(player.state.libraryView);
+  const libAppearance = $derived(player.state.appearance.library);
+  const sidebarStyle = $derived(
+    `--lib-title-size:${libAppearance.titleSize}px;` +
+      `--lib-title-color:${libAppearance.titleColor};` +
+      `--lib-track-size:${libAppearance.trackSize}px;` +
+      `--lib-track-color:${libAppearance.trackColor};` +
+      `--lib-thumb-scale:${libAppearance.thumbnailScale / 100};`,
+  );
 
   function leafName(path: string): string {
     const parts = path.split(/[\\/]/).filter(Boolean);
@@ -101,7 +109,7 @@
   {/if}
 {/snippet}
 
-<aside class="sidebar">
+<aside class="sidebar" style={sidebarStyle}>
   <header class="brand">
     <div class="brand-mark" aria-hidden="true">▶</div>
     <div class="brand-text">
@@ -451,8 +459,8 @@
     gap: 6px;
     padding: 7px 8px;
     border-radius: 8px;
-    color: #c3cedc;
-    font-size: 12.5px;
+    color: var(--lib-title-color);
+    font-size: var(--lib-title-size);
     font-weight: 600;
     text-align: left;
     transition: background 0.12s;
@@ -513,15 +521,15 @@
     gap: 8px;
     padding: 6px 8px;
     border-radius: 7px;
-    color: #aab7c8;
-    font-size: 12.5px;
+    color: var(--lib-track-color);
+    font-size: var(--lib-track-size);
     text-align: left;
     transition: background 0.12s, color 0.12s;
   }
 
   .track-btn:hover {
     background: rgba(255, 255, 255, 0.045);
-    color: var(--text);
+    color: var(--lib-title-color);
   }
 
   .track-btn.active {
@@ -576,7 +584,10 @@
     min-height: 0;
     overflow-y: auto;
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(
+      auto-fill,
+      minmax(min(100%, calc(124px * var(--lib-thumb-scale))), 1fr)
+    );
     gap: 8px;
     align-content: start;
     padding: 2px 4px 10px;
@@ -653,9 +664,9 @@
   }
 
   .lib-title {
-    font-size: 11.5px;
+    font-size: var(--lib-title-size);
     font-weight: 600;
-    color: #e3eaf2;
+    color: var(--lib-title-color);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -689,7 +700,7 @@
     position: relative;
     display: block;
     width: 100%;
-    height: 56px;
+    height: max(calc(56px * var(--lib-thumb-scale)), calc(var(--lib-title-size) + 30px));
     flex: none;
     border-radius: 9px;
     overflow: hidden;
@@ -735,9 +746,9 @@
   }
 
   .lib-thumb-title {
-    font-size: 12.5px;
+    font-size: var(--lib-title-size);
     font-weight: 700;
-    color: #f2f6fb;
+    color: var(--lib-title-color);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;

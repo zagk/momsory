@@ -3,8 +3,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use app_core::{
-    read_cover_bytes, AppCore, CustomTemplate, LibraryView, PlayerState, PlaylistView, RepeatMode,
-    ReplayGainMode, SkinBundle, SortKey, TickResult, Track,
+    read_cover_bytes, AppCore, AppearanceScope, AppearanceSettings, CustomTemplate, LibraryView,
+    PlayerState, PlaylistView, RepeatMode, ReplayGainMode, SkinBundle, SortKey, TickResult, Track,
 };
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -103,7 +103,11 @@ fn exit_app(app: &AppHandle) {
     app.exit(0);
 }
 
-fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
+const TRAY_ID: &str = "main-tray";
+
+/// Builds the Windows tray icon and its menu. The tray exists only while the
+/// "종료 시 트레이" option is enabled; its 종료 item always fully exits.
+fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let show_item = MenuItem::with_id(app, "show", "momsory 열기", true, None::<&str>)?;
     let play_item = MenuItem::with_id(app, "play_pause", "재생 / 일시정지", true, None::<&str>)?;
     let next_item = MenuItem::with_id(app, "next", "다음 곡", true, None::<&str>)?;
@@ -124,7 +128,7 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
         ],
     )?;
 
-    let mut tray = TrayIconBuilder::with_id("main-tray")
+    let mut tray = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("momsory")
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -158,6 +162,21 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
     }
     tray.build(app)?;
     Ok(())
+}
+
+/// Creates or removes the tray icon to match the `closeToTray` setting. With
+/// the toggle off no tray icon remains, so closing the window exits normally.
+fn sync_tray(app: &AppHandle, enabled: bool) {
+    let exists = app.tray_by_id(TRAY_ID).is_some();
+    if enabled && !exists {
+        match setup_tray(app) {
+            Ok(()) => eprintln!("[tray] 트레이 아이콘 표시"),
+            Err(error) => eprintln!("[tray] 초기화 실패: {error}"),
+        }
+    } else if !enabled && exists {
+        app.remove_tray_by_id(TRAY_ID);
+        eprintln!("[tray] 트레이 아이콘 제거 (종료 시 트레이 꺼짐)");
+    }
 }
 
 #[tauri::command]
@@ -245,6 +264,29 @@ fn set_library_view(state: State<'_, CoreState>, view: LibraryView) -> Result<()
 #[tauri::command]
 fn set_library_width(state: State<'_, CoreState>, width: f32) -> Result<(), String> {
     lock_core(&state)?.set_library_width(width)
+}
+
+#[tauri::command]
+fn set_appearance(
+    state: State<'_, CoreState>,
+    scope: AppearanceScope,
+    settings: AppearanceSettings,
+) -> Result<(), String> {
+    lock_core(&state)?.set_appearance(scope, settings)
+}
+
+#[tauri::command]
+fn set_close_to_tray(
+    app: AppHandle,
+    state: State<'_, CoreState>,
+    enabled: bool,
+) -> Result<(), String> {
+    lock_core(&state)?.set_close_to_tray(enabled)?;
+    // Enable = tray icon available (X hides to tray); disable = tray removed
+    // and closing the window exits the app completely.
+    sync_tray(&app, enabled);
+    app.emit("player:state", lock_core(&state)?.state())
+        .map_err(|error| error.to_string())
 }
 
 /// Removes a configured music folder/file source and its queued tracks.
@@ -475,9 +517,15 @@ pub fn run() {
                 .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
             app.manage(CoreState(Mutex::new(core)));
 
-            // Autostart at login passes `--hidden`: stay in the tray until the
-            // user opens the window (tray click or a second launch).
-            if std::env::args().any(|arg| arg == "--hidden") {
+            // Autostart at login passes `--hidden`: when close-to-tray is on,
+            // stay hidden in the tray until the user opens the window.
+            let close_to_tray = app
+                .state::<CoreState>()
+                .0
+                .lock()
+                .map(|core| core.close_to_tray())
+                .unwrap_or(true);
+            if close_to_tray && std::env::args().any(|arg| arg == "--hidden") {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.hide();
                 }
@@ -678,17 +726,29 @@ pub fn run() {
                 })
                 .ok();
 
-            if let Err(error) = setup_tray(app) {
-                eprintln!("[tray] 초기화 실패: {error}");
-            }
+            // Tray icon exists only when "종료 시 트레이" is enabled (default on).
+            sync_tray(app.handle(), close_to_tray);
 
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Closing the window keeps the player alive in the system tray.
+            // Closing the window keeps the player alive in the system tray when
+            // the "종료 시 트레이" option is on; when off it exits completely.
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                let _ = window.hide();
+                let app = window.app_handle();
+                let close_to_tray = app
+                    .try_state::<CoreState>()
+                    .map(|state| match state.0.lock() {
+                        Ok(core) => core.close_to_tray(),
+                        Err(poisoned) => poisoned.into_inner().close_to_tray(),
+                    })
+                    .unwrap_or(true);
                 api.prevent_close();
+                if close_to_tray {
+                    let _ = window.hide();
+                } else {
+                    exit_app(app);
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -709,6 +769,8 @@ pub fn run() {
             set_playlist_view,
             set_library_view,
             set_library_width,
+            set_appearance,
+            set_close_to_tray,
             remove_source,
             set_spectrum_active,
             clear_error,

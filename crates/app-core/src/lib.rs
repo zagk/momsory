@@ -153,6 +153,126 @@ pub enum ReplayGainMode {
     Album,
 }
 
+/// Which part of the UI an [`AppearanceSettings`] block styles.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum AppearanceScope {
+    /// Left library pane (folder/album titles, track rows, thumbnails).
+    Library,
+    /// Right playlist pane (album titles, track rows, thumbnails).
+    Playlist,
+}
+
+pub const DEFAULT_TITLE_SIZE: f32 = 13.0;
+pub const DEFAULT_TITLE_COLOR: &str = "#e3eaf2";
+pub const DEFAULT_TRACK_SIZE: f32 = 12.5;
+pub const DEFAULT_TRACK_COLOR: &str = "#c6d2e0";
+pub const DEFAULT_THUMBNAIL_SCALE: f32 = 100.0;
+pub const MIN_TITLE_SIZE: f32 = 10.0;
+pub const MAX_TITLE_SIZE: f32 = 24.0;
+pub const MIN_TRACK_SIZE: f32 = 9.0;
+pub const MAX_TRACK_SIZE: f32 = 22.0;
+pub const MIN_THUMBNAIL_SCALE: f32 = 60.0;
+pub const MAX_THUMBNAIL_SCALE: f32 = 160.0;
+
+/// User-adjustable text and thumbnail appearance for one UI pane.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AppearanceSettings {
+    /// Folder / album title font size in CSS pixels (10..=24).
+    pub title_size: f32,
+    /// Folder / album title color as `#rrggbb`.
+    pub title_color: String,
+    /// Track list font size in CSS pixels (9..=22).
+    pub track_size: f32,
+    /// Track list color as `#rrggbb`.
+    pub track_color: String,
+    /// Thumbnail size percentage (60..=160; 100 = default layout scale).
+    pub thumbnail_scale: f32,
+}
+
+impl Default for AppearanceSettings {
+    fn default() -> Self {
+        Self {
+            title_size: DEFAULT_TITLE_SIZE,
+            title_color: DEFAULT_TITLE_COLOR.to_string(),
+            track_size: DEFAULT_TRACK_SIZE,
+            track_color: DEFAULT_TRACK_COLOR.to_string(),
+            thumbnail_scale: DEFAULT_THUMBNAIL_SCALE,
+        }
+    }
+}
+
+impl AppearanceSettings {
+    /// Clamps ranges, replaces non-finite values and rejects invalid colors
+    /// (keeping the previous value semantics at the caller by normalizing here).
+    pub fn sanitized(self) -> Self {
+        let defaults = Self::default();
+        let clamp = |value: f32, min: f32, max: f32, fallback: f32| {
+            if value.is_finite() {
+                value.clamp(min, max)
+            } else {
+                fallback
+            }
+        };
+        Self {
+            title_size: clamp(self.title_size, MIN_TITLE_SIZE, MAX_TITLE_SIZE, defaults.title_size),
+            title_color: normalize_hex_color(&self.title_color)
+                .unwrap_or(defaults.title_color),
+            track_size: clamp(self.track_size, MIN_TRACK_SIZE, MAX_TRACK_SIZE, defaults.track_size),
+            track_color: normalize_hex_color(&self.track_color)
+                .unwrap_or(defaults.track_color),
+            thumbnail_scale: clamp(
+                self.thumbnail_scale,
+                MIN_THUMBNAIL_SCALE,
+                MAX_THUMBNAIL_SCALE,
+                defaults.thumbnail_scale,
+            ),
+        }
+    }
+}
+
+/// `#rrggbb` (lower-cased) or `None` for anything else.
+fn normalize_hex_color(value: &str) -> Option<String> {
+    let hex = value.trim().strip_prefix('#')?;
+    if hex.len() == 6 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Some(format!("#{}", hex.to_ascii_lowercase()))
+    } else {
+        None
+    }
+}
+
+/// Appearance settings for both UI panes.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Appearance {
+    pub library: AppearanceSettings,
+    pub playlist: AppearanceSettings,
+}
+
+impl Appearance {
+    pub fn sanitized(self) -> Self {
+        Self {
+            library: self.library.sanitized(),
+            playlist: self.playlist.sanitized(),
+        }
+    }
+
+    pub fn for_scope(&self, scope: AppearanceScope) -> &AppearanceSettings {
+        match scope {
+            AppearanceScope::Library => &self.library,
+            AppearanceScope::Playlist => &self.playlist,
+        }
+    }
+
+    pub fn set_scope(&mut self, scope: AppearanceScope, settings: AppearanceSettings) {
+        match scope {
+            AppearanceScope::Library => self.library = settings,
+            AppearanceScope::Playlist => self.playlist = settings,
+        }
+    }
+}
+
 /// Files ticked so far by the background initial scan (`scanned` / `total`).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
@@ -202,6 +322,10 @@ pub struct PlayerState {
     pub replay_gain: ReplayGainMode,
     /// Whether configured source folders are watched for filesystem changes.
     pub watch_folders: bool,
+    /// Text sizes/colors and thumbnail scale for the library and playlist panes.
+    pub appearance: Appearance,
+    /// Closing the window hides it to the system tray instead of exiting.
+    pub close_to_tray: bool,
 }
 
 /// Result of reconciling the queue with the configured sources on disk.
@@ -362,6 +486,10 @@ struct Settings {
     replay_gain: ReplayGainMode,
     /// Watch configured source folders and rescan on changes (default on).
     watch_folders: bool,
+    /// Appearance of the library and playlist panes (sizes, colors, thumbnail scale).
+    appearance: Appearance,
+    /// Closing the window keeps the app alive in the tray (default on).
+    close_to_tray: bool,
 }
 
 impl Default for Settings {
@@ -386,6 +514,8 @@ impl Default for Settings {
             plugin_params: BTreeMap::new(),
             replay_gain: ReplayGainMode::Off,
             watch_folders: true,
+            appearance: Appearance::default(),
+            close_to_tray: true,
         }
     }
 }
@@ -443,6 +573,8 @@ pub struct AppCore {
     playlist_view: PlaylistView,
     library_view: LibraryView,
     library_width: f32,
+    appearance: Appearance,
+    close_to_tray: bool,
     active_skin: String,
     plugin_host: PluginHost,
     replay_gain: ReplayGainMode,
@@ -473,11 +605,12 @@ impl AppCore {
     }
 
     fn create(config_path: Option<PathBuf>, defer_scan: bool) -> Result<Self, String> {
-        let settings = config_path
+        let mut settings = config_path
             .as_ref()
             .and_then(|path| fs::read_to_string(path).ok())
             .and_then(|text| serde_json::from_str::<Settings>(&text).ok())
             .unwrap_or_default();
+        settings.appearance = settings.appearance.sanitized();
 
         let engine = AudioEngine::new().map_err(|e| e.to_string())?;
         let plugin_host = PluginHost::new()
@@ -495,6 +628,8 @@ impl AppCore {
         let playlist_view = settings.playlist_view;
         let library_view = settings.library_view;
         let library_width = clamp_library_width(settings.library_width);
+        let appearance = settings.appearance.clone();
+        let close_to_tray = settings.close_to_tray;
         let replay_gain = settings.replay_gain;
         let skins_dir = config_path
             .as_ref()
@@ -534,6 +669,8 @@ impl AppCore {
             playlist_view,
             library_view,
             library_width,
+            appearance,
+            close_to_tray,
             active_skin,
             plugin_host,
             replay_gain,
@@ -643,6 +780,8 @@ impl AppCore {
             active_visualizer: self.settings.active_visualizer.clone(),
             replay_gain: self.replay_gain,
             watch_folders: self.settings.watch_folders,
+            appearance: self.appearance.clone(),
+            close_to_tray: self.close_to_tray,
         }
     }
 
@@ -1388,6 +1527,41 @@ impl AppCore {
         self.state_dirty = true;
         self.save_settings();
         Ok(())
+    }
+
+    /// Sets text sizes/colors and thumbnail scale for the library or playlist
+    /// pane. Out-of-range values and invalid colors are normalized.
+    pub fn set_appearance(
+        &mut self,
+        scope: AppearanceScope,
+        settings: AppearanceSettings,
+    ) -> Result<(), String> {
+        let clean = settings.sanitized();
+        if *self.appearance.for_scope(scope) == clean {
+            return Ok(());
+        }
+        self.appearance.set_scope(scope, clean.clone());
+        self.settings.appearance.set_scope(scope, clean);
+        self.state_dirty = true;
+        self.save_settings();
+        Ok(())
+    }
+
+    /// Turns "closing the window hides to tray" on/off (persisted).
+    pub fn set_close_to_tray(&mut self, enabled: bool) -> Result<(), String> {
+        if self.close_to_tray == enabled {
+            return Ok(());
+        }
+        self.close_to_tray = enabled;
+        self.settings.close_to_tray = enabled;
+        self.state_dirty = true;
+        self.save_settings();
+        Ok(())
+    }
+
+    /// Current close-to-tray preference (read by the window close handler).
+    pub fn close_to_tray(&self) -> bool {
+        self.close_to_tray
     }
 
     /// Saves (or overwrites by case-insensitive name) a named search query.

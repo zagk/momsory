@@ -6,8 +6,11 @@ use std::time::{Duration, Instant};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use app_core::{
-    read_cover_bytes, AppCore, LibraryView, PlaybackStatus, PlaylistView, RepeatMode,
-    ReplayGainMode, ScanProgress, SmartPlaylist, SortKey,
+    read_cover_bytes, AppCore, AppearanceScope, AppearanceSettings, LibraryView, PlaybackStatus,
+    PlaylistView, RepeatMode, ReplayGainMode, ScanProgress, SmartPlaylist, SortKey,
+    DEFAULT_THUMBNAIL_SCALE, DEFAULT_TITLE_COLOR, DEFAULT_TITLE_SIZE, DEFAULT_TRACK_COLOR,
+    DEFAULT_TRACK_SIZE, MAX_THUMBNAIL_SCALE, MAX_TITLE_SIZE, MIN_THUMBNAIL_SCALE,
+    MIN_TRACK_SIZE,
 };
 
 fn write_wav(path: &Path, sample_rate: u32, duration_ms: u32, freq: f32) {
@@ -1913,6 +1916,136 @@ fn library_width_clamps_and_persists() {
     fs::write(&config, r#"{"volume": 0.5}"#).expect("write legacy settings");
     let legacy = AppCore::new(Some(config)).expect("reopen legacy");
     assert_eq!(legacy.state().library_width, 310.0);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn appearance_settings_are_sanitized_and_persist() {
+    let root = unique_root("appearance-test");
+    let config = root.join("config").join("settings.json");
+    let mut core = AppCore::new(Some(config.clone())).expect("audio device is required for this test");
+    let initial = core.state();
+    assert_eq!(initial.appearance.library, AppearanceSettings::default());
+    assert_eq!(initial.appearance.playlist, AppearanceSettings::default());
+    assert_eq!(initial.appearance.library.title_size, DEFAULT_TITLE_SIZE);
+    assert_eq!(initial.appearance.library.thumbnail_scale, DEFAULT_THUMBNAIL_SCALE);
+
+    // Library values are clamped/normalized; the playlist scope is untouched.
+    core.set_appearance(
+        AppearanceScope::Library,
+        AppearanceSettings {
+            title_size: 99.0,
+            title_color: "#AbCdEf".into(),
+            track_size: 1.0,
+            track_color: "blue".into(),
+            thumbnail_scale: 999.0,
+        },
+    )
+    .expect("set library appearance");
+    let emitted = core.tick().state.expect("appearance change marks state dirty");
+    let library = &emitted.appearance.library;
+    assert_eq!(library.title_size, MAX_TITLE_SIZE);
+    assert_eq!(library.title_color, "#abcdef");
+    assert_eq!(library.track_size, MIN_TRACK_SIZE);
+    assert_eq!(library.track_color, DEFAULT_TRACK_COLOR);
+    assert_eq!(library.thumbnail_scale, MAX_THUMBNAIL_SCALE);
+    assert_eq!(emitted.appearance.playlist, AppearanceSettings::default());
+
+    // Playlist valid values persist to settings.json.
+    core.set_appearance(
+        AppearanceScope::Playlist,
+        AppearanceSettings {
+            title_size: 17.5,
+            title_color: "#FF00AA".into(),
+            track_size: 16.0,
+            track_color: "#00ffCC".into(),
+            thumbnail_scale: 75.0,
+        },
+    )
+    .expect("set playlist appearance");
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("read settings")).expect("settings json");
+    assert_eq!(saved["appearance"]["library"]["titleSize"], serde_json::json!(MAX_TITLE_SIZE));
+    assert_eq!(saved["appearance"]["library"]["titleColor"], "#abcdef");
+    assert_eq!(saved["appearance"]["library"]["thumbnailScale"], serde_json::json!(MAX_THUMBNAIL_SCALE));
+    assert_eq!(saved["appearance"]["playlist"]["titleSize"], serde_json::json!(17.5));
+    assert_eq!(saved["appearance"]["playlist"]["titleColor"], "#ff00aa");
+    assert_eq!(saved["appearance"]["playlist"]["trackSize"], serde_json::json!(16.0));
+    assert_eq!(saved["appearance"]["playlist"]["trackColor"], "#00ffcc");
+    assert_eq!(saved["appearance"]["playlist"]["thumbnailScale"], serde_json::json!(75.0));
+
+    let reopened = AppCore::new(Some(config.clone())).expect("reopen core");
+    assert_eq!(reopened.state().appearance, core.state().appearance);
+
+    // Non-finite sizes and malformed colors fall back to defaults; out-of-range clamps.
+    core.set_appearance(
+        AppearanceScope::Playlist,
+        AppearanceSettings {
+            title_size: f32::NAN,
+            title_color: "red".into(),
+            track_size: 99.0,
+            track_color: "#00FFCC".into(),
+            thumbnail_scale: 1.0,
+        },
+    )
+    .expect("sanitize invalid appearance");
+    let playlist = &core.state().appearance.playlist;
+    assert_eq!(playlist.title_size, DEFAULT_TITLE_SIZE);
+    assert_eq!(playlist.title_color, DEFAULT_TITLE_COLOR);
+    assert_eq!(playlist.track_size, app_core::MAX_TRACK_SIZE);
+    assert_eq!(playlist.track_color, "#00ffcc");
+    assert_eq!(playlist.thumbnail_scale, MIN_THUMBNAIL_SCALE);
+
+    // Invalid stored values are sanitized on load; legacy files use defaults.
+    fs::write(
+        &config,
+        r##"{"volume":0.5,"appearance":{"library":{"titleSize":999,"titleColor":"oops","trackSize":-5,"trackColor":"#GGGGGG","thumbnailScale":5}}}"##,
+    )
+    .expect("write invalid appearance settings");
+    let sanitized = AppCore::new(Some(config.clone())).expect("reopen sanitized");
+    let lib = &sanitized.state().appearance.library;
+    assert_eq!(lib.title_size, MAX_TITLE_SIZE);
+    assert_eq!(lib.title_color, DEFAULT_TITLE_COLOR);
+    assert_eq!(lib.track_size, MIN_TRACK_SIZE);
+    assert_eq!(lib.track_color, DEFAULT_TRACK_COLOR);
+    assert_eq!(lib.thumbnail_scale, MIN_THUMBNAIL_SCALE);
+    assert_eq!(sanitized.state().appearance.playlist, AppearanceSettings::default());
+    fs::write(&config, r#"{"volume":0.5}"#).expect("write legacy settings");
+    let legacy = AppCore::new(Some(config)).expect("reopen legacy");
+    assert_eq!(legacy.state().appearance, app_core::Appearance::default());
+    assert_eq!(legacy.state().appearance.playlist.track_size, DEFAULT_TRACK_SIZE);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn close_to_tray_defaults_on_and_persists() {
+    let root = unique_root("close-to-tray-test");
+    let config = root.join("config").join("settings.json");
+    let mut core = AppCore::new(Some(config.clone())).expect("audio device is required for this test");
+    assert!(core.state().close_to_tray, "close to tray defaults on");
+    assert!(core.close_to_tray());
+
+    core.set_close_to_tray(false).expect("disable close to tray");
+    let emitted = core.tick().state.expect("close-to-tray change marks state dirty");
+    assert!(!emitted.close_to_tray);
+    assert!(!core.close_to_tray());
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("read settings")).expect("settings json");
+    assert_eq!(saved["closeToTray"], serde_json::json!(false));
+
+    let reopened = AppCore::new(Some(config.clone())).expect("reopen core");
+    assert!(!reopened.state().close_to_tray, "setting persists across restart");
+    let mut reopened = reopened;
+    reopened.set_close_to_tray(true).expect("reenable close to tray");
+    assert!(reopened.state().close_to_tray);
+
+    // Settings files without the key keep the previous tray-resident default.
+    fs::write(&config, r#"{"volume":0.5}"#).expect("write legacy settings");
+    let legacy = AppCore::new(Some(config)).expect("reopen legacy");
+    assert!(legacy.state().close_to_tray);
+    assert!(legacy.close_to_tray());
 
     let _ = fs::remove_dir_all(&root);
 }
