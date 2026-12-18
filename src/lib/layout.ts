@@ -27,6 +27,8 @@ export const LAYOUT_VERSION = 1;
 export const LAYOUT_PRESET_DEFAULT = "default";
 export const LAYOUT_PRESET_PLAYER_TOP = "player-top";
 export const LAYOUT_PRESET_PLAYER_TOP_LIBRARY_RIGHT = "player-top-library-right";
+export const LAYOUT_PRESET_PLAYER_BOTTOM = "player-bottom";
+export const LAYOUT_PRESET_PLAYER_BOTTOM_LIBRARY_RIGHT = "player-bottom-library-right";
 export const LAYOUT_PRESET_LIBRARY_RIGHT = "library-right";
 export const LAYOUT_PRESET_CUSTOM = "custom";
 export const MIN_LIBRARY_WIDTH = 220;
@@ -58,6 +60,16 @@ export const LAYOUT_PRESETS: LayoutPresetInfo[] = [
     id: LAYOUT_PRESET_PLAYER_TOP_LIBRARY_RIGHT,
     label: "플레이어 상단 · 라이브러리 우측",
     desc: "플레이어 전체 너비 · 아래 [재생목록][라이브러리 우측]",
+  },
+  {
+    id: LAYOUT_PRESET_PLAYER_BOTTOM,
+    label: "플레이어 하단",
+    desc: "아래 플레이어 전체 너비 · 위 [라이브러리][재생목록]",
+  },
+  {
+    id: LAYOUT_PRESET_PLAYER_BOTTOM_LIBRARY_RIGHT,
+    label: "플레이어 하단 · 라이브러리 우측",
+    desc: "아래 플레이어 전체 너비 · 위 [재생목록][라이브러리 우측]",
   },
   {
     id: LAYOUT_PRESET_LIBRARY_RIGHT,
@@ -284,6 +296,26 @@ export function layoutForPreset(preset: string, current: LayoutConfig): LayoutCo
       root: splitNode("column", [playerSize, "fill"], [
         playerPane,
         splitNode("row", ["fill", librarySize], [playlistPane, libraryPane]),
+      ]),
+    };
+  }
+  if (preset === LAYOUT_PRESET_PLAYER_BOTTOM) {
+    return {
+      version: LAYOUT_VERSION,
+      preset,
+      root: splitNode("column", ["fill", playerSize], [
+        splitNode("row", [librarySize, "fill"], [libraryPane, playlistPane]),
+        playerPane,
+      ]),
+    };
+  }
+  if (preset === LAYOUT_PRESET_PLAYER_BOTTOM_LIBRARY_RIGHT) {
+    return {
+      version: LAYOUT_VERSION,
+      preset,
+      root: splitNode("column", ["fill", playerSize], [
+        splitNode("row", ["fill", librarySize], [playlistPane, libraryPane]),
+        playerPane,
       ]),
     };
   }

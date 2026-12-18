@@ -44,6 +44,7 @@
     startSizes: LayoutSize[];
     startRoot: LayoutNode;
     startCoord: number;
+    pointerId: number;
     adjustIndex: number;
     adjustStart: number;
     sign: 1 | -1;
@@ -189,6 +190,7 @@
       startSizes,
       startRoot: snapshotRoot(),
       startCoord,
+      pointerId: event.pointerId,
       adjustIndex,
       adjustStart,
       sign,
@@ -199,6 +201,10 @@
     const onMove = (ev: PointerEvent) => {
       const current = drag;
       if (!current) return;
+      // Ignore hover moves from another pointer (or after the button was
+      // released outside the window): they would otherwise jump the splitter
+      // to the stray cursor position.
+      if (ev.pointerId !== current.pointerId || (ev.buttons & 1) === 0) return;
       const coord = current.direction === "row" ? ev.clientX : ev.clientY;
       const delta = coord - current.startCoord;
       const next = Math.min(

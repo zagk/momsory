@@ -20,6 +20,8 @@ pub const LAYOUT_VERSION: u32 = 1;
 pub const LAYOUT_PRESET_DEFAULT: &str = "default";
 pub const LAYOUT_PRESET_PLAYER_TOP: &str = "player-top";
 pub const LAYOUT_PRESET_PLAYER_TOP_LIBRARY_RIGHT: &str = "player-top-library-right";
+pub const LAYOUT_PRESET_PLAYER_BOTTOM: &str = "player-bottom";
+pub const LAYOUT_PRESET_PLAYER_BOTTOM_LIBRARY_RIGHT: &str = "player-bottom-library-right";
 pub const LAYOUT_PRESET_LIBRARY_RIGHT: &str = "library-right";
 pub const LAYOUT_PRESET_CUSTOM: &str = "custom";
 /// Smallest persisted player pane height (px); content can still force more.
@@ -387,6 +389,8 @@ impl LayoutConfig {
             LAYOUT_PRESET_DEFAULT
             | LAYOUT_PRESET_PLAYER_TOP
             | LAYOUT_PRESET_PLAYER_TOP_LIBRARY_RIGHT
+            | LAYOUT_PRESET_PLAYER_BOTTOM
+            | LAYOUT_PRESET_PLAYER_BOTTOM_LIBRARY_RIGHT
             | LAYOUT_PRESET_LIBRARY_RIGHT
             | LAYOUT_PRESET_CUSTOM => self.preset,
             _ => LAYOUT_PRESET_CUSTOM.to_string(),
@@ -490,14 +494,25 @@ mod tests {
         }
         assert!(bad_sizes.normalized().is_err());
 
-        // Every built-in preset id (including player-top + library right) is
+        // Every built-in preset id (top/bottom player variants included) is
         // preserved instead of falling back to "custom".
-        let mut preset = LayoutConfig::default_layout(310.0, false, false);
-        preset.preset = LAYOUT_PRESET_PLAYER_TOP_LIBRARY_RIGHT.to_string();
-        assert_eq!(
-            preset.normalized().expect("known preset").preset,
-            LAYOUT_PRESET_PLAYER_TOP_LIBRARY_RIGHT
-        );
+        for known in [
+            LAYOUT_PRESET_DEFAULT,
+            LAYOUT_PRESET_PLAYER_TOP,
+            LAYOUT_PRESET_PLAYER_TOP_LIBRARY_RIGHT,
+            LAYOUT_PRESET_PLAYER_BOTTOM,
+            LAYOUT_PRESET_PLAYER_BOTTOM_LIBRARY_RIGHT,
+            LAYOUT_PRESET_LIBRARY_RIGHT,
+            LAYOUT_PRESET_CUSTOM,
+        ] {
+            let mut preset = LayoutConfig::default_layout(310.0, false, false);
+            preset.preset = known.to_string();
+            assert_eq!(
+                preset.normalized().expect("known preset").preset,
+                known,
+                "preset {known} must survive normalization"
+            );
+        }
     }
 
     #[test]
