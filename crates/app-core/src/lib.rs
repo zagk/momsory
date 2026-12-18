@@ -725,8 +725,11 @@ struct PendingAdvance {
 pub struct AppCore {
     engine: AudioEngine,
     config_path: Option<PathBuf>,
-    /// App data folder holding user skins/plugins (stays in AppData in portable mode).
+    /// App data folder holding user plugins (stays in AppData in portable mode).
     data_dir: Option<PathBuf>,
+    /// Folder holding user skins (`<id>/skin.json`). The Tauri host points this
+    /// at `<exe dir>/skins` so skin makers can find/edit files next to the app.
+    skins_dir: Option<PathBuf>,
     /// True when config_path/index live next to the executable.
     portable: bool,
     /// SQLite metadata cache next to settings.json (best-effort; None if unavailable).
@@ -772,7 +775,7 @@ impl AppCore {
     /// Creates the core and restores the library immediately (blocking; used by
     /// tests and tools that need a ready queue).
     pub fn new(config_path: Option<PathBuf>) -> Result<Self, String> {
-        Self::create(config_path, false, false, None)
+        Self::create(config_path, false, false, None, None)
     }
 
     /// Creates the core without scanning sources: the queue starts empty and
@@ -781,7 +784,7 @@ impl AppCore {
     /// [`Self::finish_background_scan`] to populate the queue while keeping the
     /// UI responsive (used by the Tauri host).
     pub fn new_deferred(config_path: Option<PathBuf>) -> Result<Self, String> {
-        Self::create(config_path, true, false, None)
+        Self::create(config_path, true, false, None, None)
     }
 
     /// Creates the core with an explicit app-data folder (user skins/plugins)
@@ -791,7 +794,7 @@ impl AppCore {
         data_dir: Option<PathBuf>,
         portable: bool,
     ) -> Result<Self, String> {
-        Self::create(config_path, false, portable, data_dir)
+        Self::create(config_path, false, portable, data_dir, None)
     }
 
     /// Deferred variant of [`Self::new_with_storage`] used by the Tauri host.
@@ -800,7 +803,18 @@ impl AppCore {
         data_dir: Option<PathBuf>,
         portable: bool,
     ) -> Result<Self, String> {
-        Self::create(config_path, true, portable, data_dir)
+        Self::create(config_path, true, portable, data_dir, None)
+    }
+
+    /// Deferred host variant with an explicit user-skin folder (the Tauri app
+    /// passes `<executable dir>/skins`). Plugins still live in `data_dir`.
+    pub fn new_deferred_with_storage_and_skins(
+        config_path: Option<PathBuf>,
+        data_dir: Option<PathBuf>,
+        portable: bool,
+        skins_dir: Option<PathBuf>,
+    ) -> Result<Self, String> {
+        Self::create(config_path, true, portable, data_dir, skins_dir)
     }
 
     fn create(
@@ -808,9 +822,11 @@ impl AppCore {
         defer_scan: bool,
         portable: bool,
         data_dir: Option<PathBuf>,
+        skins_dir: Option<PathBuf>,
     ) -> Result<Self, String> {
         let data_dir = data_dir
             .or_else(|| config_path.as_ref().and_then(|path| path.parent().map(Path::to_path_buf)));
+        let skins_dir = skins_dir.or_else(|| data_dir.as_ref().map(|dir| dir.join("skins")));
         let mut settings = config_path
             .as_ref()
             .and_then(|path| fs::read_to_string(path).ok())
@@ -881,7 +897,6 @@ impl AppCore {
         let confirm_delete = settings.confirm_delete;
         let delete_to_trash = settings.delete_to_trash;
         let replay_gain = settings.replay_gain;
-        let skins_dir = data_dir.as_ref().map(|dir| dir.join("skins"));
         let mut active_skin = settings.skin.clone();
         if active_skin != skins::DEFAULT_SKIN_ID
             && skins::load_bundle(skins_dir.as_deref(), &active_skin).is_err()
@@ -899,6 +914,7 @@ impl AppCore {
             engine,
             config_path,
             data_dir,
+            skins_dir,
             portable,
             index,
             settings,
@@ -1066,7 +1082,7 @@ impl AppCore {
     }
 
     fn skins_dir(&self) -> Option<PathBuf> {
-        self.data_dir.as_ref().map(|dir| dir.join("skins"))
+        self.skins_dir.clone()
     }
 
     fn plugins_dir(&self) -> Option<PathBuf> {
@@ -1349,6 +1365,45 @@ impl AppCore {
             description: skin.description,
             built_in: false,
         })
+    }
+
+    /// Deletes a user skin folder by moving it to the Recycle Bin. Built-in
+    /// skins are rejected; if the active skin was deleted, the Modern UI
+    /// becomes active and settings are persisted.
+    pub fn delete_user_skin(&mut self, id: &str) -> Result<bool, String> {
+        let id = id.trim();
+        if id == skins::DEFAULT_SKIN_ID
+            || skin_core::builtin::builtin_skins()
+                .iter()
+                .any(|(builtin_id, _)| *builtin_id == id)
+        {
+            return Err("내장 스킨은 삭제할 수 없습니다".to_string());
+        }
+        let safe = !id.is_empty()
+            && id.len() <= 64
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && !id.starts_with('-')
+            && !id.ends_with('-');
+        if !safe {
+            return Err(format!("올바르지 않은 스킨 id입니다: {id}"));
+        }
+        let skins_dir = self
+            .skins_dir()
+            .ok_or_else(|| "스킨 폴더를 찾을 수 없습니다".to_string())?;
+        let skin_dir = skins_dir.join(id);
+        if !skin_dir.is_dir() {
+            return Err(format!("스킨을 찾을 수 없습니다: {id}"));
+        }
+        recycle::move_to_recycle_bin(&[skin_dir])?;
+        if self.active_skin == id {
+            self.active_skin = skins::DEFAULT_SKIN_ID.to_string();
+            self.settings.skin = skins::DEFAULT_SKIN_ID.to_string();
+        }
+        self.state_dirty = true;
+        self.save_settings();
+        Ok(true)
     }
 
     /// Adds folders (recursively) and/or supported audio files to the queue.

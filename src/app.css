@@ -30,6 +30,11 @@ body {
   background: transparent;
 }
 
+html.skin-editor-window,
+html.skin-editor-window body {
+  background: #070a0e;
+}
+
 body {
   /* Transparent window: only the rounded panels are painted; the outer
      padding shows the desktop behind the app (see tauri.conf.json). */

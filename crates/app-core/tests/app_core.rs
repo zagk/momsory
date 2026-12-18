@@ -685,6 +685,81 @@ fn save_user_skin_roundtrip_and_validation() {
 }
 
 #[test]
+fn skins_dir_override_and_delete_user_skin_to_recycle_bin() {
+    let root = std::env::temp_dir().join(format!(
+        "momsory-skin-delete-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    ));
+    let appdata = root.join("appdata");
+    let exe_dir = root.join("exe");
+    let skins_dir = exe_dir.join("skins");
+    let config = appdata.join("settings.json");
+    let mut core = AppCore::new_deferred_with_storage_and_skins(
+        Some(config.clone()),
+        Some(appdata.clone()),
+        false,
+        Some(skins_dir.clone()),
+    )
+    .expect("core with explicit skins dir");
+
+    let bundle = core
+        .get_skin_bundle_for("classic-demo")
+        .expect("builtin bundle")
+        .expect("classic-demo present");
+    let assets: std::collections::HashMap<String, String> = bundle.assets.into_iter().collect();
+    let mut value: serde_json::Value =
+        serde_json::from_str(skin_core::builtin::CLASSIC_DEMO_JSON).expect("demo json");
+    value["id"] = serde_json::json!("exe-side-skin");
+    value["name"] = serde_json::json!("Exe Side Skin");
+    let skin_json = serde_json::to_string_pretty(&value).expect("serialize draft");
+    let saved = core
+        .save_user_skin(&skin_json, &assets)
+        .expect("save user skin next to exe");
+    assert_eq!(saved.id, "exe-side-skin");
+    assert!(skins_dir.join("exe-side-skin").join("skin.json").is_file());
+    assert!(
+        !appdata.join("skins").join("exe-side-skin").exists(),
+        "user skin must not be written under the app-data folder"
+    );
+    core.set_skin("exe-side-skin").expect("activate user skin");
+    assert_eq!(core.state().active_skin, "exe-side-skin");
+
+    // Built-in / unsafe / missing ids are rejected without touching anything.
+    assert!(core.delete_user_skin("classic-demo").is_err());
+    assert!(core.delete_user_skin("odyssey").is_err());
+    assert!(core.delete_user_skin("default").is_err());
+    assert!(core.delete_user_skin("../escape").is_err());
+    assert!(core.delete_user_skin("no-such-skin").is_err());
+    assert!(skins_dir.join("exe-side-skin").is_dir());
+
+    // Deleting a user skin moves its folder to the Recycle Bin, drops it from
+    // the list, and falls back to Modern when it was the active skin.
+    assert!(core.delete_user_skin("exe-side-skin").expect("delete user skin"));
+    assert!(!skins_dir.join("exe-side-skin").exists());
+    let state = core.state();
+    assert_eq!(state.active_skin, "default");
+    assert!(!state.skins.iter().any(|skin| skin.id == "exe-side-skin"));
+
+    let reopened = AppCore::new_deferred_with_storage_and_skins(
+        Some(config.clone()),
+        Some(appdata.clone()),
+        false,
+        Some(skins_dir),
+    )
+    .expect("reopen core");
+    assert_eq!(reopened.state().active_skin, "default");
+    let saved_json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("read settings")).expect("json");
+    assert_eq!(saved_json["skin"], serde_json::json!("default"));
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn host_accessors_reflect_playback_status_and_position() {
     let root = std::env::temp_dir().join(format!(
         "momsory-host-accessors-test-{}-{}",

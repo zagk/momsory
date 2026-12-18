@@ -10,11 +10,15 @@
     TEXT_BINDINGS,
   } from "../../lib/skin/catalog";
   import { rectStyle } from "../../lib/skin/runtime";
+  import { emitTo } from "@tauri-apps/api/event";
+  import { getCurrentWindow } from "@tauri-apps/api/window";
   import {
     CHROME_PALETTE_FIELDS,
     chromeModeOf,
     deriveChromePalette,
     effectiveEditorPalette,
+    type ChromeMode,
+    type ChromePreviewState,
   } from "../../lib/chrome";
   import {
     ANCHOR_OPTIONS,
@@ -47,6 +51,11 @@
     TextStyle,
   } from "../../lib/skin/types";
   import SkinRenderer from "./SkinRenderer.svelte";
+
+  let {
+    standalone = false,
+    onsaved,
+  }: { standalone?: boolean; onsaved?: () => void } = $props();
 
   // ---------------- Editor state ----------------
   let draft = $state<Skin | null>(null);
@@ -256,7 +265,40 @@
   onMount(() => {
     if (draft) return;
     const startId = player.state.activeSkin !== "default" ? player.state.activeSkin : "classic-demo";
-    void openSkinById(startId, startId === "classic-demo");
+    // Built-in skins are always opened as an editable copy (reserved ids
+    // cannot be overwritten by save_skin).
+    const builtin = player.state.skins.some((item) => item.id === startId && item.builtIn);
+    void openSkinById(startId, builtin);
+  });
+
+  async function closeEditor() {
+    if (standalone) {
+      try {
+        await getCurrentWindow().close();
+      } catch {
+        // Window API unavailable.
+      }
+      return;
+    }
+    player.closeSkinEditor();
+  }
+
+  function previewMode(): ChromeMode {
+    if (chromeMode === "default") return "default";
+    if (chromeMode === "odyssey") return "odyssey";
+    return "custom";
+  }
+
+  // Standalone Skin Maker: stream the draft palette to the main window so the
+  // surrounding UI previews every color pick live (cleared on close/cancel).
+  $effect(() => {
+    if (!standalone || !draft || !editorPalette) return;
+    const mode = previewMode();
+    const payload: ChromePreviewState = {
+      mode,
+      palette: mode === "default" ? null : { ...editorPalette },
+    };
+    void emitTo("main", "skin-editor:palette", payload).catch(() => {});
   });
 
   // ---------------- Skin metadata / theme ----------------
@@ -1432,11 +1474,48 @@
   }
 
   // ---------------- Save ----------------
+  /**
+   * Saves always create a new skin when the draft id already exists (or is a
+   * reserved built-in id), so the original skin is never overwritten.
+   */
+  function uniqueSaveId(baseId: string): string {
+    const existing = new Set(player.state.skins.map((item) => item.id));
+    const reserved = new Set(["default", "classic-demo", "odyssey"]);
+    const root = (baseId || "skin").replace(/-copy(?:-\d+)?$/i, "").trim() || "skin";
+    let candidate = `${root}-copy`;
+    let n = 2;
+    while (existing.has(candidate) || reserved.has(candidate)) {
+      candidate = `${root}-copy-${n++}`;
+    }
+    return candidate.slice(0, 64).replace(/-+$/, "");
+  }
+
+  function uniqueSaveName(sourceName: string): string {
+    const existingNames = new Set(
+      player.state.skins.map((item) => (item.name || "").trim().toLowerCase()),
+    );
+    const trimmed = sourceName.trim() || "Skin";
+    const root = trimmed.replace(/\s+(?:copy|사본)(?:\s+\d+)?$/i, "").trim() || trimmed;
+    let candidate = `${root} Copy`;
+    let n = 2;
+    while (existingNames.has(candidate.toLowerCase())) {
+      candidate = `${root} Copy ${n++}`;
+    }
+    return candidate;
+  }
+
   async function save() {
     if (!draft || saving) return;
     saving = true;
     error = null;
     try {
+      const reserved = new Set(["default", "classic-demo", "odyssey"]);
+      const exists = player.state.skins.some((item) => item.id === draft!.id);
+      if (exists || reserved.has(draft.id.trim())) {
+        draft.id = uniqueSaveId(draft.id);
+        draft.name = uniqueSaveName(draft.name);
+        sourceNote = `기존 스킨은 그대로 두고 새 이름으로 저장합니다: '${draft.name}' (${draft.id})`;
+      }
       const usedAssets: Record<string, string> = {};
       for (const resource of Object.values(draft.resources)) {
         const data = assets[resource.src];
@@ -1446,7 +1525,13 @@
       await player.refreshState();
       await player.setSkin(saved.id);
       player.showNotice(`스킨 저장 완료: ${saved.name} (${saved.id})`);
-      player.closeSkinEditor();
+      if (standalone) {
+        // Let the main window reload the saved skin and drop the draft preview
+        // only after the real (saved) palette is ready.
+        await emitTo("main", "skin-editor:saved", { id: saved.id, name: saved.name }).catch(() => {});
+        onsaved?.();
+      }
+      await closeEditor();
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
     } finally {
@@ -1480,12 +1565,17 @@
           onclick={() => openSkinById("classic-demo", true)}
           disabled={loading || saving}
         >템플릿으로 새로 만들기</button>
-        <button class="save-btn" onclick={save} disabled={saving || loading}>
-          {saving ? "저장 중…" : "저장 후 적용"}
+        <button
+          class="save-btn"
+          onclick={save}
+          disabled={saving || loading}
+          title="스킨을 저장하고 적용한 뒤 창을 닫습니다. 이미 있는 스킨이면 원본은 그대로 두고 다른 이름(복사본)으로 저장합니다"
+        >
+          {saving ? "저장 중…" : "저장 후 종료"}
         </button>
         <button
           class="close-btn"
-          onclick={() => player.closeSkinEditor()}
+          onclick={() => void closeEditor()}
           aria-label="스킨 메이커 닫기"
           title="닫기"
         >✕</button>

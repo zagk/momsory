@@ -321,6 +321,30 @@ fn set_layout(state: State<'_, CoreState>, layout: LayoutConfig) -> Result<(), S
     lock_core(&state)?.set_layout(layout)
 }
 
+/// Opens (or focuses) the Skin Maker in its own Tauri window so the main
+/// window stays visible with live palette preview while editing.
+#[tauri::command]
+async fn open_skin_editor_window(app: AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("skin-editor") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        return Ok(());
+    }
+    tauri::WebviewWindowBuilder::new(
+        &app,
+        "skin-editor",
+        tauri::WebviewUrl::App("index.html".into()),
+    )
+    .title("momsory 스킨 메이커")
+    .inner_size(1180.0, 780.0)
+    .min_inner_size(900.0, 600.0)
+    .center()
+    .build()
+    .map(|_| ())
+    .map_err(|error| format!("스킨 메이커 창을 열 수 없습니다: {error}"))
+}
+
 #[tauri::command]
 fn set_library_width(state: State<'_, CoreState>, width: f32) -> Result<(), String> {
     lock_core(&state)?.set_library_width(width)
@@ -549,6 +573,12 @@ fn save_skin(
     lock_core(&state)?.save_user_skin(&skin_json, &assets)
 }
 
+/// Moves a user skin folder to the Windows Recycle Bin (built-ins rejected).
+#[tauri::command]
+fn delete_skin(state: State<'_, CoreState>, id: String) -> Result<bool, String> {
+    lock_core(&state)?.delete_user_skin(&id)
+}
+
 #[tauri::command]
 fn set_plugin_enabled(
     state: State<'_, CoreState>,
@@ -688,8 +718,16 @@ pub fn run() {
             // Start with an empty queue and scan the configured sources on a
             // worker thread: the window shows immediately with a loading state
             // (`PlayerState.scanning`), which matters for large libraries.
-            let core = AppCore::new_deferred_with_storage(config_path, app_data_dir, portable)
-                .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
+            // User skins live next to the executable (`<exe dir>/skins/<id>/`)
+            // so skin makers can find and edit the folders directly.
+            let skins_dir = exe_dir.as_ref().map(|dir| dir.join("skins"));
+            let core = AppCore::new_deferred_with_storage_and_skins(
+                config_path,
+                app_data_dir,
+                portable,
+                skins_dir,
+            )
+            .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
             app.manage(CoreState(Mutex::new(core)));
 
             // Autostart at login passes `--hidden`: when close-to-tray is on,
@@ -907,9 +945,13 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Closing the window keeps the player alive in the system tray when
-            // the "종료 시 트레이" option is on; when off it exits completely.
+            // Closing the main window keeps the player alive in the system tray
+            // when the "종료 시 트레이" option is on; when off it exits
+            // completely. Other windows (e.g. the Skin Maker) close normally.
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() != "main" {
+                    return;
+                }
                 let app = window.app_handle();
                 let close_to_tray = app
                     .try_state::<CoreState>()
@@ -944,6 +986,7 @@ pub fn run() {
             set_playlist_view,
             set_library_view,
             set_layout,
+            open_skin_editor_window,
             set_library_width,
             set_library_hidden,
             set_playlist_hidden,
@@ -973,6 +1016,7 @@ pub fn run() {
             set_skin,
             get_skin_bundle_for,
             save_skin,
+            delete_skin,
             set_plugin_enabled,
             set_plugin_param,
             get_visualizer_script,

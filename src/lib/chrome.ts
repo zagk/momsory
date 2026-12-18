@@ -293,6 +293,12 @@ export function normalizePalette(
 
 export type ChromeMode = "default" | "odyssey" | "custom";
 
+/** Live preview emitted from the standalone Skin Maker window to the main window. */
+export interface ChromePreviewState {
+  mode: ChromeMode;
+  palette: ChromePalette | null;
+}
+
 export function chromeModeOf(skin: Skin): "auto" | "default" | "odyssey" | "custom" {
   if (skin.chromePalette) return "custom";
   if (skin.chrome === "odyssey") return "odyssey";

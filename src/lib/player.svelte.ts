@@ -411,8 +411,35 @@ class PlayerStore {
     await this.loadActiveSkin(id);
   }
 
+  /**
+   * Opens the Skin Maker in its own Tauri window (`skin-editor`) so the main
+   * window stays visible with live palette preview. Falls back to the inline
+   * overlay when the window API is unavailable (e.g. browser dev preview).
+   */
+  /** Moves a user skin folder to the Recycle Bin and refreshes the skin list. */
+  async deleteSkin(id: string): Promise<boolean> {
+    const name = this.state.skins.find((item) => item.id === id)?.name ?? id;
+    try {
+      const deleted = await api.deleteSkin(id);
+      await this.refreshState();
+      if (deleted) {
+        this.showNotice(`스킨 '${name}'을(를) 휴지통으로 이동했습니다`);
+      }
+      return deleted;
+    } catch (error) {
+      this.reportError(error);
+      return false;
+    }
+  }
+
   openSkinEditor() {
-    this.editorOpen = true;
+    void (async () => {
+      try {
+        await api.openSkinEditorWindow();
+      } catch {
+        this.editorOpen = true;
+      }
+    })();
   }
 
   closeSkinEditor() {

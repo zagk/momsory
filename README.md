@@ -59,8 +59,8 @@
 - **백그라운드 폴더 추가 스캔**: `add_paths` 커맨드는 이제 **즉시 반환**하고 `momsory-add-scan` 워커 스레드가 큰 폴더를 **락 밖에서** 스캔합니다. `begin_add_scan(paths)`(경로 canonicalize·제외 목록 정리·`scanning=true`, `scanProgress={0,0}`; 이미 스캔 중이면 오류) → `run_add_paths_scan(AddScanRequest, &cancel, &mut on_progress)`(추가한 경로만 count+walk+태그 읽기, `on_progress(0,total)`부터 파일마다 진행, 카운트/워크 중에도 취소 확인, 기존 인덱스 행은 삭제하지 않고 새 행만 upsert) → `finish_add_paths_scan(request, AddScanOutcome)`(현재 큐 뒤에 새 트랙만 추가, 기존 큐 순서·재생 유지, source 등록, `trackOrder`/`libraryFolderOrder` 저장, `scanning=false`·`scanProgress=None`; 취소 시 부분 트랙 유지, 오류만 있으면 `state.error`). 진행률은 `set_scan_progress`로 ~90ms 스로틀 상태 스냅샷에 반영되고 `cancel_scan`이 같은 취소 플래그를 사용합니다. UI는 옵션 패널 `음악 폴더` 섹션의 진행률 카드(진행률·`n / total곡`·`스캔 취소`, 추가 버튼 `불러오는 중… N%` 비활성)와 기존 큐가 있을 때 상단 중앙 `.scan-banner`(진행률 바·곡 수·`스캔 취소`)로 표시합니다. 스레드 생성 실패 시 `abort_scan()`으로 `scanning`을 해제하고 오류 반환
 - **사용자 템플릿(심볼)**: `CustomTemplate { name, element }`를 설정(`customTemplates`)에 저장하고 `PlayerState.customTemplates`로 UI에 전달. `save_custom_template(name, element)` — 이름(공백 제거 1~40자, 제어 문자 금지), `skin-core` `Element` 역직렬화로 **Container만** 허용(크기 8~4000px), 정규화된 요소 JSON으로 저장, 이름 대소문자 무시 덮어쓰기, 최대 20개. `delete_custom_template(name)` — 대소문자 무시 삭제(없으면 무동작). 설정 저장으로 재시작 후에도 유지
 - **폴더 감시 설정**: `watchFolders`(기본 켜짐, 이전 설정 파일에 없으면 켜짐으로 간주) — 변경 시 설정 저장 + 상태 스냅샷으로 호스트에 전달
-- **스킨 상태**: 활성 스킨 id, 사용 가능한 스킨 목록. 내장 "Modern (기본)" + 내장 `classic-demo` + 내장 `odyssey`(Odyssey Synth) + `<app config>/skins/<id>/` 사용자 스킨. 저장된 스킨이 없어지면 기본 UI로 폴백
-- **스킨 저장(메이커용)**: `save_user_skin` — 스킨 JSON을 `skin-core`로 검증(진단 메시지 반환)하고 에셋 data URL을 디코드·경로 검증 후 `<config>/skins/<id>/`에 기록, 다시 로드해 무결성 확인. 내장 id(`classic-demo`·`odyssey`)와 `default`는 예약되어 거부, 실패 시 새로 만든 폴더 롤백
+- **스킨 상태**: 활성 스킨 id, 사용 가능한 스킨 목록. 내장 "Modern (기본)" + 내장 `classic-demo` + 내장 `odyssey`(Odyssey Synth) + 사용자 스킨(`<실행 파일 폴더>/skins/<id>/`). 저장된 스킨이 없어지면 기본 UI로 폴백
+- **스킨 저장/삭제(메이커용)**: `save_user_skin` — 스킨 JSON을 `skin-core`로 검증(진단 메시지 반환)하고 에셋 data URL을 디코드·경로 검증 후 `<실행 파일 폴더>/skins/<id>/`에 기록, 다시 로드해 무결성 확인. 내장 id(`classic-demo`·`odyssey`)와 `default`는 예약되어 거부, 실패 시 새로 만든 폴더 롤백. `delete_user_skin`은 사용자 스킨 id만 허용(내장 거부)해 해당 스킨 폴더를 Windows 휴지통으로 이동하고, 활성 스킨이었으면 기본 Modern으로 되돌려 저장
 - **플러그인 관리**: `<config>/plugins/<id>/plugin.json` + `.wasm`(DSP) / `.js`(시각화) 사용자 플러그인과 내장 예제(DSP 1 + 시각화 1). `pluginsEnabled` 순서대로 엔진 체인을 재구성하며, 활성화는 실제 로드·ABI 검증·파라미터 초기화를 통과해야만 적용. 런타임 트랩은 오류 배너로 알리고 엔진이 해당 플러그인을 우회. 재시작 시 사라진 플러그인 id/시각화 id는 종류별로 정리
 - **플러그인 파라미터**: `pluginParams`(플러그인 id → 파라미터 id → 값)에 저장, 범위 클램프, 체인 인스턴스 생성 시 `set_param`으로 초기화하고 활성 중 변경은 `set_plugin_param`으로 **재생성 없이 라이브 반영**
 - **시각화 플러그인**: `activeVisualizer`(최대 1개 활성) 설정 저장, `get_visualizer_script`로 JS 소스 제공. 활성 시 DSP 체인과 독립적으로 동작
@@ -109,12 +109,12 @@
 
 ### Tauri — `src-tauri` (얇은 어댑터)
 - 호스트 루프 ~30Hz: `tick()` 호출 → `player:state`(변경 시), `player:position`(~10Hz 앵커), `player:spectrum`(재생 중 32밴드)
-- 커맨드 60개:
+- 커맨드 62개:
   `get_state`, `add_paths`, `read_cover`, `play_index`, `toggle_pause`, `next_track`, `prev_track`,
   `stop`, `seek`, `set_volume`, `set_repeat_mode`, `set_shuffle`, `set_eq_enabled`, `set_eq_gains`,
-  `set_playlist_view`, `set_library_view`, `set_layout`, `set_library_width`, `set_library_hidden`, `set_playlist_hidden`, `set_library_folder_order`, `set_appearance`, `set_close_to_tray`,
+  `set_playlist_view`, `set_library_view`, `set_layout`, `open_skin_editor_window`, `set_library_width`, `set_library_hidden`, `set_playlist_hidden`, `set_library_folder_order`, `set_appearance`, `set_close_to_tray`,
   `set_track_color`, `set_confirm_delete`, `set_delete_to_trash`, `set_portable_storage`, `delete_track`, `delete_folder`, `remove_source`, `remove_all_sources`, `set_spectrum_active`, `clear_error`, `move_track`, `move_folder`, `reveal_in_explorer`, `sort_queue`, `search_tracks`, `save_smart_playlist`, `delete_smart_playlist`,
-  `export_m3u`, `import_m3u`, `get_skin_bundle`, `set_skin`, `get_skin_bundle_for`, `save_skin`,
+  `export_m3u`, `import_m3u`, `get_skin_bundle`, `set_skin`, `get_skin_bundle_for`, `save_skin`, `delete_skin`,
   `set_plugin_enabled`, `set_plugin_param`, `get_visualizer_script`, `set_replay_gain_mode`,
   `quit_app`, `set_watch_folders`, `get_autostart`, `set_autostart`,
   `app_version`, `check_update`, `install_update`, `cancel_scan`, `save_custom_template`, `delete_custom_template`
@@ -209,7 +209,7 @@
   - **반응형 렌더링**: `SkinRenderer`는 래퍼를 자체 `ResizeObserver`(`content-box` — 스크롤바 표시/숨김에도 콜백)로 측정해 `responsive !== false`(기본 true)이면 루트 폭 = `max(선언 폭, floor(측정 폭) - 안전 여백 1px)`, 루트 높이 = 선언 높이로 `resolvedElements`(tree.ts — 요소를 클론하고 앵커 규칙으로 가로 재배치)를 계산해 렌더. 래퍼는 `flex: none; width: 100%`로 스테이지 가로 폭만 채우고 세로는 선언 높이를 유지해 재생목록이 남는 높이를 가져가며, `overflow-y: hidden`으로 세로 스크롤바를 막고 좁은 창에서는 `overflow-x: auto`로 가로 스크롤. `"responsive": false`인 고정 스킨·편집 캔버스 미리보기·오프라인 프리뷰는 선언 폭 고정
   - **창 이동/최대화 드래그 영역**: `.skin-viewport`에 `data-tauri-drag-region="true"`를 부여해 스킨 패널 위 비대화 영역(상단 여백·배경·텍스트·커버 등)을 드래그하면 창이 이동하고 더블클릭하면 최대화/복원(`installDragRegions` 캡처 핸들러). 버튼(`<button>`)과 슬라이더(`role="slider"` + `data-tauri-drag-region="false"`)는 클릭 가능 요소로 제외되어 드래그를 시작하지 않음
   - 바인딩 평가·액션 실행·토큰 해석은 `src/lib/skin/runtime.ts`, 트리 탐색·절대좌표·앵커 재배치(`anchoredRect`, `resizeChildren`, `resolvedElements`, `clampTree`, `flattenTree`)는 `src/lib/skin/tree.ts` (Rust `layout.rs`와 동일 규칙)
-- **스킨 메이커** (`components/skin/SkinEditor.svelte`): 옵션 → 스킨 → **편집** 버튼으로 전체화면 편집기 열기
+- **스킨 메이커** (`components/skin/SkinEditor.svelte` + `SkinEditorWindow.svelte`): 옵션 → 스킨 → **편집** 버튼으로 **별도 `skin-editor` Tauri 창**을 열고, 메인 창은 활성 스킨과 주변 UI를 그대로 표시합니다. 편집기에서 팔레트·크롬 테마를 바꾸면 `skin-editor:palette` 이벤트로 메인 창 주변 UI에 **실시간 미리보기**가 적용되고, 저장하지 않고 창을 닫으면 미리보기가 해제되어 저장된 스킨 색으로 돌아갑니다. 저장 시 `skin-editor:saved`로 메인 창이 새 번들을 다시 불러옵니다. 별도 창 생성이 실패하면 기존처럼 메인 창 안의 전체 화면 편집기로 폴백합니다.
   - **Undo/Redo**: 헤더 ↶/↷ 버튼, `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y` (텍스트 입력 중에는 네이티브 동작 유지). 최대 50단계 스냅샷(스킨+에셋+선택 요소), 드래그/리사이즈는 한 제스처당 1회 기록, 다른 스킨을 불러오면 이력 초기화
   - 중앙 캔버스: 현재 편집 중인 스킨을 실제 `SkinRenderer`로 실시간 미리보기(inert) + 요소 트리의 모든 요소를 절대좌표로 덮는 선택/이동/크기조절 오버레이(중첩 요소는 부모 위치를 더해 표시), 줌 50~150%
   - 요소 선택: 캔버스 클릭 또는 레이어 목록. 드래그로 이동, 오른쪽 아래 핸들로 크기 조절(부모 컨테이너/스킨 경계 자동 클램프). 중첩 요소는 부모 기준 로컬 좌표로 편집
@@ -221,7 +221,7 @@
   - 요소별 속성 편집(타입별 폼: 바인딩·액션·리소스·상태 조건·스타일 토큰·수치). 모든 요소에 **앵커 버튼(왼쪽/위/오른쪽/아래)** + 현재 규칙 요약, 선택 요소의 부모 컨테이너 배지·기준 좌표 표시. `Container`는 `clip`·`radius`·자식 수 표시. `Animator`(스트립/프레임 수/FPS/재생 조건/반복), 버튼 비활성 리소스, Image 9-slice 인셋(L/T/R/B) 포함
   - 레이어 목록은 트리를 그려지는 순서의 역순(앞이 위)으로 표시하며, 컨테이너 자식은 깊이만큼 들여쓰기
   - 스킨 정보(id/이름/작성자/설명/크기, **스테이지에 맞춰 늘리기(responsive)** 체크박스 — 기본 켜짐(true 생략), 끄면 `responsive: false`로 저장해 선언 크기 고정. 켜면 스테이지 폭에 맞춰 가로로 늘어나고 앵커로 재배치되며 세로 높이는 선언 크기 유지, 편집 캔버스·오프라인 프리뷰는 선언 크기 유지. **앱 크롬 테마** 셀렉트(`자동 (스킨 색에서 유도)` / `기본 (다크)` / `Odyssey (크림 페이퍼)` / `사용자 지정 (팔레트)`)로 주변 UI 분위기를 선택하고, **주변 UI 색 팔레트** 9색(패널·보조 패널·글자·보조 글자·테두리·버튼/키·버튼 글자·강조·강조 2)을 색상 선택기로 보여줍니다. 자동 모드에서는 `theme.colors`에서 유도한 값이 실시간 표시되고, 색을 하나라도 바꾸면 `사용자 지정`으로 저장되며 `자동 유도로 초기화` 버튼으로 되돌립니다. 저장·적용 시 주변 UI(라이브러리·재생목록·옵션·다이얼로그·메뉴)에 즉시 반영됩니다), 테마 색상·폰트 토큰 추가/수정/삭제, 리소스 추가(이미지 파일 선택 → data URL)/삭제, 리소스 목록 **썸네일 미리보기**(data URL 이미지, 없으면 `?`)
-  - "스킨 불러오기"(기존 사용자 스킨 편집 / 내장 스킨은 자동 복사), "템플릿으로 새로 만들기", "저장 후 적용"(Rust 검증 → 저장 → 활성화, 오류는 편집기 상단 배너에 표시). **활성 스킨을 편집해 저장해도 메인 렌더러가 즉시 새 번들로 갱신**
+  - "스킨 불러오기"(기존 사용자 스킨 편집 / 내장 스킨은 자동 복사), "템플릿으로 새로 만들기", **`저장 후 종료`**(Rust 검증 → 저장 → 활성화 → 편집기 창 닫기, 오류는 편집기 상단 배너에 표시). 이미 존재하는 사용자 스킨이나 내장 스킨·예약 id를 편집 중이면 원본을 덮어쓰지 않고 **다른 이름·id의 복사본으로 저장**합니다(예: `E2E Editor Skin` → `E2E Editor Skin Copy` / `e2e-editor-skin-copy`, 다시 저장하면 `... Copy 2`). **활성 스킨을 편집해 저장해도 메인 렌더러가 즉시 새 번들로 갱신**
 - **플러그인 관리자** (`components/PluginPanel.svelte`): 옵션 → **플러그인** 엔트리(사용/전체 개수 표시) → 모달
   - 플러그인 목록(이름·버전·내장/사용자·DSP/VIS 배지·설명·id·작성자), 스위치로 활성화/비활성화(즉시 반영, 설정 저장)
   - **DSP 파라미터 슬라이더**: 매니페스트 파라미터를 모달 안에서 실시간 조절(낙관적 UI + 60ms 디바운스, 값은 Rust 설정에 저장)
@@ -273,10 +273,10 @@ target\debug\skin.exe preview my-skin --title "Custom Track" --artist "Test Arti
 
 위 컨테이너의 폭을 680으로 늘리면: `transport-bg`는 가로로 늘어나고(왼쪽+오른쪽), `play`는 가운데 유지(`[]`), `next`는 오른쪽 끝에서 24px 간격을 유지한 채 함께 이동합니다.
 
-사용자 스킨 설치 위치: `%APPDATA%\com.momsory.desktop\skins\<id>\skin.json` + `assets/` (폴더 이름 = skin id).
+사용자 스킨 설치 위치: **실행 파일과 같은 폴더의 `skins\<id>\skin.json` + `assets/`** (폴더 이름 = skin id).
 다음 실행부터 사이드바 스킨 목록에 나타납니다. (잘못된 스킨은 목록에서 조용히 제외되며, `skin validate`로 이유를 확인)
 
-**앱 안에서 만들기**: 사이드바 `Skin` 옆 **편집** → 스킨 메이커.
+**앱 안에서 만들기**: 옵션 → 스킨 → **편집** → 별도 스킨 메이커 창.
 - 내장/사용자 스킨 불러오기(내장은 `*-copy` id로 복사), 또는 템플릿으로 새로 만들기
 - 캔버스에서 요소 끌어 이동·모서리 핸들로 크기 조절, 레이어 추가/삭제/복제/순서 변경
 - **다른 컨테이너 위에 끌어다 놓으면 그 안으로 이동**(대상 강조·툴바 칩 표시, Undo 1회로 원복) 또는 인스펙터의 `컨테이너로 이동` 셀렉트 사용
@@ -286,7 +286,8 @@ target\debug\skin.exe preview my-skin --title "Custom Track" --artist "Test Arti
 - 스킨 정보의 **스테이지에 맞춰 늘리기(가로·세로 responsive)** 를 켜면 메인 화면에서 스테이지 폭과 세로 여유 공간에 맞춰 늘어남(앵커 규칙 적용, 선언 크기 미만으로 줄지 않음)
 - 리소스 목록에서 이미지 **썸네일** 확인, 요소 추가 시 선택한 컨테이너 안에 들어감
 - 오른쪽에서 선택 요소 속성, 스킨 정보·테마 토큰·리소스 이미지 편집
-- **저장 후 적용** → Rust가 검증 후 `<config>/skins/<id>/`에 저장하고 즉시 활성화(메인 화면도 새 번들로 갱신)
+- **저장 후 종료** → Rust가 검증 후 `<실행 파일 폴더>/skins/<id>/`에 저장하고 즉시 활성화한 뒤 편집기 창을 닫습니다(메인 화면은 저장 전부터 실시간 미리보기, 저장 후 새 번들로 갱신). 이미 있는 스킨·내장 스킨은 원본을 그대로 두고 다른 이름·id의 복사본으로 저장됩니다
+- 옵션 → 스킨의 **삭제** 버튼(내장 스킨은 비활성) → 확인 창 → 사용자 스킨 폴더를 Windows 휴지통으로 이동하고 목록에서 제거하며, 활성 스킨이었으면 Modern(기본)으로 폴백
 
 ## 프로젝트 구조
 
@@ -423,7 +424,7 @@ cargo test -p momsory --lib
 target\debug\skin.exe validate skins\classic-demo
 ```
 
-> 현재 자동 테스트 **85개 통과**: `app-core` 47(단위 9 + 통합 38), `audio-core` 11, `skin-core` 18, `plugin-host` 6, `momsory` 라이브러리 3(SMTC). `npm run check` 0 errors / 0 warnings.
+> 현재 자동 테스트 **86개 통과**: `app-core` 48(단위 9 + 통합 39), `audio-core` 11, `skin-core` 18, `plugin-host` 6, `momsory` 라이브러리 3(SMTC). `npm run check` 0 errors / 0 warnings.
 - `audio-core` 테스트는 실제 출력 장치가 필요하며, 볼륨 0으로 생성한 WAV를 재생해
   디코딩→리샘플→EQ→스펙트럼→출력→종료→일시정지→시크를 검증합니다.
 - `audio-core`의 ReplayGain 단위 테스트(감쇠 변환·피크 리미팅·부스트 무시), 갭리스 E2E(예약한 다음 WAV가 같은 ring에서 이어지고 `TrackAdvanced` 경계가 맞으며 첫 스트림에 `TrackEnded`가 오지 않음, 경계 후 위치 리셋), 플러그인 체인 E2E를 포함합니다.
@@ -449,6 +450,7 @@ target\debug\skin.exe validate skins\classic-demo
 - `app-core`의 `background_add_scan_reports_progress_and_appends_tracks`는 `begin_add_scan`이 `scanning=true`·`scanProgress={0,0}`으로 시작하고 스캔 중 중복 시작을 거부하는지, `run_add_paths_scan`이 락 밖에서 `(0,3)…(3,3)` 진행률을 보고하고 3트랙을 반환하는지, 스캔 중 기존 큐가 유지되는지, `finish_add_paths_scan` 후 큐 3트랙·소스 등록·`scanning=false`·설정 `sources`/`trackOrder` 저장·같은 폴더 재추가 시 중복 0인지, 없는 경로는 즉시 오류로 `scanning=false` 유지인지 검증합니다. `background_add_scan_cancel_keeps_partial_tracks_and_clears_state`는 6파일 스캔 중 첫 파일 읽고 취소 시 `cancelled=true`·`scanned=1`·부분 1트랙만 반환·`finish` 후 큐 1트랙·소스 등록·`scanning=false`·`scanProgress=None`을 검증합니다.
 - `app-core`의 `remove_all_sources_clears_library_and_readding_restores`는 2개 소스·3트랙(재생 중)에서 `remove_all_sources()`가 큐·소스·현재 곡·재생 상태·`libraryFolderOrder`를 비우고(3곡 제거), 파일은 유지되며 `excludedTracks` 3개·설정 `sources`/`trackOrder` 빈 배열 저장, 빈 상태에서 재호출 시 0 반환(멱등), 첫 폴더를 다시 추가하면 해당 폴더의 제외 항목만 지워져 2트랙 복원·`excludedTracks` 1개(다른 폴더는 제외 유지)를 검증합니다.
 - `app-core`의 `save_user_skin_roundtrip_and_validation`은 `chrome: "odyssey"` 프리셋과 기본 `responsive=true`가 저장·재로드되고 알 수 없는 크롬 프리셋(`"neon"`)이 거부되는지도 확인합니다.
+- `app-core`의 `skins_dir_override_and_delete_user_skin_to_recycle_bin`은 `new_deferred_with_storage_and_skins`로 사용자 스킨 폴더를 실행 파일 옆 `skins`로 지정하면 스킨 JSON·에셋이 그곳에 저장되고, `delete_user_skin`이 내장/예약 id를 거부하며 사용자 스킨 폴더를 Windows 휴지통으로 이동하고 목록에서 제거하는지, 활성 사용자 스킨이었으면 기본 Modern으로 폴백해 설정에 저장하는지 검증합니다.
 - `app-core`의 `appearance_settings_are_sanitized_and_persist`는 두 팬의 기본값(`13px / #e3eaf2 / 12.5px / #c6d2e0 / 100%`), 라이브러리 범위 클램프(제목 99→24, 트랙 1→9, 썸네일 999→160)·색 정규화(`#AbCdEf`→`#abcdef`)·잘못된 색 기본값 폴백, 다른 팬 미변경, 재생목록 유효 값 저장(`"appearance"`의 `titleSize/titleColor/...`), 재시작 복원, `NaN` 크기 기본값 폴백·잘못된 색 기본값·범위 밖 클램프, 설정 파일의 잘못된 저장값 로드 시 정규화, 이전 설정 파일의 기본값을 검증합니다.
 - `app-core`의 `close_to_tray_defaults_on_and_persists`는 기본 `true`, `set_close_to_tray(false)` 후 스냅샷·`closeToTray:false` 저장·재시작 복원, 다시 켜기, 필드 없는 이전 설정 파일의 기본 `true`를 검증합니다.
 - `app-core`의 `track_colors_set_clear_and_persist`는 기본 색 없음, `set_track_color(id, Some("#AbCdEf"))` 후 스냅샷·`"trackColors"`에 `#abcdef` 정규화 저장, 두 번째 곡 색, 잘못된 색(`red`)·없는 `track_id` 거부(이전 값 유지), `None`·빈 문자열로 해제, 재시작 복원, 저장 파일의 잘못된 색 항목 제거·유효 색 정규화, `trackColors` 없는 이전 설정 파일의 빈 맵 기본값을 검증합니다.
@@ -624,6 +626,14 @@ target\debug\skin.exe validate skins\classic-demo
     - **Odyssey 내장 프리셋**: `data-chrome="odyssey"`, Odyssey 9색 인라인 변수, 재생목록/레이아웃 메뉴 배경 `rgb(242,236,225)`(일반화된 `color-mix` CSS에서 계산된 크림 값) 확인·스크린샷(`r32-odyssey-generalized.png`)
     - **스킨 메이커 팔레트**: `e2e-auto-skin` 편집 열기 → `앱 크롬 테마` 옵션 4개(`auto/default/odyssey/custom`), 자동 모드에서 9색 팔레트가 자동 유도값(`#0f1b2d`, `#1d293a`, `#e6f0ff`, `#8fa7c4`, `#253042`, `#212c3d`, `#e6f0ff`, `#3fa9ff`, `#ff5c8a`)으로 표시. 패널 색만 `#203040`으로 변경 → 모드 `custom`, 나머지 유도값 유지. `저장 후 적용` → 스킨 JSON `chromePalette`(panel `#203040` 등) 저장·`chrome` 없음, 앱 즉시 `--c-panel=#203040`·재생목록 배경 `rgb(30,44,61)`로 변경·스크린샷(`r32-custom-applied.png`). 다시 편집 → `자동 유도로 초기화` → `저장 후 적용` → `chromePalette` 제거·`--c-panel=#0f1b2d`·재생목록 배경 `rgb(23,35,52)` 복귀·스크린샷(`r32-auto-reset-applied.png`)
     - **재시작**: `Ctrl+Q` 후 재실행 → `activeSkin=e2e-auto-skin`, `data-chrome="custom"`, 자동 유도 팔레트(panel `#0f1b2d`·accent `#3fa9ff`·accentAlt `#ff5c8a`)와 재생목록 배경 `rgb(23,35,52)` 유지. `Ctrl+Q` 정상 종료, 사용자 설정·스킨 폴더 원상 복구 (실패 0)
+  - 33차(스킨 메이커 별도 창 + 실시간 미리보기 + 다른 이름 저장 + 스킨 삭제): 디버그 앱 5곡·2폴더 + 사용자 스킨(`e2e-editor-skin`) + CDP 2페이지 + 스크린샷 + 재시작(설정·`<exe>/skins` 백업/복구):
+    - **별도 창**: 메인에서 `편집` 클릭 → `skin-editor` 창이 두 번째 CDP 페이지로 열리고(페이지 2개), 메인 창은 활성 스킨(`e2e-editor-skin`)과 초안 팔레트를 그대로 표시. 편집기 창 제목·id·`앱 크롬 테마` 자동 모드·9색 팔레트 행·버튼 라벨 `저장 후 종료` 확인
+    - **실시간 미리보기**: 저장 전 편집기에서 패널 `#203040`·강조 `#ff3366`으로 변경 → 메인 창 주변 UI `--c-panel=#203040`, `--c-accent=#ff3366`, 재생목록 배경 `color-mix` 값이 즉시 바뀌고 저장된 스킨 번들의 팔레트는 그대로(미저장) 확인
+    - **닫기 취소**: 저장하지 않고 편집기 창을 닫으면 메인 창이 원래 저장된 팔레트(패널 `#0f1b2d`·강조 `#3fa9ff`·재생목록 `rgb(23,35,52)`)로 복귀하고 활성 스킨 id 유지
+    - **다른 이름으로 저장**: 기존 `E2E Editor Skin`을 `저장 후 종료` → `E2E Editor Skin Copy`(`e2e-editor-skin-copy`)가 새로 저장·활성화되고 원본 스킨 파일/팔레트는 그대로 유지, 메인 창에 저장된 팔레트(`#203040`/`#3fa9ff`) 적용·편집기 창 닫힘
+    - **반복 저장**: 복사본을 다시 편집해 `저장 후 종료` → `E2E Editor Skin Copy 2`(`e2e-editor-skin-copy-2`)가 추가되고 이전 복사본은 유지(스킨 목록 `e2e-editor-skin`, `e2e-editor-skin-copy`, `e2e-editor-skin-copy-2`)
+    - **스킨 삭제**: 옵션 → 스킨의 `삭제` 버튼이 내장 스킨에서 비활성, 사용자 스킨에서 활성. 클릭 시 확인 창(`스킨 삭제`) → 취소 시 유지 → 확인 시 `<exe>/skins/e2e-editor-skin-copy-2` 폴더가 Windows 휴지통으로 이동하고 목록에서 제거, 활성 스킨이었으므로 Modern(`default`)으로 폴백(`data-chrome="default"`, 스킨 뷰포트 없음)·설정 저장 확인
+    - `Ctrl+Q` 정상 종료, 사용자 설정·스킨 폴더 원상 복구 (실패 0)
 
 - **옵션 패널 · 보기 방식 · 음악 폴더 관리**:
   - 사이드바 하단의 플러그인·자동 시작·폴더 감시·스킨·업데이트를 모두 **옵션** 모달(`OptionsPanel.svelte`)로 이동(풋터에는 옵션 버튼만, `Space` 힌트 텍스트 제거). 옵션에서 플러그인 관리자·스킨 메이커·업데이트 모달을 열면 옵션은 자동으로 닫힘
@@ -660,7 +670,7 @@ target\debug\skin.exe validate skins\classic-demo
 | UI → Rust | `invoke("set_confirm_delete(enabled)")` | 삭제 시 확인 메시지 토글(기본 켜짐) → `confirmDelete` 저장 |
 | UI → Rust | `invoke("set_delete_to_trash(enabled)")` | 삭제 시 휴지통으로 이동 토글(기본 꺼짐) → `deleteToTrash` 저장 |
 | UI → Rust | `invoke("set_portable_storage(enabled)")` | 설정·라이브러리 인덱스를 실행 파일 폴더 ↔ 앱 데이터 폴더로 복사·전환(`portable`, `storageDir` 반영) |
-| UI → Rust | `data-tauri-drag-region` / `getCurrentWindow().{minimize,close,isMaximized,toggleMaximize,startDragging}()` | 테두리 없는 창 드래그·더블클릭 최대화/복원(커스텀 캡처 핸들러)과 최소화·닫기 버튼 — capabilities `core:window:allow-start-dragging`/`allow-is-maximized`/`allow-minimize`/`allow-close`/`allow-toggle-maximize` |
+| UI → Rust | `data-tauri-drag-region` / `getCurrentWindow().{minimize,close,isMaximized,toggleMaximize,startDragging,destroy}()` | 테두리 없는 창 드래그·더블클릭 최대화/복원(커스텀 캡처 핸들러)과 최소화·닫기 버튼, 스킨 메이커 창 닫기(저장 후 `destroy` 포함; capabilities는 `main`·`skin-editor` 창에 적용) — capabilities `core:window:allow-start-dragging`/`allow-is-maximized`/`allow-minimize`/`allow-close`/`allow-destroy`/`allow-toggle-maximize` |
 | UI → Rust | `invoke("remove_source(path)")` | 지정한 음악 폴더/파일 소스와 그 안의 곡 제거(설정 저장) → 제거 여부 `bool` |
 | UI → Rust | `invoke("sort_queue(key, descending)")` | 대기열 정렬(제목/아티스트/앨범/시간/파일명/폴더) — 현재 곡 유지, 순서 저장 |
 | UI → Rust | `invoke("search_tracks(query)")` | 고급 검색식(필드·문구·제외) → 일치하는 대기열 인덱스 배열 |
@@ -668,7 +678,11 @@ target\debug\skin.exe validate skins\classic-demo
 | UI → Rust | `invoke("delete_smart_playlist(name)")` | 스마트 재생목록 삭제(대소문자 무시) |
 | UI → Rust | `invoke("export_m3u(path)" / "import_m3u(path)")` | M3U 저장 / 불러오기 |
 | UI → Rust | `invoke("set_skin(id)")` / `invoke("get_skin_bundle")` / `invoke("get_skin_bundle_for(id)")` | 스킨 선택 / 활성·임의 스킨+에셋 로드 |
-| UI → Rust | `invoke("save_skin(skinJson, assets)")` | 스킨 메이커 저장(검증 후 사용자 스킨 폴더에 기록) |
+| UI → Rust | `invoke("open_skin_editor_window")` | 스킨 메이커를 별도 `skin-editor` Tauri 창(라벨 `skin-editor`)으로 열기 — 메인 창은 유지 |
+| UI → Rust | `invoke("save_skin(skinJson, assets)")` | 스킨 메이커 저장(검증 후 `<실행 파일 폴더>/skins/<id>/`에 기록, 내장/예약 id 거부) |
+| UI → Rust | `invoke("delete_skin(id)")` | 사용자 스킨 삭제(내장 id 거부) — `<실행 파일 폴더>/skins/<id>` 폴더를 Windows 휴지통으로 이동, 활성 스킨이었으면 기본 Modern으로 폴백 |
+| Rust → UI | `skin-editor:palette` | 편집기 초안 크롬 팔레트 `ChromePreviewState \| null` — 메인 창 주변 UI 실시간 미리보기 적용/해제 |
+| Rust → UI | `skin-editor:saved` | `{ id, name }` — 편집기에서 저장 완료 시 메인 창이 새 스킨 번들을 다시 로드 |
 | UI → Rust | `invoke("set_plugin_enabled(id, enabled)")` | DSP 활성/비활성(로드·검증 후 체인 재구성) 또는 시각화 활성/비활성 |
 | UI → Rust | `invoke("set_plugin_param(pluginId, paramId, value)")` | DSP 파라미터 저장 + 라이브 체인 반영 |
 | UI → Rust | `invoke("get_visualizer_script(id)")` | 시각화 플러그인 JS 소스 |

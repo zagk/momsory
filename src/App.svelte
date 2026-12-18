@@ -1,9 +1,14 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { getCurrentWindow } from "@tauri-apps/api/window";
+  import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { player } from "./lib/player.svelte";
   import { api } from "./lib/ipc/api";
-  import { resolveChromeTheme } from "./lib/chrome";
+  import {
+    paletteCssVars,
+    resolveChromeTheme,
+    type ChromePreviewState,
+  } from "./lib/chrome";
   import type { LayoutNode, PanelId } from "./lib/layout";
   import Sidebar from "./components/Sidebar.svelte";
   import NowPlaying from "./components/NowPlaying.svelte";
@@ -20,8 +25,39 @@
   import ConfirmDialog from "./components/ConfirmDialog.svelte";
   import PanelToggles from "./components/PanelToggles.svelte";
 
+  // Live draft palette from the standalone Skin Maker window; cleared when
+  // that window closes or saves.
+  let chromePreview = $state<ChromePreviewState | null>(null);
+
   onMount(() => {
     void player.init();
+    const unlisteners: UnlistenFn[] = [];
+    let disposed = false;
+    const register = <T,>(event: string, handler: (payload: T) => void) => {
+      void listen<T>(event, (message) => handler(message.payload))
+        .then((fn) => {
+          if (disposed) fn();
+          else unlisteners.push(fn);
+        })
+        .catch(() => {});
+    };
+    register<ChromePreviewState | null>("skin-editor:palette", (payload) => {
+      chromePreview = payload ?? null;
+    });
+    register<{ id: string; name: string }>("skin-editor:saved", (saved) => {
+      void (async () => {
+        try {
+          await player.setSkin(saved.id);
+          if (saved.name) player.showNotice(`스킨 저장 완료: ${saved.name} (${saved.id})`);
+        } finally {
+          chromePreview = null;
+        }
+      })();
+    });
+    return () => {
+      disposed = true;
+      for (const unlisten of unlisteners) unlisten();
+    };
   });
 
   // Local high-resolution clock for interpolating the playback position between
@@ -68,8 +104,17 @@
     return Math.min(100, Math.round((progress.scanned / progress.total) * 100));
   });
 
-  /** App chrome theme: preset (odyssey/default) or the skin's own / auto-derived palette. */
-  const chromeTheme = $derived(resolveChromeTheme(player.skin?.skin ?? null));
+  /** App chrome theme: saved skin (preset / derived / custom), overridden live by the Skin Maker draft. */
+  const savedChromeTheme = $derived(resolveChromeTheme(player.skin?.skin ?? null));
+  const chromeTheme = $derived.by(() => {
+    if (!chromePreview) return savedChromeTheme;
+    const palette = chromePreview.palette;
+    return {
+      mode: chromePreview.mode,
+      palette,
+      style: palette ? paletteCssVars(palette) : "",
+    };
+  });
 
   function handleKeydown(event: KeyboardEvent) {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "q") {

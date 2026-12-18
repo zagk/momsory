@@ -17,6 +17,11 @@
   let folderBusy = $state(false);
   let clearBusy = $state(false);
   let storageBusy = $state(false);
+  let deleteSkinBusy = $state(false);
+
+  const activeSkinInfo = $derived(
+    player.state.skins.find((item) => item.id === player.state.activeSkin) ?? null,
+  );
 
   const scanning = $derived(player.state.scanning || player.scanning);
   const scanPercent = $derived.by(() => {
@@ -24,6 +29,29 @@
     if (!progress || progress.total <= 0) return null;
     return Math.min(100, Math.round((progress.scanned / progress.total) * 100));
   });
+
+  async function deleteActiveSkin() {
+    const skin = activeSkinInfo;
+    if (!skin || skin.builtIn || deleteSkinBusy) return;
+    if (player.state.confirmDelete) {
+      const ok = await player.askConfirm({
+        title: "스킨 삭제",
+        message: `“${skin.name}” 스킨을 삭제할까요?`,
+        detail: "스킨 폴더를 Windows 휴지통으로 이동합니다 (휴지통에서 복원 가능).",
+        note: "현재 적용 중인 스킨이면 기본(Modern) UI로 전환됩니다.",
+        confirmLabel: "삭제",
+        cancelLabel: "취소",
+        tone: "danger",
+      });
+      if (!ok) return;
+    }
+    deleteSkinBusy = true;
+    try {
+      await player.deleteSkin(skin.id);
+    } finally {
+      deleteSkinBusy = false;
+    }
+  }
 
   async function removeSource(path: string) {
     if (player.state.confirmDelete) {
@@ -418,7 +446,7 @@
         </div>
         <p class="opt-desc">
           켜면 현재 설정과 라이브러리 인덱스를 실행 파일 옆으로 복사해 휴대용으로 사용할 수 있습니다.
-          사용자 스킨·플러그인은 계속 Windows 앱 데이터 폴더에 보관합니다.
+          사용자 스킨은 항상 실행 파일 옆 <code>skins/</code>, 플러그인은 Windows 앱 데이터 폴더에 보관합니다.
         </p>
       </section>
 
@@ -431,7 +459,7 @@
             value={player.state.activeSkin}
             onchange={(event) => void player.setSkin((event.currentTarget as HTMLSelectElement).value)}
             aria-label="스킨 선택"
-            title="플레이어 스킨 선택 (사용자 스킨은 앱 설정 폴더의 skins/<id>/ 에 추가)"
+            title="플레이어 스킨 선택 (사용자 스킨은 실행 파일 옆 skins/<id>/ 폴더에 보관)"
           >
             {#each player.state.skins as item (item.id)}
               <option value={item.id}>{item.name}</option>
@@ -441,11 +469,26 @@
             type="button"
             class="opt-btn"
             onclick={openSkinEditor}
-            title="스킨 메이커 열기 (편집·제작)"
+            title="스킨 메이커 열기 (편집·제작, 별도 창)"
             aria-label="스킨 메이커 열기"
           >편집</button>
+          <button
+            type="button"
+            class="opt-btn opt-btn-danger"
+            onclick={() => void deleteActiveSkin()}
+            disabled={!activeSkinInfo || activeSkinInfo.builtIn || deleteSkinBusy || folderBusy || clearBusy || storageBusy}
+            title={activeSkinInfo?.builtIn
+              ? "내장 스킨은 삭제할 수 없습니다"
+              : activeSkinInfo
+                ? "선택한 사용자 스킨 폴더를 Windows 휴지통으로 이동합니다"
+                : "삭제할 사용자 스킨이 없습니다"}
+            aria-label="스킨 삭제"
+          >{deleteSkinBusy ? "삭제 중…" : "삭제"}</button>
         </div>
-        <p class="opt-desc">스킨 메이커에서 레이아웃·중첩 컨테이너·템플릿(심볼)을 편집할 수 있습니다.</p>
+        <p class="opt-desc">
+          스킨 메이커는 별도 창으로 열리며, 팔레트 색을 바꾸면 메인 창의 주변 UI에 실시간 미리보기가 적용됩니다.
+          사용자 스킨 폴더는 실행 파일 옆 <code>skins/&lt;id&gt;/</code>에 저장되고, <code>삭제</code>는 스킨 폴더를 Windows 휴지통으로 이동합니다.
+        </p>
       </section>
 
       <!-- 플러그인 · 업데이트 -->
@@ -1083,6 +1126,12 @@
     color: #ffd08a;
     border-color: rgba(255, 164, 43, 0.45);
     background: #1a2632;
+  }
+
+  .opt-btn-danger:not(:disabled):hover {
+    color: #ffb3b3;
+    border-color: rgba(255, 112, 112, 0.55);
+    background: rgba(255, 112, 112, 0.12);
   }
 
   .opt-entry-grid {

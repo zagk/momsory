@@ -78,10 +78,12 @@ export const api = {
   exportM3u: (path: string) => invoke<number>("export_m3u", { path }),
   importM3u: (path: string) => invoke<Track[]>("import_m3u", { path }),
   getSkinBundle: () => invoke<SkinBundle | null>("get_skin_bundle"),
+  openSkinEditorWindow: () => invoke<void>("open_skin_editor_window"),
   setSkin: (id: string) => invoke<void>("set_skin", { id }),
   getSkinBundleFor: (id: string) => invoke<SkinBundle | null>("get_skin_bundle_for", { id }),
   saveSkin: (skinJson: string, assets: Record<string, string>) =>
     invoke<SkinInfo>("save_skin", { skinJson, assets }),
+  deleteSkin: (id: string) => invoke<boolean>("delete_skin", { id }),
   setPluginEnabled: (id: string, enabled: boolean) =>
     invoke<void>("set_plugin_enabled", { id, enabled }),
   setPluginParam: (pluginId: string, paramId: string, value: number) =>
