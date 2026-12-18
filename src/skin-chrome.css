@@ -252,12 +252,12 @@
   color: var(--od-cream) !important;
 }
 
-.app[data-chrome="odyssey"] .lib-resizer::after {
+.app[data-chrome="odyssey"] .dock-resizer::after {
   background: #b4a68f !important;
 }
 
-.app[data-chrome="odyssey"] .lib-resizer:hover::after,
-.app[data-chrome="odyssey"] .lib-resizer.dragging::after {
+.app[data-chrome="odyssey"] .dock-resizer:hover::after,
+.app[data-chrome="odyssey"] .dock-resizer.dragging::after {
   background: var(--od-red) !important;
   box-shadow: 0 0 10px rgba(200, 57, 43, 0.5) !important;
 }
@@ -276,6 +276,49 @@
 
 .app[data-chrome="odyssey"] .pl-title {
   color: var(--od-ink) !important;
+}
+
+.app[data-chrome="odyssey"] .pl-title:hover,
+.app[data-chrome="odyssey"] .pl-title.menu-open {
+  background: #ded5c4 !important;
+}
+
+.app[data-chrome="odyssey"] .pl-caret {
+  color: var(--od-muted) !important;
+}
+
+.app[data-chrome="odyssey"] .pl-title:hover .pl-caret,
+.app[data-chrome="odyssey"] .pl-title.menu-open .pl-caret {
+  color: var(--od-red) !important;
+}
+
+.app[data-chrome="odyssey"] .pl-menu {
+  background: #f5f0e5 !important;
+  border-color: var(--od-line) !important;
+  color: var(--od-ink) !important;
+  box-shadow: 0 16px 38px rgba(20, 14, 10, 0.4) !important;
+}
+
+.app[data-chrome="odyssey"] .pl-menu-title {
+  color: var(--od-muted) !important;
+}
+
+.app[data-chrome="odyssey"] .pl-menu-item:hover:not(:disabled) {
+  background: #e9e2d3 !important;
+}
+
+.app[data-chrome="odyssey"] .pl-menu-item-icon {
+  background: var(--od-dark) !important;
+  border-color: var(--od-dark-line) !important;
+  color: var(--od-amber) !important;
+}
+
+.app[data-chrome="odyssey"] .pl-menu-item-name {
+  color: var(--od-ink) !important;
+}
+
+.app[data-chrome="odyssey"] .pl-menu-item-desc {
+  color: var(--od-muted) !important;
 }
 
 .app[data-chrome="odyssey"] .pl-icon {
@@ -323,18 +366,6 @@
 
 .app[data-chrome="odyssey"] .sort-tools .sort-dir:hover {
   background: var(--od-dark-2) !important;
-  color: var(--od-cream) !important;
-}
-
-.app[data-chrome="odyssey"] .playlist-head .text-btn {
-  background: var(--od-dark) !important;
-  border-color: var(--od-dark-line) !important;
-  color: #f2e7d3 !important;
-}
-
-.app[data-chrome="odyssey"] .playlist-head .text-btn:hover:not(:disabled) {
-  background: var(--od-dark-2) !important;
-  border-color: var(--od-orange) !important;
   color: var(--od-cream) !important;
 }
 
@@ -1025,6 +1056,82 @@
 
 .app[data-chrome="odyssey"] .window-resize-grip:hover {
   color: var(--od-orange) !important;
+}
+
+/* ---------------- Dock layout menu ---------------- */
+.app[data-chrome="odyssey"] .panel-toggles .layout-btn.open {
+  color: var(--od-cream) !important;
+  background: var(--od-orange) !important;
+  box-shadow: inset 0 0 0 1px rgba(255, 244, 220, 0.35) !important;
+}
+
+.app[data-chrome="odyssey"] .layout-menu {
+  background: #f1ece0 !important;
+  border-color: var(--od-line) !important;
+  color: var(--od-ink) !important;
+  box-shadow: 0 16px 36px rgba(10, 7, 5, 0.42) !important;
+}
+
+.app[data-chrome="odyssey"] .layout-menu-title,
+.app[data-chrome="odyssey"] .layout-preset-name {
+  color: var(--od-ink) !important;
+}
+
+.app[data-chrome="odyssey"] .layout-menu-current {
+  background: var(--od-dark) !important;
+  border-color: var(--od-dark-line) !important;
+  color: var(--od-cream) !important;
+}
+
+.app[data-chrome="odyssey"] .layout-menu-current.custom {
+  background: #ded5c4 !important;
+  border-color: var(--od-line-soft) !important;
+  color: var(--od-ink-soft) !important;
+}
+
+.app[data-chrome="odyssey"] .layout-preset {
+  background: #faf6ed !important;
+  border-color: #d6cbb8 !important;
+  color: var(--od-ink) !important;
+}
+
+.app[data-chrome="odyssey"] .layout-preset:hover {
+  background: #fff8ea !important;
+  border-color: var(--od-orange) !important;
+}
+
+.app[data-chrome="odyssey"] .layout-preset.active {
+  background: #fff4dc !important;
+  border-color: var(--od-red) !important;
+  box-shadow: inset 0 0 0 1px rgba(200, 57, 43, 0.22) !important;
+}
+
+.app[data-chrome="odyssey"] .layout-preset-icon {
+  color: var(--od-ink-soft) !important;
+}
+
+.app[data-chrome="odyssey"] .layout-preset.active .layout-preset-icon {
+  color: var(--od-red) !important;
+}
+
+.app[data-chrome="odyssey"] .layout-preset-desc,
+.app[data-chrome="odyssey"] .layout-menu-hint {
+  color: var(--od-muted) !important;
+}
+
+.app[data-chrome="odyssey"] .layout-menu-foot {
+  border-top-color: var(--od-line-soft) !important;
+}
+
+.app[data-chrome="odyssey"] .layout-reset {
+  background: var(--od-dark) !important;
+  border-color: var(--od-dark-line) !important;
+  color: var(--od-cream) !important;
+}
+
+.app[data-chrome="odyssey"] .layout-reset:hover {
+  background: var(--od-dark-2) !important;
+  border-color: var(--od-orange) !important;
 }
 
 /* ---------------- Background add/scan progress ---------------- */

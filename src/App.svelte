@@ -1,13 +1,15 @@
 <script lang="ts">
-  import { onDestroy, onMount } from "svelte";
+  import { onMount } from "svelte";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { player } from "./lib/player.svelte";
   import { api } from "./lib/ipc/api";
+  import type { LayoutNode, PanelId } from "./lib/layout";
   import Sidebar from "./components/Sidebar.svelte";
   import NowPlaying from "./components/NowPlaying.svelte";
   import Equalizer from "./components/Equalizer.svelte";
   import Transport from "./components/Transport.svelte";
   import Playlist from "./components/Playlist.svelte";
+  import DockLayout from "./components/DockLayout.svelte";
   import SkinRenderer from "./components/skin/SkinRenderer.svelte";
   import SkinEditor from "./components/skin/SkinEditor.svelte";
   import PluginPanel from "./components/PluginPanel.svelte";
@@ -54,61 +56,16 @@
       .catch(() => {});
   }
 
-  // ---- Resizable library pane (drag the right edge of the sidebar) ----
-  const MIN_LIB_WIDTH = 220;
-  const MAX_LIB_WIDTH = 560;
-  const DEFAULT_LIB_WIDTH = 310;
-  let resizing = $state(false);
-  /** Width shown while dragging; null = use the persisted state width. */
-  let dragWidth = $state<number | null>(null);
-  let resizeStop: (() => void) | null = null;
-  const sidebarWidth = $derived(dragWidth ?? player.state.libraryWidth);
+  /** Commits a splitter drag / double-click reset into the versioned layout. */
+  function changeLayout(root: LayoutNode, preset: string) {
+    void player.setLayout({ ...player.state.layout, root, preset });
+  }
+
   const scanPercent = $derived.by(() => {
     const progress = player.state.scanProgress;
     if (!progress || progress.total <= 0) return null;
     return Math.min(100, Math.round((progress.scanned / progress.total) * 100));
   });
-
-  function startResize(event: PointerEvent) {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    resizeStop?.();
-    const startX = event.clientX;
-    const startWidth = sidebarWidth;
-    dragWidth = startWidth;
-    resizing = true;
-    const onMove = (ev: PointerEvent) => {
-      const next = Math.min(
-        MAX_LIB_WIDTH,
-        Math.max(MIN_LIB_WIDTH, Math.round(startWidth + ev.clientX - startX)),
-      );
-      dragWidth = next;
-    };
-    const finish = (save: boolean) => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onCancel);
-      resizeStop = null;
-      const finalWidth = dragWidth;
-      dragWidth = null;
-      resizing = false;
-      if (save && finalWidth !== null && finalWidth !== startWidth) {
-        void player.setLibraryWidth(finalWidth);
-      }
-    };
-    const onUp = () => finish(true);
-    const onCancel = () => finish(false);
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onCancel);
-    resizeStop = () => finish(false);
-  }
-
-  function resetLibraryWidth() {
-    void player.setLibraryWidth(DEFAULT_LIB_WIDTH);
-  }
-
-  onDestroy(() => resizeStop?.());
 
   function handleKeydown(event: KeyboardEvent) {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "q") {
@@ -127,53 +84,40 @@
 
 <div
   class="app"
-  class:resizing={resizing}
   data-skin={player.state.activeSkin}
   data-chrome={player.skin?.skin.chrome ?? "default"}
-  style={`grid-template-columns:${player.state.libraryHidden
-    ? "minmax(0, 1fr)"
-    : `${sidebarWidth}px minmax(0, 1fr)`};`}
 >
-  {#if !player.state.libraryHidden}
-    <div class="sidebar-col">
-      <Sidebar />
-      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-      <div
-        class="lib-resizer"
-        class:dragging={resizing}
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="라이브러리 창 너비 조절"
-        aria-valuemin={MIN_LIB_WIDTH}
-        aria-valuemax={MAX_LIB_WIDTH}
-        aria-valuenow={Math.round(sidebarWidth)}
-        title="드래그하여 라이브러리 창 너비 조절 · 더블클릭으로 초기화 (220~560px)"
-        onpointerdown={startResize}
-        ondblclick={resetLibraryWidth}
-      ></div>
-    </div>
-  {/if}
-  <main class="stage">
-    {#if player.skin}
-      <SkinRenderer bundle={player.skin} />
-    {:else}
-      <NowPlaying />
-    {/if}
-    {#if player.eqOpen}
-      <Equalizer />
-    {/if}
-    {#if !player.skin}
-      <Transport />
-    {/if}
-    {#if !player.state.playlistHidden}
-      <Playlist />
-    {/if}
-    {#if player.skin}
-      <div class="stage-toggles">
-        <PanelToggles variant="overlay" />
-      </div>
-    {/if}
-  </main>
+  <DockLayout layout={player.state.layout} onchange={changeLayout}>
+    {#snippet panel(id)}
+      {#if id === "library"}
+        <Sidebar />
+      {:else if id === "player"}
+        <div class="dock-player">
+          {#if player.skin}
+            <SkinRenderer bundle={player.skin} />
+            {#if player.eqOpen}
+              <Equalizer />
+            {/if}
+          {:else}
+            <div class="player-card">
+              <NowPlaying />
+              {#if player.eqOpen}
+                <Equalizer />
+              {/if}
+              <Transport />
+            </div>
+          {/if}
+          {#if player.skin}
+            <div class="stage-toggles">
+              <PanelToggles variant="overlay" />
+            </div>
+          {/if}
+        </div>
+      {:else}
+        <Playlist />
+      {/if}
+    {/snippet}
+  </DockLayout>
 
   {#if player.dragActive}
     <div class="drop-overlay" aria-hidden="true">
@@ -246,65 +190,59 @@
 
 <style>
   .app {
-    display: grid;
-    grid-template-columns: 310px minmax(0, 1fr);
-    gap: 14px;
+    --dock-gap: 14px;
+    display: flex;
     height: 100vh;
+    min-width: 0;
     padding: 14px;
   }
 
-  .app.resizing {
-    cursor: col-resize;
-  }
-
-  .app.resizing * {
-    cursor: col-resize !important;
-  }
-
-  .sidebar-col {
+  .dock-player {
     position: relative;
-    display: flex;
+    flex: 1 1 0;
     min-width: 0;
     min-height: 0;
-  }
-
-  .lib-resizer {
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    right: -10px;
-    width: 12px;
-    z-index: 25;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    cursor: col-resize;
-    touch-action: none;
-  }
-
-  .lib-resizer::after {
-    content: "";
-    width: 3px;
-    height: 46px;
-    border-radius: 999px;
-    background: #273341;
-    transition: background 0.12s, height 0.12s, box-shadow 0.12s;
-  }
-
-  .lib-resizer:hover::after,
-  .lib-resizer.dragging::after {
-    background: var(--accent);
-    height: 64px;
-    box-shadow: 0 0 10px rgba(255, 164, 43, 0.55);
-  }
-
-  .stage {
-    position: relative;
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: var(--dock-gap, 14px);
+  }
+
+  /* Modern UI: Now Playing + Equalizer + Transport are one docked player
+     panel instead of separate floating cards. The Now Playing area grows to
+     fill a dragged-taller player leaf while the transport stays at its bottom. */
+  .player-card {
+    position: relative;
+    flex: 1 1 auto;
     min-width: 0;
-    min-height: 0;
+    min-height: min-content;
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: linear-gradient(135deg, #141b24 0%, #10161d 55%, #12161c 100%);
+    overflow: hidden;
+  }
+
+  .player-card > :global(.now-playing) {
+    flex: 1 1 auto;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+
+  .player-card > :global(.transport) {
+    flex: none;
+    border: 0;
+    border-top: 1px solid var(--border-soft);
+    border-radius: 0;
+    background: transparent;
+  }
+
+  .player-card > :global(.eq-panel) {
+    border: 0;
+    border-top: 1px solid var(--border-soft);
+    border-radius: 0;
+    background: rgba(8, 12, 17, 0.34);
   }
 
   .stage-toggles {
@@ -486,12 +424,8 @@
 
   @media (max-width: 940px) {
     .app {
-      gap: 10px;
+      --dock-gap: 10px;
       padding: 10px;
-    }
-
-    .stage {
-      gap: 10px;
     }
   }
 </style>

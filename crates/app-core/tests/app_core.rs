@@ -7,10 +7,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use app_core::{
     read_cover_bytes, run_add_paths_scan, AppCore, AppearanceScope, AppearanceSettings,
-    LibraryView, PlaybackStatus, PlaylistView, RepeatMode, ReplayGainMode, ScanProgress,
-    SmartPlaylist, SortKey, DEFAULT_THUMBNAIL_SCALE, DEFAULT_TITLE_COLOR, DEFAULT_TITLE_SIZE,
-    DEFAULT_TRACK_COLOR, DEFAULT_TRACK_SIZE, MAX_THUMBNAIL_SCALE, MAX_TITLE_SIZE,
-    MIN_THUMBNAIL_SCALE, MIN_TRACK_SIZE,
+    LayoutConfig, LayoutDirection, LayoutNode, LayoutSize, LibraryView, PanelId, PlaybackStatus,
+    PlaylistView, RepeatMode, ReplayGainMode, ScanProgress, SmartPlaylist, SortKey,
+    DEFAULT_THUMBNAIL_SCALE, DEFAULT_TITLE_COLOR, DEFAULT_TITLE_SIZE, DEFAULT_TRACK_COLOR,
+    DEFAULT_TRACK_SIZE, LAYOUT_VERSION, MAX_THUMBNAIL_SCALE, MAX_TITLE_SIZE, MIN_THUMBNAIL_SCALE,
+    MIN_TRACK_SIZE,
 };
 
 fn write_wav(path: &Path, sample_rate: u32, duration_ms: u32, freq: f32) {
@@ -2778,5 +2779,257 @@ fn odyssey_builtin_skin_loads_with_all_assets() {
 
     let reopened = AppCore::new(Some(config)).expect("reopen with odyssey skin");
     assert_eq!(reopened.state().active_skin, "odyssey");
+    let _ = fs::remove_dir_all(&root);
+}
+
+fn layout_leaf(panel: PanelId, hidden: bool) -> LayoutNode {
+    LayoutNode::Panel { panel, hidden }
+}
+
+fn layout_split(
+    direction: LayoutDirection,
+    sizes: Vec<LayoutSize>,
+    children: Vec<LayoutNode>,
+) -> LayoutNode {
+    LayoutNode::Split {
+        direction,
+        sizes,
+        children,
+    }
+}
+
+fn player_top_layout(player_height: f32, library_width: f32, hidden_library: bool) -> LayoutConfig {
+    LayoutConfig {
+        version: LAYOUT_VERSION,
+        preset: "player-top".to_string(),
+        root: layout_split(
+            LayoutDirection::Column,
+            vec![LayoutSize::Px(player_height), LayoutSize::Fill],
+            vec![
+                layout_leaf(PanelId::Player, false),
+                layout_split(
+                    LayoutDirection::Row,
+                    vec![LayoutSize::Px(library_width), LayoutSize::Fill],
+                    vec![
+                        layout_leaf(PanelId::Library, hidden_library),
+                        layout_leaf(PanelId::Playlist, false),
+                    ],
+                ),
+            ],
+        ),
+    }
+}
+
+#[test]
+fn layout_migrates_from_legacy_fields_and_persists() {
+    let root = std::env::temp_dir().join(format!("momsory-layout-migrate-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let config = root.join("config").join("settings.json");
+    fs::create_dir_all(config.parent().expect("config parent")).expect("create config dir");
+    fs::write(
+        &config,
+        r#"{"libraryWidth": 432, "libraryHidden": true, "playlistHidden": true, "volume": 0.5}"#,
+    )
+    .expect("write legacy settings");
+
+    let core = AppCore::new(Some(config.clone())).expect("open core");
+    let state = core.state();
+    assert_eq!(state.layout.version, LAYOUT_VERSION);
+    assert_eq!(state.layout.preset, "default");
+    assert_eq!(state.layout.library_width(), Some(432.0));
+    assert!(state.layout.panel_hidden(PanelId::Library));
+    assert!(state.layout.panel_hidden(PanelId::Playlist));
+    assert!(!state.layout.panel_hidden(PanelId::Player));
+    assert!(state.library_hidden);
+    assert!(state.playlist_hidden);
+    assert_eq!(state.library_width, 432.0);
+    match &state.layout.root {
+        LayoutNode::Split {
+            direction,
+            sizes,
+            children,
+        } => {
+            assert_eq!(*direction, LayoutDirection::Row);
+            assert_eq!(sizes, &vec![LayoutSize::Px(432.0), LayoutSize::Fill]);
+            match &children[1] {
+                LayoutNode::Split {
+                    direction,
+                    sizes,
+                    children: inner,
+                } => {
+                    assert_eq!(*direction, LayoutDirection::Column);
+                    assert_eq!(sizes, &vec![LayoutSize::Auto, LayoutSize::Fill]);
+                    assert_eq!(inner[0], layout_leaf(PanelId::Player, false));
+                    assert_eq!(inner[1], layout_leaf(PanelId::Playlist, true));
+                }
+                other => panic!("expected nested column split, got {other:?}"),
+            }
+        }
+        other => panic!("expected root row split, got {other:?}"),
+    }
+
+    // The migrated layout is written immediately with its version + legacy sync.
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("read migrated settings"))
+            .expect("json");
+    assert_eq!(saved["layout"]["version"], serde_json::json!(1));
+    assert_eq!(saved["layout"]["preset"], serde_json::json!("default"));
+    assert_eq!(
+        saved["layout"]["root"]["sizes"][0],
+        serde_json::json!(432.0)
+    );
+    assert_eq!(
+        saved["layout"]["root"]["children"][0]["hidden"],
+        serde_json::json!(true)
+    );
+    assert_eq!(saved["libraryWidth"], serde_json::json!(432.0));
+    assert_eq!(saved["libraryHidden"], serde_json::json!(true));
+    assert_eq!(saved["playlistHidden"], serde_json::json!(true));
+
+    // Once a versioned layout exists it wins over conflicting legacy fields.
+    let mut conflicting = saved.clone();
+    conflicting["libraryWidth"] = serde_json::json!(250.0);
+    conflicting["libraryHidden"] = serde_json::json!(false);
+    conflicting["playlistHidden"] = serde_json::json!(false);
+    fs::write(&config, conflicting.to_string()).expect("write conflicting settings");
+    let reopened = AppCore::new(Some(config.clone())).expect("reopen core");
+    let restored = reopened.state();
+    assert_eq!(restored.layout.library_width(), Some(432.0));
+    assert!(restored.layout.panel_hidden(PanelId::Library));
+    assert!(restored.layout.panel_hidden(PanelId::Playlist));
+    assert_eq!(restored.library_width, 432.0);
+    assert!(restored.library_hidden);
+    assert!(restored.playlist_hidden);
+
+    // Legacy setters keep editing the tree (hidden leaves + library size).
+    let mut core = reopened;
+    core.set_library_hidden(false).expect("show library");
+    core.set_playlist_hidden(false).expect("show playlist");
+    core.set_library_width(480.0).expect("resize library");
+    let updated = core.state();
+    assert!(!updated.library_hidden && !updated.playlist_hidden);
+    assert!(!updated.layout.panel_hidden(PanelId::Library));
+    assert!(!updated.layout.panel_hidden(PanelId::Playlist));
+    assert_eq!(updated.layout.library_width(), Some(480.0));
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("read settings")).expect("json");
+    assert_eq!(
+        saved["layout"]["root"]["children"][0]["hidden"],
+        serde_json::json!(false)
+    );
+    assert_eq!(
+        saved["layout"]["root"]["children"][1]["children"][1]["hidden"],
+        serde_json::json!(false)
+    );
+    assert_eq!(
+        saved["layout"]["root"]["sizes"][0],
+        serde_json::json!(480.0)
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn set_layout_validates_presets_and_persists() {
+    let root = std::env::temp_dir().join(format!("momsory-layout-set-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let config = root.join("config").join("settings.json");
+    let mut core = AppCore::new(Some(config.clone())).expect("open core");
+
+    // Player spans the top; library width 9999 is clamped to 560.
+    core.set_layout(player_top_layout(300.0, 9999.0, false))
+        .expect("set player-top");
+    let emitted = core.tick().state.expect("layout change dirties state");
+    assert_eq!(emitted.layout.preset, "player-top");
+    assert_eq!(emitted.layout.panel_size(PanelId::Player), Some(LayoutSize::Px(300.0)));
+    assert_eq!(emitted.layout.library_width(), Some(560.0));
+    assert_eq!(emitted.library_width, 560.0);
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("read settings")).expect("json");
+    assert_eq!(saved["layout"]["version"], serde_json::json!(1));
+    assert_eq!(saved["layout"]["preset"], serde_json::json!("player-top"));
+    assert_eq!(
+        saved["layout"]["root"]["sizes"][0],
+        serde_json::json!(300.0)
+    );
+    assert_eq!(
+        saved["layout"]["root"]["children"][1]["sizes"][0],
+        serde_json::json!(560.0)
+    );
+    assert_eq!(saved["libraryWidth"], serde_json::json!(560.0));
+
+    // Applying the exact same layout again is a no-op.
+    core.set_layout(emitted.layout.clone()).expect("idempotent");
+    assert!(core.tick().state.is_none());
+
+    // Invalid layouts are rejected and keep the previous layout.
+    let before = core.state().layout;
+    let mut bad_version = player_top_layout(300.0, 310.0, false);
+    bad_version.version = 2;
+    assert!(core.set_layout(bad_version).is_err());
+    let mut duplicate_panel = player_top_layout(300.0, 310.0, false);
+    if let LayoutNode::Split { children, .. } = &mut duplicate_panel.root {
+        children[0] = layout_leaf(PanelId::Library, false);
+    }
+    assert!(core.set_layout(duplicate_panel).is_err());
+    let mut two_fills = player_top_layout(300.0, 310.0, false);
+    if let LayoutNode::Split { sizes, .. } = &mut two_fills.root {
+        sizes[0] = LayoutSize::Fill;
+    }
+    assert!(core.set_layout(two_fills).is_err());
+    let mut bad_sizes = player_top_layout(300.0, 310.0, false);
+    if let LayoutNode::Split { sizes, .. } = &mut bad_sizes.root {
+        sizes.pop();
+    }
+    assert!(core.set_layout(bad_sizes).is_err());
+    let mut missing_panel = player_top_layout(300.0, 310.0, false);
+    if let LayoutNode::Split { children, .. } = &mut missing_panel.root {
+        children[1] = layout_leaf(PanelId::Playlist, false);
+    }
+    assert!(core.set_layout(missing_panel).is_err());
+    assert_eq!(core.state().layout, before);
+
+    // Unknown preset ids normalize to "custom"; hidden leaves are stored in the
+    // tree and mirrored to the legacy snapshot/settings fields.
+    let library_right = LayoutConfig {
+        version: LAYOUT_VERSION,
+        preset: "made-up".to_string(),
+        root: layout_split(
+            LayoutDirection::Row,
+            vec![LayoutSize::Fill, LayoutSize::Px(100.0)],
+            vec![
+                layout_split(
+                    LayoutDirection::Column,
+                    vec![LayoutSize::Auto, LayoutSize::Fill],
+                    vec![
+                        layout_leaf(PanelId::Player, false),
+                        layout_leaf(PanelId::Playlist, true),
+                    ],
+                ),
+                layout_leaf(PanelId::Library, true),
+            ],
+        ),
+    };
+    core.set_layout(library_right).expect("set library-right");
+    let current = core.state();
+    assert_eq!(current.layout.preset, "custom");
+    assert_eq!(current.layout.panel_size(PanelId::Player), Some(LayoutSize::Auto));
+    assert_eq!(current.layout.library_width(), Some(220.0));
+    assert!(current.layout.panel_hidden(PanelId::Library));
+    assert!(current.layout.panel_hidden(PanelId::Playlist));
+    assert!(current.library_hidden && current.playlist_hidden);
+    assert_eq!(current.library_width, 220.0);
+
+    drop(core);
+    let reopened = AppCore::new(Some(config)).expect("reopen core");
+    let restored = reopened.state();
+    assert_eq!(restored.layout.preset, "custom");
+    assert_eq!(restored.layout.library_width(), Some(220.0));
+    assert_eq!(restored.layout.panel_size(PanelId::Player), Some(LayoutSize::Auto));
+    assert!(restored.layout.panel_hidden(PanelId::Library));
+    assert!(restored.layout.panel_hidden(PanelId::Playlist));
+    assert_eq!(restored.library_width, 220.0);
+    assert!(restored.library_hidden && restored.playlist_hidden);
+
     let _ = fs::remove_dir_all(&root);
 }

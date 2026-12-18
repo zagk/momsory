@@ -55,6 +55,50 @@
     smartOpen = false;
   }
 
+  // ---- Playlist title menu (M3U 저장 / M3U 열기) ----
+  type PopoverEl = HTMLDivElement & {
+    showPopover?: () => void;
+    hidePopover?: () => void;
+  };
+  let titleMenuOpen = $state(false);
+  let titleBtnEl: HTMLButtonElement | undefined = $state();
+  let titleMenuEl: PopoverEl | undefined = $state();
+  let titleMenuStyle = $state("");
+  const TITLE_MENU_WIDTH = 244;
+
+  function positionTitleMenu() {
+    if (!titleBtnEl) return;
+    const rect = titleBtnEl.getBoundingClientRect();
+    const width = titleMenuEl?.offsetWidth || TITLE_MENU_WIDTH;
+    const height = titleMenuEl?.offsetHeight || 170;
+    const left = Math.max(8, Math.min(window.innerWidth - width - 8, rect.left));
+    const top = Math.max(8, Math.min(window.innerHeight - height - 8, rect.bottom + 6));
+    titleMenuStyle = `left:${Math.round(left)}px; top:${Math.round(top)}px;`;
+  }
+
+  function syncTitleMenu(event: Event) {
+    titleMenuOpen = (event.currentTarget as HTMLElement).matches(":popover-open");
+    if (titleMenuOpen) positionTitleMenu();
+  }
+
+  function toggleTitleMenu() {
+    const el = titleMenuEl;
+    if (!el?.showPopover || !el.hidePopover) return;
+    if (el.matches(":popover-open")) {
+      el.hidePopover();
+      return;
+    }
+    positionTitleMenu();
+    el.showPopover();
+    titleMenuOpen = true;
+    positionTitleMenu();
+  }
+
+  function closeTitleMenu() {
+    if (titleMenuEl?.matches(":popover-open")) titleMenuEl.hidePopover?.();
+    titleMenuOpen = false;
+  }
+
   function applySmartPlaylist(item: SmartPlaylist) {
     filter = item.query;
     closeSmartPopover();
@@ -741,7 +785,17 @@
 
 <section class="playlist panel" style={playlistStyle}>
   <header class="playlist-head">
-    <div class="pl-title">
+    <button
+      type="button"
+      class="pl-title"
+      class:menu-open={titleMenuOpen}
+      bind:this={titleBtnEl}
+      onclick={toggleTitleMenu}
+      aria-haspopup="menu"
+      aria-expanded={titleMenuOpen}
+      aria-label="재생목록 메뉴 (M3U 저장 / M3U 열기)"
+      title="재생목록 메뉴 · M3U 저장 / M3U 열기"
+    >
       <span class="pl-icon" aria-hidden="true">≡</span>
       재생목록
       <span class="count">
@@ -752,6 +806,69 @@
           {galleryGroups.length}개 폴더{isMasonry ? ` · ${masonryColumns.length}열` : ""}
         </span>
       {/if}
+      <svg class="pl-caret" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="m6 9 6 6 6-6" />
+      </svg>
+    </button>
+
+    <div
+      class="pl-menu"
+      popover="auto"
+      bind:this={titleMenuEl}
+      data-tauri-drag-region="false"
+      role="menu"
+      aria-label="재생목록 메뉴"
+      tabindex="-1"
+      style={titleMenuStyle}
+      ontoggle={syncTitleMenu}
+      onkeydown={(event) => {
+        if (event.key === "Escape") closeTitleMenu();
+      }}
+    >
+      <div class="pl-menu-title">재생목록</div>
+      <button
+        type="button"
+        class="pl-menu-item"
+        role="menuitem"
+        onclick={() => {
+          void player.saveM3u();
+          closeTitleMenu();
+        }}
+        disabled={player.state.queue.length === 0}
+        title={player.state.queue.length === 0
+          ? "저장할 곡이 없습니다"
+          : "현재 재생목록을 M3U 파일로 저장"}
+      >
+        <span class="pl-menu-item-icon" aria-hidden="true">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3v12M7.5 10.5 12 15l4.5-4.5M4 20h16" />
+          </svg>
+        </span>
+        <span class="pl-menu-item-text">
+          <span class="pl-menu-item-name">M3U 저장</span>
+          <span class="pl-menu-item-desc">현재 재생목록을 M3U 파일로 내보내기</span>
+        </span>
+      </button>
+      <button
+        type="button"
+        class="pl-menu-item"
+        role="menuitem"
+        onclick={() => {
+          void player.importM3u();
+          closeTitleMenu();
+        }}
+        title="M3U 파일을 재생목록에 추가"
+      >
+        <span class="pl-menu-item-icon" aria-hidden="true">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 15V3M7.5 7.5 12 3l4.5 4.5M4 20h16" />
+          </svg>
+        </span>
+        <span class="pl-menu-item-text">
+          <span class="pl-menu-item-name">M3U 열기</span>
+          <span class="pl-menu-item-desc">M3U 파일을 재생목록에 추가</span>
+        </span>
+      </button>
     </div>
 
     <div class="head-tools">
@@ -776,22 +893,6 @@
           title={sortDesc ? "내림차순 ↓ (클릭: 오름차순)" : "오름차순 ↑ (클릭: 내림차순)"}
         >{sortDesc ? "↓" : "↑"}</button>
       </div>
-
-      <button
-        class="text-btn"
-        onclick={() => player.saveM3u()}
-        disabled={player.state.queue.length === 0}
-        title="현재 재생목록을 M3U 파일로 저장"
-      >
-        M3U 저장
-      </button>
-      <button
-        class="text-btn"
-        onclick={() => player.importM3u()}
-        title="M3U 파일을 재생목록에 추가"
-      >
-        M3U 열기
-      </button>
 
       <div class="view-toggle" role="group" aria-label="재생목록 보기 방식">
         <button
@@ -1252,19 +1353,130 @@
   }
 
   .pl-title {
+    position: relative;
+    flex: none;
     display: flex;
     align-items: center;
     gap: 8px;
+    min-width: 0;
+    padding: 4px 7px;
+    margin: -4px -7px;
+    border-radius: 8px;
     font-size: 13px;
     font-weight: 700;
     letter-spacing: 0.01em;
     white-space: nowrap;
+    transition: background 0.12s, color 0.12s;
+  }
+
+  .pl-title:hover,
+  .pl-title.menu-open {
+    background: #17212c;
+  }
+
+  .pl-caret {
+    flex: none;
+    color: #6b7c90;
+    transition: transform 0.12s, color 0.12s;
+  }
+
+  .pl-title:hover .pl-caret,
+  .pl-title.menu-open .pl-caret {
+    color: var(--accent);
+  }
+
+  .pl-title.menu-open .pl-caret {
+    transform: rotate(180deg);
   }
 
   .pl-icon {
     color: var(--accent);
     font-size: 15px;
     line-height: 1;
+  }
+
+  .pl-menu {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    width: 244px;
+    max-width: calc(100vw - 16px);
+    height: auto;
+    padding: 8px;
+    border: 1px solid #2a3644;
+    border-radius: 12px;
+    background: #101821;
+    color: #cbd7e4;
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+    overflow: visible;
+    font-size: 12px;
+    text-align: left;
+  }
+
+  .pl-menu:not(:popover-open) {
+    display: none;
+  }
+
+  .pl-menu-title {
+    padding: 2px 8px 6px;
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  .pl-menu-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    padding: 8px;
+    border-radius: 8px;
+    text-align: left;
+    color: #cbd7e4;
+    transition: background 0.12s;
+  }
+
+  .pl-menu-item:hover:not(:disabled) {
+    background: #182330;
+  }
+
+  .pl-menu-item:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+
+  .pl-menu-item-icon {
+    flex: none;
+    width: 24px;
+    height: 24px;
+    display: grid;
+    place-items: center;
+    border-radius: 7px;
+    background: #17212c;
+    border: 1px solid #243140;
+    color: var(--accent);
+  }
+
+  .pl-menu-item-text {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+  }
+
+  .pl-menu-item-name {
+    font-size: 12px;
+    font-weight: 700;
+    color: #e9eef5;
+  }
+
+  .pl-menu-item-desc {
+    font-size: 10px;
+    line-height: 1.35;
+    color: #8b9bb0;
+    white-space: normal;
   }
 
   .count {
@@ -1289,25 +1501,6 @@
     align-items: center;
     gap: 7px;
     min-width: 0;
-  }
-
-  .text-btn {
-    height: 30px;
-    padding: 0 8px;
-    border-radius: 8px;
-    background: #0d1217;
-    border: 1px solid #202b37;
-    color: #93a4b8;
-    font-size: 10.5px;
-    font-weight: 600;
-    white-space: nowrap;
-    transition: color 0.12s, border-color 0.12s, background 0.12s;
-  }
-
-  .text-btn:hover:not(:disabled) {
-    color: #ffd08a;
-    border-color: rgba(255, 164, 43, 0.4);
-    background: rgba(255, 164, 43, 0.06);
   }
 
   .view-toggle {
@@ -2529,11 +2722,6 @@
 
     .sub-count {
       display: none;
-    }
-
-    .text-btn {
-      padding: 0 6px;
-      font-size: 10px;
     }
   }
 </style>

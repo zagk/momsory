@@ -3,8 +3,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use app_core::{
-    read_cover_bytes, AppCore, AppearanceScope, AppearanceSettings, CustomTemplate, LibraryView,
-    PlayerState, PlaylistView, RepeatMode, ReplayGainMode, SkinBundle, SortKey, TickResult, Track,
+    read_cover_bytes, AppCore, AppearanceScope, AppearanceSettings, CustomTemplate, LayoutConfig,
+    LibraryView, PlayerState, PlaylistView, RepeatMode, ReplayGainMode, SkinBundle, SortKey,
+    TickResult, Track,
 };
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -313,6 +314,11 @@ fn set_playlist_view(state: State<'_, CoreState>, view: PlaylistView) -> Result<
 #[tauri::command]
 fn set_library_view(state: State<'_, CoreState>, view: LibraryView) -> Result<(), String> {
     lock_core(&state)?.set_library_view(view)
+}
+
+#[tauri::command]
+fn set_layout(state: State<'_, CoreState>, layout: LayoutConfig) -> Result<(), String> {
+    lock_core(&state)?.set_layout(layout)
 }
 
 #[tauri::command]
@@ -937,6 +943,7 @@ pub fn run() {
             set_eq_gains,
             set_playlist_view,
             set_library_view,
+            set_layout,
             set_library_width,
             set_library_hidden,
             set_playlist_hidden,

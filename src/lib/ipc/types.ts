@@ -2,6 +2,7 @@
 // Keep in sync with serde(rename_all = "camelCase") types.
 
 import type { SkinInfo } from "../skin/types";
+import type { LayoutConfig } from "../layout";
 
 export type PlaybackStatus = "stopped" | "playing" | "paused";
 export type RepeatMode = "off" | "all" | "one";
@@ -122,6 +123,8 @@ export interface PlayerState {
   libraryHidden: boolean;
   /** Playlist panel hidden (panel dock toggle, persisted). */
   playlistHidden: boolean;
+  /** Versioned in-window panel layout tree (library / player / playlist). */
+  layout: LayoutConfig;
   /** Independent folder display order for the library sidebar (not synced with playlist). */
   libraryFolderOrder: string[];
 }

@@ -21,6 +21,10 @@ use walkdir::WalkDir;
 
 mod index;
 use index::{LibraryIndex, ScanContext, TrackMeta};
+mod layout;
+pub use layout::{
+    LayoutConfig, LayoutDirection, LayoutNode, LayoutSize, PanelId, LAYOUT_VERSION,
+};
 mod recycle;
 mod search;
 mod plugins;
@@ -354,6 +358,8 @@ pub struct PlayerState {
     pub library_hidden: bool,
     /// Hide the playlist panel below the player (panel dock toggle; default off).
     pub playlist_hidden: bool,
+    /// Versioned in-window layout tree (library / player / playlist).
+    pub layout: LayoutConfig,
     /// Independent folder display order for the library sidebar.
     pub library_folder_order: Vec<String>,
 }
@@ -640,9 +646,12 @@ struct Settings {
     confirm_delete: bool,
     /// Move deleted files to the Windows Recycle Bin (default off = list-only).
     delete_to_trash: bool,
-    /// Hide the library sidebar / playlist panel (panel dock toggles).
+    /// Hide the library sidebar / playlist panel (legacy fields kept in sync
+    /// with the `layout` tree for older settings and snapshots).
     library_hidden: bool,
     playlist_hidden: bool,
+    /// Versioned panel layout tree; `None` in settings written before layouts.
+    layout: Option<LayoutConfig>,
     /// Independent folder order for the library sidebar (not synced with the
     /// playlist queue / `track_order`).
     library_folder_order: Vec<String>,
@@ -677,6 +686,7 @@ impl Default for Settings {
             delete_to_trash: false,
             library_hidden: false,
             playlist_hidden: false,
+            layout: None,
             library_folder_order: Vec::new(),
         }
     }
@@ -739,6 +749,7 @@ pub struct AppCore {
     playlist_view: PlaylistView,
     library_view: LibraryView,
     library_width: f32,
+    layout: LayoutConfig,
     appearance: Appearance,
     close_to_tray: bool,
     track_colors: BTreeMap<String, String>,
@@ -808,6 +819,46 @@ impl AppCore {
         settings.appearance = settings.appearance.sanitized();
         settings.track_colors = sanitize_track_colors(settings.track_colors);
 
+        // Resolve the versioned layout tree before the audio engine starts.
+        // Settings written before layouts existed migrate from the legacy
+        // libraryWidth / libraryHidden / playlistHidden fields.
+        let legacy_before = (
+            settings.library_width,
+            settings.library_hidden,
+            settings.playlist_hidden,
+        );
+        let legacy_layout = LayoutConfig::default_layout(
+            settings.library_width,
+            settings.library_hidden,
+            settings.playlist_hidden,
+        );
+        let (layout, layout_dirty) = match settings.layout.take() {
+            Some(stored) => {
+                let original = stored.clone();
+                match stored.normalized() {
+                    Ok(normalized) => {
+                        let changed = normalized != original;
+                        (normalized, changed)
+                    }
+                    Err(_) => (legacy_layout, true),
+                }
+            }
+            None => (legacy_layout, true),
+        };
+        settings.layout = Some(layout.clone());
+        if let Some(width) = layout.library_width() {
+            settings.library_width = width;
+        }
+        settings.library_hidden = layout.panel_hidden(PanelId::Library);
+        settings.playlist_hidden = layout.panel_hidden(PanelId::Playlist);
+        let layout_migrated = layout_dirty
+            || legacy_before
+                != (
+                    settings.library_width,
+                    settings.library_hidden,
+                    settings.playlist_hidden,
+                );
+
         let engine = AudioEngine::new().map_err(|e| e.to_string())?;
         let plugin_host = PluginHost::new()
             .map_err(|error| format!("플러그인 호스트 초기화 실패: {}", error.0))?;
@@ -868,6 +919,7 @@ impl AppCore {
             playlist_view,
             library_view,
             library_width,
+            layout: layout.clone(),
             appearance,
             close_to_tray,
             track_colors,
@@ -957,6 +1009,10 @@ impl AppCore {
                 core.save_settings();
             }
         }
+        if layout_migrated {
+            // Persist the migrated/normalized versioned layout right away.
+            core.save_settings();
+        }
         core.state_dirty = true;
 
         Ok(core)
@@ -1002,8 +1058,9 @@ impl AppCore {
                 .map(|dir| dir.to_string_lossy().to_string()),
             confirm_delete: self.confirm_delete,
             delete_to_trash: self.delete_to_trash,
-            library_hidden: self.settings.library_hidden,
-            playlist_hidden: self.settings.playlist_hidden,
+            library_hidden: self.layout.panel_hidden(PanelId::Library),
+            playlist_hidden: self.layout.panel_hidden(PanelId::Playlist),
+            layout: self.layout.clone(),
             library_folder_order: self.effective_library_folder_order(),
         }
     }
@@ -1732,39 +1789,70 @@ impl AppCore {
         Ok(())
     }
 
+    /// Keeps the legacy settings/snapshot fields and the layout tree in sync
+    /// after a layout mutation.
+    fn sync_layout_fields(&mut self) {
+        if let Some(width) = self.layout.library_width() {
+            self.library_width = width;
+        }
+        self.settings.library_width = self.library_width;
+        self.settings.library_hidden = self.layout.panel_hidden(PanelId::Library);
+        self.settings.playlist_hidden = self.layout.panel_hidden(PanelId::Playlist);
+        self.settings.layout = Some(self.layout.clone());
+    }
+
+    /// Applies a versioned layout tree from the UI (validated and clamped).
+    pub fn set_layout(&mut self, layout: LayoutConfig) -> Result<(), String> {
+        let layout = layout.normalized()?;
+        if layout == self.layout {
+            return Ok(());
+        }
+        self.layout = layout;
+        self.sync_layout_fields();
+        self.state_dirty = true;
+        self.save_settings();
+        Ok(())
+    }
+
     /// Sets the resizable library pane width (clamped to 220..=560 px, persisted).
     pub fn set_library_width(&mut self, width: f32) -> Result<(), String> {
         if !width.is_finite() {
             return Err("라이브러리 너비가 올바르지 않습니다".to_string());
         }
         let width = width.clamp(MIN_LIBRARY_WIDTH, MAX_LIBRARY_WIDTH);
-        if (self.library_width - width).abs() < f32::EPSILON {
+        if (self.library_width - width).abs() < f32::EPSILON && self.layout.panel_size(PanelId::Library) == Some(LayoutSize::Px(width)) {
             return Ok(());
         }
         self.library_width = width;
-        self.settings.library_width = width;
+        self.layout
+            .set_panel_size(PanelId::Library, LayoutSize::Px(width));
+        self.sync_layout_fields();
         self.state_dirty = true;
         self.save_settings();
         Ok(())
     }
 
-    /// Shows or hides the library sidebar (toggled by the panel dock).
+    /// Shows or hides the library sidebar (toggled by the panel dock). The
+    /// flag is stored on the layout's library leaf.
     pub fn set_library_hidden(&mut self, hidden: bool) -> Result<(), String> {
-        if self.settings.library_hidden == hidden {
+        if self.layout.panel_hidden(PanelId::Library) == hidden {
             return Ok(());
         }
-        self.settings.library_hidden = hidden;
+        self.layout.set_panel_hidden(PanelId::Library, hidden);
+        self.sync_layout_fields();
         self.state_dirty = true;
         self.save_settings();
         Ok(())
     }
 
-    /// Shows or hides the playlist panel (toggled by the panel dock).
+    /// Shows or hides the playlist panel (toggled by the panel dock). The flag
+    /// is stored on the layout's playlist leaf.
     pub fn set_playlist_hidden(&mut self, hidden: bool) -> Result<(), String> {
-        if self.settings.playlist_hidden == hidden {
+        if self.layout.panel_hidden(PanelId::Playlist) == hidden {
             return Ok(());
         }
-        self.settings.playlist_hidden = hidden;
+        self.layout.set_panel_hidden(PanelId::Playlist, hidden);
+        self.sync_layout_fields();
         self.state_dirty = true;
         self.save_settings();
         Ok(())

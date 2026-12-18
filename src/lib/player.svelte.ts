@@ -18,6 +18,20 @@ import {
   type Track,
 } from "./ipc/types";
 import type { SkinBundle } from "./skin/types";
+import {
+  DEFAULT_LIBRARY_WIDTH,
+  MAX_LIBRARY_WIDTH,
+  MIN_LIBRARY_WIDTH,
+  defaultLayout,
+  findPanelHidden,
+  layoutForPreset,
+  layoutLibraryWidth,
+  normalizeLayout,
+  setPanelHiddenInTree,
+  setPanelSizeInTree,
+  type LayoutConfig,
+  type PanelId,
+} from "./layout";
 
 const DEFAULT_APPEARANCE: Appearance = {
   library: {
@@ -142,6 +156,7 @@ function emptyState(): PlayerState {
     deleteToTrash: false,
     libraryHidden: false,
     playlistHidden: false,
+    layout: defaultLayout(),
     libraryFolderOrder: [],
   };
 }
@@ -718,17 +733,64 @@ class PlayerStore {
     }
   }
 
+  /** Applies the layout tree optimistically and mirrors its legacy fields. */
+  private applyLayout(layout: LayoutConfig) {
+    const normalized = normalizeLayout(layout);
+    const width = layoutLibraryWidth(normalized);
+    this.state = {
+      ...this.state,
+      layout: normalized,
+      ...(width !== null ? { libraryWidth: width } : {}),
+      libraryHidden: findPanelHidden(normalized.root, "library"),
+      playlistHidden: findPanelHidden(normalized.root, "playlist"),
+    };
+  }
+
+  /** Persists a new layout tree (validated/clamped again by Rust). */
+  async setLayout(layout: LayoutConfig) {
+    const next = normalizeLayout(layout);
+    const previous = this.state;
+    if (JSON.stringify(previous.layout) === JSON.stringify(next)) return;
+    this.applyLayout(next);
+    try {
+      await api.setLayout(next);
+    } catch (error) {
+      this.state = {
+        ...this.state,
+        layout: previous.layout,
+        libraryWidth: previous.libraryWidth,
+        libraryHidden: previous.libraryHidden,
+        playlistHidden: previous.playlistHidden,
+      };
+      this.reportError(error);
+    }
+  }
+
+  /** Switches to a preset arrangement, keeping hidden panels and tuned sizes. */
+  async applyLayoutPreset(preset: string) {
+    await this.setLayout(layoutForPreset(preset, this.state.layout));
+  }
+
+  /** Restores the default arrangement, sizes and visible panels. */
+  async resetLayout() {
+    await this.setLayout(defaultLayout(DEFAULT_LIBRARY_WIDTH, false, false));
+  }
+
+  /** Shows or hides one panel leaf inside the layout tree. */
+  async setPanelHidden(panel: PanelId, hidden: boolean) {
+    if (findPanelHidden(this.state.layout.root, panel) === hidden) return;
+    const root = setPanelHiddenInTree(this.state.layout.root, panel, hidden);
+    await this.setLayout({ ...this.state.layout, root });
+  }
+
   /** Persists the resized library pane width (220..560 px). */
   async setLibraryWidth(width: number) {
     if (!Number.isFinite(width)) return;
-    const next = Math.round(Math.min(560, Math.max(220, width)));
-    if (this.state.libraryWidth === next) return;
-    this.state.libraryWidth = next;
-    try {
-      await api.setLibraryWidth(next);
-    } catch (error) {
-      this.reportError(error);
-    }
+    const next = Math.round(Math.min(MAX_LIBRARY_WIDTH, Math.max(MIN_LIBRARY_WIDTH, width)));
+    if (this.state.libraryWidth === next && layoutLibraryWidth(this.state.layout) === next) return;
+    const root = setPanelSizeInTree(this.state.layout.root, "library", next);
+    if (!root) return;
+    await this.setLayout({ ...this.state.layout, root });
   }
 
   /**
@@ -1262,30 +1324,14 @@ class PlayerStore {
     }
   }
 
-  /** Shows or hides the library sidebar (optimistic + persisted). */
+  /** Shows or hides the library sidebar (optimistic + persisted in layout). */
   async setLibraryHidden(hidden: boolean) {
-    if (this.state.libraryHidden === hidden) return;
-    const previous = this.state.libraryHidden;
-    this.state = { ...this.state, libraryHidden: hidden };
-    try {
-      await api.setLibraryHidden(hidden);
-    } catch (error) {
-      this.state = { ...this.state, libraryHidden: previous };
-      this.reportError(error);
-    }
+    await this.setPanelHidden("library", hidden);
   }
 
-  /** Shows or hides the playlist panel (optimistic + persisted). */
+  /** Shows or hides the playlist panel (optimistic + persisted in layout). */
   async setPlaylistHidden(hidden: boolean) {
-    if (this.state.playlistHidden === hidden) return;
-    const previous = this.state.playlistHidden;
-    this.state = { ...this.state, playlistHidden: hidden };
-    try {
-      await api.setPlaylistHidden(hidden);
-    } catch (error) {
-      this.state = { ...this.state, playlistHidden: previous };
-      this.reportError(error);
-    }
+    await this.setPanelHidden("playlist", hidden);
   }
 
   /** Sorts the whole queue in Rust and shows a confirmation toast. */

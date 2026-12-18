@@ -17,6 +17,7 @@ import type {
   CustomTemplate,
 } from "./types";
 import type { SkinBundle, SkinInfo } from "../skin/types";
+import type { LayoutConfig } from "../layout";
 
 // UI -> Rust: commands only. Rust -> UI: state snapshot, position anchors, spectrum frames.
 export const api = {
@@ -36,6 +37,7 @@ export const api = {
   setEqGains: (gains: number[]) => invoke<void>("set_eq_gains", { gains }),
   setPlaylistView: (view: PlaylistView) => invoke<void>("set_playlist_view", { view }),
   setLibraryView: (view: LibraryView) => invoke<void>("set_library_view", { view }),
+  setLayout: (layout: LayoutConfig) => invoke<void>("set_layout", { layout }),
   setLibraryWidth: (width: number) => invoke<void>("set_library_width", { width }),
   setAppearance: (scope: AppearanceScope, settings: AppearanceSettings) =>
     invoke<void>("set_appearance", { scope, settings }),

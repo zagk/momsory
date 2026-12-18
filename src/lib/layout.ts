@@ -1,0 +1,318 @@
+// Declarative in-window panel layout (library / player / playlist).
+// Mirrors crates/app-core/src/layout.rs: a versioned row/column tree with
+// pixel / intrinsic ("auto") / remaining-space ("fill") child sizes. The
+// backend validates and persists the tree; these helpers build presets,
+// migrate legacy visibility flags and edit sizes during splitter previews.
+
+export type PanelId = "library" | "player" | "playlist";
+export type LayoutDirection = "row" | "column";
+export type LayoutSize = number | "fill" | "auto";
+
+export type LayoutNode =
+  | { type: "panel"; panel: PanelId; hidden?: boolean }
+  | {
+      type: "split";
+      direction: LayoutDirection;
+      sizes: LayoutSize[];
+      children: LayoutNode[];
+    };
+
+export interface LayoutConfig {
+  version: number;
+  preset: string;
+  root: LayoutNode;
+}
+
+export const LAYOUT_VERSION = 1;
+export const LAYOUT_PRESET_DEFAULT = "default";
+export const LAYOUT_PRESET_PLAYER_TOP = "player-top";
+export const LAYOUT_PRESET_LIBRARY_RIGHT = "library-right";
+export const LAYOUT_PRESET_CUSTOM = "custom";
+export const MIN_LIBRARY_WIDTH = 220;
+export const MAX_LIBRARY_WIDTH = 560;
+export const DEFAULT_LIBRARY_WIDTH = 310;
+export const MIN_PLAYER_HEIGHT = 140;
+export const MIN_PLAYLIST_HEIGHT = 120;
+export const MIN_PANEL_SIZE = 40;
+export const MAX_PANEL_SIZE = 4000;
+
+export interface LayoutPresetInfo {
+  id: string;
+  label: string;
+  desc: string;
+}
+
+export const LAYOUT_PRESETS: LayoutPresetInfo[] = [
+  {
+    id: LAYOUT_PRESET_DEFAULT,
+    label: "기본",
+    desc: "라이브러리 왼쪽 · 플레이어 위 / 재생목록 아래",
+  },
+  {
+    id: LAYOUT_PRESET_PLAYER_TOP,
+    label: "플레이어 상단",
+    desc: "플레이어 전체 너비 · 아래 라이브러리 / 재생목록",
+  },
+  {
+    id: LAYOUT_PRESET_LIBRARY_RIGHT,
+    label: "라이브러리 오른쪽",
+    desc: "플레이어·재생목록 왼쪽 · 라이브러리 오른쪽",
+  },
+];
+
+const KNOWN_PRESETS = new Set(LAYOUT_PRESETS.map((preset) => preset.id));
+
+export function presetLabel(id: string): string {
+  return LAYOUT_PRESETS.find((preset) => preset.id === id)?.label ?? "사용자 지정";
+}
+
+function clampPx(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, Math.round(value)));
+}
+
+export function panelLeaf(panel: PanelId, hidden = false): LayoutNode {
+  return { type: "panel", panel, hidden };
+}
+
+function splitNode(
+  direction: LayoutDirection,
+  sizes: LayoutSize[],
+  children: LayoutNode[],
+): LayoutNode {
+  return { type: "split", direction, sizes, children };
+}
+
+/** Default layout: library on the left, player above playlist on the right. */
+export function defaultLayout(
+  width = DEFAULT_LIBRARY_WIDTH,
+  libraryHidden = false,
+  playlistHidden = false,
+): LayoutConfig {
+  return {
+    version: LAYOUT_VERSION,
+    preset: LAYOUT_PRESET_DEFAULT,
+    root: splitNode(
+      "row",
+      [clampPx(width, MIN_LIBRARY_WIDTH, MAX_LIBRARY_WIDTH), "fill"],
+      [
+        panelLeaf("library", libraryHidden),
+        splitNode("column", ["auto", "fill"], [
+          panelLeaf("player", false),
+          panelLeaf("playlist", playlistHidden),
+        ]),
+      ],
+    ),
+  };
+}
+
+function cloneNode(node: LayoutNode): LayoutNode {
+  if (node.type === "panel") {
+    return { type: "panel", panel: node.panel, hidden: !!node.hidden };
+  }
+  return {
+    type: "split",
+    direction: node.direction,
+    sizes: node.sizes.slice(),
+    children: node.children.map(cloneNode),
+  };
+}
+
+export function cloneLayout(layout: LayoutConfig): LayoutConfig {
+  return { version: layout.version, preset: layout.preset, root: cloneNode(layout.root) };
+}
+
+/** Finds whether a panel leaf is hidden. */
+export function findPanelHidden(node: LayoutNode, panel: PanelId): boolean {
+  if (node.type === "panel") return node.panel === panel && !!node.hidden;
+  return node.children.some((child) => findPanelHidden(child, panel));
+}
+
+/** Immutable edit: sets one panel leaf's hidden flag. */
+export function setPanelHiddenInTree(
+  node: LayoutNode,
+  panel: PanelId,
+  hidden: boolean,
+): LayoutNode {
+  if (node.type === "panel") {
+    if (node.panel !== panel) return node;
+    return { type: "panel", panel: node.panel, hidden };
+  }
+  return { ...node, children: node.children.map((child) => setPanelHiddenInTree(child, panel, hidden)) };
+}
+
+/**
+ * Immutable edit: sets the numeric/auto size of a panel leaf on its parent
+ * split. Fill slots are never overwritten; returns null when nothing changed.
+ */
+export function setPanelSizeInTree(
+  node: LayoutNode,
+  panel: PanelId,
+  size: LayoutSize,
+): LayoutNode | null {
+  if (size === "fill") return null;
+  let changed = false;
+  const visit = (current: LayoutNode): LayoutNode => {
+    if (current.type === "panel") return current;
+    const children = current.children.map((child, index) => {
+      if (child.type === "panel" && child.panel === panel) {
+        const slot = current.sizes[index] ?? "fill";
+        if (slot !== "fill" && slot !== size) {
+          changed = true;
+          return child;
+        }
+      }
+      return visit(child);
+    });
+    if (!changed) return current;
+    return {
+      ...current,
+      sizes: current.sizes.map((slot, index) => {
+        const child = current.children[index];
+        if (child.type === "panel" && child.panel === panel && slot !== "fill") {
+          return size;
+        }
+        return slot;
+      }),
+      children,
+    };
+  };
+  const root = visit(node);
+  return changed ? root : null;
+}
+
+/** The size stored for a panel leaf on its parent split (null if missing/root). */
+export function findPanelSize(node: LayoutNode, panel: PanelId): LayoutSize | null {
+  if (node.type === "panel") return null;
+  for (let index = 0; index < node.children.length; index++) {
+    const child = node.children[index];
+    if (child.type === "panel" && child.panel === panel) {
+      return node.sizes[index] ?? "fill";
+    }
+    const nested = findPanelSize(child, panel);
+    if (nested !== null) return nested;
+  }
+  return null;
+}
+
+export function layoutLibraryWidth(layout: LayoutConfig): number | null {
+  const size = findPanelSize(layout.root, "library");
+  return typeof size === "number" ? clampPx(size, MIN_LIBRARY_WIDTH, MAX_LIBRARY_WIDTH) : null;
+}
+
+/** Client-side mirror of the backend clamping rules (keeps sizes valid). */
+export function normalizeLayout(layout: LayoutConfig): LayoutConfig {
+  return {
+    version: LAYOUT_VERSION,
+    preset: KNOWN_PRESETS.has(layout.preset) || layout.preset === LAYOUT_PRESET_CUSTOM
+      ? layout.preset
+      : LAYOUT_PRESET_CUSTOM,
+    root: normalizeNode(layout.root),
+  };
+}
+
+function normalizeNode(node: LayoutNode): LayoutNode {
+  if (node.type === "panel") {
+    return { type: "panel", panel: node.panel, hidden: !!node.hidden };
+  }
+  const direction = node.direction;
+  const sizes = node.sizes.map((size, index) => {
+    const child = node.children[index];
+    if (typeof size !== "number") return size;
+    if (!Number.isFinite(size)) return "auto";
+    if (child?.type === "panel" && direction === "row" && child.panel === "library") {
+      return clampPx(size, MIN_LIBRARY_WIDTH, MAX_LIBRARY_WIDTH);
+    }
+    if (child?.type === "panel" && direction === "column" && child.panel === "player") {
+      return clampPx(size, MIN_PLAYER_HEIGHT, MAX_PANEL_SIZE);
+    }
+    if (child?.type === "panel" && direction === "column" && child.panel === "playlist") {
+      return clampPx(size, MIN_PLAYLIST_HEIGHT, MAX_PANEL_SIZE);
+    }
+    return clampPx(size, MIN_PANEL_SIZE, MAX_PANEL_SIZE);
+  });
+  return {
+    type: "split",
+    direction,
+    sizes,
+    children: node.children.map(normalizeNode),
+  };
+}
+
+/**
+ * Builds a preset arrangement while keeping the current hidden flags and
+ * tuned sizes: switching presets only moves panes, never resets the user's
+ * library width or player height.
+ */
+export function layoutForPreset(preset: string, current: LayoutConfig): LayoutConfig {
+  const root = current.root;
+  const libraryHidden = findPanelHidden(root, "library");
+  const playerHidden = findPanelHidden(root, "player");
+  const playlistHidden = findPanelHidden(root, "playlist");
+  const libraryRaw = findPanelSize(root, "library");
+  const librarySize =
+    typeof libraryRaw === "number"
+      ? clampPx(libraryRaw, MIN_LIBRARY_WIDTH, MAX_LIBRARY_WIDTH)
+      : DEFAULT_LIBRARY_WIDTH;
+  const playerRaw = findPanelSize(root, "player");
+  const playerSize: LayoutSize =
+    typeof playerRaw === "number" ? clampPx(playerRaw, MIN_PLAYER_HEIGHT, MAX_PANEL_SIZE) : "auto";
+
+  const playerPane = panelLeaf("player", playerHidden);
+  const libraryPane = panelLeaf("library", libraryHidden);
+  const playlistPane = panelLeaf("playlist", playlistHidden);
+
+  if (preset === LAYOUT_PRESET_PLAYER_TOP) {
+    return {
+      version: LAYOUT_VERSION,
+      preset,
+      root: splitNode("column", [playerSize, "fill"], [
+        playerPane,
+        splitNode("row", [librarySize, "fill"], [libraryPane, playlistPane]),
+      ]),
+    };
+  }
+  if (preset === LAYOUT_PRESET_LIBRARY_RIGHT) {
+    return {
+      version: LAYOUT_VERSION,
+      preset,
+      root: splitNode("row", ["fill", librarySize], [
+        splitNode("column", [playerSize, "fill"], [playerPane, playlistPane]),
+        libraryPane,
+      ]),
+    };
+  }
+  return {
+    version: LAYOUT_VERSION,
+    preset: LAYOUT_PRESET_DEFAULT,
+    root: splitNode("row", [librarySize, "fill"], [
+      libraryPane,
+      splitNode("column", [playerSize, "fill"], [playerPane, playlistPane]),
+    ]),
+  };
+}
+
+/** Returns a copy of the tree with one split's `sizes` replaced. */
+export function replaceSplitSizes(
+  node: LayoutNode,
+  path: number[],
+  sizes: LayoutSize[],
+): LayoutNode {
+  if (node.type !== "split") return cloneNode(node);
+  if (path.length === 0) {
+    return {
+      type: "split",
+      direction: node.direction,
+      sizes: sizes.slice(),
+      children: node.children.map(cloneNode),
+    };
+  }
+  const [head, ...rest] = path;
+  return {
+    type: "split",
+    direction: node.direction,
+    sizes: node.sizes.slice(),
+    children: node.children.map((child, index) =>
+      index === head ? replaceSplitSizes(child, rest, sizes) : cloneNode(child),
+    ),
+  };
+}
