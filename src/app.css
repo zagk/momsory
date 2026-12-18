@@ -27,13 +27,13 @@ html,
 body {
   height: 100%;
   margin: 0;
+  background: transparent;
 }
 
 body {
-  background:
-    radial-gradient(1100px 520px at 18% -12%, rgba(255, 164, 43, 0.09), transparent 60%),
-    radial-gradient(900px 480px at 100% 0%, rgba(77, 131, 255, 0.06), transparent 55%),
-    var(--bg);
+  /* Transparent window: only the rounded panels are painted; the outer
+     padding shows the desktop behind the app (see tauri.conf.json). */
+  background: transparent;
   color: var(--text);
   font-family: var(--font);
   font-size: 14px;

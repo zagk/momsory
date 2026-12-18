@@ -350,6 +350,10 @@ pub struct PlayerState {
     /// Move deleted song/folder files to the Recycle Bin (default off: only
     /// remove them from the playlist/library).
     pub delete_to_trash: bool,
+    /// Hide the left library sidebar (panel dock toggle; default off).
+    pub library_hidden: bool,
+    /// Hide the playlist panel below the player (panel dock toggle; default off).
+    pub playlist_hidden: bool,
 }
 
 /// Result of reconciling the queue with the configured sources on disk.
@@ -520,6 +524,9 @@ struct Settings {
     confirm_delete: bool,
     /// Move deleted files to the Windows Recycle Bin (default off = list-only).
     delete_to_trash: bool,
+    /// Hide the library sidebar / playlist panel (panel dock toggles).
+    library_hidden: bool,
+    playlist_hidden: bool,
 }
 
 impl Default for Settings {
@@ -549,6 +556,8 @@ impl Default for Settings {
             track_colors: BTreeMap::new(),
             confirm_delete: true,
             delete_to_trash: false,
+            library_hidden: false,
+            playlist_hidden: false,
         }
     }
 }
@@ -864,6 +873,8 @@ impl AppCore {
                 .map(|dir| dir.to_string_lossy().to_string()),
             confirm_delete: self.confirm_delete,
             delete_to_trash: self.delete_to_trash,
+            library_hidden: self.settings.library_hidden,
+            playlist_hidden: self.settings.playlist_hidden,
         }
     }
 
@@ -1602,6 +1613,28 @@ impl AppCore {
         }
         self.library_width = width;
         self.settings.library_width = width;
+        self.state_dirty = true;
+        self.save_settings();
+        Ok(())
+    }
+
+    /// Shows or hides the library sidebar (toggled by the panel dock).
+    pub fn set_library_hidden(&mut self, hidden: bool) -> Result<(), String> {
+        if self.settings.library_hidden == hidden {
+            return Ok(());
+        }
+        self.settings.library_hidden = hidden;
+        self.state_dirty = true;
+        self.save_settings();
+        Ok(())
+    }
+
+    /// Shows or hides the playlist panel (toggled by the panel dock).
+    pub fn set_playlist_hidden(&mut self, hidden: bool) -> Result<(), String> {
+        if self.settings.playlist_hidden == hidden {
+            return Ok(());
+        }
+        self.settings.playlist_hidden = hidden;
         self.state_dirty = true;
         self.save_settings();
         Ok(())
@@ -2649,6 +2682,94 @@ impl AppCore {
             }
         }
         if self.shuffle {
+            self.shuffle_order = shuffled_order(len, self.current_index);
+            self.shuffle_pos = 0;
+        }
+        if self.status != PlaybackStatus::Stopped {
+            self.schedule_gapless();
+        }
+        self.persist_order();
+        self.state_dirty = true;
+        self.save_settings();
+        Ok(())
+    }
+
+    /// Moves a folder group within the manual queue order. `folder_key` is the
+    /// folder being dragged and `target_key` the folder it is dropped before or
+    /// after. All tracks of every folder keep their relative order and become
+    /// contiguous in the rebuilt queue. Playback follows the current track.
+    pub fn move_folder(
+        &mut self,
+        folder_key: &str,
+        target_key: &str,
+        after: bool,
+    ) -> Result<(), String> {
+        if folder_key.eq_ignore_ascii_case(target_key) {
+            return Ok(());
+        }
+        let mut order: Vec<String> = Vec::new();
+        for track in &self.queue {
+            if !order
+                .iter()
+                .any(|key| key.eq_ignore_ascii_case(&track.folder_key))
+            {
+                order.push(track.folder_key.clone());
+            }
+        }
+        let Some(from_pos) = order
+            .iter()
+            .position(|key| key.eq_ignore_ascii_case(folder_key))
+        else {
+            return Err("folder not found in queue".to_string());
+        };
+        if !order
+            .iter()
+            .any(|key| key.eq_ignore_ascii_case(target_key))
+        {
+            return Err("target folder not found in queue".to_string());
+        }
+        let moved = order.remove(from_pos);
+        let target_pos = order
+            .iter()
+            .position(|key| key.eq_ignore_ascii_case(target_key))
+            .ok_or_else(|| "target folder not found in queue".to_string())?;
+        let insert_at = if after { target_pos + 1 } else { target_pos };
+        if insert_at == from_pos {
+            // Dropping right before the next folder or right after the previous
+            // one keeps the existing order.
+            order.insert(from_pos, moved);
+            return Ok(());
+        }
+        order.insert(insert_at, moved);
+
+        let current_path = self
+            .current_index
+            .and_then(|index| self.queue.get(index))
+            .map(|track| track.path.clone());
+        let old_queue = std::mem::take(&mut self.queue);
+        let mut buckets: Vec<(String, Vec<Track>)> = order
+            .iter()
+            .map(|key| (key.clone(), Vec::new()))
+            .collect();
+        for track in old_queue {
+            if let Some((_, bucket)) = buckets
+                .iter_mut()
+                .find(|(key, _)| key.eq_ignore_ascii_case(&track.folder_key))
+            {
+                bucket.push(track);
+            } else {
+                buckets.push((track.folder_key.clone(), vec![track]));
+            }
+        }
+        self.queue = buckets
+            .into_iter()
+            .flat_map(|(_, tracks)| tracks)
+            .collect();
+        if let Some(path) = current_path {
+            self.current_index = self.queue.iter().position(|track| track.path == path);
+        }
+        if self.shuffle {
+            let len = self.queue.len();
             self.shuffle_order = shuffled_order(len, self.current_index);
             self.shuffle_pos = 0;
         }

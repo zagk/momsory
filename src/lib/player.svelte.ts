@@ -140,6 +140,8 @@ function emptyState(): PlayerState {
     storageDir: null,
     confirmDelete: true,
     deleteToTrash: false,
+    libraryHidden: false,
+    playlistHidden: false,
   };
 }
 
@@ -830,7 +832,7 @@ class PlayerStore {
     event.preventDefault();
     event.stopPropagation();
     const width = 236;
-    const height = 214;
+    const height = 252;
     const x = Math.max(8, Math.min(event.clientX, window.innerWidth - width - 8));
     const y = Math.max(8, Math.min(event.clientY, window.innerHeight - height - 8));
     const resolved =
@@ -1124,6 +1126,91 @@ class PlayerStore {
     } catch (error) {
       this.reportError(error);
       await this.refreshState();
+    }
+  }
+
+  /**
+   * Moves a folder group (all tracks of the folder, keeping their relative
+   * order) before/after another folder group. Applied optimistically; Rust
+   * rebuilds the queue, follows the current track and persists the order.
+   */
+  async moveFolder(folderKey: string, targetKey: string, after: boolean) {
+    if (folderKey === targetKey) return;
+    const queue = this.state.queue;
+    const order: string[] = [];
+    for (const track of queue) {
+      if (!order.includes(track.folderKey)) order.push(track.folderKey);
+    }
+    const fromPos = order.indexOf(folderKey);
+    if (fromPos < 0 || !order.includes(targetKey)) return;
+    const moved = order.splice(fromPos, 1)[0];
+    const targetPos = order.indexOf(targetKey);
+    const insertAt = after ? targetPos + 1 : targetPos;
+    if (insertAt === fromPos) {
+      order.splice(fromPos, 0, moved);
+      return;
+    }
+    order.splice(insertAt, 0, moved);
+
+    const currentId = this.state.currentTrack?.id ?? null;
+    const buckets = new Map<string, Track[]>();
+    for (const key of order) buckets.set(key, []);
+    for (const track of queue) {
+      const bucket = buckets.get(track.folderKey);
+      if (bucket) bucket.push(track);
+      else buckets.set(track.folderKey, [track]);
+    }
+    const nextQueue: Track[] = [];
+    for (const key of order) nextQueue.push(...(buckets.get(key) ?? []));
+    const nextCurrent =
+      currentId === null ? -1 : nextQueue.findIndex((track) => track.id === currentId);
+    this.state = {
+      ...this.state,
+      queue: nextQueue,
+      currentIndex: nextCurrent >= 0 ? nextCurrent : this.state.currentIndex,
+      currentTrack:
+        nextCurrent >= 0 ? (nextQueue[nextCurrent] ?? null) : this.state.currentTrack,
+    };
+    try {
+      await api.moveFolder(folderKey, targetKey, after);
+    } catch (error) {
+      this.reportError(error);
+      await this.refreshState();
+    }
+  }
+
+  /** Opens Explorer with the track's folder and highlights the file. */
+  async revealInExplorer(track: Track) {
+    try {
+      await api.revealInExplorer(track.path);
+    } catch (error) {
+      this.reportError(error);
+    }
+  }
+
+  /** Shows or hides the library sidebar (optimistic + persisted). */
+  async setLibraryHidden(hidden: boolean) {
+    if (this.state.libraryHidden === hidden) return;
+    const previous = this.state.libraryHidden;
+    this.state = { ...this.state, libraryHidden: hidden };
+    try {
+      await api.setLibraryHidden(hidden);
+    } catch (error) {
+      this.state = { ...this.state, libraryHidden: previous };
+      this.reportError(error);
+    }
+  }
+
+  /** Shows or hides the playlist panel (optimistic + persisted). */
+  async setPlaylistHidden(hidden: boolean) {
+    if (this.state.playlistHidden === hidden) return;
+    const previous = this.state.playlistHidden;
+    this.state = { ...this.state, playlistHidden: hidden };
+    try {
+      await api.setPlaylistHidden(hidden);
+    } catch (error) {
+      this.state = { ...this.state, playlistHidden: previous };
+      this.reportError(error);
     }
   }
 

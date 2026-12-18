@@ -1931,6 +1931,126 @@ fn library_width_clamps_and_persists() {
 }
 
 #[test]
+fn move_folder_reorders_groups_keeps_current_and_persists() {
+    let root = unique_root("move-folder-test");
+    let music = root.join("music");
+    for (folder, files) in [
+        ("A", ["a1.wav", "a2.wav"]),
+        ("B", ["b1.wav", "b2.wav"]),
+        ("C", ["c1.wav", "c2.wav"]),
+    ] {
+        for file in files {
+            write_wav(&music.join(folder).join(file), 22_050, 2_000, 440.0);
+        }
+    }
+    let config = root.join("config").join("settings.json");
+    let mut core = AppCore::new(Some(config.clone())).expect("audio device is required");
+    core.set_volume(0.0).expect("mute");
+    core.add_paths(&[music.to_string_lossy().to_string()])
+        .expect("add music folders");
+    let initial = core.state();
+    let names = |core: &AppCore| -> Vec<String> {
+        core.state()
+            .queue
+            .iter()
+            .map(|track| track.file_name.clone())
+            .collect()
+    };
+    assert_eq!(names(&core), ["a1.wav", "a2.wav", "b1.wav", "b2.wav", "c1.wav", "c2.wav"]);
+    let keys: Vec<String> = initial
+        .queue
+        .iter()
+        .map(|track| track.folder_key.clone())
+        .collect();
+    let (a, b, c) = (keys[0].clone(), keys[2].clone(), keys[4].clone());
+    assert_ne!(a, b);
+    assert_ne!(b, c);
+
+    // Current track follows its folder reorder.
+    core.play_index(1).expect("play a2");
+    core.move_folder(&c, &a, true).expect("move C after A");
+    let state = core.state();
+    assert_eq!(names(&core), ["a1.wav", "a2.wav", "c1.wav", "c2.wav", "b1.wav", "b2.wav"]);
+    assert_eq!(state.current_track.as_ref().map(|t| t.file_name.as_str()), Some("a2.wav"));
+    assert_eq!(state.current_index, Some(1));
+    core.stop().expect("stop");
+
+    core.move_folder(&c, &a, false).expect("move C before A");
+    assert_eq!(names(&core), ["c1.wav", "c2.wav", "a1.wav", "a2.wav", "b1.wav", "b2.wav"]);
+    core.move_folder(&a, &b, true).expect("move A after B");
+    assert_eq!(names(&core), ["c1.wav", "c2.wav", "b1.wav", "b2.wav", "a1.wav", "a2.wav"]);
+
+    // No-op drops keep the order; unknown folders are rejected.
+    core.move_folder(&a, &a, false).expect("same folder is a no-op");
+    core.move_folder(&a, &b, true).expect("A already right after B");
+    core.move_folder(&b, &a, false).expect("B already right before A");
+    assert_eq!(names(&core), ["c1.wav", "c2.wav", "b1.wav", "b2.wav", "a1.wav", "a2.wav"]);
+    assert!(core.move_folder("Z:\\missing", &a, false).is_err());
+    assert!(core.move_folder(&a, "Z:\\missing", false).is_err());
+
+    // Order is written to settings and restored after a restart.
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("read settings")).expect("json");
+    let order: Vec<&str> = saved["trackOrder"]
+        .as_array()
+        .expect("trackOrder array")
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(order[0].ends_with("c1.wav"));
+    assert!(order[1].ends_with("c2.wav"));
+    assert!(order[4].ends_with("a1.wav"));
+    let reopened = AppCore::new(Some(config)).expect("reopen core");
+    assert_eq!(names(&reopened), ["c1.wav", "c2.wav", "b1.wav", "b2.wav", "a1.wav", "a2.wav"]);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn panel_visibility_toggles_persist_and_default_visible() {
+    let root = unique_root("panel-visibility-test");
+    let config = root.join("config").join("settings.json");
+    let mut core = AppCore::new(Some(config.clone())).expect("audio device is required");
+    let initial = core.state();
+    assert!(!initial.library_hidden, "library visible by default");
+    assert!(!initial.playlist_hidden, "playlist visible by default");
+
+    core.set_library_hidden(true).expect("hide library");
+    let emitted = core.tick().state.expect("hide marks state dirty");
+    assert!(emitted.library_hidden);
+    assert!(!emitted.playlist_hidden);
+    // Repeating the same value does not dirty the state again.
+    core.set_library_hidden(true).expect("same value");
+    assert!(core.tick().state.is_none());
+
+    core.set_playlist_hidden(true).expect("hide playlist");
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("read settings")).expect("json");
+    assert_eq!(saved["libraryHidden"], serde_json::json!(true));
+    assert_eq!(saved["playlistHidden"], serde_json::json!(true));
+
+    let reopened = AppCore::new(Some(config.clone())).expect("reopen core");
+    let restored = reopened.state();
+    assert!(restored.library_hidden);
+    assert!(restored.playlist_hidden);
+
+    let mut shown = reopened;
+    shown.set_library_hidden(false).expect("show library");
+    shown.set_playlist_hidden(false).expect("show playlist");
+    let current = shown.state();
+    assert!(!current.library_hidden);
+    assert!(!current.playlist_hidden);
+
+    // Legacy settings without the fields keep both panels visible.
+    fs::write(&config, r#"{"volume": 0.5}"#).expect("write legacy settings");
+    let legacy = AppCore::new(Some(config)).expect("reopen legacy");
+    assert!(!legacy.state().library_hidden);
+    assert!(!legacy.state().playlist_hidden);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn appearance_settings_are_sanitized_and_persist() {
     let root = unique_root("appearance-test");
     let config = root.join("config").join("settings.json");

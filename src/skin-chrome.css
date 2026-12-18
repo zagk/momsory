@@ -326,6 +326,22 @@
   color: var(--od-cream) !important;
 }
 
+.app[data-chrome="odyssey"] .collapse-all-btn {
+  background: var(--od-dark) !important;
+  border-color: var(--od-dark-line) !important;
+  color: #cfc3b2 !important;
+}
+
+.app[data-chrome="odyssey"] .collapse-all-btn:hover:not(:disabled) {
+  background: var(--od-dark-2) !important;
+  border-color: var(--od-orange) !important;
+  color: var(--od-cream) !important;
+}
+
+.app[data-chrome="odyssey"] .collapse-all-btn:disabled {
+  opacity: 0.35;
+}
+
 .app[data-chrome="odyssey"] .search > input {
   background: var(--od-dark) !important;
   border-color: var(--od-dark-line) !important;
@@ -938,6 +954,18 @@
   background: #d6cbb8 !important;
 }
 
+.app[data-chrome="odyssey"] .tm-reveal {
+  background: #e6dfd1 !important;
+  border-color: #c1b5a1 !important;
+  color: var(--od-ink) !important;
+}
+
+.app[data-chrome="odyssey"] .tm-reveal:hover {
+  background: #ddd4c2 !important;
+  border-color: rgba(200, 57, 43, 0.5) !important;
+  color: #a8431f !important;
+}
+
 .app[data-chrome="odyssey"] .tm-delete {
   background: rgba(200, 57, 43, 0.1) !important;
   border-color: rgba(200, 57, 43, 0.34) !important;
@@ -955,4 +983,30 @@
   background: #2c2521 !important;
   border-color: rgba(240, 178, 74, 0.55) !important;
   color: #ffe9c4 !important;
+}
+
+/* ---------------- Bottom panel dock ---------------- */
+.app[data-chrome="odyssey"] .panel-dock {
+  background: rgba(44, 37, 33, 0.92) !important;
+  border-color: var(--od-dark-line) !important;
+  box-shadow: 0 8px 22px rgba(10, 7, 5, 0.45) !important;
+}
+
+.app[data-chrome="odyssey"] .dock-btn {
+  color: #cfc3b2 !important;
+}
+
+.app[data-chrome="odyssey"] .dock-btn:hover {
+  color: var(--od-cream) !important;
+  background: var(--od-dark-2) !important;
+}
+
+.app[data-chrome="odyssey"] .dock-btn.off {
+  color: var(--od-cream) !important;
+  background: var(--od-orange) !important;
+  box-shadow: inset 0 0 0 1px rgba(255, 244, 220, 0.35) !important;
+}
+
+.app[data-chrome="odyssey"] .dock-sep {
+  background: rgba(233, 223, 203, 0.22) !important;
 }

@@ -267,6 +267,16 @@ fn set_library_width(state: State<'_, CoreState>, width: f32) -> Result<(), Stri
 }
 
 #[tauri::command]
+fn set_library_hidden(state: State<'_, CoreState>, hidden: bool) -> Result<(), String> {
+    lock_core(&state)?.set_library_hidden(hidden)
+}
+
+#[tauri::command]
+fn set_playlist_hidden(state: State<'_, CoreState>, hidden: bool) -> Result<(), String> {
+    lock_core(&state)?.set_playlist_hidden(hidden)
+}
+
+#[tauri::command]
 fn set_appearance(
     state: State<'_, CoreState>,
     scope: AppearanceScope,
@@ -368,6 +378,40 @@ fn delete_folder(
 #[tauri::command]
 fn move_track(state: State<'_, CoreState>, from: usize, to: usize) -> Result<(), String> {
     lock_core(&state)?.move_track(from, to)
+}
+
+#[tauri::command]
+fn move_folder(
+    state: State<'_, CoreState>,
+    folder_key: String,
+    target_key: String,
+    after: bool,
+) -> Result<(), String> {
+    lock_core(&state)?.move_folder(&folder_key, &target_key, after)
+}
+
+/// Opens Windows Explorer with the given file selected (the containing folder
+/// is opened and the file is highlighted).
+#[tauri::command]
+fn reveal_in_explorer(path: String) -> Result<(), String> {
+    let target = std::path::PathBuf::from(&path);
+    if !target.exists() {
+        return Err(format!("경로를 찾을 수 없습니다: {path}"));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let escaped = target.to_string_lossy().replace('"', "");
+        std::process::Command::new("explorer.exe")
+            .raw_arg(format!("/select,\"{escaped}\""))
+            .spawn()
+            .map_err(|error| format!("탐색기를 열 수 없습니다: {error}"))?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("탐색기 열기는 Windows에서만 지원합니다".to_string())
+    }
 }
 
 #[tauri::command]
@@ -827,6 +871,8 @@ pub fn run() {
             set_playlist_view,
             set_library_view,
             set_library_width,
+            set_library_hidden,
+            set_playlist_hidden,
             set_appearance,
             set_close_to_tray,
             set_track_color,
@@ -839,6 +885,8 @@ pub fn run() {
             set_spectrum_active,
             clear_error,
             move_track,
+            move_folder,
+            reveal_in_explorer,
             sort_queue,
             search_tracks,
             save_smart_playlist,

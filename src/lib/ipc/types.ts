@@ -118,6 +118,10 @@ export interface PlayerState {
   confirmDelete: boolean;
   /** Move deleted song/folder files to the Recycle Bin (default off = list only). */
   deleteToTrash: boolean;
+  /** Left library sidebar hidden (panel dock toggle, persisted). */
+  libraryHidden: boolean;
+  /** Playlist panel hidden (panel dock toggle, persisted). */
+  playlistHidden: boolean;
 }
 
 export interface PluginParamInfo {

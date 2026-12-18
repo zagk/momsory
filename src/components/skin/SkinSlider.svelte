@@ -80,6 +80,8 @@
     if (isSeek) runAction(element.action, dragValue);
   }
 
+  let wheelAccum = 0;
+
   function onKeydown(event: KeyboardEvent) {
     if (inactive) return;
     const step = isSeek ? Math.max(1000, maxValue * 0.02) : 0.05;
@@ -91,6 +93,23 @@
     const next = Math.min(maxValue, Math.max(0, currentValue + delta));
     if (isSeek) void player.seek(next);
     else runAction(element.action, next);
+  }
+
+  // Mouse wheel over a volume slider: one notch (100 delta) = 5% volume.
+  // Seek bars intentionally ignore the wheel.
+  function onWheel(event: WheelEvent) {
+    if (isSeek || inactive) return;
+    event.preventDefault();
+    const unit = event.deltaMode === 1 ? 40 : event.deltaMode === 2 ? 800 : 1;
+    wheelAccum += event.deltaY * unit;
+    const steps = Math.trunc(wheelAccum / 100);
+    if (steps === 0) return;
+    wheelAccum -= steps * 100;
+    const next = Math.min(
+      1,
+      Math.max(0, Math.round((currentValue - steps * 0.05) * 100) / 100),
+    );
+    if (Math.abs(next - currentValue) > 1e-6) runAction(element.action, next);
   }
 </script>
 
@@ -111,6 +130,7 @@
   onpointerup={finishDrag}
   onpointercancel={finishDrag}
   onkeydown={onKeydown}
+  onwheel={onWheel}
 >
   <div class="track" style={`height:${trackHeight}px;background:${trackColor};`}>
     <div class="fill" style={`width:${ratio * 100}%;background:${fillColor};`}></div>

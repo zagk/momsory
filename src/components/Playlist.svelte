@@ -177,6 +177,7 @@
   const isGallery = $derived(player.state.playlistView === "gallery");
   const isThumbList = $derived(player.state.playlistView === "thumbnail");
   const isMasonry = $derived(player.state.playlistView === "masonry");
+  const isList = $derived(!isGallery && !isThumbList && !isMasonry);
 
   // ---- Appearance (options: album title / track list size+color, thumbnail scale) ----
   const appearance = $derived(player.state.appearance.playlist);
@@ -187,6 +188,14 @@
 
   function toggleGroup(key: string) {
     collapsedGroups = { ...collapsedGroups, [key]: !collapsedGroups[key] };
+  }
+
+  /** Collapse every folder group (playlist list view only). */
+  function collapseAllGroups() {
+    if (!isList || galleryGroups.length === 0) return;
+    const next: Record<string, boolean> = {};
+    for (const group of galleryGroups) next[group.key] = true;
+    collapsedGroups = next;
   }
 
   /** While searching, every group with matches is shown expanded. */
@@ -443,6 +452,12 @@
   let dragFrom: number | null = null;
   let dragMoved = false;
 
+  // Folder-group drag reorder (list view, only when the full queue is shown).
+  let draggingGroup = $state<string | null>(null);
+  let groupDragTarget = $state<{ key: string; after: boolean } | null>(null);
+  let groupDragFrom: string | null = null;
+  let groupDragMoved = false;
+
   const canReorder = $derived(
     filter.trim() === "" && !onlyColored && player.state.queue.length > 1,
   );
@@ -531,10 +546,74 @@
     }
   }
 
+  function startGroupDrag(event: PointerEvent, key: string) {
+    if (!canReorder || galleryGroups.length < 2) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const handle = event.currentTarget as HTMLElement;
+    try {
+      handle.setPointerCapture(event.pointerId);
+    } catch {
+      // Pointer capture is best-effort; window listeners still receive moves.
+    }
+    groupDragFrom = key;
+    groupDragMoved = false;
+    groupDragTarget = null;
+    draggingGroup = key;
+    window.addEventListener("pointermove", onGroupDragMove);
+    window.addEventListener("pointerup", onGroupDragEnd);
+    window.addEventListener("pointercancel", onGroupDragEnd);
+  }
+
+  function onGroupDragMove(event: PointerEvent) {
+    if (groupDragFrom === null || !tableEl) return;
+    groupDragMoved = true;
+    const headers = listLayout.entries.filter(
+      (entry): entry is Extract<ListEntry, { kind: "header" }> => entry.kind === "header",
+    );
+    if (headers.length === 0) return;
+    const rect = tableEl.getBoundingClientRect();
+    const y = event.clientY - rect.top + tableEl.scrollTop - HEADER_HEIGHT;
+    let targetPos = headers.length - 1;
+    let after = true;
+    if (y < headers[0].top) {
+      targetPos = 0;
+      after = false;
+    } else {
+      for (let i = 0; i < headers.length; i++) {
+        const entry = headers[i];
+        if (y < entry.top + entry.height) {
+          targetPos = i;
+          after = y > entry.top + entry.height / 2;
+          break;
+        }
+      }
+    }
+    groupDragTarget = { key: headers[targetPos].group.key, after };
+  }
+
+  async function onGroupDragEnd() {
+    window.removeEventListener("pointermove", onGroupDragMove);
+    window.removeEventListener("pointerup", onGroupDragEnd);
+    window.removeEventListener("pointercancel", onGroupDragEnd);
+    const from = groupDragFrom;
+    const target = groupDragTarget;
+    const moved = groupDragMoved;
+    groupDragFrom = null;
+    groupDragMoved = false;
+    draggingGroup = null;
+    groupDragTarget = null;
+    if (!from || !moved || !target || target.key === from) return;
+    await player.moveFolder(from, target.key, target.after);
+  }
+
   onDestroy(() => {
     window.removeEventListener("pointermove", onDragMove);
     window.removeEventListener("pointerup", onDragEnd);
     window.removeEventListener("pointercancel", onDragEnd);
+    window.removeEventListener("pointermove", onGroupDragMove);
+    window.removeEventListener("pointerup", onGroupDragEnd);
+    window.removeEventListener("pointercancel", onGroupDragEnd);
   });
 </script>
 
@@ -815,6 +894,22 @@
           </div>
         {/if}
       </div>
+
+      <button
+        type="button"
+        class="collapse-all-btn"
+        onclick={collapseAllGroups}
+        disabled={!isList || galleryGroups.length === 0}
+        aria-label="모든 폴더 접기"
+        title={isList
+          ? "모든 폴더 접기 (리스트형)"
+          : "모든 폴더 접기는 리스트형에서만 사용할 수 있습니다"}
+      >
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+          <path d="M8.5 15 12 11.5 15.5 15M8.5 19 12 15.5 15.5 19" />
+        </svg>
+      </button>
     </div>
   </header>
 
@@ -988,7 +1083,13 @@
       {#each listVisibleEntries as entry (entry.key)}
         {#if entry.kind === "header"}
           {@const group = entry.group}
-          <div class="pl-group">
+          <div
+            class="pl-group"
+            data-folder={group.key}
+            class:dragging={draggingGroup === group.key}
+            class:drop-before={groupDragTarget?.key === group.key && !groupDragTarget.after}
+            class:drop-after={groupDragTarget?.key === group.key && groupDragTarget.after}
+          >
             <button
               type="button"
               class="pl-group-head"
@@ -1007,6 +1108,15 @@
                 {group.items.length}곡{group.totalMs > 0 ? ` · ${formatTime(group.totalMs)}` : ""}
               </span>
             </button>
+            {#if canReorder && galleryGroups.length > 1}
+              <button
+                class="drag-handle group-handle"
+                onpointerdown={(event) => startGroupDrag(event, group.key)}
+                aria-label={`${group.title} 폴더 순서 변경`}
+                title="끌어서 폴더 순서 변경"
+                tabindex="-1"
+              >⋮⋮</button>
+            {/if}
           </div>
         {:else}
           {@const row = entry.row}
@@ -1233,6 +1343,30 @@
   .sort-tools .sort-dir:hover {
     background: #1a2431;
     color: #ffd08a;
+  }
+
+  .collapse-all-btn {
+    flex: none;
+    width: 30px;
+    height: 30px;
+    display: grid;
+    place-items: center;
+    border-radius: 8px;
+    background: #0d1217;
+    border: 1px solid #202b37;
+    color: #93a4b8;
+    transition: color 0.12s, border-color 0.12s, background 0.12s;
+  }
+
+  .collapse-all-btn:hover:not(:disabled) {
+    color: #ffd08a;
+    border-color: rgba(255, 164, 43, 0.4);
+    background: rgba(255, 164, 43, 0.06);
+  }
+
+  .collapse-all-btn:disabled {
+    opacity: 0.35;
+    cursor: default;
   }
 
   .search {
@@ -1812,12 +1946,43 @@
   }
 
   .pl-group {
+    position: relative;
     height: 38px;
     display: flex;
     align-items: center;
     padding: 0 4px 0 6px;
     background: #101720;
     border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  }
+
+  .reorderable .pl-group-head {
+    padding-right: 30px;
+  }
+
+  .pl-group.dragging {
+    opacity: 0.4;
+  }
+
+  .pl-group.drop-before::before,
+  .pl-group.drop-after::after {
+    content: "";
+    position: absolute;
+    left: 10px;
+    right: 10px;
+    height: 2px;
+    border-radius: 2px;
+    background: var(--accent);
+    box-shadow: 0 0 8px rgba(255, 164, 43, 0.6);
+    z-index: 3;
+    pointer-events: none;
+  }
+
+  .pl-group.drop-before::before {
+    top: -1px;
+  }
+
+  .pl-group.drop-after::after {
+    bottom: -1px;
   }
 
   .pl-group-head {
@@ -1952,14 +2117,21 @@
     letter-spacing: -2px;
     cursor: grab;
     touch-action: none;
-    opacity: 0;
+    opacity: 0.32;
     transition: opacity 0.12s, color 0.12s;
     z-index: 2;
   }
 
   .row-wrap:hover .drag-handle,
-  .row-wrap:focus-within .drag-handle {
+  .row-wrap:focus-within .drag-handle,
+  .pl-group:hover .drag-handle,
+  .pl-group:focus-within .drag-handle {
     opacity: 1;
+  }
+
+  .group-handle {
+    left: auto;
+    right: 4px;
   }
 
   .drag-handle:hover {

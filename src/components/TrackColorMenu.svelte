@@ -20,6 +20,13 @@
     player.closeTrackMenu();
   }
 
+  function revealFolder() {
+    const track = player.trackMenu?.track;
+    if (!track) return;
+    player.closeTrackMenu();
+    void player.revealInExplorer(track);
+  }
+
   function onWindowPointerDown(event: PointerEvent) {
     if (!player.trackMenu) return;
     const target = event.target as Node | null;
@@ -98,6 +105,21 @@
       />
       <span class="tm-code">{current ?? "기본"}</span>
     </label>
+
+    <div class="tm-divider" aria-hidden="true"></div>
+    <button
+      type="button"
+      class="tm-reveal"
+      onclick={revealFolder}
+      aria-label="해당 폴더로 가기"
+      title="탐색기에서 이 곡이 들어 있는 폴더를 열고 파일을 선택합니다"
+    >
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+        <path d="M9 13h6M12.5 10.5 15 13l-2.5 2.5" />
+      </svg>
+      해당 폴더로 가기
+    </button>
 
     <div class="tm-divider" aria-hidden="true"></div>
     <button
@@ -272,6 +294,28 @@
     height: 1px;
     margin: 8px 0 7px;
     background: #1b2632;
+  }
+
+  .tm-reveal {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    width: 100%;
+    height: 28px;
+    border-radius: 7px;
+    background: rgba(255, 255, 255, 0.045);
+    border: 1px solid #263444;
+    color: #b9c8d9;
+    font-size: 11px;
+    font-weight: 600;
+    transition: background 0.12s, border-color 0.12s, color 0.12s;
+  }
+
+  .tm-reveal:hover {
+    background: rgba(255, 164, 43, 0.1);
+    border-color: rgba(255, 164, 43, 0.4);
+    color: #ffd08a;
   }
 
   .tm-delete {

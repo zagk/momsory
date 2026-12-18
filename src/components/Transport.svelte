@@ -56,6 +56,23 @@
     player.setVolume(Number((event.currentTarget as HTMLInputElement).value));
   }
 
+  // Mouse wheel over the volume slider: one notch (100 delta) = 5% volume.
+  // Small trackpad deltas accumulate until they reach a notch.
+  let volumeWheelAccum = 0;
+  function onVolumeWheel(event: WheelEvent) {
+    event.preventDefault();
+    const unit = event.deltaMode === 1 ? 40 : event.deltaMode === 2 ? 800 : 1;
+    volumeWheelAccum += event.deltaY * unit;
+    const steps = Math.trunc(volumeWheelAccum / 100);
+    if (steps === 0) return;
+    volumeWheelAccum -= steps * 100;
+    const next = Math.min(
+      1,
+      Math.max(0, Math.round((player.state.volume - steps * 0.05) * 100) / 100),
+    );
+    player.setVolume(next);
+  }
+
   function toggleMute() {
     player.setVolume(player.state.volume > 0 ? 0 : 0.7);
   }
@@ -219,7 +236,9 @@
           step="0.01"
           value={player.state.volume}
           oninput={onVolumeInput}
+          onwheel={onVolumeWheel}
           aria-label="볼륨"
+          title="볼륨 (마우스 휠로도 조절)"
           style={`--fill:${player.state.volume * 100}%`}
         />
         <span class="vol-value">{Math.round(player.state.volume * 100)}</span>
