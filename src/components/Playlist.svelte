@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, tick } from "svelte";
   import { player } from "../lib/player.svelte";
+  import { chromeAppearanceColors, resolveChromeTheme } from "../lib/chrome";
   import { formatTime } from "../lib/format";
   import CoverImage from "./CoverImage.svelte";
   import type { SmartPlaylist, SortKey, Track } from "../lib/ipc/types";
@@ -466,13 +467,19 @@
     thumbScrollTop = (event.currentTarget as HTMLDivElement).scrollTop;
   }
 
+  const palette = $derived(resolveChromeTheme(player.skin?.skin ?? null).palette);
+
   const playlistStyle = $derived.by(() => {
-    // Skins can request the cream chrome preset (`chrome: "odyssey"` in skin.json).
-    const odyssey = player.skin?.skin.chrome === "odyssey";
-    const titleColor =
-      odyssey && appearance.titleColor === "#e3eaf2" ? "#2b2523" : appearance.titleColor;
-    const trackColor =
-      odyssey && appearance.trackColor === "#c6d2e0" ? "#51463d" : appearance.trackColor;
+    // Skins with a surrounding-UI palette (auto/custom/Odyssey) swap the
+    // default light appearance colors to readable palette ink; custom picks
+    // are kept as-is.
+    let titleColor = appearance.titleColor;
+    let trackColor = appearance.trackColor;
+    if (palette) {
+      const mapped = chromeAppearanceColors(palette);
+      if (titleColor === "#e3eaf2") titleColor = mapped.title;
+      if (trackColor === "#c6d2e0") trackColor = mapped.track;
+    }
     return (
       `--pl-title-size:${appearance.titleSize}px;` +
       `--pl-title-color:${titleColor};` +

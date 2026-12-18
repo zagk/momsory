@@ -3,6 +3,7 @@
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { player } from "./lib/player.svelte";
   import { api } from "./lib/ipc/api";
+  import { resolveChromeTheme } from "./lib/chrome";
   import type { LayoutNode, PanelId } from "./lib/layout";
   import Sidebar from "./components/Sidebar.svelte";
   import NowPlaying from "./components/NowPlaying.svelte";
@@ -67,6 +68,9 @@
     return Math.min(100, Math.round((progress.scanned / progress.total) * 100));
   });
 
+  /** App chrome theme: preset (odyssey/default) or the skin's own / auto-derived palette. */
+  const chromeTheme = $derived(resolveChromeTheme(player.skin?.skin ?? null));
+
   function handleKeydown(event: KeyboardEvent) {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "q") {
       event.preventDefault();
@@ -85,7 +89,8 @@
 <div
   class="app"
   data-skin={player.state.activeSkin}
-  data-chrome={player.skin?.skin.chrome ?? "default"}
+  data-chrome={chromeTheme.mode}
+  style={chromeTheme.style}
 >
   <DockLayout layout={player.state.layout} onchange={changeLayout}>
     {#snippet panel(id)}

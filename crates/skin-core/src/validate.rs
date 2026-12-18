@@ -302,7 +302,7 @@ fn validate_theme(skin: &Skin, diagnostics: &mut Vec<Diagnostic>) {
                 "$.chrome",
                 format!("unknown chrome theme preset '{chrome}'"),
                 format!(
-                    "Use one of: {} (or omit `chrome` for the default dark chrome).",
+                    "Use one of: {} (or omit `chrome` to auto-derive the chrome palette from theme.colors).",
                     CHROME_PRESETS
                         .iter()
                         .map(|preset| format!("\"{preset}\""))
@@ -310,6 +310,28 @@ fn validate_theme(skin: &Skin, diagnostics: &mut Vec<Diagnostic>) {
                         .join(", ")
                 ),
             ));
+        }
+    }
+    if let Some(palette) = &skin.chrome_palette {
+        for (field, value) in [
+            ("panel", &palette.panel),
+            ("panelAlt", &palette.panel_alt),
+            ("text", &palette.text),
+            ("muted", &palette.muted),
+            ("border", &palette.border),
+            ("control", &palette.control),
+            ("onControl", &palette.on_control),
+            ("accent", &palette.accent),
+            ("accentAlt", &palette.accent_alt),
+        ] {
+            if !is_plausible_css_color(value) {
+                diagnostics.push(Diagnostic::with_hint(
+                    "INVALID_CHROME_PALETTE_COLOR",
+                    format!("$.chromePalette.{field}"),
+                    format!("'{value}' is not a supported color value"),
+                    "Use #rgb, #rrggbb, #rrggbbaa, rgb(...) or rgba(...).",
+                ));
+            }
         }
     }
     for (name, value) in &skin.theme.colors {

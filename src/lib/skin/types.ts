@@ -13,6 +13,28 @@ export interface SkinTheme {
   fonts: Record<string, string>;
 }
 
+/** Colors of the surrounding app UI (library, playlist, dialogs, menus). */
+export interface ChromePalette {
+  /** Main panel surface (library / playlist / dialogs). */
+  panel: string;
+  /** Secondary surface (headers, inputs, elevated areas). */
+  panelAlt: string;
+  /** Primary text on panels. */
+  text: string;
+  /** Secondary/muted text. */
+  muted: string;
+  /** Borders and dividers. */
+  border: string;
+  /** Button/key/strip surface. */
+  control: string;
+  /** Text/icons on controls. */
+  onControl: string;
+  /** Primary highlight color. */
+  accent: string;
+  /** Secondary accent / alert color. */
+  accentAlt: string;
+}
+
 export interface SkinResource {
   src: string;
 }
@@ -27,8 +49,10 @@ export interface Skin {
   size: SkinSize;
   /** Stretch the root width to the available stage width using anchor rules (default true; false = fixed size). */
   responsive?: boolean;
-  /** Optional app chrome theme preset ("default" or "odyssey"); omit for the default dark chrome. */
+  /** Optional app chrome theme preset ("default" or "odyssey"); omit to auto-derive the surrounding UI colors from `theme.colors`. */
   chrome?: string;
+  /** Optional custom app-chrome palette (edited in the Skin Maker); overrides `chrome` and auto-derivation. */
+  chromePalette?: ChromePalette;
   theme: SkinTheme;
   resources: Record<string, SkinResource>;
   elements: SkinElement[];

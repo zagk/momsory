@@ -136,7 +136,7 @@ pub fn catalog() -> serde_json::Value {
             "layout": "Tree of absolutely positioned elements: top-level rect = [x, y, width, height] in skin pixels; Container children use [x, y, width, height] relative to the container's top-left and must stay inside it. Sibling order is z-order (later siblings draw on top); a container draws before (under) its children. Max 8 nesting levels and 512 elements total.",
             "anchor": "Every element accepts optional anchor: an array of edges from [\"left\", \"top\", \"right\", \"bottom\"] (default [\"left\", \"top\"]). When the parent (skin root or container) is resized: a single edge pins the element to that edge (size unchanged); left+right (or top+bottom) stretches the element along that axis; neither edge centers it on that axis ([] centers on both axes). rect values are authored for the parent's current size; `skin preview --size WxH` re-flows anchors for another root size.",
             "responsive": "Optional skin-level boolean `responsive` (default true; `true` is omitted from canonical JSON, set false for a fixed-size skin). When true the app stretches the skin root width to the available stage width (never below size.width) and re-flows top-level elements with the anchor rules before drawing; nested containers then re-flow their own children. The root height stays size.height so the playlist keeps the rest of the stage. Preview any target size with `skin preview --size WxH`.",
-            "chrome": "Optional skin-level app chrome theme preset (`chrome`): omit or \"default\" for the dark Modern chrome around the player panel; \"odyssey\" paints the library sidebar, playlist, options dialog, confirm dialog, right-click menu and toast in the cream synth-paper palette. Does not change the skin's own elements.",
+            "chrome": "Optional surrounding-UI theming. Omit `chrome` and `chromePalette` to auto-derive the chrome palette from theme.colors when the skin is applied. `chrome` can be \"default\" (plain dark Modern chrome) or \"odyssey\" (cream synth-paper preset). `chromePalette` adds explicit colors for the UI around the player panel (library sidebar, playlist, options dialog, confirm dialog, right-click menu, toast): { panel, panelAlt, text, muted, border, control, onControl, accent, accentAlt } as CSS colors; it overrides `chrome` and auto-derivation. Does not change the skin's own elements.",
             "theme": "Every color/font field takes a token name from theme.colors / theme.fonts, never a raw CSS value.",
             "resources": "resources maps kebab-case keys to { src } paths relative to the skin folder (svg, png, jpg, jpeg, webp, gif, bmp). No absolute paths or '..'.",
             "skins": "User skins live in <app config>/skins/<id>/skin.json and assets; folder name must equal the skin id.",
@@ -769,6 +769,47 @@ mod tests {
         let mut resized = themed.clone();
         layout::resize_skin(&mut resized, 720.0, 200.0);
         assert_eq!(resized.elements[0].rect(), [0.0, 0.0, 720.0, 200.0]);
+    }
+
+    #[test]
+    fn chrome_palette_roundtrips_and_validates_colors() {
+        let base = r##"{
+          "formatVersion": 1, "id": "palette-skin", "name": "Palette",
+          "size": { "width": 400, "height": 200 },
+          "theme": { "colors": { "bg": "#101010", "text": "#ffffff", "accent": "#33aaff", "accent-hot": "#ff6600" }, "fonts": {} },
+          "chromePalette": {
+            "panel": "#112233", "panelAlt": "#1a2b3c", "text": "#eef4fb",
+            "muted": "#8a9bad", "border": "#26394c", "control": "#182838",
+            "onControl": "#fff4dc", "accent": "#33aaff", "accentAlt": "#ff6600"
+          },
+          "elements": [
+            { "type": "Image", "id": "bg", "rect": [0, 0, 400, 200], "color": "bg" }
+          ]
+        }"##;
+        let skin = validate_skin(base, None).expect("custom chrome palette validates");
+        let palette = skin.chrome_palette.as_ref().expect("palette stored");
+        assert_eq!(palette.panel, "#112233");
+        assert_eq!(palette.panel_alt, "#1a2b3c");
+        assert_eq!(palette.on_control, "#fff4dc");
+        assert_eq!(palette.accent_alt, "#ff6600");
+        let formatted = format_skin(&skin);
+        assert!(formatted.contains("\"chromePalette\""), "{formatted}");
+        assert!(formatted.contains("\"panelAlt\": \"#1a2b3c\""), "{formatted}");
+        assert!(formatted.contains("\"accentAlt\": \"#ff6600\""), "{formatted}");
+        let reparsed = parse_skin(&formatted).expect("formatted palette skin parses");
+        assert_eq!(reparsed, skin);
+        assert_eq!(formatted, format_skin(&reparsed));
+
+        let bad = base.replace("#112233", "not-a-color");
+        let diagnostics = validate_skin(&bad, None).expect_err("invalid palette color is rejected");
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| d.code == "INVALID_CHROME_PALETTE_COLOR" && d.path == "$.chromePalette.panel"),
+            "{diagnostics:?}"
+        );
+        let missing = base.replace("\"panel\": \"#112233\", ", "");
+        assert!(parse_skin(&missing).is_err(), "missing palette fields are rejected");
     }
 
     #[test]

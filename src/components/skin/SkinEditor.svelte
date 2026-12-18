@@ -11,6 +11,12 @@
   } from "../../lib/skin/catalog";
   import { rectStyle } from "../../lib/skin/runtime";
   import {
+    CHROME_PALETTE_FIELDS,
+    chromeModeOf,
+    deriveChromePalette,
+    effectiveEditorPalette,
+  } from "../../lib/chrome";
+  import {
     ANCHOR_OPTIONS,
     absoluteRects,
     anchorEdges,
@@ -27,6 +33,7 @@
     AnchorEdge,
     AnimatorElement,
     ButtonElement,
+    ChromePalette,
     ContainerElement,
     ImageElement,
     Rect,
@@ -105,6 +112,14 @@
   const colorTokens = $derived(draft ? Object.keys(draft.theme.colors) : []);
   const fontTokens = $derived(draft ? Object.keys(draft.theme.fonts) : []);
   const resourceKeys = $derived(draft ? Object.keys(draft.resources) : []);
+  /** App chrome mode + effective palette shown in the palette section. */
+  const chromeMode = $derived(draft ? chromeModeOf(draft) : "auto");
+  const editorPalette = $derived.by<ChromePalette | null>(() =>
+    draft ? effectiveEditorPalette(draft) : null,
+  );
+  const derivedPalette = $derived.by<ChromePalette | null>(() =>
+    draft ? deriveChromePalette(draft.theme.colors) : null,
+  );
 
   function makePreviewBundle(): SkinBundle | null {
     if (!draft) return null;
@@ -254,13 +269,39 @@
     else draft.responsive = false;
   }
 
-  function setChrome(value: string) {
+  function setChromeMode(mode: string) {
     if (!draft) return;
-    const next = value.trim();
-    if ((draft.chrome ?? "") === next) return;
     recordHistory();
-    if (next) draft.chrome = next;
-    else delete draft.chrome;
+    if (mode === "custom") {
+      const palette = effectiveEditorPalette(draft);
+      delete draft.chrome;
+      draft.chromePalette = { ...palette };
+    } else if (mode === "odyssey" || mode === "default") {
+      delete draft.chromePalette;
+      draft.chrome = mode;
+    } else {
+      // Auto: no preset and no custom palette -> derived from theme colors.
+      delete draft.chromePalette;
+      delete draft.chrome;
+    }
+    error = null;
+  }
+
+  function setPaletteColor(key: keyof ChromePalette, value: string) {
+    if (!draft || !editorPalette) return;
+    if (draft.chromePalette && editorPalette[key] === value) return;
+    recordHistory();
+    draft.chromePalette = { ...editorPalette, [key]: value };
+    delete draft.chrome;
+    error = null;
+  }
+
+  function resetPaletteToAuto() {
+    if (!draft) return;
+    recordHistory();
+    delete draft.chromePalette;
+    delete draft.chrome;
+    error = null;
   }
 
   function setAuthor(value: string) {
@@ -2049,19 +2090,51 @@
             기본 켜짐: 스테이지가 저장한 가로 크기보다 넓으면 스킨 폭을 스테이지 폭에 맞춰 늘리고 최상위 요소를 앵커 규칙(고정·늘이기·가운데)으로 재배치합니다. 세로 높이는 저장한 크기를 유지해 재생목록이 남는 높이를 가져갑니다. 끄면 저장한 가로·세로 크기로 고정됩니다. 편집 캔버스와 오프라인 미리보기는 항상 선언 크기입니다.
           </p>
           <label class="field">
-            <span>앱 크롬 테마 (주변 UI 분위기)</span>
+            <span>앱 크롬 테마 (플레이어 주변 UI)</span>
             <select
-              value={skin.chrome ?? ""}
-              onchange={(event) => setChrome((event.currentTarget as HTMLSelectElement).value)}
+              value={chromeMode}
+              onchange={(event) => setChromeMode((event.currentTarget as HTMLSelectElement).value)}
               aria-label="앱 크롬 테마"
             >
-              <option value="">기본 (다크)</option>
+              <option value="auto">자동 (스킨 색에서 유도)</option>
+              <option value="default">기본 (다크)</option>
               <option value="odyssey">Odyssey (크림 페이퍼)</option>
+              <option value="custom">사용자 지정 (팔레트)</option>
             </select>
           </label>
           <p class="container-hint">
-            스킨 패널 바깥의 라이브러리·재생목록·옵션·확인 창·우클릭 메뉴·토스트 색감을 고릅니다. 기본은 기존 다크 Modern UI이고, Odyssey는 크림 페이퍼/다크브라운 키/오렌지 포인트로 전환합니다.
+            <strong>자동</strong>은 플레이어 스킨의 테마 색에서 주변 UI(라이브러리·재생목록·옵션·다이얼로그·메뉴) 팔레트를 계산해 적용합니다.
+            새 스킨을 저장·적용하면 주변 UI가 자동 유도 색으로 바뀝니다. 아래 팔레트 색을 하나라도 바꾸면 <strong>사용자 지정</strong>으로 저장됩니다.
           </p>
+          {#if editorPalette}
+            <div class="chrome-palette-head">
+              <span>주변 UI 색 팔레트</span>
+              <button
+                type="button"
+                class="tiny"
+                onclick={resetPaletteToAuto}
+                title="스킨 테마 색에서 자동 유도한 값으로 되돌립니다"
+              >자동 유도로 초기화</button>
+            </div>
+            <div class="chrome-palette-grid">
+              {#each CHROME_PALETTE_FIELDS as field (field.key)}
+                <label class="chrome-color" title={field.hint}>
+                  <input
+                    type="color"
+                    value={toColorInput(editorPalette[field.key])}
+                    oninput={(event) => setPaletteColor(field.key, (event.currentTarget as HTMLInputElement).value)}
+                    aria-label={`주변 UI ${field.label} 색`}
+                  />
+                  <span class="chrome-color-name">{field.label}</span>
+                  <code>{editorPalette[field.key]}</code>
+                </label>
+              {/each}
+            </div>
+            <p class="container-hint">
+              현재 모드: {chromeMode === "custom" ? "사용자 지정 팔레트" : chromeMode === "auto" ? "자동 유도" : chromeMode === "odyssey" ? "Odyssey 프리셋" : "기본(다크)"} ·
+              자동 유도값: 패널 {derivedPalette?.panel}, 강조 {derivedPalette?.accent}, 글자 {derivedPalette?.text}
+            </p>
+          {/if}
         </section>
 
         <section class="insp-section">
@@ -3046,5 +3119,61 @@
     border: 1px solid rgba(79, 209, 255, 0.55);
     color: #9be7ff;
     font-weight: 600;
+  }
+
+  .chrome-palette-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin: 10px 0 6px;
+    font-size: 11px;
+    font-weight: 600;
+    color: #c6d2e0;
+  }
+
+  .chrome-palette-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .chrome-color {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+    padding: 5px 6px;
+    border-radius: 7px;
+    background: #0d1217;
+    border: 1px solid #202b37;
+  }
+
+  .chrome-color input[type="color"] {
+    width: 100%;
+    height: 22px;
+    padding: 0;
+    border: 1px solid #24303e;
+    border-radius: 5px;
+    background: transparent;
+    cursor: pointer;
+  }
+
+  .chrome-color-name {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: #d7e2ee;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .chrome-color code {
+    font-family: var(--mono, "Cascadia Mono", Consolas, monospace);
+    font-size: 9px;
+    color: #7c8da2;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 </style>

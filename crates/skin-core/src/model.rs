@@ -48,13 +48,34 @@ pub struct Skin {
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub responsive: bool,
     /// Optional app chrome theme preset (see [`CHROME_PRESETS`]). `None`
-    /// leaves the default dark Modern chrome around the player panel.
+    /// with no `chromePalette` auto-derives the surrounding UI palette from
+    /// `theme.colors`; `"default"` keeps the plain dark Modern chrome.
     #[serde(default, skip_serializing_if = "is_none")]
     pub chrome: Option<String>,
+    /// Optional custom colors for the surrounding app UI (library, playlist,
+    /// dialogs, menus); overrides `chrome` and auto-derivation when present.
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub chrome_palette: Option<ChromePalette>,
     pub theme: Theme,
     #[serde(default)]
     pub resources: BTreeMap<String, Resource>,
     pub elements: Vec<Element>,
+}
+
+/// Custom app-chrome palette: the colors of the UI surrounding the player
+/// panel. Edited in the Skin Maker after auto-deriving from the skin colors.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChromePalette {
+    pub panel: String,
+    pub panel_alt: String,
+    pub text: String,
+    pub muted: String,
+    pub border: String,
+    pub control: String,
+    pub on_control: String,
+    pub accent: String,
+    pub accent_alt: String,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]

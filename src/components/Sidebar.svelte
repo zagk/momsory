@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
   import { player } from "../lib/player.svelte";
+  import { chromeAppearanceColors, resolveChromeTheme } from "../lib/chrome";
   import { formatTime } from "../lib/format";
   import type { Track } from "../lib/ipc/types";
   import CoverImage from "./CoverImage.svelte";
@@ -28,15 +29,17 @@
   let collapsed = $state<Record<string, boolean>>({});
   const libraryView = $derived(player.state.libraryView);
   const libAppearance = $derived(player.state.appearance.library);
-  // The Odyssey chrome preset paints the surrounding UI cream; its default
-  // light text colors are swapped to ink so un-customized text stays readable
-  // (custom picks are kept).
+  // Themed surrounding UI (auto/custom/Odyssey palette): default light
+  // appearance text is swapped to readable palette ink (custom picks kept).
+  const palette = $derived(resolveChromeTheme(player.skin?.skin ?? null).palette);
   const sidebarStyle = $derived.by(() => {
-    const odyssey = player.skin?.skin.chrome === "odyssey";
-    const titleColor =
-      odyssey && libAppearance.titleColor === "#e3eaf2" ? "#2b2523" : libAppearance.titleColor;
-    const trackColor =
-      odyssey && libAppearance.trackColor === "#c6d2e0" ? "#51463d" : libAppearance.trackColor;
+    let titleColor = libAppearance.titleColor;
+    let trackColor = libAppearance.trackColor;
+    if (palette) {
+      const mapped = chromeAppearanceColors(palette);
+      if (titleColor === "#e3eaf2") titleColor = mapped.title;
+      if (trackColor === "#c6d2e0") trackColor = mapped.track;
+    }
     return (
       `--lib-title-size:${libAppearance.titleSize}px;` +
       `--lib-title-color:${titleColor};` +
