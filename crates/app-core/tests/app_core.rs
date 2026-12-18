@@ -6,11 +6,11 @@ use std::time::{Duration, Instant};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use app_core::{
-    read_cover_bytes, AppCore, AppearanceScope, AppearanceSettings, LibraryView, PlaybackStatus,
-    PlaylistView, RepeatMode, ReplayGainMode, ScanProgress, SmartPlaylist, SortKey,
-    DEFAULT_THUMBNAIL_SCALE, DEFAULT_TITLE_COLOR, DEFAULT_TITLE_SIZE, DEFAULT_TRACK_COLOR,
-    DEFAULT_TRACK_SIZE, MAX_THUMBNAIL_SCALE, MAX_TITLE_SIZE, MIN_THUMBNAIL_SCALE,
-    MIN_TRACK_SIZE,
+    read_cover_bytes, run_add_paths_scan, AppCore, AppearanceScope, AppearanceSettings,
+    LibraryView, PlaybackStatus, PlaylistView, RepeatMode, ReplayGainMode, ScanProgress,
+    SmartPlaylist, SortKey, DEFAULT_THUMBNAIL_SCALE, DEFAULT_TITLE_COLOR, DEFAULT_TITLE_SIZE,
+    DEFAULT_TRACK_COLOR, DEFAULT_TRACK_SIZE, MAX_THUMBNAIL_SCALE, MAX_TITLE_SIZE,
+    MIN_THUMBNAIL_SCALE, MIN_TRACK_SIZE,
 };
 
 fn write_wav(path: &Path, sample_rate: u32, duration_ms: u32, freq: f32) {
@@ -2002,6 +2002,116 @@ fn move_folder_reorders_groups_keeps_current_and_persists() {
     assert!(order[4].ends_with("a1.wav"));
     let reopened = AppCore::new(Some(config)).expect("reopen core");
     assert_eq!(names(&reopened), ["c1.wav", "c2.wav", "b1.wav", "b2.wav", "a1.wav", "a2.wav"]);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn background_add_scan_reports_progress_and_appends_tracks() {
+    use std::sync::atomic::AtomicBool;
+    let root = unique_root("background-add-scan-test");
+    let music = root.join("new-album");
+    for (index, freq) in [440.0f32, 520.0, 660.0].into_iter().enumerate() {
+        write_wav(&music.join(format!("track-{index}.wav")), 22_050, 500, freq);
+    }
+    let config = root.join("config").join("settings.json");
+    let mut core = AppCore::new(Some(config.clone())).expect("audio device is required");
+    assert!(!core.state().scanning);
+
+    let request = core
+        .begin_add_scan(&[music.to_string_lossy().to_string()])
+        .expect("begin background add");
+    assert!(core.is_scanning());
+    let during_begin = core.state();
+    assert!(during_begin.scanning);
+    assert_eq!(during_begin.scan_progress, Some(ScanProgress { scanned: 0, total: 0 }));
+    // A second add (or initial scan) cannot start while one is already running.
+    assert!(core
+        .begin_add_scan(&[music.to_string_lossy().to_string()])
+        .is_err());
+
+    let cancel = AtomicBool::new(false);
+    let mut progress: Vec<(usize, usize)> = Vec::new();
+    let outcome = run_add_paths_scan(request.clone(), &cancel, &mut |scanned, total| {
+        progress.push((scanned, total));
+    });
+    assert_eq!(outcome.total, 3);
+    assert_eq!(outcome.scanned, 3);
+    assert_eq!(outcome.tracks.len(), 3);
+    assert!(!outcome.cancelled);
+    assert_eq!(progress.first(), Some(&(0, 3)));
+    assert_eq!(progress.last(), Some(&(3, 3)));
+    // Existing queue is untouched while the worker is still scanning.
+    assert!(core.state().queue.is_empty());
+    assert!(core.state().scanning);
+
+    let added = core.finish_add_paths_scan(&request, outcome);
+    assert_eq!(added, 3);
+    let state = core.state();
+    assert!(!state.scanning);
+    assert_eq!(state.scan_progress, None);
+    assert_eq!(state.queue.len(), 3);
+    assert_eq!(state.sources.len(), 1);
+    assert!(state.sources[0].ends_with("new-album"));
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("read settings")).expect("json");
+    assert_eq!(saved["sources"].as_array().map(Vec::len), Some(1));
+    assert_eq!(saved["trackOrder"].as_array().map(Vec::len), Some(3));
+
+    // Re-adding the same folder adds no duplicates but succeeds.
+    let request_again = core
+        .begin_add_scan(&[music.to_string_lossy().to_string()])
+        .expect("begin duplicate add");
+    let outcome_again = run_add_paths_scan(request_again.clone(), &cancel, &mut |_, _| {});
+    assert_eq!(outcome_again.tracks.len(), 3);
+    assert_eq!(core.finish_add_paths_scan(&request_again, outcome_again), 0);
+    assert_eq!(core.state().queue.len(), 3);
+
+    // Missing / invalid paths fail fast without leaving the scanning flag stuck.
+    let missing = root.join("does-not-exist");
+    assert!(core
+        .begin_add_scan(&[missing.to_string_lossy().to_string()])
+        .is_err());
+    assert!(!core.state().scanning);
+    assert!(core.state().error.is_some());
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn background_add_scan_cancel_keeps_partial_tracks_and_clears_state() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let root = unique_root("background-add-cancel-test");
+    let music = root.join("cancel-album");
+    for index in 0..6 {
+        write_wav(&music.join(format!("track-{index}.wav")), 22_050, 400, 440.0);
+    }
+    let config = root.join("config").join("settings.json");
+    let mut core = AppCore::new(Some(config)).expect("audio device is required");
+    let request = core
+        .begin_add_scan(&[music.to_string_lossy().to_string()])
+        .expect("begin add scan");
+    let cancel = AtomicBool::new(false);
+    let mut progress: Vec<(usize, usize)> = Vec::new();
+    let outcome = run_add_paths_scan(request.clone(), &cancel, &mut |scanned, total| {
+        progress.push((scanned, total));
+        if scanned >= 1 {
+            cancel.store(true, Ordering::SeqCst);
+        }
+    });
+    assert!(outcome.cancelled);
+    assert_eq!(outcome.scanned, 1);
+    assert_eq!(outcome.tracks.len(), 1);
+    assert_eq!(outcome.total, 6);
+    assert_eq!(progress.last().copied(), Some((1, 6)));
+
+    let added = core.finish_add_paths_scan(&request, outcome);
+    assert_eq!(added, 1);
+    let state = core.state();
+    assert!(!state.scanning);
+    assert_eq!(state.scan_progress, None);
+    assert_eq!(state.queue.len(), 1);
+    assert_eq!(state.sources.len(), 1, "partial source still registers");
 
     let _ = fs::remove_dir_all(&root);
 }

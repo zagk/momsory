@@ -21,7 +21,7 @@ import type { SkinBundle, SkinInfo } from "../skin/types";
 // UI -> Rust: commands only. Rust -> UI: state snapshot, position anchors, spectrum frames.
 export const api = {
   getState: () => invoke<PlayerState>("get_state"),
-  addPaths: (paths: string[]) => invoke<Track[]>("add_paths", { paths }),
+  addPaths: (paths: string[]) => invoke<void>("add_paths", { paths }),
   readCover: (path: string) => invoke<ArrayBuffer | number[]>("read_cover", { path }),
   playIndex: (index: number) => invoke<void>("play_index", { index }),
   togglePause: () => invoke<void>("toggle_pause"),

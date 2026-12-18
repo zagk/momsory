@@ -17,6 +17,13 @@
   let folderBusy = $state(false);
   let storageBusy = $state(false);
 
+  const scanning = $derived(player.state.scanning || player.scanning);
+  const scanPercent = $derived.by(() => {
+    const progress = player.state.scanProgress;
+    if (!progress || progress.total <= 0) return null;
+    return Math.min(100, Math.round((progress.scanned / progress.total) * 100));
+  });
+
   async function removeSource(path: string) {
     if (player.state.confirmDelete) {
       const ok = await player.askConfirm({
@@ -69,7 +76,7 @@
   }
 
   async function addFolder() {
-    if (folderBusy || player.scanning) return;
+    if (folderBusy || scanning) return;
     folderBusy = true;
     try {
       await player.chooseFolder();
@@ -121,20 +128,48 @@
             type="button"
             class="opt-primary"
             onclick={() => void addFolder()}
-            disabled={player.scanning || folderBusy}
+            disabled={scanning || folderBusy}
             title="음악 폴더를 선택하면 하위 폴더의 오디오 파일을 모두 읽어 폴더별로 정리합니다"
           >
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
               <path d="M12 11v5M9.5 13.5h5" />
             </svg>
-            {player.scanning ? "불러오는 중…" : "음악 폴더 추가"}
+            {player.state.scanning
+              ? scanPercent !== null
+                ? `불러오는 중… ${scanPercent}%`
+                : "불러오는 중…"
+              : player.scanning
+                ? "불러오는 중…"
+                : "음악 폴더 추가"}
           </button>
         </div>
         <p class="opt-desc">
           음악 폴더를 지정하면 하위 폴더까지 모든 오디오 파일을 자동으로 읽어 폴더별로 정리합니다.
           (mp3 · flac · wav · ogg · m4a · aac, 창으로 끌어다 놓아도 추가됩니다)
         </p>
+        {#if player.state.scanning}
+          {@const progress = player.state.scanProgress}
+          <div class="opt-scan" role="status" aria-live="polite">
+            <div class="opt-scan-head">
+              <span class="opt-scan-label">
+                {scanPercent !== null ? `음악을 불러오는 중… ${scanPercent}%` : "음악을 불러오는 중…"}
+              </span>
+              {#if progress && progress.total > 0}
+                <span class="opt-scan-count">{progress.scanned} / {progress.total}곡</span>
+              {/if}
+              <button
+                type="button"
+                class="opt-scan-cancel"
+                onclick={() => void player.cancelScan()}
+                title="스캔을 멈추고 지금까지 읽은 곡만 유지합니다"
+              >스캔 취소</button>
+            </div>
+            <span class="scan-bar" class:determinate={scanPercent !== null}>
+              <i style={scanPercent !== null ? `width:${scanPercent}%` : undefined}></i>
+            </span>
+          </div>
+        {/if}
         {#if player.state.sources.length === 0}
           <div class="source-empty">지정된 음악 폴더가 없습니다. “음악 폴더 추가”로 폴더를 선택하세요.</div>
         {:else}
@@ -563,6 +598,89 @@
     color: #7f90a4;
     font-size: 11.5px;
     line-height: 1.55;
+  }
+
+  .opt-scan {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 9px;
+    border-radius: 8px;
+    background: #0b1118;
+    border: 1px solid #1e2a37;
+  }
+
+  .opt-scan-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .opt-scan-label {
+    flex: 1;
+    min-width: 0;
+    font-size: 11px;
+    font-weight: 600;
+    color: #cfdbe8;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .opt-scan-count {
+    flex: none;
+    font-family: var(--mono);
+    font-size: 9.5px;
+    color: #8fa1b5;
+  }
+
+  .opt-scan-cancel {
+    flex: none;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 6px;
+    background: #1a2430;
+    border: 1px solid #2a394a;
+    color: #ffd08a;
+    font-size: 10px;
+    font-weight: 600;
+  }
+
+  .opt-scan-cancel:hover {
+    border-color: rgba(255, 164, 43, 0.55);
+    background: #202c3a;
+  }
+
+  .scan-bar {
+    position: relative;
+    display: block;
+    height: 5px;
+    border-radius: 999px;
+    overflow: hidden;
+    background: #17222e;
+  }
+
+  .scan-bar > i {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 34%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--accent), var(--accent-2));
+    animation: opt-scan-slide 1.2s ease-in-out infinite;
+  }
+
+  .scan-bar.determinate > i {
+    animation: none;
+  }
+
+  @keyframes opt-scan-slide {
+    0% {
+      transform: translateX(-110%);
+    }
+    100% {
+      transform: translateX(310%);
+    }
   }
 
   .opt-keys {

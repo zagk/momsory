@@ -56,6 +56,7 @@
   - 기존 순서 유지, 새 파일은 경로순으로 뒤에 추가. 재생 중인 곡이 남아 있으면 재생 유지(인덱스 추적 + 갭리스 예약 갱신), 사라지면 정지. `excludedTracks` 유지, 삭제된 파일/폴더의 인덱스 행 제거, `trackOrder` 저장
 - **전체 재스캔**: `rescan_sources()` — 시작 시 복원, 감시 재설정·백엔드 오버플로(`need_rescan`) 시 사용. 시작 복원과 같은 `scan_sources` 로직 공유, `added`/`removed`/`updated`/`changed` 반환
 - **백그라운드 초기 스캔**: `new_deferred(config)`는 대기열이 빈 상태 + `PlayerState.scanning=true`로 시작. 호스트가 `begin_scan()`(소스·제외 목록·수동 순서 스냅샷, `scanProgress={0,0}`) → `run_background_scan(request, &cancel, &mut on_progress)`(워커 스레드, 자체 SQLite 연결로 락 밖에서 태그/인덱스 읽기·정리) → `finish_background_scan(request, BackgroundScan { tracks, cancelled, scanned, total })`로 대기열을 반영. `on_progress(0,total)`로 시작해 오디오 파일마다 `(scanned,total)`을 보고하고, `cancel`(AtomicBool)이 켜지면 다음 파일 경계에서 중단(부분 트랙 반환, 인덱스 `retain` 생략). 취소된 스캔은 부분 대기열만 반영하고 전체 재스캔을 하지 않으며, 완료 스캔이 중간에 소스·제외·순서가 바뀌었으면 `rescan_sources()`로 재조정. 결과가 그대로여도 `state_dirty`로 `scanning=false`·`scanProgress=None` 스냅샷을 UI에 보냄(빈 라이브러리 포함). `set_scan_progress(scanned,total)`은 스캔 중에만 `PlayerState.scanProgress`를 갱신. `new()`는 기존처럼 동기 복원(테스트/도구용). 큐 조정 로직은 `reconcile_queue`로 공유
+- **백그라운드 폴더 추가 스캔**: `add_paths` 커맨드는 이제 **즉시 반환**하고 `momsory-add-scan` 워커 스레드가 큰 폴더를 **락 밖에서** 스캔합니다. `begin_add_scan(paths)`(경로 canonicalize·제외 목록 정리·`scanning=true`, `scanProgress={0,0}`; 이미 스캔 중이면 오류) → `run_add_paths_scan(AddScanRequest, &cancel, &mut on_progress)`(추가한 경로만 count+walk+태그 읽기, `on_progress(0,total)`부터 파일마다 진행, 카운트/워크 중에도 취소 확인, 기존 인덱스 행은 삭제하지 않고 새 행만 upsert) → `finish_add_paths_scan(request, AddScanOutcome)`(현재 큐 뒤에 새 트랙만 추가, 기존 큐 순서·재생 유지, source 등록, `trackOrder`/`libraryFolderOrder` 저장, `scanning=false`·`scanProgress=None`; 취소 시 부분 트랙 유지, 오류만 있으면 `state.error`). 진행률은 `set_scan_progress`로 ~90ms 스로틀 상태 스냅샷에 반영되고 `cancel_scan`이 같은 취소 플래그를 사용합니다. UI는 옵션 패널 `음악 폴더` 섹션의 진행률 카드(진행률·`n / total곡`·`스캔 취소`, 추가 버튼 `불러오는 중… N%` 비활성)와 기존 큐가 있을 때 상단 중앙 `.scan-banner`(진행률 바·곡 수·`스캔 취소`)로 표시합니다. 스레드 생성 실패 시 `abort_scan()`으로 `scanning`을 해제하고 오류 반환
 - **사용자 템플릿(심볼)**: `CustomTemplate { name, element }`를 설정(`customTemplates`)에 저장하고 `PlayerState.customTemplates`로 UI에 전달. `save_custom_template(name, element)` — 이름(공백 제거 1~40자, 제어 문자 금지), `skin-core` `Element` 역직렬화로 **Container만** 허용(크기 8~4000px), 정규화된 요소 JSON으로 저장, 이름 대소문자 무시 덮어쓰기, 최대 20개. `delete_custom_template(name)` — 대소문자 무시 삭제(없으면 무동작). 설정 저장으로 재시작 후에도 유지
 - **폴더 감시 설정**: `watchFolders`(기본 켜짐, 이전 설정 파일에 없으면 켜짐으로 간주) — 변경 시 설정 저장 + 상태 스냅샷으로 호스트에 전달
 - **스킨 상태**: 활성 스킨 id, 사용 가능한 스킨 목록. 내장 "Modern (기본)" + 내장 `classic-demo` + 내장 `odyssey`(Odyssey Synth) + `<app config>/skins/<id>/` 사용자 스킨. 저장된 스킨이 없어지면 기본 UI로 폴백
@@ -162,7 +163,7 @@
   - **색 지정한 곡만 보기** (검색창 왼쪽, 스마트 재생목록 북마크 아이콘 바로 왼쪽의 팔레트 아이콘 `.color-filter-btn`): 토글 시 `trackColors`에 색이 지정된 곡만 모든 보기(리스트·갤러리·메이슨리·섬네일 리스트)에 표시. 검색어와 AND 결합, 헤더 개수 `N/전체`, 색 지정 곡이 없으면 `색을 지정한 곡이 없습니다` 안내, 켜짐 동안 드래그 재정렬 비활성, 토글/검색 변경 시 스크롤 맨 위로
 - **삭제 확인 · 휴지통** (`ConfirmDialog.svelte`): 재생목록 곡/폴더 ✕·Now Playing `삭제` 클릭 시 `삭제 시 확인`이 켜져 있으면 공용 확인 창(`role="alertdialog"`, 기본 포커스 = 주 버튼 `삭제`)이 뜸. `삭제 시 휴지통으로 이동`이 꺼져 있으면 `“곡” 곡을 재생목록에서 삭제할까요?` + `파일은 삭제되지 않고 재생목록에서만 제거됩니다.` 안내 후 목록에서만 제거, 켜져 있으면 `“곡” 곡 파일을 삭제할까요?` + `Windows 휴지통으로 이동하며, 휴지통에서 복원할 수 있습니다.` 안내 후 실제 파일을 Windows 휴지통으로 이동. `삭제 시 확인`이 꺼져 있으면 확인 없이 휴지통 설정에 따라 바로 삭제. 취소·Esc·바깥 클릭으로 닫기. 옵션의 음악 폴더 ✕는 `음악 폴더 제외` 확인 창(파일은 삭제되지 않음) 후 라이브러리에서만 제외
 - **옵션 패널** (`OptionsPanel.svelte`): 사이드바 **옵션** 버튼 → 모달(Esc·바깥 클릭·✕ 닫기)
-  - **음악 폴더**: 지정된 소스 폴더 목록(경로·✕ 제거)과 `음악 폴더 추가` 버튼 — 폴더를 지정하면 하위 폴더까지 모든 오디오 파일을 자동으로 읽어 폴더별로 정리(`add_paths`), 현재 곡 수·폴더 수 표시. 소스가 없으면 안내 표시
+  - **음악 폴더**: 지정된 소스 폴더 목록(경로·✕ 제거)과 `음악 폴더 추가` 버튼 — 폴더를 지정하면 하위 폴더까지 모든 오디오 파일을 자동으로 읽어 폴더별로 정리(`add_paths`는 백그라운드 워커 시작 후 즉시 반환), 현재 곡 수·폴더 수 표시. 소스가 없으면 안내 표시. 스캔 중에는 추가 버튼이 `불러오는 중… N%`로 비활성되고 진행률 카드(`.opt-scan`: 진행률 바·`scanned / total곡`·`스캔 취소`)가 표시됨
   - **환경 설정**: **로그인 시 자동 시작**, **종료 시 트레이**, **삭제 시 확인**, **삭제 시 휴지통으로 이동**, **폴더 변경 감시** 스위치 — 낙관적 반영·실패 시 롤백, 성공 시 토스트. `종료 시 트레이`를 끄면 트레이 아이콘이 제거되고 창 닫기 시 바로 종료, 켜면 창 닫기 시 트레이로 숨김(트레이 "종료"/`Ctrl+Q`로 완전 종료). `삭제 시 확인`(기본 켜짐)은 삭제 전 확인 메시지 표시 여부, `삭제 시 휴지통으로 이동`(기본 꺼짐)은 목록에서만 삭제할지 실제 파일을 Windows 휴지통으로 이동할지 결정
   - **화면 설정**: `라이브러리`·`재생목록` 두 카드에서 각각 **썸네일 크기(60~160%)**, **앨범 제목 크기(10~24px)·색**, **노래 목록 크기(9~22px)·색**을 슬라이더·색상 선택기로 조절(즉시 반영, 90ms 디바운스 후 `set_appearance`로 저장). **슬라이더를 두 번 클릭하면 그 슬라이더만 기본값**(썸네일 100%, 제목 13px, 노래 12.5px)으로 초기화(`resetAppearanceField`), `기본값` 버튼은 두 팬 모두 초기화
   - **설정 저장**: `실행 파일과 같은 폴더에 저장` 스위치 — 켜면 `settings.json`과 `library-index.sqlite3`를 실행 파일이 있는 폴더로 복사해 휴대용으로 사용(현재 저장 폴더 경로·`앱 데이터 폴더`/`실행 파일 폴더` 배지 표시), 끄면 최신 설정·인덱스를 `%APPDATA%\com.momsory.desktop`으로 되돌리고 실행 파일 폴더 사본 제거. 다음 실행부터는 실행 파일 옆 `settings.json` 존재 여부로 자동 판별하며 스킨·플러그인은 계속 앱 데이터 폴더 사용
@@ -417,7 +418,7 @@ cargo test -p momsory --lib
 target\debug\skin.exe validate skins\classic-demo
 ```
 
-> 현재 자동 테스트 **76개 통과**: `app-core` 39(단위 6 + 통합 33), `audio-core` 11, `skin-core` 17, `plugin-host` 6, `momsory` 라이브러리 3(SMTC). `npm run check` 0 errors / 0 warnings.
+> 현재 자동 테스트 **78개 통과**: `app-core` 41(단위 6 + 통합 35), `audio-core` 11, `skin-core` 17, `plugin-host` 6, `momsory` 라이브러리 3(SMTC). `npm run check` 0 errors / 0 warnings.
 - `audio-core` 테스트는 실제 출력 장치가 필요하며, 볼륨 0으로 생성한 WAV를 재생해
   디코딩→리샘플→EQ→스펙트럼→출력→종료→일시정지→시크를 검증합니다.
 - `audio-core`의 ReplayGain 단위 테스트(감쇠 변환·피크 리미팅·부스트 무시), 갭리스 E2E(예약한 다음 WAV가 같은 ring에서 이어지고 `TrackAdvanced` 경계가 맞으며 첫 스트림에 `TrackEnded`가 오지 않음, 경계 후 위치 리셋), 플러그인 체인 E2E를 포함합니다.
@@ -436,6 +437,7 @@ target\debug\skin.exe validate skins\classic-demo
 - `app-core`의 `move_folder_reorders_groups_keeps_current_and_persists`는 3폴더×2곡 큐에서 `A,B,C` 순서를 확인한 뒤 `move_folder(C, A, after)`→`A,C,B`(현재 재생 곡이 A2에서 인덱스 1로 따라오고 재생 유지), `move_folder(C, A, before)`→`C,A,B`, `move_folder(A, B, after)`→`C,B,A`, 자기 자신/이미 올바른 위치로의 no-op, 없는 폴더 거부, `trackOrder` 설정 저장과 재시작 복원, 각 폴더 안 곡 순서 보존을 검증합니다.
 - `app-core`의 `panel_visibility_toggles_persist_and_default_visible`은 `libraryHidden`/`playlistHidden` 기본 false, `set_library_hidden(true)` 시 dirty 스냅샷·같은 값 반복은 dirty 아님, `set_playlist_hidden(true)` 설정 파일 저장, 재시작 복원, 다시 표시, 필드 없는 이전 설정의 기본 표시를 검증합니다.
 - `app-core`의 `library_folder_order_is_independent_from_playlist_order`는 3폴더×2곡에서 초기 `libraryFolderOrder`가 큐 폴더 순서로 저장되는지, 재생목록 `move_folder(C→A 앞)` 후 큐는 `C,A,B`로 바뀌어도 `libraryFolderOrder`는 `A,B,C` 그대로인지, 라이브러리 `set_library_folder_order(C,B,A)` 후 라이브러리 순서만 바뀌고 큐 순서는 `C,A,B` 그대로인지, 중복/빈/없는 키가 정리되고 누락 폴더가 뒤에 추가되는지(`[B, missing, B]` → `B,C,A`), 재시작 후 큐 순서와 라이브러리 순서가 각각 독립적으로 복원되는지 검증합니다.
+- `app-core`의 `background_add_scan_reports_progress_and_appends_tracks`는 `begin_add_scan`이 `scanning=true`·`scanProgress={0,0}`으로 시작하고 스캔 중 중복 시작을 거부하는지, `run_add_paths_scan`이 락 밖에서 `(0,3)…(3,3)` 진행률을 보고하고 3트랙을 반환하는지, 스캔 중 기존 큐가 유지되는지, `finish_add_paths_scan` 후 큐 3트랙·소스 등록·`scanning=false`·설정 `sources`/`trackOrder` 저장·같은 폴더 재추가 시 중복 0인지, 없는 경로는 즉시 오류로 `scanning=false` 유지인지 검증합니다. `background_add_scan_cancel_keeps_partial_tracks_and_clears_state`는 6파일 스캔 중 첫 파일 읽고 취소 시 `cancelled=true`·`scanned=1`·부분 1트랙만 반환·`finish` 후 큐 1트랙·소스 등록·`scanning=false`·`scanProgress=None`을 검증합니다.
 - `app-core`의 `save_user_skin_roundtrip_and_validation`은 `chrome: "odyssey"` 프리셋과 기본 `responsive=true`가 저장·재로드되고 알 수 없는 크롬 프리셋(`"neon"`)이 거부되는지도 확인합니다.
 - `app-core`의 `appearance_settings_are_sanitized_and_persist`는 두 팬의 기본값(`13px / #e3eaf2 / 12.5px / #c6d2e0 / 100%`), 라이브러리 범위 클램프(제목 99→24, 트랙 1→9, 썸네일 999→160)·색 정규화(`#AbCdEf`→`#abcdef`)·잘못된 색 기본값 폴백, 다른 팬 미변경, 재생목록 유효 값 저장(`"appearance"`의 `titleSize/titleColor/...`), 재시작 복원, `NaN` 크기 기본값 폴백·잘못된 색 기본값·범위 밖 클램프, 설정 파일의 잘못된 저장값 로드 시 정규화, 이전 설정 파일의 기본값을 검증합니다.
 - `app-core`의 `close_to_tray_defaults_on_and_persists`는 기본 `true`, `set_close_to_tray(false)` 후 스냅샷·`closeToTray:false` 저장·재시작 복원, 다시 켜기, 필드 없는 이전 설정 파일의 기본 `true`를 검증합니다.
@@ -572,10 +574,14 @@ target\debug\skin.exe validate skins\classic-demo
     - 재생목록에서 `03 Gamma` 폴더 제목을 첫 그룹 위로 드래그 → 큐/재생목록 `[03 Gamma,01 Alpha,02 Beta,04 Delta]`로 변경되지만 라이브러리 표시·`libraryFolderOrder`는 `[01 Alpha,02 Beta,03 Gamma,04 Delta]` 그대로. 이어 재생목록에서 `g1` 곡 제목을 `g2` 아래로 드래그 → 큐 `[g2,g1,a1,a2,a3,b1,b2,d1]`, 라이브러리 폴더 순서는 여전히 그대로
     - 라이브러리에서 `04 Delta` 제목을 `02 Beta` 위로 드래그 → 라이브러리 표시·`libraryFolderOrder`만 `[01 Alpha,04 Delta,02 Beta,03 Gamma]`로 변경, 재생목록 큐 `[g2,g1,a1,a2,a3,b1,b2,d1]`·그룹 `[03 Gamma,01 Alpha,02 Beta,04 Delta]`·설정 `trackOrder`(g2,g1)는 그대로, 설정에 `libraryFolderOrder` 독립 저장·스크린샷(`r24-independent.png`) 확인
     - 우측 아래 리사이즈 그립 `.window-resize-grip`: 22×22, `right=1120`/`bottom=720`(창 모서리), 커서 `nwse-resize`, `aria-label=창 크기 조절 (오른쪽 아래)`. 실제 마우스로 창 우측 아래 모서리를 (+70,+40) 드래그 → 창 `1120×720 → 1190×760`(deltaW=70, deltaH=40) 확인. `Ctrl+Q` 정상 종료, 사용자 설정·인덱스·창 상태·실행 폴더 파일 원상 복구
+  - 25차(대용량 폴더 추가 — 백그라운드 스캔·진행률·취소): 디버그 앱 + 기존 4곡(2폴더) + 추가할 5000파일 폴더(작은 WAV 5000개, 픽스처 생성 1.9초) + CDP + 스크린샷:
+    - 옵션 모달을 연 상태에서 `add_paths` 호출: **IPC 명령이 2.9ms 만에 반환**(백그라운드 워커 시작 후 즉시 반환, UI 프리징 없음)
+    - 스캔 중 UI: 옵션 패널 `.opt-scan` 표시(`음악을 불러오는 중… 0%`, `0 / 5000곡`, `스캔 취소` 버튼), 추가 버튼 `불러오는 중… 0%`로 비활성, 기존 큐가 있으므로 상단 중앙 `.scan-banner`도 표시(`불러오는 중… 0%`·취소 버튼)·스크린샷(`r25-scanning.png`). 스캔 중 `set_volume(0.66)` 14ms·`get_state` 7ms로 정상 응답(큐는 아직 4곡, `scanning=true`, `0/5000`)
+    - 완료: 추가 반환 후 약 2.0초 뒤 `scanning=false`·큐 **5004곡**·소스 2개·`volume=0.66` 유지, 옵션 진행률/배너 사라짐·추가 버튼 `음악 폴더 추가`로 복귀, 설정 `sources` 2개·`trackOrder` 5004개 저장, stderr `[scan] 음악 폴더 추가 완료: 5000/5000곡 (+5000)`·스크린샷(`r25-done.png`), `Ctrl+Q` 종료·사용자 설정 원상 복구
 
 - **옵션 패널 · 보기 방식 · 음악 폴더 관리**:
   - 사이드바 하단의 플러그인·자동 시작·폴더 감시·스킨·업데이트를 모두 **옵션** 모달(`OptionsPanel.svelte`)로 이동(풋터에는 옵션 버튼만, `Space` 힌트 텍스트 제거). 옵션에서 플러그인 관리자·스킨 메이커·업데이트 모달을 열면 옵션은 자동으로 닫힘
-  - 옵션의 `음악 폴더 추가`는 네이티브 폴더 선택 다이얼로그(다중 선택)로 `add_paths`를 호출해 하위 폴더의 모든 오디오 파일을 폴더별로 자동 인식, 소스 목록의 ✕는 `remove_source`로 소스와 곡을 제거하고 설정에 저장
+  - 옵션의 `음악 폴더 추가`는 네이티브 폴더 선택 다이얼로그(다중 선택)로 `add_paths`를 호출해 하위 폴더의 모든 오디오 파일을 폴더별로 자동 인식(스캔은 백그라운드 스레드에서 진행되고 진행률·취소 UI 표시), 소스 목록의 ✕는 `remove_source`로 소스와 곡을 제거하고 설정에 저장
   - 왼쪽 라이브러리: **리스트형 / 섬네일 – 사각 그리드 / 섬네일 리스트형(가로로 길게 제목 바탕에 섬네일)** 3개 아이콘 토글. 그리드 타일·썸네일 행 클릭 시 폴더 첫 곡 재생, 현재 폴더 강조, 실제 폴더 커버(없으면 CoverImage 폴백) 표시
   - 오른쪽 재생목록: 헤더의 4개 아이콘 토글 — **리스트형**(폴더별 그룹 헤더 + 접기/펼치기, 고정 높이 가상 스크롤) / **섬네일 그리드**(폴더 카드) / **섬네일 리스트형**(앨범당 사진 한 장 위에 헤더+전체 곡 행, 가상화) / **메이슨리 그리드**(폴더 카드에 전체 곡 목록, 가장 짧은 열 우선 배치)
   - 옵션의 `종료 시 트레이`(기본 켜짐)와 `화면 설정`(라이브러리·재생목록 각각 썸네일 60~160%, 앨범 제목·노래 목록 크기/색, 슬라이더 더블클릭으로 해당 값 기본값 초기화, 전체 `기본값` 초기화)이 `closeToTray`·`appearance` 설정으로 저장되어 재시작 후에도 유지
@@ -592,7 +598,7 @@ target\debug\skin.exe validate skins\classic-demo
 
 | 방향 | 이름 | 내용 |
 |---|---|---|
-| UI → Rust | `invoke("add_paths")` | 폴더/오디오 파일 경로 배열 추가 |
+| UI → Rust | `invoke("add_paths")` | 폴더/오디오 파일 경로 배열을 백그라운드 추가 스캔으로 시작(즉시 반환, 진행률은 `player:state`의 `scanning`/`scanProgress`) |
 | UI → Rust | `invoke("read_cover")` | 이미지 경로 → ArrayBuffer |
 | UI → Rust | `invoke("play_index" / "toggle_pause" / "next_track" / "prev_track" / "stop" / "seek(positionMs)" / "set_volume(volume)")` | 재생 제어 |
 | UI → Rust | `invoke("set_repeat_mode" / "set_shuffle" / "set_eq_enabled" / "set_eq_gains" / "set_playlist_view" / "set_spectrum_active" / "clear_error")` | 모드·EQ·뷰·시각화·오류 |

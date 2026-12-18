@@ -63,6 +63,11 @@
   let dragWidth = $state<number | null>(null);
   let resizeStop: (() => void) | null = null;
   const sidebarWidth = $derived(dragWidth ?? player.state.libraryWidth);
+  const scanPercent = $derived.by(() => {
+    const progress = player.state.scanProgress;
+    if (!progress || progress.total <= 0) return null;
+    return Math.min(100, Math.round((progress.scanned / progress.total) * 100));
+  });
 
   function startResize(event: PointerEvent) {
     if (event.button !== 0) return;
@@ -182,6 +187,27 @@
     </div>
   {/if}
 
+  {#if player.state.scanning && player.state.queue.length > 0}
+    {@const progress = player.state.scanProgress}
+    <div class="scan-banner" role="status" aria-live="polite">
+      <span class="scan-banner-label">
+        {scanPercent !== null ? `음악을 불러오는 중… ${scanPercent}%` : "음악을 불러오는 중…"}
+      </span>
+      <span class="scan-bar" class:determinate={scanPercent !== null}>
+        <i style={scanPercent !== null ? `width:${scanPercent}%` : undefined}></i>
+      </span>
+      {#if progress && progress.total > 0}
+        <span class="scan-banner-count">{progress.scanned} / {progress.total}곡</span>
+      {/if}
+      <button
+        type="button"
+        class="scan-banner-cancel"
+        onclick={() => void player.cancelScan()}
+        title="스캔을 멈추고 지금까지 읽은 곡만 유지합니다"
+      >스캔 취소</button>
+    </div>
+  {/if}
+
   {#if player.notice}
     <div class="notice" role="status">{player.notice}</div>
   {/if}
@@ -286,6 +312,88 @@
     top: 5px;
     right: 5px;
     z-index: 40;
+  }
+
+  .scan-banner {
+    position: fixed;
+    top: 10px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 96;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    max-width: min(560px, calc(100vw - 40px));
+    padding: 6px 8px 6px 12px;
+    border-radius: 999px;
+    background: rgba(10, 14, 19, 0.92);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+    backdrop-filter: blur(10px);
+    color: #d7e2ef;
+    font-size: 11px;
+  }
+
+  .scan-banner-label {
+    flex: none;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  .scan-banner .scan-bar {
+    width: 110px;
+    height: 5px;
+    border-radius: 999px;
+    overflow: hidden;
+    background: #1a2633;
+    position: relative;
+  }
+
+  .scan-banner .scan-bar > i {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 34%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--accent), var(--accent-2));
+    animation: scan-banner-slide 1.2s ease-in-out infinite;
+  }
+
+  .scan-banner .scan-bar.determinate > i {
+    animation: none;
+  }
+
+  @keyframes scan-banner-slide {
+    0% {
+      transform: translateX(-110%);
+    }
+    100% {
+      transform: translateX(310%);
+    }
+  }
+
+  .scan-banner-count {
+    flex: none;
+    font-family: var(--mono);
+    font-size: 9.5px;
+    color: #93a4b8;
+    white-space: nowrap;
+  }
+
+  .scan-banner-cancel {
+    flex: none;
+    height: 22px;
+    padding: 0 9px;
+    border-radius: 999px;
+    background: #1a2430;
+    border: 1px solid #2a394a;
+    color: #ffd08a;
+    font-size: 10px;
+    font-weight: 600;
+  }
+
+  .scan-banner-cancel:hover {
+    border-color: rgba(255, 164, 43, 0.55);
+    background: #202c3a;
   }
 
   .window-resize-grip {

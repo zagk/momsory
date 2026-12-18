@@ -1014,3 +1014,49 @@
 .app[data-chrome="odyssey"] .window-resize-grip:hover {
   color: var(--od-orange) !important;
 }
+
+/* ---------------- Background add/scan progress ---------------- */
+.app[data-chrome="odyssey"] .scan-banner {
+  background: rgba(246, 241, 230, 0.96) !important;
+  border-color: var(--od-line) !important;
+  color: var(--od-ink) !important;
+  box-shadow: 0 10px 26px rgba(10, 7, 5, 0.35) !important;
+}
+
+.app[data-chrome="odyssey"] .scan-banner-count {
+  color: var(--od-muted) !important;
+}
+
+.app[data-chrome="odyssey"] .scan-banner .scan-bar {
+  background: #d6cbb8 !important;
+}
+
+.app[data-chrome="odyssey"] .scan-banner-cancel,
+.app[data-chrome="odyssey"] .opt-scan-cancel {
+  background: var(--od-dark) !important;
+  border-color: var(--od-dark-line) !important;
+  color: var(--od-cream) !important;
+}
+
+.app[data-chrome="odyssey"] .scan-banner-cancel:hover,
+.app[data-chrome="odyssey"] .opt-scan-cancel:hover {
+  background: var(--od-dark-2) !important;
+  border-color: var(--od-orange) !important;
+}
+
+.app[data-chrome="odyssey"] .opt-scan {
+  background: #faf6ed !important;
+  border-color: #d6cbb8 !important;
+}
+
+.app[data-chrome="odyssey"] .opt-scan-label {
+  color: var(--od-ink) !important;
+}
+
+.app[data-chrome="odyssey"] .opt-scan-count {
+  color: var(--od-muted) !important;
+}
+
+.app[data-chrome="odyssey"] .opt-scan .scan-bar {
+  background: #e1d8c8 !important;
+}

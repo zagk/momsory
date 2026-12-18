@@ -554,9 +554,11 @@ class PlayerStore {
   }
 
   async addPaths(paths: string[]) {
-    if (paths.length === 0) return;
+    if (paths.length === 0 || this.state.scanning || this.scanning) return;
     this.scanning = true;
     try {
+      // The backend starts a background worker and returns immediately; progress
+      // and completion arrive through player state snapshots.
       await api.addPaths(paths);
       const state = await api.getState();
       this.applyState(state);

@@ -400,6 +400,29 @@ impl BackgroundScan {
     }
 }
 
+/// Request for an incremental background scan of newly added paths. Created by
+/// [`AppCore::begin_add_scan`]; applied by [`AppCore::finish_add_paths_scan`].
+#[derive(Debug, Clone)]
+pub struct AddScanRequest {
+    config_path: Option<PathBuf>,
+    /// Canonical folder/file paths to scan (existing queue sources are untouched).
+    paths: Vec<String>,
+    /// Lower-cased excluded track paths after clearing exclusions under `paths`.
+    excluded: HashSet<String>,
+    /// Path validation errors collected when the scan started.
+    errors: Vec<String>,
+}
+
+/// Result of an off-lock background scan for newly added paths.
+#[derive(Debug, Clone, Default)]
+pub struct AddScanOutcome {
+    /// Tracks read from the added paths (partial when `cancelled`).
+    pub tracks: Vec<Track>,
+    pub cancelled: bool,
+    pub scanned: usize,
+    pub total: usize,
+}
+
 /// Scans the library described by `request` on the current thread, using its own
 /// SQLite index connection. `on_progress` is called as files are ticked
 /// (starting with `0/total`) and `cancel` stops the scan at the next file
@@ -436,6 +459,97 @@ pub fn run_background_scan(
         ctx.retain(&keep);
     }
     BackgroundScan {
+        tracks,
+        cancelled,
+        scanned,
+        total,
+    }
+}
+
+/// Scans only newly added folders/files off the core lock. Unlike the initial
+/// full scan it never prunes index rows outside the added paths, reports
+/// progress per audio file, and honors `cancel` at file boundaries.
+pub fn run_add_paths_scan(
+    request: AddScanRequest,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(usize, usize),
+) -> AddScanOutcome {
+    let mut index = request
+        .config_path
+        .as_ref()
+        .and_then(|path| LibraryIndex::open_default(path));
+    // Count the audio files of the added paths so progress is determinate even
+    // with a huge existing library. Check cancellation during the walk too.
+    let mut total = 0usize;
+    for raw in &request.paths {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            break;
+        }
+        let Ok(canonical) = fs::canonicalize(raw) else {
+            continue;
+        };
+        if canonical.is_dir() {
+            for entry in WalkDir::new(&canonical)
+                .follow_links(false)
+                .into_iter()
+                .filter_map(Result::ok)
+            {
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                if entry.file_type().is_file() && is_audio_file(entry.path()) {
+                    total += 1;
+                }
+            }
+        } else if is_audio_file(&canonical) {
+            total += 1;
+        }
+    }
+    on_progress(0, total);
+    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        return AddScanOutcome {
+            tracks: Vec::new(),
+            cancelled: true,
+            scanned: 0,
+            total,
+        };
+    }
+
+    let mut ctx = ScanContext::with_progress(index.as_mut(), total, cancel, on_progress);
+    let mut tracks: Vec<Track> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for raw in &request.paths {
+        if ctx.cancelled() {
+            break;
+        }
+        let Ok(canonical) = fs::canonicalize(raw) else {
+            continue;
+        };
+        let candidates = if canonical.is_dir() {
+            scan_source(&canonical, &mut ctx)
+        } else if is_audio_file(&canonical) {
+            if ctx.cancelled() {
+                Vec::new()
+            } else {
+                vec![scan_single_file(&canonical, &mut ctx)]
+            }
+        } else {
+            Vec::new()
+        };
+        for track in candidates {
+            let lower = track.path.to_lowercase();
+            if request.excluded.contains(&lower) {
+                continue;
+            }
+            if seen.insert(lower) {
+                tracks.push(track);
+            }
+        }
+    }
+    let cancelled = ctx.cancelled();
+    let scanned = ctx.scanned();
+    ctx.flush();
+    AddScanOutcome {
         tracks,
         cancelled,
         scanned,
@@ -2249,9 +2363,153 @@ impl AppCore {
         }
     }
 
-    /// True while the deferred initial scan has not finished (or was cancelled).
+    /// True while the deferred initial scan or an incremental add scan has not finished.
     pub fn is_scanning(&self) -> bool {
         self.scanning
+    }
+
+    /// Prepares a background scan for newly added folders/files. Only quick path
+    /// validation/exclusion cleanup happens here; walking the folders and reading
+    /// tags runs inside [`run_add_paths_scan`] off the core lock.
+    pub fn begin_add_scan(&mut self, paths: &[String]) -> Result<AddScanRequest, String> {
+        if self.scanning {
+            return Err("이미 음악 스캔이 진행 중입니다".to_string());
+        }
+        if paths.is_empty() {
+            return Err("추가할 폴더가 없습니다".to_string());
+        }
+        let mut canonical_paths: Vec<String> = Vec::new();
+        let mut errors: Vec<String> = Vec::new();
+        for raw in paths {
+            match fs::canonicalize(raw) {
+                Ok(canonical) => {
+                    let is_dir = canonical.is_dir();
+                    if !is_dir && !(canonical.is_file() && is_audio_file(&canonical)) {
+                        errors.push(format!(
+                            "{raw}: 폴더 또는 지원되는 오디오 파일이 아닙니다"
+                        ));
+                        continue;
+                    }
+                    let canonical_lower = canonical.to_string_lossy().to_lowercase();
+                    let prefix = format!(
+                        "{}{}",
+                        canonical_lower,
+                        std::path::MAIN_SEPARATOR
+                    );
+                    self.settings.excluded_tracks.retain(|entry| {
+                        let lower = entry.to_lowercase();
+                        !(lower == canonical_lower
+                            || (is_dir && lower.starts_with(&prefix)))
+                    });
+                    let source_string = canonical.to_string_lossy().to_string();
+                    if !canonical_paths
+                        .iter()
+                        .any(|existing| existing.eq_ignore_ascii_case(&source_string))
+                    {
+                        canonical_paths.push(source_string);
+                    }
+                }
+                Err(error) => errors.push(format!("{raw}: {error}")),
+            }
+        }
+        if canonical_paths.is_empty() {
+            let message = if errors.is_empty() {
+                "추가할 폴더가 없습니다".to_string()
+            } else {
+                errors.join(" / ")
+            };
+            self.error = Some(message.clone());
+            self.state_dirty = true;
+            return Err(message);
+        }
+        self.scanning = true;
+        self.scan_progress = Some(ScanProgress::default());
+        self.state_dirty = true;
+        let excluded = self
+            .settings
+            .excluded_tracks
+            .iter()
+            .map(|path| path.to_lowercase())
+            .collect();
+        Ok(AddScanRequest {
+            config_path: self.config_path.clone(),
+            paths: canonical_paths,
+            excluded,
+            errors,
+        })
+    }
+
+    /// Merges the tracks from an incremental scan into the queue and clears the
+    /// scanning state. Existing queue order and playback stay intact; new tracks
+    /// append at the end (partial tracks are kept when cancelled). Returns the
+    /// number of newly added tracks.
+    pub fn finish_add_paths_scan(
+        &mut self,
+        request: &AddScanRequest,
+        outcome: AddScanOutcome,
+    ) -> usize {
+        let excluded: HashSet<String> = self
+            .settings
+            .excluded_tracks
+            .iter()
+            .map(|path| path.to_lowercase())
+            .collect();
+        let mut existing: HashSet<String> = self
+            .queue
+            .iter()
+            .map(|track| track.path.to_lowercase())
+            .collect();
+        let mut added: Vec<Track> = Vec::new();
+        for track in outcome.tracks {
+            let lower = track.path.to_lowercase();
+            if excluded.contains(&lower) {
+                continue;
+            }
+            if existing.insert(lower) {
+                added.push(track);
+            }
+        }
+        let added_count = added.len();
+        let register_sources = added_count > 0 || request.errors.is_empty();
+        if register_sources {
+            for source in &request.paths {
+                if !self
+                    .settings
+                    .sources
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(source))
+                {
+                    self.settings.sources.push(source.clone());
+                }
+            }
+        }
+        if added_count > 0 {
+            self.queue.extend(added);
+            self.error = None;
+            if self.shuffle {
+                let len = self.queue.len();
+                self.shuffle_order = shuffled_order(len, self.current_index);
+                self.shuffle_pos = 0;
+            }
+            if self.status != PlaybackStatus::Stopped {
+                self.schedule_gapless();
+            }
+        } else if !request.errors.is_empty() {
+            self.error = Some(request.errors.join(" / "));
+        }
+        self.scanning = false;
+        self.scan_progress = None;
+        self.state_dirty = true;
+        self.persist_order();
+        self.save_settings();
+        added_count
+    }
+
+    /// Clears the scanning state without applying anything (e.g. worker spawn failure).
+    pub fn abort_scan(&mut self) {
+        self.scanning = false;
+        self.scan_progress = None;
+        self.state_dirty = true;
     }
 
     /// Updates scan progress from the worker thread; only effective while scanning.
@@ -3400,6 +3658,9 @@ fn scan_tree(root: &Path, dir: &Path, ctx: &mut ScanContext) -> Vec<Track> {
         .into_iter()
         .filter_map(Result::ok)
     {
+        if ctx.cancelled() {
+            return Vec::new();
+        }
         if !entry.file_type().is_file() {
             continue;
         }

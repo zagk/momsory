@@ -184,9 +184,63 @@ fn get_state(state: State<'_, CoreState>) -> Result<PlayerState, String> {
     Ok(lock_core(&state)?.state())
 }
 
+/// Starts adding folders/files in a background worker so a huge folder never
+/// blocks the UI thread or the core lock. Progress is exposed through
+/// `PlayerState.scanning/scanProgress`; `cancel_scan` stops at the next file.
 #[tauri::command]
-fn add_paths(state: State<'_, CoreState>, paths: Vec<String>) -> Result<Vec<Track>, String> {
-    lock_core(&state)?.add_paths(&paths)
+fn add_paths(app: tauri::AppHandle, paths: Vec<String>) -> Result<(), String> {
+    let request = {
+        let state = app.state::<CoreState>();
+        let mut core = lock_core(&state)?;
+        core.begin_add_scan(&paths)?
+    };
+    let cancel = app.state::<ScanState>().cancel.clone();
+    cancel.store(false, Ordering::SeqCst);
+    let handle = app.clone();
+    let spawned = std::thread::Builder::new()
+        .name("momsory-add-scan".into())
+        .spawn(move || {
+            let Some(state) = handle.try_state::<CoreState>() else {
+                return;
+            };
+            let progress_handle = handle.clone();
+            let mut last_report = std::time::Instant::now() - Duration::from_secs(1);
+            let mut report = move |scanned: usize, total: usize| {
+                let edge = scanned == 0 || scanned >= total;
+                if !edge && last_report.elapsed() < Duration::from_millis(90) {
+                    return;
+                }
+                last_report = std::time::Instant::now();
+                if let Some(state) = progress_handle.try_state::<CoreState>() {
+                    let mut core = match state.0.lock() {
+                        Ok(guard) => guard,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    core.set_scan_progress(scanned, total);
+                }
+            };
+            let outcome = app_core::run_add_paths_scan(request.clone(), &cancel, &mut report);
+            drop(report);
+            let scanned = outcome.scanned;
+            let total = outcome.total;
+            let cancelled = outcome.cancelled;
+            let mut core = match state.0.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            let added = core.finish_add_paths_scan(&request, outcome);
+            eprintln!(
+                "[scan] 음악 폴더 추가 {}: {scanned}/{total}곡 (+{added})",
+                if cancelled { "취소" } else { "완료" },
+            );
+        });
+    if let Err(error) = spawned {
+        let state = app.state::<CoreState>();
+        let mut core = lock_core(&state)?;
+        core.abort_scan();
+        return Err(format!("스캔 스레드 생성 실패: {error}"));
+    }
+    Ok(())
 }
 
 /// Returns raw image bytes (Tauri delivers them to JS as an ArrayBuffer) so the
