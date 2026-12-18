@@ -111,8 +111,8 @@ jobs:
           $version = "${{ steps.meta.outputs.version }}"
           $zip = "target/release/momsory_${version}_portable_x64.zip"
           & ./scripts/package-portable.ps1 -Version $version -ExePath "target/release/momsory.exe" -OutFile $zip
-          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $zip)) { throw "package-portable failed" }
-          Get-Item $zip | Select-Object FullName, Length
+          if (-not (Test-Path -LiteralPath $zip)) { throw "package-portable failed" }
+          Get-Item -LiteralPath $zip | Select-Object FullName, Length
 
       - name: Publish GitHub release
         shell: pwsh

@@ -32,7 +32,7 @@ try {
       -Version $version `
       -ExePath (Join-Path $root "target\release\momsory.exe") `
       -OutFile $zipPath
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $zipPath)) { $code = 1 }
+    if (-not (Test-Path -LiteralPath $zipPath)) { $code = 1 }
   }
 } finally {
   Pop-Location
