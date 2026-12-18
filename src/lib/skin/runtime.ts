@@ -44,10 +44,27 @@ export function evalTextBinding(name: string): string {
       return track?.path ?? "";
     case "player.status":
       return state.status;
+    case "player.statusLabel":
+      if (state.status === "playing") return "재생 중";
+      if (state.status === "paused") return "일시정지";
+      return track ? "정지" : "대기";
     case "player.positionText":
       return formatTime(player.positionMs);
     case "player.durationText":
       return formatTime(player.durationMs);
+    case "player.volumeText":
+      return String(Math.round(state.volume * 100));
+    case "track.artistAlbum": {
+      if (!track) return "";
+      const artist = track.artist ?? "알 수 없는 아티스트";
+      return track.album ? `${artist} • ${track.album}` : artist;
+    }
+    case "track.location": {
+      if (!track) return "";
+      const parts = track.relativePath.split("/");
+      const file = parts.pop() ?? track.fileName;
+      return parts.length > 0 ? `${parts.join(" / ")}/${file}` : file;
+    }
     default:
       return "";
   }
@@ -92,6 +109,10 @@ export function evalBooleanBinding(name: string): boolean {
       return state.libraryHidden;
     case "player.playlistHidden":
       return state.playlistHidden;
+    case "player.eqOpen":
+      return player.eqOpen;
+    case "player.replayGainActive":
+      return state.replayGain !== "off";
     default:
       return false;
   }
@@ -126,6 +147,12 @@ export function runAction(name: string, value?: number, point?: { x: number; y: 
     case "player.toggleEq":
       player.toggleEqPanel();
       break;
+    case "player.toggleMute":
+      player.setVolume(player.state.volume > 0 ? 0 : 0.7);
+      break;
+    case "player.cycleReplayGain":
+      void player.cycleReplayGain();
+      break;
     case "ui.toggleLibrary":
       void player.setLibraryHidden(!player.state.libraryHidden);
       break;
@@ -137,6 +164,12 @@ export function runAction(name: string, value?: number, point?: { x: number; y: 
         point ? point.x + 12 : window.innerWidth - 48,
         point ? point.y + 8 : 44,
       );
+      break;
+    case "window.minimize":
+      void player.minimizeWindow();
+      break;
+    case "window.close":
+      void player.closeWindow();
       break;
     case "player.seek":
       if (value !== undefined) void player.seek(value);

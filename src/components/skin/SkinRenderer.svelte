@@ -184,7 +184,7 @@
   .skin-viewport {
     position: relative;
     flex: none;
-    border-radius: 18px;
+    border-radius: 14px;
     overflow: hidden;
     box-shadow: 0 14px 34px rgba(0, 0, 0, 0.35);
     font-family: "Segoe UI", "Malgun Gothic", sans-serif;

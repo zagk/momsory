@@ -306,12 +306,12 @@ fn builtin_and_user_skin_loading() {
         .expect("classic-demo present");
     assert_eq!(bundle.id, "classic-demo");
     assert!(bundle.skin.responsive, "responsive defaults to true for every skin");
-    assert_eq!(bundle.skin.chrome, None);
-    assert_eq!(bundle.skin.elements.len(), 17);
-    assert_eq!(bundle.assets.len(), 7);
-    assert!(bundle.assets.contains_key("assets/signal-bars.svg"));
+    assert_eq!(bundle.skin.chrome.as_deref(), Some("default"));
+    assert_eq!(bundle.skin.elements.len(), 18);
+    assert_eq!(bundle.assets.len(), 20);
+    assert!(bundle.assets.contains_key("assets/card-bg.svg"));
     assert!(bundle.assets.values().all(|value| value.starts_with("data:")));
-    assert!(bundle.assets["assets/bg.svg"].starts_with("data:image/svg+xml;base64,"));
+    assert!(bundle.assets["assets/card-bg.svg"].starts_with("data:image/svg+xml;base64,"));
     assert_eq!(core.state().active_skin, "classic-demo");
 
     // Active skin persists across restart.
@@ -324,21 +324,13 @@ fn builtin_and_user_skin_loading() {
     fs::create_dir_all(user_dir.join("assets")).expect("create user skin dir");
     let skin_json = include_str!("../../../skins/classic-demo/skin.json")
         .replace("\"id\": \"classic-demo\"", "\"id\": \"my-skin\"")
-        .replace("\"name\": \"Classic Demo\"", "\"name\": \"My Skin\"");
+        .replace("\"name\": \"Classic\"", "\"name\": \"My Skin\"");
     fs::write(user_dir.join("skin.json"), skin_json).expect("write user skin.json");
-    for asset in [
-        "bg.svg",
-        "play.svg",
-        "pause.svg",
-        "prev.svg",
-        "next.svg",
-        "stop.svg",
-        "signal-bars.svg",
-    ] {
+    for (src, _) in skin_core::builtin::classic_demo_assets() {
         let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../skins/classic-demo/assets")
-            .join(asset);
-        fs::copy(source, user_dir.join("assets").join(asset)).expect("copy skin asset");
+            .join("../../skins/classic-demo")
+            .join(src);
+        fs::copy(source, user_dir.join(src)).expect("copy skin asset");
     }
 
     let skins = reopened.state().skins;
@@ -355,7 +347,7 @@ fn builtin_and_user_skin_loading() {
         .expect("user bundle")
         .expect("my-skin present");
     assert_eq!(user_bundle.id, "my-skin");
-    assert!(user_bundle.assets["assets/bg.svg"].starts_with("data:image/svg+xml;base64,"));
+    assert!(user_bundle.assets["assets/card-bg.svg"].starts_with("data:image/svg+xml;base64,"));
     drop(reopened);
 
     // If the stored skin folder disappears, startup falls back to the Modern UI.
@@ -620,7 +612,7 @@ fn save_user_skin_roundtrip_and_validation() {
     // Files landed in <config>/skins/made-skin/.
     let dir = root.join("config").join("skins").join("made-skin");
     assert!(dir.join("skin.json").is_file());
-    assert!(dir.join("assets").join("bg.svg").is_file());
+    assert!(dir.join("assets").join("card-bg.svg").is_file());
 
     // Listed, loadable and activatable.
     let state = core.state();

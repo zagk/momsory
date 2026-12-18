@@ -10,6 +10,10 @@ export const TEXT_BINDINGS = [
   "player.status",
   "player.positionText",
   "player.durationText",
+  "player.statusLabel",
+  "player.volumeText",
+  "track.artistAlbum",
+  "track.location",
 ] as const;
 
 export const BOOLEAN_BINDINGS = [
@@ -23,6 +27,8 @@ export const BOOLEAN_BINDINGS = [
   "player.repeatOne",
   "player.libraryHidden",
   "player.playlistHidden",
+  "player.eqOpen",
+  "player.replayGainActive",
 ] as const;
 
 export const BUTTON_ACTIONS = [
@@ -35,9 +41,13 @@ export const BUTTON_ACTIONS = [
   "player.toggleShuffle",
   "player.cycleRepeat",
   "player.toggleEq",
+  "player.toggleMute",
+  "player.cycleReplayGain",
   "ui.toggleLibrary",
   "ui.togglePlaylist",
   "ui.openLayout",
+  "window.minimize",
+  "window.close",
 ] as const;
 
 export const SLIDER_ACTIONS = ["player.seek", "player.setVolume"] as const;

@@ -2,170 +2,335 @@
   "$schema": "https://momsory.app/schema/skin-v1.json",
   "formatVersion": 1,
   "id": "classic-demo",
-  "name": "Classic Demo",
+  "name": "Classic",
   "author": "momsory",
-  "description": "Winamp-inspired amber player panel: cover art, live spectrum, seek bar, transport and volume.",
+  "description": "Modern 기본 플레이어(Now Playing + Transport)와 같은 모던 다크 카드 스킨. 창 정리·레이아웃·창 제어 버튼도 편집 가능한 스킨 요소로 포함합니다.",
   "size": {
-    "width": 560,
-    "height": 236
+    "width": 768.0,
+    "height": 281.0
   },
-  "responsive": true,
+  "chrome": "default",
   "theme": {
     "colors": {
       "accent": "#ffa42b",
-      "accent-hot": "#ff6a00",
-      "bg": "#0b1016",
+      "accent-2": "#ff7a18",
+      "artist": "#b6c3d3",
+      "border": "#222d3a",
+      "border-soft": "#1a222c",
+      "control": "#17202a",
+      "control-border": "#222e3b",
       "dim": "#5c6a7b",
+      "icon": "#b9c6d6",
+      "mode": "#121922",
+      "mode-border": "#1f2935",
+      "mode-icon": "#8492a3",
       "muted": "#8795a7",
-      "panel": "#121a23",
+      "panel": "#121820",
+      "spec-high": "#ffe6b0",
+      "spec-low": "#ff5e00",
       "text": "#e9eef5",
-      "track": "#263140"
+      "track": "#263140",
+      "white": "#ffffff"
     },
     "fonts": {
-      "body": "500 13px 'Segoe UI', 'Malgun Gothic', sans-serif",
-      "mono": "600 11px 'Cascadia Mono', Consolas, monospace",
-      "title": "700 22px 'Segoe UI', 'Malgun Gothic', sans-serif"
+      "body": "400 14px 'Segoe UI', 'Malgun Gothic', sans-serif",
+      "file": "400 10.5px 'Cascadia Mono', Consolas, monospace",
+      "status": "700 10.5px 'Segoe UI', 'Malgun Gothic', sans-serif",
+      "time": "400 11.5px 'Cascadia Mono', Consolas, monospace",
+      "title": "700 26px 'Segoe UI', 'Malgun Gothic', sans-serif",
+      "value": "400 11px 'Cascadia Mono', Consolas, monospace"
     }
   },
   "resources": {
-    "bg": {
-      "src": "assets/bg.svg"
+    "btn-eq": {
+      "src": "assets/btn-eq.svg"
     },
-    "next": {
-      "src": "assets/next.svg"
+    "btn-eq-active": {
+      "src": "assets/btn-eq-active.svg"
     },
-    "pause": {
-      "src": "assets/pause.svg"
+    "btn-mute": {
+      "src": "assets/btn-mute.svg"
     },
-    "play": {
-      "src": "assets/play.svg"
+    "btn-next": {
+      "src": "assets/btn-next.svg"
     },
-    "prev": {
-      "src": "assets/prev.svg"
+    "btn-pause": {
+      "src": "assets/btn-pause.svg"
     },
-    "signal-bars": {
-      "src": "assets/signal-bars.svg"
+    "btn-play": {
+      "src": "assets/btn-play.svg"
     },
-    "stop": {
-      "src": "assets/stop.svg"
+    "btn-prev": {
+      "src": "assets/btn-prev.svg"
+    },
+    "btn-repeat": {
+      "src": "assets/btn-repeat.svg"
+    },
+    "btn-repeat-active": {
+      "src": "assets/btn-repeat-active.svg"
+    },
+    "btn-rg": {
+      "src": "assets/btn-rg.svg"
+    },
+    "btn-rg-active": {
+      "src": "assets/btn-rg-active.svg"
+    },
+    "btn-shuffle": {
+      "src": "assets/btn-shuffle.svg"
+    },
+    "btn-shuffle-active": {
+      "src": "assets/btn-shuffle-active.svg"
+    },
+    "btn-stop": {
+      "src": "assets/btn-stop.svg"
+    },
+    "card-bg": {
+      "src": "assets/card-bg.svg"
+    },
+    "topbar-close": {
+      "src": "assets/topbar-close.svg"
+    },
+    "topbar-layout": {
+      "src": "assets/topbar-layout.svg"
+    },
+    "topbar-library": {
+      "src": "assets/topbar-library.svg"
+    },
+    "topbar-minimize": {
+      "src": "assets/topbar-minimize.svg"
+    },
+    "topbar-playlist": {
+      "src": "assets/topbar-playlist.svg"
     }
   },
   "elements": [
     {
       "type": "Image",
       "id": "background",
-      "rect": [0, 0, 560, 236],
-      "anchor": ["left", "top", "right", "bottom"],
-      "resource": "bg"
+      "rect": [
+        0.0,
+        0.0,
+        768.0,
+        281.0
+      ],
+      "anchor": [
+        "left",
+        "top",
+        "right",
+        "bottom"
+      ],
+      "resource": "card-bg"
     },
     {
       "type": "CoverArt",
       "id": "cover",
-      "rect": [20, 20, 104, 104],
-      "radius": 10
+      "rect": [
+        25.0,
+        37.0,
+        112.0,
+        112.0
+      ],
+      "radius": 14.0
     },
     {
       "type": "Spectrum",
       "id": "spectrum",
-      "rect": [20, 136, 104, 74],
-      "bars": 20,
+      "rect": [
+        543.0,
+        54.0,
+        200.0,
+        78.0
+      ],
+      "anchor": [
+        "right",
+        "top"
+      ],
+      "bars": 32,
       "style": {
-        "lowColor": "accent",
-        "highColor": "text",
-        "gap": 2
+        "lowColor": "spec-low",
+        "highColor": "spec-high",
+        "gap": 3.0
       }
+    },
+    {
+      "type": "Image",
+      "id": "status-dot",
+      "rect": [
+        159.0,
+        47.0,
+        7.0,
+        7.0
+      ],
+      "color": "dim",
+      "radius": 4.0
     },
     {
       "type": "Text",
       "id": "status",
-      "rect": [144, 18, 240, 14],
-      "text": "NOW PLAYING",
+      "rect": [
+        172.0,
+        44.0,
+        240.0,
+        15.0
+      ],
+      "bind": "player.statusLabel",
+      "fallback": "대기",
       "style": {
-        "font": "mono",
+        "font": "status",
         "color": "accent",
-        "letterSpacing": "0.12em"
+        "letterSpacing": "0.09em"
       }
     },
     {
       "type": "Text",
       "id": "title",
-      "rect": [144, 34, 396, 30],
-      "anchor": ["left", "top", "right"],
+      "rect": [
+        159.0,
+        65.0,
+        362.0,
+        31.0
+      ],
+      "anchor": [
+        "left",
+        "top",
+        "right"
+      ],
       "bind": "track.title",
       "fallback": "재생할 곡을 선택하세요",
       "style": {
         "font": "title",
-        "color": "text"
+        "color": "text",
+        "letterSpacing": "-0.02em"
       }
     },
     {
       "type": "Text",
       "id": "artist",
-      "rect": [144, 68, 396, 18],
-      "anchor": ["left", "top", "right"],
-      "bind": "track.artist",
-      "fallback": "아티스트 정보 없음",
+      "rect": [
+        159.0,
+        98.0,
+        362.0,
+        20.0
+      ],
+      "anchor": [
+        "left",
+        "top",
+        "right"
+      ],
+      "bind": "track.artistAlbum",
+      "fallback": "왼쪽 라이브러리나 아래 재생목록에서 곡을 클릭하면 바로 재생됩니다.",
       "style": {
         "font": "body",
-        "color": "muted"
+        "color": "artist"
       }
     },
     {
       "type": "Text",
-      "id": "album",
-      "rect": [144, 88, 396, 14],
-      "anchor": ["left", "top", "right"],
-      "bind": "track.album",
+      "id": "file",
+      "rect": [
+        159.0,
+        127.0,
+        362.0,
+        15.0
+      ],
+      "anchor": [
+        "left",
+        "top",
+        "right"
+      ],
+      "bind": "track.location",
       "style": {
-        "font": "body",
+        "font": "file",
         "color": "dim"
       }
     },
     {
+      "type": "Image",
+      "id": "transport-divider",
+      "rect": [
+        1.0,
+        171.0,
+        766.0,
+        1.0
+      ],
+      "anchor": [
+        "left",
+        "right",
+        "top"
+      ],
+      "color": "border-soft"
+    },
+    {
       "type": "Text",
       "id": "time-current",
-      "rect": [144, 104, 46, 16],
+      "rect": [
+        23.0,
+        188.0,
+        44.0,
+        17.0
+      ],
       "bind": "player.positionText",
       "style": {
-        "font": "mono",
+        "font": "time",
         "color": "muted",
-        "align": "left"
+        "align": "center"
       }
     },
     {
       "type": "Slider",
       "id": "seek",
-      "rect": [196, 109, 290, 10],
-      "anchor": ["left", "top", "right"],
+      "rect": [
+        79.0,
+        188.0,
+        610.0,
+        18.0
+      ],
+      "anchor": [
+        "left",
+        "top",
+        "right"
+      ],
       "bind": "player.positionMs",
       "maxBind": "player.durationMs",
       "action": "player.seek",
       "style": {
         "trackColor": "track",
         "fillColor": "accent",
-        "thumbColor": "text",
-        "thumbSize": 12,
-        "trackHeight": 5
+        "thumbColor": "white",
+        "thumbSize": 14.0,
+        "trackHeight": 6.0
       }
     },
     {
       "type": "Text",
       "id": "time-total",
-      "rect": [492, 104, 48, 16],
-      "anchor": ["right", "top"],
+      "rect": [
+        701.0,
+        188.0,
+        44.0,
+        17.0
+      ],
+      "anchor": [
+        "right",
+        "top"
+      ],
       "bind": "player.durationText",
       "style": {
-        "font": "mono",
+        "font": "time",
         "color": "muted",
-        "align": "right"
+        "align": "center"
       }
     },
     {
       "type": "Button",
       "id": "prev",
-      "rect": [238, 132, 40, 40],
-      "anchor": ["top"],
-      "resource": "prev",
+      "rect": [
+        23.0,
+        222.0,
+        38.0,
+        38.0
+      ],
+      "resource": "btn-prev",
       "action": "player.previous",
       "tooltip": "이전 곡",
       "disabledWhen": "player.queueEmpty"
@@ -173,23 +338,31 @@
     {
       "type": "Button",
       "id": "play",
-      "rect": [286, 124, 56, 56],
-      "anchor": ["top"],
-      "resource": "play",
+      "rect": [
+        69.0,
+        216.0,
+        50.0,
+        50.0
+      ],
+      "resource": "btn-play",
+      "action": "player.togglePlay",
       "alternate": {
         "when": "player.playing",
-        "resource": "pause"
+        "resource": "btn-pause"
       },
-      "action": "player.togglePlay",
-      "tooltip": "재생/일시정지",
+      "tooltip": "재생/일시정지 (Space)",
       "disabledWhen": "player.queueEmpty"
     },
     {
       "type": "Button",
       "id": "next",
-      "rect": [350, 132, 40, 40],
-      "anchor": ["top"],
-      "resource": "next",
+      "rect": [
+        127.0,
+        222.0,
+        38.0,
+        38.0
+      ],
+      "resource": "btn-next",
       "action": "player.next",
       "tooltip": "다음 곡",
       "disabledWhen": "player.queueEmpty"
@@ -197,49 +370,244 @@
     {
       "type": "Button",
       "id": "stop",
-      "rect": [398, 132, 40, 40],
-      "anchor": ["top"],
-      "resource": "stop",
+      "rect": [
+        173.0,
+        222.0,
+        38.0,
+        38.0
+      ],
+      "resource": "btn-stop",
       "action": "player.stop",
       "tooltip": "정지",
       "disabledWhen": "player.stopped"
     },
     {
-      "type": "Slider",
-      "id": "volume",
-      "rect": [456, 140, 84, 10],
-      "anchor": ["right", "top"],
-      "bind": "player.volume",
-      "action": "player.setVolume",
-      "style": {
-        "trackColor": "track",
-        "fillColor": "accent-hot",
-        "thumbColor": "text",
-        "thumbSize": 10,
-        "trackHeight": 4
-      }
+      "type": "Container",
+      "id": "right-controls",
+      "rect": [
+        371.0,
+        224.0,
+        374.0,
+        34.0
+      ],
+      "anchor": [
+        "right",
+        "top"
+      ],
+      "radius": 0.0,
+      "children": [
+        {
+          "type": "Button",
+          "id": "btn-shuffle",
+          "rect": [
+            0.0,
+            0.0,
+            34.0,
+            34.0
+          ],
+          "resource": "btn-shuffle",
+          "action": "player.toggleShuffle",
+          "alternate": {
+            "when": "player.shuffle",
+            "resource": "btn-shuffle-active"
+          },
+          "tooltip": "셔플"
+        },
+        {
+          "type": "Button",
+          "id": "btn-repeat",
+          "rect": [
+            39.0,
+            0.0,
+            34.0,
+            34.0
+          ],
+          "resource": "btn-repeat",
+          "action": "player.cycleRepeat",
+          "alternate": {
+            "when": "player.repeatActive",
+            "resource": "btn-repeat-active"
+          },
+          "tooltip": "반복"
+        },
+        {
+          "type": "Button",
+          "id": "btn-eq",
+          "rect": [
+            78.0,
+            0.0,
+            34.0,
+            34.0
+          ],
+          "resource": "btn-eq",
+          "action": "player.toggleEq",
+          "alternate": {
+            "when": "player.eqOpen",
+            "resource": "btn-eq-active"
+          },
+          "tooltip": "이퀄라이저"
+        },
+        {
+          "type": "Button",
+          "id": "btn-rg",
+          "rect": [
+            117.0,
+            0.0,
+            34.0,
+            34.0
+          ],
+          "resource": "btn-rg",
+          "action": "player.cycleReplayGain",
+          "alternate": {
+            "when": "player.replayGainActive",
+            "resource": "btn-rg-active"
+          },
+          "tooltip": "ReplayGain"
+        },
+        {
+          "type": "Image",
+          "id": "divider",
+          "rect": [
+            163.0,
+            5.0,
+            1.0,
+            24.0
+          ],
+          "color": "track"
+        },
+        {
+          "type": "Button",
+          "id": "btn-mute",
+          "rect": [
+            176.0,
+            1.0,
+            32.0,
+            32.0
+          ],
+          "resource": "btn-mute",
+          "action": "player.toggleMute",
+          "tooltip": "음소거"
+        },
+        {
+          "type": "Slider",
+          "id": "volume",
+          "rect": [
+            218.0,
+            8.0,
+            120.0,
+            18.0
+          ],
+          "bind": "player.volume",
+          "action": "player.setVolume",
+          "style": {
+            "trackColor": "track",
+            "fillColor": "accent",
+            "thumbColor": "white",
+            "thumbSize": 14.0,
+            "trackHeight": 6.0
+          }
+        },
+        {
+          "type": "Text",
+          "id": "vol-value",
+          "rect": [
+            348.0,
+            9.0,
+            26.0,
+            16.0
+          ],
+          "bind": "player.volumeText",
+          "style": {
+            "font": "value",
+            "color": "muted",
+            "align": "right"
+          }
+        }
+      ]
     },
     {
-      "type": "Text",
-      "id": "file",
-      "rect": [144, 204, 396, 16],
-      "anchor": ["left", "top", "right"],
-      "bind": "track.fileName",
-      "style": {
-        "font": "mono",
-        "color": "dim"
-      }
-    },
-    {
-      "type": "Animator",
-      "id": "signal-bars",
-      "rect": [502, 15, 28, 14],
-      "anchor": ["right", "top"],
-      "resource": "signal-bars",
-      "frames": 6,
-      "fps": 10,
-      "loop": true,
-      "playWhen": "player.playing"
+      "type": "Container",
+      "id": "stage-controls",
+      "rect": [
+        632.0,
+        4.0,
+        129.0,
+        24.0
+      ],
+      "anchor": [
+        "right",
+        "top"
+      ],
+      "radius": 0.0,
+      "children": [
+        {
+          "type": "Button",
+          "id": "btn-library",
+          "rect": [
+            0.0,
+            0.0,
+            24.0,
+            24.0
+          ],
+          "resource": "topbar-library",
+          "action": "ui.toggleLibrary",
+          "tooltip": "라이브러리 숨기기 / 보이기",
+          "activeWhen": "player.libraryHidden"
+        },
+        {
+          "type": "Button",
+          "id": "btn-playlist",
+          "rect": [
+            25.0,
+            0.0,
+            24.0,
+            24.0
+          ],
+          "resource": "topbar-playlist",
+          "action": "ui.togglePlaylist",
+          "tooltip": "재생목록 숨기기 / 보이기",
+          "activeWhen": "player.playlistHidden"
+        },
+        {
+          "type": "Button",
+          "id": "btn-layout",
+          "rect": [
+            50.0,
+            0.0,
+            24.0,
+            24.0
+          ],
+          "resource": "topbar-layout",
+          "action": "ui.openLayout",
+          "tooltip": "화면 레이아웃"
+        },
+        {
+          "type": "Button",
+          "id": "btn-minimize",
+          "rect": [
+            80.0,
+            0.0,
+            24.0,
+            24.0
+          ],
+          "resource": "topbar-minimize",
+          "action": "window.minimize",
+          "tooltip": "최소화"
+        },
+        {
+          "type": "Button",
+          "id": "btn-close",
+          "rect": [
+            105.0,
+            0.0,
+            24.0,
+            24.0
+          ],
+          "resource": "topbar-close",
+          "action": "window.close",
+          "tooltip": "창 닫기 (종료 시 트레이 설정에 따라 트레이로 숨김 / 종료)"
+        }
+      ]
     }
   ]
 }

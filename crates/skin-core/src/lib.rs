@@ -21,6 +21,10 @@ pub mod bindings {
         BindingSpec { name: "player.status", kind: "text", description: "\"playing\", \"paused\" or \"stopped\"." },
         BindingSpec { name: "player.positionText", kind: "text", description: "Elapsed time formatted as m:ss (interpolated)." },
         BindingSpec { name: "player.durationText", kind: "text", description: "Total time of the current track formatted as m:ss." },
+        BindingSpec { name: "player.statusLabel", kind: "text", description: "Localized playback status label: 대기 / 재생 중 / 일시정지 / 정지." },
+        BindingSpec { name: "player.volumeText", kind: "text", description: "Volume percentage rounded to an integer (0..100)." },
+        BindingSpec { name: "track.artistAlbum", kind: "text", description: "Artist, followed by ' • Album' when album metadata exists." },
+        BindingSpec { name: "track.location", kind: "text", description: "Relative folder path followed by the file name." },
     ];
 
     pub const BOOLEAN_BINDINGS: &[BindingSpec] = &[
@@ -34,6 +38,8 @@ pub mod bindings {
         BindingSpec { name: "player.repeatOne", kind: "boolean", description: "True when repeat mode is 'one'." },
         BindingSpec { name: "player.libraryHidden", kind: "boolean", description: "True when the library pane is hidden." },
         BindingSpec { name: "player.playlistHidden", kind: "boolean", description: "True when the playlist pane is hidden." },
+        BindingSpec { name: "player.eqOpen", kind: "boolean", description: "True while the equalizer panel is open." },
+        BindingSpec { name: "player.replayGainActive", kind: "boolean", description: "True when ReplayGain mode is 'track' or 'album'." },
     ];
 
     pub const NUMBER_BINDINGS: &[BindingSpec] = &[
@@ -53,9 +59,13 @@ pub mod bindings {
         BindingSpec { name: "player.toggleShuffle", kind: "button", description: "Toggle shuffle mode." },
         BindingSpec { name: "player.cycleRepeat", kind: "button", description: "Cycle repeat mode: off -> all -> one." },
         BindingSpec { name: "player.toggleEq", kind: "button", description: "Open or close the equalizer panel." },
+        BindingSpec { name: "player.toggleMute", kind: "button", description: "Mute the volume, or restore 70% when already muted." },
+        BindingSpec { name: "player.cycleReplayGain", kind: "button", description: "Cycle ReplayGain mode: off -> track -> album." },
         BindingSpec { name: "ui.toggleLibrary", kind: "button", description: "Show or hide the library pane." },
         BindingSpec { name: "ui.togglePlaylist", kind: "button", description: "Show or hide the playlist pane." },
         BindingSpec { name: "ui.openLayout", kind: "button", description: "Open the screen layout preset menu." },
+        BindingSpec { name: "window.minimize", kind: "button", description: "Minimize the main window." },
+        BindingSpec { name: "window.close", kind: "button", description: "Close the main window (hides to tray or exits according to the closeToTray setting)." },
         BindingSpec { name: "player.seek", kind: "slider", description: "Slider value action: seek to the value in milliseconds." },
         BindingSpec { name: "player.setVolume", kind: "slider", description: "Slider value action: set the volume (value 0..1)." },
     ];
@@ -267,17 +277,20 @@ mod tests {
         let skin = validate_skin(builtin::CLASSIC_DEMO_JSON, None).expect("builtin skin must be valid");
         assert_eq!(skin.id, "classic-demo");
         assert!(skin.responsive, "classic-demo uses the default responsive mode");
-        assert_eq!(skin.chrome, None, "classic-demo keeps the default dark chrome");
-        // Responsive anchors re-flow the classic panel horizontally; height stays authored.
+        assert_eq!(skin.chrome.as_deref(), Some("default"));
+        assert_eq!((skin.size.width, skin.size.height), (768.0, 281.0));
+        // Responsive anchors re-flow the card horizontally to match the Modern default panel.
         let mut wide = skin.clone();
-        layout::resize_skin(&mut wide, 767.0, 236.0);
-        assert_eq!(top_level_rect(&wide, "background"), [0.0, 0.0, 767.0, 236.0]);
-        assert_eq!(top_level_rect(&wide, "title"), [144.0, 34.0, 603.0, 30.0]);
-        assert_eq!(top_level_rect(&wide, "seek"), [196.0, 109.0, 497.0, 10.0]);
-        assert_eq!(top_level_rect(&wide, "time-total"), [699.0, 104.0, 48.0, 16.0]);
-        assert_eq!(top_level_rect(&wide, "play"), [389.5, 124.0, 56.0, 56.0]);
-        assert_eq!(top_level_rect(&wide, "volume"), [663.0, 140.0, 84.0, 10.0]);
-        assert_eq!(top_level_rect(&wide, "cover"), [20.0, 20.0, 104.0, 104.0]);
+        layout::resize_skin(&mut wide, 1024.0, 281.0);
+        assert_eq!(top_level_rect(&wide, "background"), [0.0, 0.0, 1024.0, 281.0]);
+        assert_eq!(top_level_rect(&wide, "title"), [159.0, 65.0, 618.0, 31.0]);
+        assert_eq!(top_level_rect(&wide, "seek"), [79.0, 188.0, 866.0, 18.0]);
+        assert_eq!(top_level_rect(&wide, "time-total"), [957.0, 188.0, 44.0, 17.0]);
+        assert_eq!(top_level_rect(&wide, "play"), [69.0, 216.0, 50.0, 50.0]);
+        assert_eq!(top_level_rect(&wide, "cover"), [25.0, 37.0, 112.0, 112.0]);
+        assert_eq!(top_level_rect(&wide, "spectrum"), [799.0, 54.0, 200.0, 78.0]);
+        assert_eq!(top_level_rect(&wide, "right-controls"), [627.0, 224.0, 374.0, 34.0]);
+        assert_eq!(top_level_rect(&wide, "stage-controls"), [888.0, 4.0, 129.0, 24.0]);
         let formatted = format_skin(&skin);
         let reparsed = parse_skin(&formatted).expect("formatted skin must parse");
         assert_eq!(skin, reparsed, "fmt -> parse must be lossless");
@@ -324,7 +337,7 @@ mod tests {
         let ids: Vec<&str> = builtin::builtin_skins().iter().map(|(id, _)| *id).collect();
         assert_eq!(ids, vec!["classic-demo", "odyssey"]);
         assert_eq!(builtin::builtin_assets("odyssey").len(), 16);
-        assert_eq!(builtin::builtin_assets("classic-demo").len(), 7);
+        assert_eq!(builtin::builtin_assets("classic-demo").len(), 20);
     }
 
     #[test]
@@ -452,7 +465,7 @@ mod tests {
         let mut assets = std::collections::BTreeMap::new();
         assets.insert(
             "assets/bg.svg".to_string(),
-            builtin_assets["assets/bg.svg"].as_bytes().to_vec(),
+            builtin_assets["assets/card-bg.svg"].as_bytes().to_vec(),
         );
         let png = preview::render_preview(&skin, &assets, 1.0).expect("render 9-slice preview");
         assert_eq!(&png[..4], &[0x89, b'P', b'N', b'G']);

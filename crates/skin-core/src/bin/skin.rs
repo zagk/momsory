@@ -50,7 +50,7 @@ Usage:
                                            --size re-flows anchors for another root size (e.g. 720x280);
                                            --frame picks the Animator sprite frame (modulo frames);
                                            --title/--artist/--album/--duration/--position/--volume override the fixture
-  skin init <dir> [--force]                Create a starter skin from the built-in Classic Demo
+  skin init <dir> [--force]                Create a starter skin from the built-in Classic
   skin help                                Show this help"
 }
 

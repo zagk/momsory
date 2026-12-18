@@ -261,11 +261,29 @@ fn preview_text(name: &str, state: PreviewState, fixture: &PreviewFixture) -> St
             }
             "player.positionText" => PreviewFixture::format_time(fixture.position_ms),
             "player.durationText" => PreviewFixture::format_time(fixture.duration_ms),
+            "player.statusLabel" => {
+                if state == PreviewState::Playing {
+                    "재생 중".to_string()
+                } else {
+                    "일시정지".to_string()
+                }
+            }
+            "player.volumeText" => format!("{}", (fixture.volume * 100.0).round() as i32),
+            "track.artistAlbum" => {
+                if fixture.album.is_empty() {
+                    fixture.artist.clone()
+                } else {
+                    format!("{} • {}", fixture.artist, fixture.album)
+                }
+            }
+            "track.location" => fixture.path.clone(),
             _ => String::new(),
         },
         // Stopped: no current track, so bound track texts are empty (fallbacks show).
         PreviewState::Stopped => match name {
             "player.status" => "stopped".to_string(),
+            "player.statusLabel" => "대기".to_string(),
+            "player.volumeText" => format!("{}", (fixture.volume * 100.0).round() as i32),
             "player.positionText" | "player.durationText" => "0:00".to_string(),
             _ => String::new(),
         },
@@ -284,10 +302,13 @@ fn preview_number(name: &str, state: PreviewState, fixture: &PreviewFixture) -> 
 }
 
 fn preview_bool(name: &str, state: PreviewState) -> bool {
-    match state {
-        PreviewState::Playing => name == "player.playing",
-        PreviewState::Paused => name == "player.paused",
-        PreviewState::Stopped => name == "player.stopped",
+    match name {
+        "player.libraryHidden" | "player.playlistHidden" | "player.eqOpen" | "player.replayGainActive" => false,
+        _ => match state {
+            PreviewState::Playing => name == "player.playing",
+            PreviewState::Paused => name == "player.paused",
+            PreviewState::Stopped => name == "player.stopped",
+        },
     }
 }
 
