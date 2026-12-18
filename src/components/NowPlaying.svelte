@@ -2,6 +2,7 @@
   import { player } from "../lib/player.svelte";
   import { fileExtension } from "../lib/format";
   import CoverImage from "./CoverImage.svelte";
+  import PanelToggles from "./PanelToggles.svelte";
   import VisualizerHost from "./VisualizerHost.svelte";
 
   const track = $derived(player.state.currentTrack);
@@ -36,6 +37,7 @@
 <section class="now-playing" data-tauri-drag-region="true">
   <div class="np-topbar" data-tauri-drag-region="true">
     <div class="np-topbar-drag" data-tauri-drag-region="true" aria-hidden="true"></div>
+    <PanelToggles variant="bar" />
     <div class="np-win-controls">
       <button
         type="button"

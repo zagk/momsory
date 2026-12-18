@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from "svelte";
   import { player } from "../lib/player.svelte";
   import { formatTime } from "../lib/format";
   import type { Track } from "../lib/ipc/types";
@@ -83,6 +84,104 @@
     const first = group.items[0];
     if (first) void player.playIndex(first.index);
   }
+
+  // ---- Folder-level drag reorder (by title; library has no track dragging) ----
+  let draggingFolder = $state<string | null>(null);
+  let folderDragTarget = $state<{ key: string; after: boolean } | null>(null);
+  let pendingFolderDrag: { key: string; x: number; y: number } | null = null;
+  let folderDragFrom: string | null = null;
+  let suppressClick = false;
+
+  const canReorderFolders = $derived(groups.length > 1);
+
+  function suppressNextClick() {
+    suppressClick = true;
+    setTimeout(() => {
+      suppressClick = false;
+    }, 0);
+  }
+
+  function consumeClickSuppression(event: MouseEvent): boolean {
+    if (!suppressClick) return false;
+    suppressClick = false;
+    event.preventDefault();
+    event.stopPropagation();
+    return true;
+  }
+
+  function handleCollapseClick(event: MouseEvent, key: string) {
+    if (consumeClickSuppression(event)) return;
+    toggle(key);
+  }
+
+  function handleFolderPlayClick(event: MouseEvent, group: FolderGroup) {
+    if (consumeClickSuppression(event)) return;
+    playFolder(group);
+  }
+
+  /** Drag a folder title to reorder folders (whole queue folder order). */
+  function startFolderDrag(event: PointerEvent, key: string) {
+    if (!canReorderFolders || event.button !== 0) return;
+    const target = event.target;
+    if (
+      !(target instanceof Element) ||
+      !target.closest(".dir-name, .lib-title, .lib-thumb-title")
+    ) {
+      return;
+    }
+    pendingFolderDrag = { key, x: event.clientX, y: event.clientY };
+    window.addEventListener("pointermove", onFolderDragMove);
+    window.addEventListener("pointerup", onFolderDragEnd);
+    window.addEventListener("pointercancel", onFolderDragEnd);
+  }
+
+  function onFolderDragMove(event: PointerEvent) {
+    const pending = pendingFolderDrag;
+    if (!pending) return;
+    if (draggingFolder === null) {
+      if (Math.hypot(event.clientX - pending.x, event.clientY - pending.y) < 5) return;
+      folderDragFrom = pending.key;
+      draggingFolder = pending.key;
+      folderDragTarget = null;
+    }
+    event.preventDefault();
+    const el = document.elementFromPoint(event.clientX, event.clientY);
+    const targetEl = el instanceof Element ? el.closest<HTMLElement>("[data-folder]") : null;
+    const targetKey = targetEl?.dataset.folder ?? null;
+    if (!targetKey || !folderDragFrom || targetKey === folderDragFrom) {
+      folderDragTarget = null;
+      return;
+    }
+    const sourceIndex = groups.findIndex((group) => group.key === folderDragFrom);
+    const targetIndex = groups.findIndex((group) => group.key === targetKey);
+    if (sourceIndex < 0 || targetIndex < 0) {
+      folderDragTarget = null;
+      return;
+    }
+    folderDragTarget = { key: targetKey, after: targetIndex > sourceIndex };
+  }
+
+  async function onFolderDragEnd() {
+    window.removeEventListener("pointermove", onFolderDragMove);
+    window.removeEventListener("pointerup", onFolderDragEnd);
+    window.removeEventListener("pointercancel", onFolderDragEnd);
+    const moved = draggingFolder !== null;
+    const from = folderDragFrom;
+    const target = folderDragTarget;
+    pendingFolderDrag = null;
+    folderDragFrom = null;
+    draggingFolder = null;
+    folderDragTarget = null;
+    if (!moved || !from || !target || target.key === from) return;
+    suppressNextClick();
+    await player.moveFolder(from, target.key, target.after);
+  }
+
+  onDestroy(() => {
+    window.removeEventListener("pointermove", onFolderDragMove);
+    window.removeEventListener("pointerup", onFolderDragEnd);
+    window.removeEventListener("pointercancel", onFolderDragEnd);
+  });
 
   function groupHasCurrent(group: FolderGroup): boolean {
     const current = player.state.currentIndex;
@@ -205,12 +304,19 @@
       {#if libraryView === "list"}
         <div class="tree">
           {#each groups as group (group.key)}
-            <div class="dir">
+            <div
+              class="dir"
+              data-folder={group.key}
+              class:dragging={draggingFolder === group.key}
+              class:drop-before={folderDragTarget?.key === group.key && !folderDragTarget.after}
+              class:drop-after={folderDragTarget?.key === group.key && folderDragTarget.after}
+            >
               <button
                 class="dir-head"
-                onclick={() => toggle(group.key)}
+                onclick={(event) => handleCollapseClick(event, group.key)}
+                onpointerdown={(event) => startFolderDrag(event, group.key)}
                 aria-expanded={!collapsed[group.key]}
-                title={group.key}
+                title={`${group.key}${canReorderFolders ? " · 제목을 끌어 폴더 순서 변경" : ""}`}
               >
                 <span class="chevron" class:collapsed={collapsed[group.key]}>▾</span>
                 <span class="folder-icon" aria-hidden="true">
@@ -270,10 +376,15 @@
             <button
               type="button"
               class="lib-tile"
+              data-folder={group.key}
               class:has-current={groupHasCurrent(group)}
-              onclick={() => playFolder(group)}
+              class:dragging={draggingFolder === group.key}
+              class:drop-before={folderDragTarget?.key === group.key && !folderDragTarget.after}
+              class:drop-after={folderDragTarget?.key === group.key && folderDragTarget.after}
+              onclick={(event) => handleFolderPlayClick(event, group)}
+              onpointerdown={(event) => startFolderDrag(event, group.key)}
               aria-label={`${group.label} 첫 곡 재생`}
-              title={`${group.key} · 첫 곡 재생 (${group.items.length}곡)`}
+              title={`${group.key} · 첫 곡 재생 (${group.items.length}곡)${canReorderFolders ? " · 제목을 끌어 폴더 순서 변경" : ""}`}
             >
               <span class="lib-cover">
                 <CoverImage path={group.coverPath} alt={`${group.label} 커버`} />
@@ -299,10 +410,15 @@
             <button
               type="button"
               class="lib-thumb"
+              data-folder={group.key}
               class:has-current={groupHasCurrent(group)}
-              onclick={() => playFolder(group)}
+              class:dragging={draggingFolder === group.key}
+              class:drop-before={folderDragTarget?.key === group.key && !folderDragTarget.after}
+              class:drop-after={folderDragTarget?.key === group.key && folderDragTarget.after}
+              onclick={(event) => handleFolderPlayClick(event, group)}
+              onpointerdown={(event) => startFolderDrag(event, group.key)}
               aria-label={`${group.label} 첫 곡 재생`}
-              title={`${group.key} · 첫 곡 재생 (${group.items.length}곡)`}
+              title={`${group.key} · 첫 곡 재생 (${group.items.length}곡)${canReorderFolders ? " · 제목을 끌어 폴더 순서 변경" : ""}`}
             >
               <span class="lib-thumb-bg" aria-hidden="true">
                 <CoverImage path={group.coverPath} alt="" />
@@ -519,8 +635,62 @@
     padding-bottom: 8px;
   }
 
+  .dir {
+    position: relative;
+  }
+
   .dir + .dir {
     margin-top: 2px;
+  }
+
+  /* ---- Folder drag reorder (by title) ---- */
+  .dir.dragging,
+  .lib-tile.dragging,
+  .lib-thumb.dragging {
+    opacity: 0.4;
+  }
+
+  .dir.drop-before::before,
+  .dir.drop-after::after,
+  .lib-tile.drop-before::before,
+  .lib-tile.drop-after::after,
+  .lib-thumb.drop-before::before,
+  .lib-thumb.drop-after::after {
+    content: "";
+    position: absolute;
+    left: 6px;
+    right: 6px;
+    height: 2px;
+    border-radius: 2px;
+    background: var(--accent);
+    box-shadow: 0 0 8px rgba(255, 164, 43, 0.6);
+    z-index: 3;
+    pointer-events: none;
+  }
+
+  .dir.drop-before::before,
+  .lib-tile.drop-before::before,
+  .lib-thumb.drop-before::before {
+    top: -1px;
+  }
+
+  .dir.drop-after::after,
+  .lib-tile.drop-after::after,
+  .lib-thumb.drop-after::after {
+    bottom: -1px;
+  }
+
+  .dir-name,
+  .lib-title,
+  .lib-thumb-title {
+    cursor: grab;
+    touch-action: none;
+  }
+
+  .dir.dragging .dir-name,
+  .lib-tile.dragging .lib-title,
+  .lib-thumb.dragging .lib-thumb-title {
+    cursor: grabbing;
   }
 
   .dir-head {
@@ -683,6 +853,7 @@
   }
 
   .lib-tile {
+    position: relative;
     display: flex;
     flex-direction: column;
     gap: 5px;
@@ -835,6 +1006,7 @@
   }
 
   .lib-thumb-title {
+    pointer-events: auto;
     font-size: var(--lib-title-size);
     font-weight: 700;
     color: var(--lib-title-color);

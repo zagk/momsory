@@ -14,6 +14,7 @@
   import OptionsPanel from "./components/OptionsPanel.svelte";
   import TrackColorMenu from "./components/TrackColorMenu.svelte";
   import ConfirmDialog from "./components/ConfirmDialog.svelte";
+  import PanelToggles from "./components/PanelToggles.svelte";
 
   onMount(() => {
     void player.init();
@@ -151,6 +152,11 @@
     {#if !player.state.playlistHidden}
       <Playlist />
     {/if}
+    {#if player.skin}
+      <div class="stage-toggles">
+        <PanelToggles variant="overlay" />
+      </div>
+    {/if}
   </main>
 
   {#if player.dragActive}
@@ -187,38 +193,6 @@
 
   <TrackColorMenu />
   <ConfirmDialog />
-
-  <div class="panel-dock" role="group" aria-label="패널 표시 전환">
-    <button
-      type="button"
-      class="dock-btn"
-      class:off={player.state.libraryHidden}
-      onclick={() => void player.setLibraryHidden(!player.state.libraryHidden)}
-      aria-pressed={player.state.libraryHidden}
-      aria-label={player.state.libraryHidden ? "라이브러리 보이기" : "라이브러리 숨기기"}
-      title={player.state.libraryHidden ? "라이브러리 보이기" : "라이브러리 숨기기"}
-    >
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <rect x="3" y="4" width="18" height="16" rx="2.5" />
-        <path d="M9 4v16M5.6 8.5h1M5.6 12h1M5.6 15.5h1" />
-      </svg>
-    </button>
-    <span class="dock-sep" aria-hidden="true"></span>
-    <button
-      type="button"
-      class="dock-btn"
-      class:off={player.state.playlistHidden}
-      onclick={() => void player.setPlaylistHidden(!player.state.playlistHidden)}
-      aria-pressed={player.state.playlistHidden}
-      aria-label={player.state.playlistHidden ? "재생목록 보이기" : "재생목록 숨기기"}
-      title={player.state.playlistHidden ? "재생목록 보이기" : "재생목록 숨기기"}
-    >
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <rect x="3" y="4" width="18" height="16" rx="2.5" />
-        <path d="M7 9h10M7 12.5h10M7 16h6" />
-      </svg>
-    </button>
-  </div>
 </div>
 
 <style>
@@ -276,11 +250,19 @@
   }
 
   .stage {
+    position: relative;
     display: flex;
     flex-direction: column;
     gap: 14px;
     min-width: 0;
     min-height: 0;
+  }
+
+  .stage-toggles {
+    position: absolute;
+    top: 5px;
+    right: 5px;
+    z-index: 40;
   }
 
   .drop-overlay {
@@ -303,50 +285,6 @@
     gap: 8px;
     padding: 30px 40px;
     text-align: center;
-  }
-
-  .panel-dock {
-    position: fixed;
-    left: 50%;
-    bottom: 8px;
-    transform: translateX(-50%);
-    z-index: 80;
-    display: flex;
-    align-items: center;
-    gap: 3px;
-    padding: 4px;
-    border-radius: 999px;
-    background: rgba(10, 14, 19, 0.84);
-    border: 1px solid rgba(255, 255, 255, 0.09);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
-    backdrop-filter: blur(10px);
-  }
-
-  .dock-btn {
-    width: 30px;
-    height: 28px;
-    display: grid;
-    place-items: center;
-    border-radius: 999px;
-    color: #8ea0b5;
-    transition: color 0.12s, background 0.12s, box-shadow 0.12s;
-  }
-
-  .dock-btn:hover {
-    color: #ffd08a;
-    background: rgba(255, 164, 43, 0.12);
-  }
-
-  .dock-btn.off {
-    color: var(--accent);
-    background: var(--accent-soft);
-    box-shadow: inset 0 0 0 1px rgba(255, 164, 43, 0.35);
-  }
-
-  .dock-sep {
-    width: 1px;
-    height: 16px;
-    background: rgba(255, 255, 255, 0.1);
   }
 
   .drop-icon {

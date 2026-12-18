@@ -985,28 +985,24 @@
   color: #ffe9c4 !important;
 }
 
-/* ---------------- Bottom panel dock ---------------- */
-.app[data-chrome="odyssey"] .panel-dock {
-  background: rgba(44, 37, 33, 0.92) !important;
+/* ---------------- Panel visibility toggles ---------------- */
+.app[data-chrome="odyssey"] .stage-toggles .panel-toggles.overlay {
+  background: rgba(44, 37, 33, 0.9) !important;
   border-color: var(--od-dark-line) !important;
-  box-shadow: 0 8px 22px rgba(10, 7, 5, 0.45) !important;
+  box-shadow: 0 6px 18px rgba(10, 7, 5, 0.45) !important;
 }
 
-.app[data-chrome="odyssey"] .dock-btn {
+.app[data-chrome="odyssey"] .stage-toggles .pt-btn {
   color: #cfc3b2 !important;
 }
 
-.app[data-chrome="odyssey"] .dock-btn:hover {
-  color: var(--od-cream) !important;
+.app[data-chrome="odyssey"] .stage-toggles .pt-btn:hover {
   background: var(--od-dark-2) !important;
+  color: var(--od-cream) !important;
 }
 
-.app[data-chrome="odyssey"] .dock-btn.off {
+.app[data-chrome="odyssey"] .stage-toggles .pt-btn.off {
   color: var(--od-cream) !important;
   background: var(--od-orange) !important;
   box-shadow: inset 0 0 0 1px rgba(255, 244, 220, 0.35) !important;
-}
-
-.app[data-chrome="odyssey"] .dock-sep {
-  background: rgba(233, 223, 203, 0.22) !important;
 }

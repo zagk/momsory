@@ -190,9 +190,18 @@
     collapsedGroups = { ...collapsedGroups, [key]: !collapsedGroups[key] };
   }
 
-  /** Collapse every folder group (playlist list view only). */
-  function collapseAllGroups() {
+  const allGroupsCollapsed = $derived(
+    galleryGroups.length > 0 &&
+      galleryGroups.every((group) => Boolean(collapsedGroups[group.key])),
+  );
+
+  /** Toggle every folder group: collapse all → expand all → collapse all (list view only). */
+  function toggleAllGroups() {
     if (!isList || galleryGroups.length === 0) return;
+    if (allGroupsCollapsed) {
+      collapsedGroups = {};
+      return;
+    }
     const next: Record<string, boolean> = {};
     for (const group of galleryGroups) next[group.key] = true;
     collapsedGroups = next;
@@ -450,17 +459,44 @@
   let draggingIndex = $state<number | null>(null);
   let dragTarget = $state<{ index: number; after: boolean } | null>(null);
   let dragFrom: number | null = null;
-  let dragMoved = false;
 
   // Folder-group drag reorder (list view, only when the full queue is shown).
   let draggingGroup = $state<string | null>(null);
   let groupDragTarget = $state<{ key: string; after: boolean } | null>(null);
+  let pendingGroupDrag: { key: string; x: number; y: number } | null = null;
   let groupDragFrom: string | null = null;
-  let groupDragMoved = false;
+  let pendingTrackDrag: { index: number; x: number; y: number } | null = null;
+  /** Suppresses the click that follows a drag release on a title/row. */
+  let suppressClick = false;
 
   const canReorder = $derived(
     filter.trim() === "" && !onlyColored && player.state.queue.length > 1,
   );
+
+  function suppressNextClick() {
+    suppressClick = true;
+    setTimeout(() => {
+      suppressClick = false;
+    }, 0);
+  }
+
+  function consumeClickSuppression(event: MouseEvent): boolean {
+    if (!suppressClick) return false;
+    suppressClick = false;
+    event.preventDefault();
+    event.stopPropagation();
+    return true;
+  }
+
+  function onTrackClick(event: MouseEvent, index: number) {
+    if (consumeClickSuppression(event)) return;
+    player.playIndex(index);
+  }
+
+  function onGroupClick(event: MouseEvent, key: string) {
+    if (consumeClickSuppression(event)) return;
+    toggleGroup(key);
+  }
 
   // Initial background scan progress / cancel.
   let cancelBusy = $state(false);
@@ -479,20 +515,12 @@
     }
   }
 
-  function startDrag(event: PointerEvent, index: number) {
-    if (!canReorder) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const handle = event.currentTarget as HTMLElement;
-    try {
-      handle.setPointerCapture(event.pointerId);
-    } catch {
-      // Pointer capture is best-effort; window listeners still receive moves.
-    }
-    dragFrom = index;
-    dragMoved = false;
-    dragTarget = null;
-    draggingIndex = index;
+  // ---- Drag by title (no handles): press the title, move ≥5px to start ----
+  function startDragFromTitle(event: PointerEvent, index: number) {
+    if (!canReorder || event.button !== 0) return;
+    const target = event.target;
+    if (!(target instanceof Element) || !target.closest(".col-title")) return;
+    pendingTrackDrag = { index, x: event.clientX, y: event.clientY };
     window.addEventListener("pointermove", onDragMove);
     window.addEventListener("pointerup", onDragEnd);
     window.addEventListener("pointercancel", onDragEnd);
@@ -500,12 +528,10 @@
 
   // Target row is derived from the pointer position over the grouped list
   // offsets (works for both full rendering and the virtualized window).
-  function onDragMove(event: PointerEvent) {
-    if (dragFrom === null || !tableEl) return;
-    dragMoved = true;
-    if (filtered.length === 0) return;
+  function updateTrackDropTarget(clientY: number) {
+    if (!tableEl || filtered.length === 0) return;
     const rect = tableEl.getBoundingClientRect();
-    const y = event.clientY - rect.top + tableEl.scrollTop - HEADER_HEIGHT;
+    const y = clientY - rect.top + tableEl.scrollTop - HEADER_HEIGHT;
     let target: { track: Track; index: number } | null = null;
     let lastTrack: { track: Track; index: number } | null = null;
     let after = false;
@@ -526,18 +552,32 @@
     dragTarget = { index: target.index, after };
   }
 
+  function onDragMove(event: PointerEvent) {
+    const pending = pendingTrackDrag;
+    if (!pending) return;
+    if (draggingIndex === null) {
+      if (Math.hypot(event.clientX - pending.x, event.clientY - pending.y) < 5) return;
+      dragFrom = pending.index;
+      dragTarget = null;
+      draggingIndex = pending.index;
+    }
+    event.preventDefault();
+    updateTrackDropTarget(event.clientY);
+  }
+
   async function onDragEnd() {
     window.removeEventListener("pointermove", onDragMove);
     window.removeEventListener("pointerup", onDragEnd);
     window.removeEventListener("pointercancel", onDragEnd);
+    const moved = draggingIndex !== null;
     const from = dragFrom;
     const target = dragTarget;
-    const moved = dragMoved;
+    pendingTrackDrag = null;
     dragFrom = null;
-    dragMoved = false;
     draggingIndex = null;
     dragTarget = null;
-    if (from === null || !moved || !target) return;
+    if (!moved || from === null || !target) return;
+    suppressNextClick();
     let to = target.index + (target.after ? 1 : 0);
     if (from < to) to -= 1;
     to = Math.max(0, Math.min(player.state.queue.length - 1, to));
@@ -547,27 +587,25 @@
   }
 
   function startGroupDrag(event: PointerEvent, key: string) {
-    if (!canReorder || galleryGroups.length < 2) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const handle = event.currentTarget as HTMLElement;
-    try {
-      handle.setPointerCapture(event.pointerId);
-    } catch {
-      // Pointer capture is best-effort; window listeners still receive moves.
-    }
-    groupDragFrom = key;
-    groupDragMoved = false;
-    groupDragTarget = null;
-    draggingGroup = key;
+    if (!canReorder || galleryGroups.length < 2 || event.button !== 0) return;
+    const target = event.target;
+    if (!(target instanceof Element) || !target.closest(".pl-group-title")) return;
+    pendingGroupDrag = { key, x: event.clientX, y: event.clientY };
     window.addEventListener("pointermove", onGroupDragMove);
     window.addEventListener("pointerup", onGroupDragEnd);
     window.addEventListener("pointercancel", onGroupDragEnd);
   }
 
   function onGroupDragMove(event: PointerEvent) {
-    if (groupDragFrom === null || !tableEl) return;
-    groupDragMoved = true;
+    const pending = pendingGroupDrag;
+    if (!pending || !tableEl) return;
+    if (draggingGroup === null) {
+      if (Math.hypot(event.clientX - pending.x, event.clientY - pending.y) < 5) return;
+      groupDragFrom = pending.key;
+      draggingGroup = pending.key;
+      groupDragTarget = null;
+    }
+    event.preventDefault();
     const headers = listLayout.entries.filter(
       (entry): entry is Extract<ListEntry, { kind: "header" }> => entry.kind === "header",
     );
@@ -596,14 +634,15 @@
     window.removeEventListener("pointermove", onGroupDragMove);
     window.removeEventListener("pointerup", onGroupDragEnd);
     window.removeEventListener("pointercancel", onGroupDragEnd);
+    const moved = draggingGroup !== null;
     const from = groupDragFrom;
     const target = groupDragTarget;
-    const moved = groupDragMoved;
+    pendingGroupDrag = null;
     groupDragFrom = null;
-    groupDragMoved = false;
     draggingGroup = null;
     groupDragTarget = null;
-    if (!from || !moved || !target || target.key === from) return;
+    if (!moved || !from || !target || target.key === from) return;
+    suppressNextClick();
     await player.moveFolder(from, target.key, target.after);
   }
 
@@ -898,16 +937,22 @@
       <button
         type="button"
         class="collapse-all-btn"
-        onclick={collapseAllGroups}
+        onclick={toggleAllGroups}
         disabled={!isList || galleryGroups.length === 0}
-        aria-label="모든 폴더 접기"
+        aria-label={allGroupsCollapsed ? "모든 폴더 펼치기" : "모든 폴더 접기"}
         title={isList
-          ? "모든 폴더 접기 (리스트형)"
-          : "모든 폴더 접기는 리스트형에서만 사용할 수 있습니다"}
+          ? allGroupsCollapsed
+            ? "모든 폴더 펼치기 (리스트형)"
+            : "모든 폴더 접기 (리스트형)"
+          : "모든 폴더 접기/펼치기는 리스트형에서만 사용할 수 있습니다"}
       >
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-          <path d="M8.5 15 12 11.5 15.5 15M8.5 19 12 15.5 15.5 19" />
+          {#if allGroupsCollapsed}
+            <path d="M8.5 11.5 12 15l3.5-3.5M8.5 15.5 12 19l3.5-3.5" />
+          {:else}
+            <path d="M8.5 15 12 11.5 15.5 15M8.5 19 12 15.5 15.5 19" />
+          {/if}
         </svg>
       </button>
     </div>
@@ -1093,9 +1138,10 @@
             <button
               type="button"
               class="pl-group-head"
-              onclick={() => toggleGroup(group.key)}
+              onclick={(event) => onGroupClick(event, group.key)}
+              onpointerdown={(event) => startGroupDrag(event, group.key)}
               aria-expanded={!isGroupCollapsed(group.key)}
-              title={`${group.title} · ${isGroupCollapsed(group.key) ? "펼치기" : "접기"} (${group.items.length}곡)`}
+              title={`${group.title} · ${isGroupCollapsed(group.key) ? "펼치기" : "접기"} (${group.items.length}곡)${canReorder ? " · 제목을 끌어 폴더 순서 변경" : ""}`}
             >
               <span class="pl-chevron" class:collapsed={isGroupCollapsed(group.key)} aria-hidden="true">▾</span>
               <span class="pl-group-icon" aria-hidden="true">
@@ -1108,15 +1154,6 @@
                 {group.items.length}곡{group.totalMs > 0 ? ` · ${formatTime(group.totalMs)}` : ""}
               </span>
             </button>
-            {#if canReorder && galleryGroups.length > 1}
-              <button
-                class="drag-handle group-handle"
-                onpointerdown={(event) => startGroupDrag(event, group.key)}
-                aria-label={`${group.title} 폴더 순서 변경`}
-                title="끌어서 폴더 순서 변경"
-                tabindex="-1"
-              >⋮⋮</button>
-            {/if}
           </div>
         {:else}
           {@const row = entry.row}
@@ -1133,9 +1170,10 @@
               class:current={player.state.currentIndex === row.index}
               class:custom-color={Boolean(bg)}
               style={bg ? `--track-bg:${bg};` : undefined}
-              onclick={() => player.playIndex(row.index)}
+              onclick={(event) => onTrackClick(event, row.index)}
+              onpointerdown={(event) => startDragFromTitle(event, row.index)}
               oncontextmenu={(event) => player.openTrackMenu(event, row.track, row.index)}
-              title={`${row.track.title} — ${row.track.relativePath}`}
+              title={`${row.track.title} — ${row.track.relativePath}${canReorder ? " · 제목을 끌어 순서 변경" : ""}`}
             >
               <span class="col-idx">
                 {#if player.state.currentIndex === row.index}
@@ -1158,16 +1196,6 @@
                 {row.track.durationMs > 0 ? formatTime(row.track.durationMs) : "--:--"}
               </span>
             </button>
-
-            {#if canReorder}
-              <button
-                class="drag-handle"
-                onpointerdown={(event) => startDrag(event, row.index)}
-                aria-label={`${row.track.title} 순서 변경`}
-                title="끌어서 순서 변경"
-                tabindex="-1"
-              >⋮⋮</button>
-            {/if}
 
             <button
               class="row-remove"
@@ -1928,7 +1956,7 @@
   }
 
   .reorderable .pl-row {
-    padding-left: 28px;
+    padding-left: 16px;
   }
 
   .header-row {
@@ -1953,10 +1981,6 @@
     padding: 0 4px 0 6px;
     background: #101720;
     border-bottom: 1px solid rgba(255, 255, 255, 0.05);
-  }
-
-  .reorderable .pl-group-head {
-    padding-right: 30px;
   }
 
   .pl-group.dragging {
@@ -2103,42 +2127,14 @@
     filter: brightness(1.1);
   }
 
-  .drag-handle {
-    position: absolute;
-    left: 3px;
-    top: 50%;
-    transform: translateY(-50%);
-    width: 20px;
-    height: 32px;
-    display: grid;
-    place-items: center;
-    color: #3f4c5d;
-    font-size: 11px;
-    letter-spacing: -2px;
+  .reorderable .pl-group-title,
+  .reorderable .col-title {
     cursor: grab;
     touch-action: none;
-    opacity: 0.32;
-    transition: opacity 0.12s, color 0.12s;
-    z-index: 2;
   }
 
-  .row-wrap:hover .drag-handle,
-  .row-wrap:focus-within .drag-handle,
-  .pl-group:hover .drag-handle,
-  .pl-group:focus-within .drag-handle {
-    opacity: 1;
-  }
-
-  .group-handle {
-    left: auto;
-    right: 4px;
-  }
-
-  .drag-handle:hover {
-    color: #c7d3e0;
-  }
-
-  .drag-handle:active {
+  .pl-group.dragging .pl-group-title,
+  .row-wrap.dragging .col-title {
     cursor: grabbing;
   }
 
