@@ -307,6 +307,7 @@ fn builtin_and_user_skin_loading() {
     assert_eq!(bundle.id, "classic-demo");
     assert!(bundle.skin.responsive, "responsive defaults to true for every skin");
     assert_eq!(bundle.skin.chrome.as_deref(), Some("default"));
+    assert_eq!(bundle.skin.name, "Classic");
     assert_eq!(bundle.skin.elements.len(), 18);
     assert_eq!(bundle.assets.len(), 20);
     assert!(bundle.assets.contains_key("assets/card-bg.svg"));

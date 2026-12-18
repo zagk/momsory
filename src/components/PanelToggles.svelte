@@ -11,6 +11,10 @@
   const layoutOpen = $derived(player.layoutMenuRequest !== null);
 
   function openLayoutMenu() {
+    if (player.layoutMenuRequest) {
+      player.closeLayoutMenu();
+      return;
+    }
     const rect = layoutBtnEl?.getBoundingClientRect();
     player.requestLayoutMenu(
       rect ? rect.right : window.innerWidth - 48,

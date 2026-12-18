@@ -160,6 +160,10 @@ export function runAction(name: string, value?: number, point?: { x: number; y: 
       void player.setPlaylistHidden(!player.state.playlistHidden);
       break;
     case "ui.openLayout":
+      if (player.layoutMenuRequest) {
+        player.closeLayoutMenu();
+        break;
+      }
       player.requestLayoutMenu(
         point ? point.x + 12 : window.innerWidth - 48,
         point ? point.y + 8 : 44,
