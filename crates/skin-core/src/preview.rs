@@ -674,6 +674,72 @@ fn render_element(
                 }
                 let _ = write!(body, "<g>{content}</g>");
             }
+            Element::Knob(item) => {
+                let max = item
+                    .max_bind
+                    .as_deref()
+                    .map(|name| preview_number(name, options.state, fixture))
+                    .unwrap_or_else(|| if item.action == "player.seek" { 0.0 } else { 1.0 });
+                let value = preview_number(&item.bind, options.state, fixture);
+                let ratio = if max > 0.0 {
+                    (value / max).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let style = item.style.clone().unwrap_or_default();
+                let track_color = css_color(skin, style.track_color.as_deref(), "#2a3644");
+                let fill_color = css_color(skin, style.fill_color.as_deref(), "#ffa42b");
+                let thumb_color = css_color(skin, style.thumb_color.as_deref(), "#e9eef5");
+                let size = item.rect[2].min(item.rect[3]).max(2.0);
+                let cx = item.rect[0] + item.rect[2] * 0.5;
+                let cy = item.rect[1] + item.rect[3] * 0.5;
+                let radius = size * 0.5;
+                let ring = style.track_height.unwrap_or((size * 0.12).max(3.0)).clamp(1.0, radius * 0.4);
+                let arc_r = (radius - ring * 0.5).max(1.0);
+                let cap_r = (arc_r - ring * 1.05).max(1.0);
+                let arc = |sweep: f32| -> String {
+                    let start = 135.0_f32.to_radians();
+                    let end = (135.0 + 270.0 * sweep).to_radians();
+                    let x1 = cx + arc_r * start.cos();
+                    let y1 = cy + arc_r * start.sin();
+                    let x2 = cx + arc_r * end.cos();
+                    let y2 = cy + arc_r * end.sin();
+                    let large = if sweep * 270.0 > 180.0 { 1 } else { 0 };
+                    format!("M {x1:.2} {y1:.2} A {arc_r:.2} {arc_r:.2} 0 {large} 1 {x2:.2} {y2:.2}")
+                };
+                let mut content = format!(
+                    "<path d=\"{}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{ring:.2}\" stroke-linecap=\"round\"/>",
+                    arc(1.0),
+                    xml_escape(&track_color)
+                );
+                if ratio > 0.001 {
+                    let _ = write!(
+                        content,
+                        "<path d=\"{}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{ring:.2}\" stroke-linecap=\"round\"/>",
+                        arc(ratio),
+                        xml_escape(&fill_color)
+                    );
+                }
+                let deg = (135.0 + 270.0 * ratio).to_radians();
+                let x1 = cx + deg.cos() * cap_r * 0.25;
+                let y1 = cy + deg.sin() * cap_r * 0.25;
+                let x2 = cx + deg.cos() * cap_r * 0.72;
+                let y2 = cy + deg.sin() * cap_r * 0.72;
+                let _ = write!(
+                    content,
+                    "<circle cx=\"{cx:.2}\" cy=\"{cy:.2}\" r=\"{cap_r:.2}\" fill=\"{}\" stroke=\"rgba(0,0,0,0.42)\" stroke-width=\"2\"/>\
+                     <circle cx=\"{cx:.2}\" cy=\"{cy:.2}\" r=\"{:.2}\" fill=\"rgba(255,255,255,0.18)\"/>\
+                     <line x1=\"{x1:.2}\" y1=\"{y1:.2}\" x2=\"{x2:.2}\" y2=\"{y2:.2}\" stroke=\"{}\" stroke-width=\"{:.2}\" stroke-linecap=\"round\"/>\
+                     <circle cx=\"{cx:.2}\" cy=\"{cy:.2}\" r=\"{:.2}\" fill=\"{}\"/>",
+                    xml_escape(&thumb_color),
+                    (cap_r - 3.0).max(0.0),
+                    xml_escape(&fill_color),
+                    (ring * 0.42).max(1.5),
+                    (ring * 0.32).max(1.5),
+                    xml_escape(&fill_color)
+                );
+                let _ = write!(body, "<g>{content}</g>");
+            }
             Element::CoverArt(item) => {
                 let radius = item.radius.unwrap_or(0.0);
                 let cx = item.rect[0] + item.rect[2] * 0.5;

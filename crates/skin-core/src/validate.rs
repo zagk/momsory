@@ -157,6 +157,7 @@ fn validate_elements(
             Element::Button(item) => validate_button(skin, item, &base, diagnostics),
             Element::Slider(item) => validate_slider(skin, item, &base, false, diagnostics),
             Element::SeekBar(item) => validate_slider(skin, item, &base, true, diagnostics),
+            Element::Knob(item) => validate_slider(skin, item, &base, false, diagnostics),
             Element::CoverArt(item) => validate_cover_art(item, &base, diagnostics),
             Element::Spectrum(item) => validate_spectrum(skin, item, &base, diagnostics),
             Element::Animator(item) => validate_animator(skin, item, &base, diagnostics),

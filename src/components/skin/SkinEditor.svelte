@@ -621,6 +621,21 @@
           },
         };
         break;
+      case "Knob":
+        element = {
+          type: "Knob",
+          id,
+          rect: place(48, 48),
+          bind: "player.volume",
+          action: "player.setVolume",
+          style: {
+            trackColor: firstColor,
+            fillColor: firstColor,
+            thumbColor: firstColor,
+            trackHeight: 6,
+          },
+        };
+        break;
       case "CoverArt":
         element = {
           type: "CoverArt",
@@ -1345,6 +1360,8 @@
         }
         break;
       case "Slider":
+      case "SeekBar":
+      case "Knob":
         if (element.style) {
           setToken(element.style, "trackColor", element.style.trackColor, colors);
           setToken(element.style, "fillColor", element.style.fillColor, colors);
@@ -1603,6 +1620,7 @@
             <option value="Image">Image</option>
             <option value="Button">Button</option>
             <option value="Slider">Slider</option>
+            <option value="Knob">Knob</option>
             <option value="CoverArt">CoverArt</option>
             <option value="Spectrum">Spectrum</option>
             <option value="Animator">Animator</option>
@@ -2018,7 +2036,7 @@
                   </select>
                 </label>
               </div>
-            {:else if el.type === "Slider" || el.type === "SeekBar"}
+            {:else if el.type === "Slider" || el.type === "SeekBar" || el.type === "Knob"}
               <label class="field">
                 <span>동작</span>
                 <select value={el.action} onchange={(event) => setSliderAction(el, (event.currentTarget as HTMLSelectElement).value)}>
@@ -2031,21 +2049,21 @@
               </div>
               <div class="field-grid-3">
                 <label class="field">
-                  <span>트랙 색</span>
+                  <span>{el.type === "Knob" ? "링/트랙 색" : "트랙 색"}</span>
                   <select value={el.style?.trackColor ?? ""} onchange={(event) => setSliderStyle(el, "trackColor", (event.currentTarget as HTMLSelectElement).value)}>
                     <option value="">(기본)</option>
                     {#each colorTokens as token (token)}<option value={token}>{token}</option>{/each}
                   </select>
                 </label>
                 <label class="field">
-                  <span>채움 색</span>
+                  <span>{el.type === "Knob" ? "게이지/포인터 색" : "채움 색"}</span>
                   <select value={el.style?.fillColor ?? ""} onchange={(event) => setSliderStyle(el, "fillColor", (event.currentTarget as HTMLSelectElement).value)}>
                     <option value="">(기본)</option>
                     {#each colorTokens as token (token)}<option value={token}>{token}</option>{/each}
                   </select>
                 </label>
                 <label class="field">
-                  <span>썸 색</span>
+                  <span>{el.type === "Knob" ? "노브 캡 색" : "썸 색"}</span>
                   <select value={el.style?.thumbColor ?? ""} onchange={(event) => setSliderStyle(el, "thumbColor", (event.currentTarget as HTMLSelectElement).value)}>
                     <option value="">(기본)</option>
                     {#each colorTokens as token (token)}<option value={token}>{token}</option>{/each}
@@ -2054,13 +2072,15 @@
               </div>
               <div class="field-grid">
                 <label class="field">
-                  <span>트랙 두께</span>
-                  <input type="number" min="1" step="1" value={el.style?.trackHeight ?? 4} onchange={(event) => setSliderNumber(el, "trackHeight", Number((event.currentTarget as HTMLInputElement).value))} />
+                  <span>{el.type === "Knob" ? "노브 링 두께" : "트랙 두께"}</span>
+                  <input type="number" min="1" step="1" value={el.style?.trackHeight ?? (el.type === "Knob" ? 6 : 4)} onchange={(event) => setSliderNumber(el, "trackHeight", Number((event.currentTarget as HTMLInputElement).value))} />
                 </label>
-                <label class="field">
-                  <span>썸 크기</span>
-                  <input type="number" min="1" step="1" value={el.style?.thumbSize ?? 10} onchange={(event) => setSliderNumber(el, "thumbSize", Number((event.currentTarget as HTMLInputElement).value))} />
-                </label>
+                {#if el.type !== "Knob"}
+                  <label class="field">
+                    <span>썸 크기</span>
+                    <input type="number" min="1" step="1" value={el.style?.thumbSize ?? 10} onchange={(event) => setSliderNumber(el, "thumbSize", Number((event.currentTarget as HTMLInputElement).value))} />
+                  </label>
+                {/if}
               </div>
             {:else if el.type === "CoverArt"}
               <label class="field">

@@ -17,6 +17,7 @@
   import SkinImage from "./SkinImage.svelte";
   import SkinButton from "./SkinButton.svelte";
   import SkinSlider from "./SkinSlider.svelte";
+  import SkinKnob from "./SkinKnob.svelte";
   import SkinSpectrum from "./SkinSpectrum.svelte";
   import SkinAnimator from "./SkinAnimator.svelte";
 
@@ -116,6 +117,8 @@
     <SkinButton {element} {bundle} />
   {:else if element.type === "Slider" || element.type === "SeekBar"}
     <SkinSlider {element} {bundle} />
+  {:else if element.type === "Knob"}
+    <SkinKnob {element} {bundle} />
   {:else if element.type === "CoverArt"}
     <div
       class="sk-cover"

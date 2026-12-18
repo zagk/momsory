@@ -138,7 +138,7 @@ export interface SliderStyle {
 }
 
 export interface SliderElement extends ElementBase {
-  type: "Slider" | "SeekBar";
+  type: "Slider" | "SeekBar" | "Knob";
   bind: string;
   maxBind?: string;
   action: string;

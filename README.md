@@ -72,7 +72,8 @@
 - **반응형 스킨(`responsive`)**: 모든 스킨의 기본값은 **true**(정규 JSON에서는 true 생략, 고정 크기 스킨만 `"responsive": false`). true면 앱이 스킨 루트 **폭**을 가용 스테이지 폭에 맞춰 늘리고(선언한 `size.width` 미만으로 줄이지 않음) 최상위 요소를 앵커 규칙으로 재배치(중첩 컨테이너는 자기 크기 변화에 따라 재귀 재배치). **세로 높이는 선언한 `size.height`를 유지**해 세로로 늘어나지 않고 남는 스테이지 높이는 재생목록이 사용. 편집 캔버스·오프라인 프리뷰는 선언 크기 고정. `skin preview --size WxH`로 임의 크기 결과를 미리 확인 가능(`layout.rs`의 `resize_skin` = `resolvedElements`와 동일 규칙)
 - **앱 크롬 테마(`chrome` / `chromePalette`)**: 스킨 패널 바깥의 라이브러리 사이드바·재생목록·옵션/확인 다이얼로그·곡 우클릭 메뉴·토스트 색감을 정합니다. 우선순위: ① `chromePalette`(9색: `panel`, `panelAlt`, `text`, `muted`, `border`, `control`, `onControl`, `accent`, `accentAlt`, CSS 색상 검증)가 있으면 그 팔레트 → ② `chrome: "odyssey"`면 내장 크림 페이퍼/다크브라운/오렌지·레드 프리셋 → ③ `chrome: "default"`면 기존 다크 Modern 크롬(주변 테마 없음) → ④ 둘 다 없으면 **`theme.colors`에서 주변 UI 팔레트를 자동 유도**해 새 스킨 적용 시 주변 UI에 적용. 알 수 없는 프리셋은 `UNKNOWN_CHROME_THEME`, 잘못된 팔레트 색은 `INVALID_CHROME_PALETTE_COLOR` 검증 오류. `chrome`/`chromePalette`는 정규 포맷에서 값이 있을 때만 직렬화되고, 기본값 `responsive`처럼 생략 시 자동 유도 대상이 됩니다
 - **주변 UI 팔레트 자동 유도(`src/lib/chrome.ts`)**: `theme.colors`의 의미 있는 토큰 이름(패널/paper, text/ink, muted, line/border, strip/control, cream/strip-text, accent/brand-orange, accent-hot/brand-red 등)을 우선 사용하고, 없는 역할은 대비·명도 규칙으로 계산합니다(panelAlt는 밝은/어두운 패널에 맞춰 혼합, border는 패널↔글자 비율, control/onControl은 패널 명도에 따라 다크 키/라이트 키와 대비 보정, accent는 가장 선명한 색, accentAlt는 보조 강조). 결과는 9개 `#rrggbb` 팔레트이며 App 루트의 `data-chrome`(`default`/`odyssey`/`custom`)과 인라인 `--c-*` 변수로 `src/skin-chrome.css`의 `:is([data-chrome="odyssey"], [data-chrome="custom"])` 규칙에 전달됩니다. 화면 설정의 기본 제목/곡 색(`#e3eaf2`/`#c6d2e0`)은 테마 팔레트가 있을 때 읽기 좋은 팔레트 글자색으로 자동 매핑되고 사용자가 직접 바꾼 색은 유지됩니다
-- 위젯 9종: `Image`, `Text`, `Button`, `Slider`, `SeekBar`, `CoverArt`, `Spectrum`, `Animator`, `Container`
+- 위젯 10종: `Image`, `Text`, `Button`, `Slider`, `SeekBar`, `Knob`, `CoverArt`, `Spectrum`, `Animator`, `Container`
+  - **`Knob`**: `Slider`와 같은 필드(`bind`, `maxBind`, `action`, `style`)를 쓰는 회전 노브. 세로 드래그(140px = 전체 범위), 마우스 휠(볼륨 1% · 시크 2%/노치), 상하/좌우 방향키로 조절. `style.trackColor` 링/트랙, `style.fillColor` 게이지·포인터, `style.thumbColor` 노브 캡, `style.trackHeight` 링 두께(px). 시크는 `bind: player.positionMs`, `maxBind: player.durationMs`, `action: player.seek`; 볼륨은 `bind: player.volume`, `action: player.setVolume`
   - **`Container`**: `children`(필수, 모든 위젯·중첩 컨테이너 가능, 자식 rect는 컨테이너 안에 있어야 함), `clip`(기본 true — 넘치는 자식 자르기, false면 밖으로 그리기), `radius`(클립 모서리 px)
   - **`anchor`(모든 요소 공통, 선택)**: `["left","top","right","bottom"]` 중 배열, 기본 `["left","top"]`(생략 시 기본으로 직렬화 생략), `[]`는 양축 가운데. 부모(스킨 루트/컨테이너) 크기가 바뀌면 축마다: 한쪽만 → 그 가장자리 고정(크기 유지) / `left`+`right`(또는 `top`+`bottom`) → 늘이기·줄이기 / 둘 다 없음 → 가운데 유지
   - **레이아웃 재계산** (`layout.rs`): `anchored_rect`, `resize_children`, `resize_skin` — 부모 크기 변경 시 자식을 앵커 규칙으로 재배치하고, 크기가 변한 중첩 컨테이너는 자기 자식까지 재귀적으로 재배치
@@ -339,7 +340,7 @@ momsory/
 │     ├─ VisualizerCanvas.svelte # Worker + Canvas 명령 실행기
 │     ├─ PluginPanel.svelte    # 플러그인 관리 모달(파라미터 슬라이더·시각화 선택)
 │     ├─ UpdateDialog.svelte   # 자동 업데이트 확인·다운로드 진행률·설치 모달
-│     └─ skin/{SkinRenderer,SkinImage,SkinButton,SkinSlider,SkinSpectrum,SkinAnimator,SkinEditor}.svelte
+│     └─ skin/{SkinRenderer,SkinImage,SkinButton,SkinSlider,SkinKnob,SkinSpectrum,SkinAnimator,SkinEditor}.svelte
 ├─ .github/workflows/release.yml  # v* 태그 → 서명 빌드·latest.json 생성·GitHub Release 게시
 ├─ scripts/gen-icons.mjs       # 의존성 없이 PNG/ICO 아이콘 생성
 ├─ scripts/build-release.ps1   # 서명 키(keys\momsory.key)로 릴리스 + 업데이터 아티팩트 빌드
@@ -431,7 +432,7 @@ cargo test -p momsory --lib
 target\debug\skin.exe validate skins\classic-demo
 ```
 
-> 현재 자동 테스트 **86개 통과**: `app-core` 48(단위 9 + 통합 39), `audio-core` 11, `skin-core` 18, `plugin-host` 6, `momsory` 라이브러리 3(SMTC). `npm run check` 0 errors / 0 warnings.
+> 현재 자동 테스트 **87개 통과**: `app-core` 48(단위 9 + 통합 39), `audio-core` 11, `skin-core` 19, `plugin-host` 6, `momsory` 라이브러리 3(SMTC). `npm run check` 0 errors / 0 warnings.
 - `audio-core` 테스트는 실제 출력 장치가 필요하며, 볼륨 0으로 생성한 WAV를 재생해
   디코딩→리샘플→EQ→스펙트럼→출력→종료→일시정지→시크를 검증합니다.
 - `audio-core`의 ReplayGain 단위 테스트(감쇠 변환·피크 리미팅·부스트 무시), 갭리스 E2E(예약한 다음 WAV가 같은 ring에서 이어지고 `TrackAdvanced` 경계가 맞으며 첫 스트림에 `TrackEnded`가 오지 않음, 경계 후 위치 리셋), 플러그인 체인 E2E를 포함합니다.
@@ -439,6 +440,7 @@ target\debug\skin.exe validate skins\classic-demo
   중복 제거, 자동 다음 곡, 순서 변경, 곡/폴더 제거 후 재시작 복원, M3U 저장, 상대경로 M3U 불러오기,
   모드/EQ/뷰 설정 저장, ReplayGain 모드 선택·저장·재시작 복원, 갭리스 자동 진행(경계 전환 후 최종 종료), 스킨 로딩(내장/사용자/폴백), 스킨 메이커 저장(검증·에셋 기록·예약 id 거부·덮어쓰기)을 검증합니다.
 - `skin-core` 테스트는 내장 스킨 검증, 포맷 왕복/멱등성, 오류 진단 코드·경로·힌트, Animator/disabledResource 검증, **Image 9-slice 인셋 검증·프리뷰 렌더**(너무 큰 인셋/음수/리소스 없음 오류), 에셋 누락 검사, 카탈로그를 검증합니다. 컨테이너/앵커 관련으로는 **중첩 Container·anchor 검증**(자식 경계 초과 경로, 트리 전체 id 중복, 중복 앵커 엣지, 음수 radius, 잘못된 엣지/누락 children 파싱 오류, 기본 앵커 생략·포맷 왕복/멱등성), **중첩 깊이 제한**(`CONTAINER_TOO_DEEP`), **앵커 레이아웃 재계산**(늘이기·우하단 고정·가운데·기본 고정·최소 1px, `resize_skin` 시 중첩 컨테이너 자식까지 재귀, 재계산 후 검증 통과), **중첩 컨테이너 프리뷰 렌더**(기본 400×240 및 `resize_skin` 후 520×300 PNG 치수·변화 확인), **프리뷰 상태/프레임 픽스처**(`preview_state_and_animator_frame_fixtures`: playing/paused/stopped와 frame 0/2/5%4에 따른 Animator 프레임 색 픽셀, playing일 때 alternate 아이콘 픽셀, 상태별 PNG 차이, `PreviewState::parse`)를 포함합니다.
+- `skin-core`의 `knob_widget_validates_and_renders`는 `Knob` 위젯(볼륨 `player.volume`/`player.setVolume`, 시크 `player.positionMs`/`player.durationMs`/`player.seek`)이 검증·정규 포맷 왕복되고 오프라인 프리뷰 PNG로 렌더되는지, 버튼 액션을 넣으면 `ACTION_KIND_MISMATCH`, 볼륨에 잘못된 바인딩을 넣으면 `SLIDER_BINDING_MISMATCH`로 거부되는지 검증합니다.
 - `skin-core`의 `responsive_defaults_true_and_false_roundtrips_with_chrome_theme`은 `responsive` 미지정 스킨이 기본 `true`로 파싱되고 정규 포맷에서 `true`·`chrome` 생략, `"responsive": false` 명시 시 포맷에 유지·왕복/멱등성, `"responsive": true` 명시도 기본값과 동일하게 생략, `"chrome": "odyssey"`/`"default"` 프리셋은 포맷·재파싱 보존, 알 수 없는 `"chrome"`은 `UNKNOWN_CHROME_THEME`(`$.chrome`) 진단, 루트 가로 확장 시 앵커 요소가 늘어나는지 검증합니다. 내장 스킨 테스트는 Classic(`responsive` 기본 true·`chrome: "default"`·768×281·1024 확장 시 배경 1024·제목 618·시크 866·재생 버튼 x=69·스펙트럼 x=799·`right-controls` x=627·`stage-controls` x=888)·Odyssey(최상위 41요소·`responsive: true`·`chrome: "odyssey"`·SVG 에셋 16개·767 확장 시 `mod-program` 455·`mod-output` x=613·`mod-faders` x=703·`brand` x=635·`stage-controls` x=667·높이 236 유지)를 검증합니다.
 - `skin-core`의 `chrome_palette_roundtrips_and_validates_colors`는 9색 `chromePalette`(camelCase `panelAlt`/`onControl`/`accentAlt` 포함)가 검증·저장되고 정규 포맷에 그대로 직렬화·재파싱되는지, 잘못된 색은 `INVALID_CHROME_PALETTE_COLOR`(`$.chromePalette.panel`), 필드 누락은 파싱 오류로 거부되는지 검증합니다.
 - `skin-core`의 `custom_fixture_controls_bound_text_and_numbers`·`fixture_time_formatting`은 기본 픽스처("Midnight Drive"/`1:07`/`3:45`), 커스텀 픽스처의 텍스트 바인딩(XML 이스케이프 포함)·`paused` 상태·`2:05`/`4:00` 시간·시크 슬라이더 채움(125/240 → `width="156.25"`)·볼륨/대기열 수, stopped에서 트랙 바인딩 숨김·`0:00`, `PreviewFixture::format_time`(`0:00`/`1:07`/`2:05`/`60:00`)을 검증합니다.

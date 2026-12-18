@@ -189,6 +189,13 @@ pub fn catalog() -> serde_json::Value {
                 "optional": ["style", "anchor"],
                 "notes": "Must use bind player.positionMs, maxBind player.durationMs, action player.seek."
             },
+            "Knob": {
+                "purpose": "Rotary knob for volume or seeking; drag vertically, use the mouse wheel, or arrow keys.",
+                "required": ["id", "rect", "bind", "action"],
+                "optional": ["maxBind", "style", "anchor"],
+                "styleFields": ["trackColor", "fillColor", "thumbColor", "trackHeight"],
+                "notes": "Seek: bind player.positionMs, maxBind player.durationMs, action player.seek. Volume: bind player.volume, action player.setVolume (no maxBind). trackColor = arc track, fillColor = value arc/indicator, thumbColor = knob cap; trackHeight = ring thickness in pixels."
+            },
             "CoverArt": {
                 "purpose": "Album art of the current track's folder; built-in placeholder when no image exists.",
                 "required": ["id", "rect"],
@@ -504,12 +511,45 @@ mod tests {
     }
 
     #[test]
+    fn knob_widget_validates_and_renders() {
+        let source = r##"{
+          "formatVersion": 1, "id": "knob-test", "name": "Knob Test",
+          "size": { "width": 200, "height": 120 },
+          "theme": { "colors": { "panel": "#121820", "accent": "#ffa42b", "text": "#ffffff" }, "fonts": {} },
+          "elements": [
+            { "type": "Knob", "id": "volume", "rect": [20, 20, 48, 48], "bind": "player.volume",
+              "action": "player.setVolume", "style": { "trackColor": "panel", "fillColor": "accent", "thumbColor": "text", "trackHeight": 5 } },
+            { "type": "Knob", "id": "seek", "rect": [90, 20, 48, 48], "bind": "player.positionMs",
+              "maxBind": "player.durationMs", "action": "player.seek" }
+          ]
+        }"##;
+        let skin = validate_skin(source, None).expect("knob skin valid");
+        let png = preview::render_preview(&skin, &std::collections::BTreeMap::new(), 1.0)
+            .expect("render knob preview");
+        assert_eq!(&png[..4], &[0x89, b'P', b'N', b'G']);
+        let formatted = format_skin(&skin);
+        let reparsed = parse_skin(&formatted).expect("formatted knob skin parses");
+        assert_eq!(skin, reparsed);
+
+        let bad_action = source.replace("\"action\": \"player.setVolume\"", "\"action\": \"player.next\"");
+        let diagnostics = validate_skin(&bad_action, None).expect_err("button action rejected for Knob");
+        assert!(diagnostics.iter().any(|d| d.code == "ACTION_KIND_MISMATCH"));
+
+        let bad_bind = source.replace(
+            "\"bind\": \"player.volume\"",
+            "\"bind\": \"player.positionMs\"",
+        );
+        let diagnostics = validate_skin(&bad_bind, None).expect_err("volume binding mismatch");
+        assert!(diagnostics.iter().any(|d| d.code == "SLIDER_BINDING_MISMATCH"));
+    }
+
+    #[test]
     fn catalog_lists_widgets_and_bindings() {
         let value = catalog();
         assert_eq!(value["formatVersion"], 1);
         for widget in [
-            "Image", "Text", "Button", "Slider", "SeekBar", "CoverArt", "Spectrum", "Animator",
-            "Container",
+            "Image", "Text", "Button", "Slider", "SeekBar", "Knob", "CoverArt", "Spectrum",
+            "Animator", "Container",
         ] {
             assert!(value["widgets"].get(widget).is_some(), "missing widget {widget}");
         }
