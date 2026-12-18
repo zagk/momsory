@@ -104,6 +104,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "make-latest-json failed" }
           Get-Content (Join-Path $dir "latest.json") -Raw
 
+      - name: Package portable release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = "${{ steps.meta.outputs.version }}"
+          $zip = "target/release/momsory_${version}_portable_x64.zip"
+          & ./scripts/package-portable.ps1 -Version $version -ExePath "target/release/momsory.exe" -OutFile $zip
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $zip)) { throw "package-portable failed" }
+          Get-Item $zip | Select-Object FullName, Length
+
       - name: Publish GitHub release
         shell: pwsh
         env:
@@ -112,12 +122,14 @@ jobs:
           $version = "${{ steps.meta.outputs.version }}"
           $tag = "${{ steps.meta.outputs.tag }}"
           $dir = "target/release/bundle/nsis"
+          $portableZip = Join-Path "target/release" "momsory_${version}_portable_x64.zip"
           $notes = (git log -1 --pretty=%B | Out-String).Trim()
           if (-not $notes) { $notes = "momsory $tag" }
           gh release create $tag `
             (Join-Path $dir "momsory_${version}_x64-setup.exe") `
             (Join-Path $dir "momsory_${version}_x64-setup.exe.sig") `
             (Join-Path $dir "latest.json") `
+            $portableZip `
             --title "momsory $version" `
             --notes $notes `
             --verify-tag

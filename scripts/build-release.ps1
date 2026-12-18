@@ -25,6 +25,15 @@ Push-Location $root
 try {
   & npm.cmd run tauri build
   $code = $LASTEXITCODE
+  if ($code -eq 0) {
+    $version = (Get-Content (Join-Path $root "src-tauri\tauri.conf.json") -Raw -Encoding UTF8 | ConvertFrom-Json).version
+    $zipPath = Join-Path $root "target\release\momsory_${version}_portable_x64.zip"
+    & (Join-Path $PSScriptRoot "package-portable.ps1") `
+      -Version $version `
+      -ExePath (Join-Path $root "target\release\momsory.exe") `
+      -OutFile $zipPath
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $zipPath)) { $code = 1 }
+  }
 } finally {
   Pop-Location
 }

@@ -367,9 +367,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-release.ps1
 #   npm.cmd run tauri build
 # 결과물:
 #   target\release\momsory.exe                              (포터블 실행 파일, 약 31 MB)
-#   target\release\bundle\nsis\momsory_0.1.0_x64-setup.exe (설치 프로그램, 약 7.9 MiB)
-#   target\release\bundle\nsis\momsory_0.1.0_x64-setup.exe.sig (업데이터 서명, 약 436바이트)
+#   target\release\momsory_0.1.1_portable_x64.zip           (포터블 릴리스: exe + 휴대용 settings.json + README.txt)
+#   target\release\bundle\nsis\momsory_0.1.1_x64-setup.exe   (설치 프로그램, 약 7.9 MiB)
+#   target\release\bundle\nsis\momsory_0.1.1_x64-setup.exe.sig (업데이터 서명, 약 436바이트)
 ```
+
+- **포터블 릴리스**(`scripts\package-portable.ps1`): `momsory.exe` 옆에 빈 `settings.json`을 두면 앱이 자동으로 실행 파일 폴더 저장 모드로 시작합니다(`settings.json`·`library-index.sqlite3`·`skins/`가 실행 파일과 같은 폴더에 저장, 사용자 플러그인만 `%APPDATA%\com.momsory.desktop\plugins` 유지). `build-release.ps1`은 릴리스 빌드 후 `target\release\momsory_<버전>_portable_x64.zip`도 자동 생성하며, GitHub Actions 릴리스에도 같은 zip을 첨부합니다.
 
 > 기본값(`종료 시 트레이` 켜짐)에서는 트레이 상주 앱이라 창을 닫아도 프로세스가 남습니다. 완전히 종료하려면 트레이 아이콘 우클릭 → **종료** 또는 `Ctrl+Q`. 옵션에서 `종료 시 트레이`를 끄면 트레이 아이콘이 사라지고 창 닫기 시 바로 종료됩니다.
 
@@ -403,10 +406,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-release.ps1
   2. `plugins.updater.endpoints`를 이 저장소의 `.../releases/latest/download/latest.json`으로 자동 치환,
   3. `TAURI_SIGNING_PRIVATE_KEY`(+`_PASSWORD`) Secret으로 서명 빌드,
   4. `scripts/make-latest-json.ps1`로 `latest.json` 생성(커밋 메시지를 릴리스 노트로 사용),
-  5. `gh release create`로 설치 exe·`.exe.sig`·`latest.json`을 정식 릴리스로 게시(→ `latest` 대상).
+  5. `scripts/package-portable.ps1`로 포터블 zip(`momsory_<버전>_portable_x64.zip`) 생성,
+  6. `gh release create`로 설치 exe·`.exe.sig`·`latest.json`·포터블 zip을 정식 릴리스로 게시(→ `latest` 대상).
   - 저장소 Settings → Secrets and variables → Actions에 `TAURI_SIGNING_PRIVATE_KEY`(키 파일 내용)와 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`를 등록해야 합니다. (이 저장소에는 `TAURI_SIGNING_PRIVATE_KEY` 등록 완료, 비밀 키 파일 `keys/`는 저장소에 커밋되지 않음)
   - **공개 릴리스 현황**: <https://github.com/zagk/momsory> 공개 저장소, `v0.1.0` 태그 푸시로 GitHub Actions가 서명 빌드·릴리스 게시 완료 — 자산 `latest.json`(1,066B)·`momsory_0.1.0_x64-setup.exe`(8,353,377B ≈ 7.97MiB)·`momsory_0.1.0_x64-setup.exe.sig`(436B). `https://github.com/zagk/momsory/releases/latest/download/latest.json`이 HTTPS로 제공되며 매니페스트의 `signature`가 게시된 `.exe.sig` 내용과 일치합니다. 이 엔드포인트를 내장한 릴리스 실행 파일에서 **업데이트 확인 → `최신 버전을 사용 중입니다` · `현재 버전 v0.1.0`** 응답을 확인했습니다(실제 GitHub HTTPS 경로). 새 버전 배포는 `version`을 올리고 `v<버전>` 태그를 푸시하면 됩니다.
-  - 수동 배포(로컬): `powershell -File scripts\build-release.ps1` → `powershell -File scripts\make-latest-json.ps1 -Version 0.1.1 -Repo <owner>/<repo> -ArtifactPath target\release\bundle\nsis\momsory_0.1.1_x64-setup.exe -NotesFile notes.md` → `gh release create v0.1.1 <exe> <exe.sig> <latest.json> --title "momsory 0.1.1" --notes-file notes.md`
+  - 수동 배포(로컬): `powershell -File scripts\build-release.ps1` → `powershell -File scripts\make-latest-json.ps1 -Version 0.1.1 -Repo <owner>/<repo> -ArtifactPath target\release\bundle\nsis\momsory_0.1.1_x64-setup.exe -NotesFile notes.md` → `gh release create v0.1.1 <exe> <exe.sig> <latest.json> target\release\momsory_0.1.1_portable_x64.zip --title "momsory 0.1.1" --notes-file notes.md`
   - `make-latest-json.ps1`는 `-BaseUrl <HTTPS 정적 호스트 기준 URL>`도 지원합니다(`<BaseUrl>/<tag>/<파일명>`).
 
 프론트엔드를 내장한 독립 실행용 디버그 빌드(개발 서버 없이 실행):
