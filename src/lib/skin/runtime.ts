@@ -88,12 +88,16 @@ export function evalBooleanBinding(name: string): boolean {
       return state.repeatMode !== "off";
     case "player.repeatOne":
       return state.repeatMode === "one";
+    case "player.libraryHidden":
+      return state.libraryHidden;
+    case "player.playlistHidden":
+      return state.playlistHidden;
     default:
       return false;
   }
 }
 
-export function runAction(name: string, value?: number) {
+export function runAction(name: string, value?: number, point?: { x: number; y: number }) {
   switch (name) {
     case "player.togglePlay":
       void player.togglePlay();
@@ -121,6 +125,18 @@ export function runAction(name: string, value?: number) {
       break;
     case "player.toggleEq":
       player.toggleEqPanel();
+      break;
+    case "ui.toggleLibrary":
+      void player.setLibraryHidden(!player.state.libraryHidden);
+      break;
+    case "ui.togglePlaylist":
+      void player.setPlaylistHidden(!player.state.playlistHidden);
+      break;
+    case "ui.openLayout":
+      player.requestLayoutMenu(
+        point ? point.x + 12 : window.innerWidth - 48,
+        point ? point.y + 8 : 44,
+      );
       break;
     case "player.seek":
       if (value !== undefined) void player.seek(value);

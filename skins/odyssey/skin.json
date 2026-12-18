@@ -50,7 +50,10 @@
     "stop": { "src": "assets/stop.svg" },
     "shuffle": { "src": "assets/shuffle.svg" },
     "repeat": { "src": "assets/repeat.svg" },
-    "eq": { "src": "assets/eq.svg" }
+    "eq": { "src": "assets/eq.svg" },
+    "panel-library": { "src": "assets/panel-library.svg" },
+    "panel-playlist": { "src": "assets/panel-playlist.svg" },
+    "panel-layout": { "src": "assets/panel-layout.svg" }
   },
   "elements": [
     {
@@ -463,6 +466,58 @@
       "rect": [428, 214, 120, 16],
       "anchor": ["right", "top"],
       "resource": "brand"
+    },
+
+    {
+      "type": "Container",
+      "id": "stage-controls",
+      "rect": [460, 4, 92, 26],
+      "anchor": ["right", "top"],
+      "radius": 13,
+      "children": [
+        {
+          "type": "Image",
+          "id": "stage-controls-edge",
+          "rect": [0, 0, 92, 26],
+          "color": "line",
+          "radius": 13,
+          "opacity": 0.9
+        },
+        {
+          "type": "Image",
+          "id": "stage-controls-bg",
+          "rect": [1, 1, 90, 24],
+          "color": "strip",
+          "radius": 12,
+          "opacity": 0.94
+        },
+        {
+          "type": "Button",
+          "id": "btn-library",
+          "rect": [6, 3, 24, 20],
+          "resource": "panel-library",
+          "action": "ui.toggleLibrary",
+          "activeWhen": "player.libraryHidden",
+          "tooltip": "라이브러리 숨기기 / 보이기"
+        },
+        {
+          "type": "Button",
+          "id": "btn-playlist",
+          "rect": [34, 3, 24, 20],
+          "resource": "panel-playlist",
+          "action": "ui.togglePlaylist",
+          "activeWhen": "player.playlistHidden",
+          "tooltip": "재생목록 숨기기 / 보이기"
+        },
+        {
+          "type": "Button",
+          "id": "btn-layout",
+          "rect": [62, 3, 24, 20],
+          "resource": "panel-layout",
+          "action": "ui.openLayout",
+          "tooltip": "화면 레이아웃"
+        }
+      ]
     }
   ]
 }

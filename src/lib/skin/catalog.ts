@@ -21,6 +21,8 @@ export const BOOLEAN_BINDINGS = [
   "player.eqEnabled",
   "player.repeatActive",
   "player.repeatOne",
+  "player.libraryHidden",
+  "player.playlistHidden",
 ] as const;
 
 export const BUTTON_ACTIONS = [
@@ -33,6 +35,9 @@ export const BUTTON_ACTIONS = [
   "player.toggleShuffle",
   "player.cycleRepeat",
   "player.toggleEq",
+  "ui.toggleLibrary",
+  "ui.togglePlaylist",
+  "ui.openLayout",
 ] as const;
 
 export const SLIDER_ACTIONS = ["player.seek", "player.setVolume"] as const;

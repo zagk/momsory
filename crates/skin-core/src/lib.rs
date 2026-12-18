@@ -32,6 +32,8 @@ pub mod bindings {
         BindingSpec { name: "player.eqEnabled", kind: "boolean", description: "True when the equalizer is enabled." },
         BindingSpec { name: "player.repeatActive", kind: "boolean", description: "True when repeat mode is 'all' or 'one'." },
         BindingSpec { name: "player.repeatOne", kind: "boolean", description: "True when repeat mode is 'one'." },
+        BindingSpec { name: "player.libraryHidden", kind: "boolean", description: "True when the library pane is hidden." },
+        BindingSpec { name: "player.playlistHidden", kind: "boolean", description: "True when the playlist pane is hidden." },
     ];
 
     pub const NUMBER_BINDINGS: &[BindingSpec] = &[
@@ -51,6 +53,9 @@ pub mod bindings {
         BindingSpec { name: "player.toggleShuffle", kind: "button", description: "Toggle shuffle mode." },
         BindingSpec { name: "player.cycleRepeat", kind: "button", description: "Cycle repeat mode: off -> all -> one." },
         BindingSpec { name: "player.toggleEq", kind: "button", description: "Open or close the equalizer panel." },
+        BindingSpec { name: "ui.toggleLibrary", kind: "button", description: "Show or hide the library pane." },
+        BindingSpec { name: "ui.togglePlaylist", kind: "button", description: "Show or hide the playlist pane." },
+        BindingSpec { name: "ui.openLayout", kind: "button", description: "Open the screen layout preset menu." },
         BindingSpec { name: "player.seek", kind: "slider", description: "Slider value action: seek to the value in milliseconds." },
         BindingSpec { name: "player.setVolume", kind: "slider", description: "Slider value action: set the volume (value 0..1)." },
     ];
@@ -287,12 +292,13 @@ mod tests {
         assert_eq!(skin.chrome.as_deref(), Some("odyssey"));
         assert_eq!(skin.size.width, 560.0);
         assert_eq!(skin.size.height, 236.0);
-        assert_eq!(skin.elements.len(), 40);
+        assert_eq!(skin.elements.len(), 41);
         // Responsive anchors stretch the middle modules and keep the right
         // module cluster pinned to the right edge; height remains 236.
         let mut wide = skin.clone();
         layout::resize_skin(&mut wide, 767.0, 236.0);
         assert_eq!(top_level_rect(&wide, "bg"), [0.0, 0.0, 767.0, 236.0]);
+        assert_eq!(top_level_rect(&wide, "stage-controls"), [667.0, 4.0, 92.0, 26.0]);
         assert_eq!(top_level_rect(&wide, "mod-display"), [12.0, 12.0, 126.0, 188.0]);
         assert_eq!(top_level_rect(&wide, "mod-program"), [148.0, 12.0, 455.0, 86.0]);
         assert_eq!(top_level_rect(&wide, "mod-transport"), [148.0, 106.0, 455.0, 94.0]);
@@ -309,7 +315,7 @@ mod tests {
             .into_iter()
             .map(|(src, content)| (src.to_string(), content.as_bytes().to_vec()))
             .collect();
-        assert_eq!(assets.len(), 13);
+        assert_eq!(assets.len(), 16);
         for resource in skin.resources.values() {
             assert!(assets.contains_key(&resource.src), "missing asset {}", resource.src);
         }
@@ -317,7 +323,7 @@ mod tests {
         assert_eq!(&png[..4], &[0x89, b'P', b'N', b'G']);
         let ids: Vec<&str> = builtin::builtin_skins().iter().map(|(id, _)| *id).collect();
         assert_eq!(ids, vec!["classic-demo", "odyssey"]);
-        assert_eq!(builtin::builtin_assets("odyssey").len(), 13);
+        assert_eq!(builtin::builtin_assets("odyssey").len(), 16);
         assert_eq!(builtin::builtin_assets("classic-demo").len(), 7);
     }
 

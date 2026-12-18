@@ -93,6 +93,18 @@ pub fn odyssey_assets() -> Vec<(&'static str, &'static str)> {
             "assets/eq.svg",
             include_str!("../../../skins/odyssey/assets/eq.svg"),
         ),
+        (
+            "assets/panel-library.svg",
+            include_str!("../../../skins/odyssey/assets/panel-library.svg"),
+        ),
+        (
+            "assets/panel-playlist.svg",
+            include_str!("../../../skins/odyssey/assets/panel-playlist.svg"),
+        ),
+        (
+            "assets/panel-layout.svg",
+            include_str!("../../../skins/odyssey/assets/panel-layout.svg"),
+        ),
     ]
 }
 

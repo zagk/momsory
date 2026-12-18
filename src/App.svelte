@@ -24,6 +24,20 @@
   import TrackColorMenu from "./components/TrackColorMenu.svelte";
   import ConfirmDialog from "./components/ConfirmDialog.svelte";
   import PanelToggles from "./components/PanelToggles.svelte";
+  import LayoutMenu from "./components/LayoutMenu.svelte";
+  import type { SkinElement } from "./lib/skin/types";
+
+  function hasNativeStageControls(elements: SkinElement[]): boolean {
+    return elements.some((element) => {
+      if (element.type === "Button") return element.action.startsWith("ui.");
+      if (element.type === "Container") return hasNativeStageControls(element.children);
+      return false;
+    });
+  }
+
+  const nativeStageControls = $derived(
+    player.skin ? hasNativeStageControls(player.skin.skin.elements) : false,
+  );
 
   // Live draft palette from the standalone Skin Maker window; cleared when
   // that window closes or saves.
@@ -157,7 +171,7 @@
               <Transport />
             </div>
           {/if}
-          {#if player.skin}
+          {#if player.skin && !nativeStageControls}
             <div class="stage-toggles">
               <PanelToggles variant="overlay" />
             </div>
@@ -222,6 +236,7 @@
     <UpdateDialog />
   {/if}
 
+  <LayoutMenu />
   <TrackColorMenu />
   <ConfirmDialog />
 

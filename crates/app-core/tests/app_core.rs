@@ -2840,8 +2840,8 @@ fn odyssey_builtin_skin_loads_with_all_assets() {
     assert_eq!(bundle.skin.chrome.as_deref(), Some("odyssey"));
     assert_eq!(bundle.skin.size.width, 560.0);
     assert_eq!(bundle.skin.size.height, 236.0);
-    assert_eq!(bundle.skin.elements.len(), 40);
-    assert_eq!(bundle.assets.len(), 13);
+    assert_eq!(bundle.skin.elements.len(), 41);
+    assert_eq!(bundle.assets.len(), 16);
     for (src, _) in skin_core::builtin::odyssey_assets() {
         assert!(bundle.assets.contains_key(src), "asset {src} embedded");
         assert!(

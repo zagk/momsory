@@ -31,9 +31,9 @@
   const src = $derived(resolveAsset(bundle, resourceKey));
   const style = $derived(rectStyle(element.rect));
 
-  function onClick() {
+  function onClick(event: MouseEvent) {
     if (disabled) return;
-    runAction(element.action);
+    runAction(element.action, undefined, { x: event.clientX, y: event.clientY });
   }
 </script>
 

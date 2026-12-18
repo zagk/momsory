@@ -188,6 +188,9 @@ class PlayerStore {
   optionsOpen = $state(false);
   /** Color-change / delete popup opened by right-clicking a song row. */
   trackMenu = $state<{ track: Track; index: number; x: number; y: number } | null>(null);
+  /** Global layout preset popover request (opened by bar, overlay or skin button). */
+  layoutMenuRequest = $state<{ x: number; y: number; seq: number } | null>(null);
+  private layoutMenuSeq = 0;
   /** Global confirmation/alert dialog request (e.g. delete to Recycle Bin). */
   confirmDialog = $state<ConfirmDialogState | null>(null);
   /** JS source of the active visualizer plugin (null = built-in spectrum bars). */
@@ -1359,6 +1362,15 @@ class PlayerStore {
   /** Shows or hides the playlist panel (optimistic + persisted in layout). */
   async setPlaylistHidden(hidden: boolean) {
     await this.setPanelHidden("playlist", hidden);
+  }
+
+  /** Opens the global layout preset menu anchored at a screen point. */
+  requestLayoutMenu(x: number, y: number) {
+    this.layoutMenuRequest = { x, y, seq: ++this.layoutMenuSeq };
+  }
+
+  closeLayoutMenu() {
+    if (this.layoutMenuRequest) this.layoutMenuRequest = null;
   }
 
   /** Sorts the whole queue in Rust and shows a confirmation toast. */
