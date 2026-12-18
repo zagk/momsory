@@ -22,11 +22,14 @@
     layout,
     panel,
     onchange,
+    onpreview,
   }: {
     layout: LayoutConfig;
     panel: Snippet<[PanelId]>;
     /** Called once after a splitter drag / double-click reset is released. */
     onchange: (root: LayoutNode, preset: string) => void;
+    /** Called during a row splitter drag so the host can grow the window before commit. */
+    onpreview?: (root: LayoutNode) => void;
   } = $props();
 
   interface SlotInfo {
@@ -211,9 +214,13 @@
         current.max,
         Math.max(current.min, Math.round(current.adjustStart + current.sign * delta)),
       );
+      if (current.sizes[current.adjustIndex] === next) return;
       const sizes = current.startSizes.slice();
       sizes[current.adjustIndex] = next;
       drag = { ...current, sizes };
+      if (current.direction === "row" && onpreview) {
+        onpreview(replaceSplitSizes(current.startRoot, current.path, sizes));
+      }
     };
 
     const finish = (commit: boolean) => {

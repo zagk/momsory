@@ -10,7 +10,7 @@
     resolveChromeTheme,
     type ChromePreviewState,
   } from "./lib/chrome";
-  import type { LayoutNode, PanelId } from "./lib/layout";
+  import type { LayoutConfig, LayoutNode, PanelId } from "./lib/layout";
   import {
     MIN_PLAYLIST_WIDTH,
     MIN_STAGE_WIDTH,
@@ -142,19 +142,54 @@
    * 560px skins need 900px, Classic needs 1120px; player-top presets need 900px
    * so the playlist stays 560px beside the library.
    */
-  const playerMinWidth = $derived(
-    Math.max(MIN_STAGE_WIDTH, player.skin?.skin.size.width ?? 0),
-  );
-  const windowMinWidth = $derived(
-    Math.max(
+  function minimumWindowWidth(layout: LayoutConfig): number {
+    const playerMinWidth = Math.max(
+      MIN_STAGE_WIDTH,
+      player.skin?.skin.size.width ?? 0,
+    );
+    return Math.max(
       MIN_WINDOW_WIDTH,
-      requiredWindowWidthForPanel(player.state.layout, "player", playerMinWidth),
-      requiredWindowWidthForPanel(player.state.layout, "playlist", MIN_PLAYLIST_WIDTH),
-    ),
-  );
+      requiredWindowWidthForPanel(layout, "player", playerMinWidth),
+      requiredWindowWidthForPanel(layout, "playlist", MIN_PLAYLIST_WIDTH),
+    );
+  }
+  const windowMinWidth = $derived(minimumWindowWidth(player.state.layout));
   let appliedMinWidth = 0;
   let pendingMinWidth = 0;
   let syncingMinSize = false;
+  let pendingGrowWidth = 0;
+  let growingWindow = false;
+
+  /**
+   * Grows the window while a splitter drag previews a wider library so the
+   * playlist/player column (and active skin) never shrinks below its minimum
+   * mid-drag. Only grows, never shrinks; the released layout updates min size.
+   */
+  function growWindowForPreview(targetWidth: number) {
+    if (targetWidth <= window.innerWidth) return;
+    pendingGrowWidth = Math.max(pendingGrowWidth, targetWidth);
+    if (growingWindow) return;
+    growingWindow = true;
+    void (async () => {
+      try {
+        while (pendingGrowWidth > window.innerWidth) {
+          const target = pendingGrowWidth;
+          const height = Math.max(MIN_WINDOW_HEIGHT, Math.round(window.innerHeight));
+          await getCurrentWindow().setSize(new LogicalSize(target, height));
+          if (pendingGrowWidth === target) pendingGrowWidth = 0;
+        }
+      } catch {
+        // Window API unavailable (plain browser preview) or window is closing.
+      } finally {
+        growingWindow = false;
+      }
+    })();
+  }
+
+  function previewLayout(root: LayoutNode) {
+    const target = minimumWindowWidth({ ...player.state.layout, root });
+    growWindowForPreview(target);
+  }
 
   async function syncWindowMinWidth() {
     if (syncingMinSize) return;
@@ -227,7 +262,7 @@
   data-chrome={chromeTheme.mode}
   style={chromeTheme.style}
 >
-  <DockLayout layout={player.state.layout} onchange={changeLayout}>
+  <DockLayout layout={player.state.layout} onchange={changeLayout} onpreview={previewLayout}>
     {#snippet panel(id)}
       {#if id === "library"}
         <Sidebar />
