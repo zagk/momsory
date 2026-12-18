@@ -455,6 +455,21 @@
     if (thumbTableEl) thumbTableEl.scrollTop = 0;
   });
 
+  // Virtual list windows (list & thumbnail-list) are derived from scroll state.
+  // A freshly mounted view starts at DOM scrollTop 0, so reset the remembered
+  // scroll offsets whenever the view changes; otherwise stale offsets would
+  // render spacer/window ranges far below the top and look like blank space.
+  let lastPlaylistView = player.state.playlistView;
+  $effect(() => {
+    const view = player.state.playlistView;
+    if (view === lastPlaylistView) return;
+    lastPlaylistView = view;
+    scrollTop = 0;
+    thumbScrollTop = 0;
+    if (tableEl) tableEl.scrollTop = 0;
+    if (thumbTableEl) thumbTableEl.scrollTop = 0;
+  });
+
   // ---- Pointer-based reordering (HTML5 DnD is reserved by Tauri for file drops) ----
   let draggingIndex = $state<number | null>(null);
   let dragTarget = $state<{ index: number; after: boolean } | null>(null);
