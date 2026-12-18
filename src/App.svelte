@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { getCurrentWindow } from "@tauri-apps/api/window";
+  import { LogicalSize } from "@tauri-apps/api/dpi";
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { player } from "./lib/player.svelte";
   import { api } from "./lib/ipc/api";
@@ -10,6 +11,13 @@
     type ChromePreviewState,
   } from "./lib/chrome";
   import type { LayoutNode, PanelId } from "./lib/layout";
+  import {
+    MIN_PLAYLIST_WIDTH,
+    MIN_STAGE_WIDTH,
+    MIN_WINDOW_HEIGHT,
+    MIN_WINDOW_WIDTH,
+    requiredWindowWidthForPanel,
+  } from "./lib/layout";
   import Sidebar from "./components/Sidebar.svelte";
   import NowPlaying from "./components/NowPlaying.svelte";
   import Equalizer from "./components/Equalizer.svelte";
@@ -125,6 +133,60 @@
   function changeLayout(root: LayoutNode, preset: string) {
     void player.setLayout({ ...player.state.layout, root, preset });
   }
+
+  /**
+   * Minimum window width that keeps the playlist at least 560px wide and the
+   * player stage unclipped (560px floor or the active skin's authored width,
+   * e.g. Classic 768px). Fixed row siblings such as the 310px library and dock
+   * spacing for the current layout are added. Default layout: Modern and
+   * 560px skins need 900px, Classic needs 1120px; player-top presets need 900px
+   * so the playlist stays 560px beside the library.
+   */
+  const playerMinWidth = $derived(
+    Math.max(MIN_STAGE_WIDTH, player.skin?.skin.size.width ?? 0),
+  );
+  const windowMinWidth = $derived(
+    Math.max(
+      MIN_WINDOW_WIDTH,
+      requiredWindowWidthForPanel(player.state.layout, "player", playerMinWidth),
+      requiredWindowWidthForPanel(player.state.layout, "playlist", MIN_PLAYLIST_WIDTH),
+    ),
+  );
+  let appliedMinWidth = 0;
+  let pendingMinWidth = 0;
+  let syncingMinSize = false;
+
+  async function syncWindowMinWidth() {
+    if (syncingMinSize) return;
+    syncingMinSize = true;
+    try {
+      while (pendingMinWidth !== appliedMinWidth) {
+        const target = pendingMinWidth;
+        const win = getCurrentWindow();
+        await win.setMinSize(new LogicalSize(target, MIN_WINDOW_HEIGHT));
+        appliedMinWidth = target;
+        if (window.innerWidth < target) {
+          await win.setSize(
+            new LogicalSize(
+              target,
+              Math.max(MIN_WINDOW_HEIGHT, Math.round(window.innerHeight)),
+            ),
+          );
+        }
+      }
+    } catch {
+      // Window API unavailable (plain browser preview) or window is closing.
+    } finally {
+      syncingMinSize = false;
+    }
+  }
+
+  $effect(() => {
+    const target = windowMinWidth;
+    if (target === pendingMinWidth) return;
+    pendingMinWidth = target;
+    void syncWindowMinWidth();
+  });
 
   const scanPercent = $derived.by(() => {
     const progress = player.state.scanProgress;

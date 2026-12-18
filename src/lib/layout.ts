@@ -38,6 +38,19 @@ export const MIN_PLAYER_HEIGHT = 140;
 export const MIN_PLAYLIST_HEIGHT = 120;
 export const MIN_PANEL_SIZE = 40;
 export const MAX_PANEL_SIZE = 4000;
+/** Playlist pane never shrinks below this width in any layout preset. */
+export const MIN_PLAYLIST_WIDTH = 560;
+/** Player stage floor (Modern or any skin); wider skins raise it to their authored width. */
+export const MIN_STAGE_WIDTH = 560;
+/** Baseline window minimums (kept in sync with src-tauri/tauri.conf.json). */
+export const MIN_WINDOW_WIDTH = 860;
+export const MIN_WINDOW_HEIGHT = 560;
+/** App padding and dock gap match App.svelte / DockLayout.svelte (14px, compact 10px <= 940px). */
+const APP_PADDING = 14;
+const APP_PADDING_COMPACT = 10;
+const DOCK_GAP = 14;
+const DOCK_GAP_COMPACT = 10;
+const COMPACT_BREAKPOINT = 940;
 
 export interface LayoutPresetInfo {
   id: string;
@@ -210,6 +223,49 @@ export function findPanelSize(node: LayoutNode, panel: PanelId): LayoutSize | nu
     if (nested !== null) return nested;
   }
   return null;
+}
+
+function containsPanel(node: LayoutNode, panel: PanelId): boolean {
+  return node.type === "panel" ? node.panel === panel : node.children.some((child) => containsPanel(child, panel));
+}
+
+/**
+ * Minimum inner window width that keeps one panel at least `minWidth` px wide
+ * for this layout. Walks the path from the root to the panel leaf: fixed
+ * siblings in row splits plus their dock gaps and app padding are added to
+ * the panel width. Hidden panels take no space. The compact spacing (<= 940px)
+ * is used whenever its result fits that breakpoint, otherwise regular spacing
+ * applies.
+ */
+export function requiredWindowWidthForPanel(
+  layout: LayoutConfig,
+  target: PanelId,
+  minWidth: number,
+): number {
+  if (findPanelHidden(layout.root, target)) return 0;
+  let fixedSiblings = 0;
+  let rowGaps = 0;
+  let node: LayoutNode = layout.root;
+  while (node.type === "split") {
+    const pathIndex = node.children.findIndex((child) => containsPanel(child, target));
+    if (pathIndex < 0) return 0;
+    if (node.direction === "row") {
+      const visible = node.children
+        .map((child, index) => ({ child, index }))
+        .filter(({ child }) => !(child.type === "panel" && child.hidden));
+      rowGaps += Math.max(0, visible.length - 1);
+      for (const { index } of visible) {
+        if (index === pathIndex) continue;
+        const size = node.sizes[index] ?? "fill";
+        if (typeof size === "number") fixedSiblings += size;
+      }
+    }
+    node = node.children[pathIndex];
+  }
+  const compactNeed =
+    minWidth + fixedSiblings + rowGaps * DOCK_GAP_COMPACT + APP_PADDING_COMPACT * 2;
+  if (compactNeed <= COMPACT_BREAKPOINT) return compactNeed;
+  return minWidth + fixedSiblings + rowGaps * DOCK_GAP + APP_PADDING * 2;
 }
 
 export function layoutLibraryWidth(layout: LayoutConfig): number | null {
