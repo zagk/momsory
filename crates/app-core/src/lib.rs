@@ -2970,6 +2970,26 @@ impl AppCore {
         Ok(true)
     }
 
+    /// Removes every configured music folder/source and all queued tracks from
+    /// the library. Files on disk are untouched; removed tracks are remembered
+    /// in `excludedTracks` (re-adding a folder restores them). Returns how many
+    /// queued tracks were removed.
+    pub fn remove_all_sources(&mut self) -> Result<usize, String> {
+        let count = self.queue.len();
+        if count == 0 && self.settings.sources.is_empty() {
+            return Ok(0);
+        }
+        if count > 0 {
+            let indices: Vec<usize> = (0..count).collect();
+            self.remove_indices(&indices, true);
+        }
+        self.settings.sources.clear();
+        self.state_dirty = true;
+        self.persist_order();
+        self.save_settings();
+        Ok(count)
+    }
+
     /// Sorts the queue in place by `key` (ascending or descending) and saves the
     /// new order. The playing track keeps playing: `current_index` follows it,
     /// shuffle order is rebuilt around it and gapless next-track is rescheduled.

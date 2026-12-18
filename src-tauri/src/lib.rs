@@ -378,6 +378,11 @@ fn remove_source(state: State<'_, CoreState>, path: String) -> Result<bool, Stri
 }
 
 #[tauri::command]
+fn remove_all_sources(state: State<'_, CoreState>) -> Result<usize, String> {
+    lock_core(&state)?.remove_all_sources()
+}
+
+#[tauri::command]
 fn set_spectrum_active(state: State<'_, CoreState>, active: bool) -> Result<(), String> {
     lock_core(&state)?.set_spectrum_active(active);
     Ok(())
@@ -945,6 +950,7 @@ pub fn run() {
             delete_track,
             delete_folder,
             remove_source,
+            remove_all_sources,
             set_spectrum_active,
             clear_error,
             move_track,

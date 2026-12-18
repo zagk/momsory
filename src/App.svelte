@@ -189,7 +189,7 @@
 
   {#if player.state.scanning && player.state.queue.length > 0}
     {@const progress = player.state.scanProgress}
-    <div class="scan-banner" role="status" aria-live="polite">
+    <div class="scan-banner" role="status" aria-live="polite" data-tauri-drag-region="true">
       <span class="scan-banner-label">
         {scanPercent !== null ? `음악을 불러오는 중… ${scanPercent}%` : "음악을 불러오는 중…"}
       </span>

@@ -56,7 +56,7 @@
     player.setVolume(Number((event.currentTarget as HTMLInputElement).value));
   }
 
-  // Mouse wheel over the volume slider: one notch (100 delta) = 5% volume.
+  // Mouse wheel over the volume slider: one notch (100 delta) = 1% volume.
   // Small trackpad deltas accumulate until they reach a notch.
   let volumeWheelAccum = 0;
   function onVolumeWheel(event: WheelEvent) {
@@ -68,7 +68,7 @@
     volumeWheelAccum -= steps * 100;
     const next = Math.min(
       1,
-      Math.max(0, Math.round((player.state.volume - steps * 0.05) * 100) / 100),
+      Math.max(0, Math.round((player.state.volume - steps * 0.01) * 100) / 100),
     );
     player.setVolume(next);
   }

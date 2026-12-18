@@ -1238,6 +1238,21 @@ class PlayerStore {
     }
   }
 
+  /** Removes every configured source and queued track (files stay on disk). */
+  async removeAllSources(): Promise<boolean> {
+    try {
+      const count = await api.removeAllSources();
+      await this.refreshState();
+      this.showNotice(
+        count > 0 ? `음악 폴더를 모두 제거했습니다 (${count}곡)` : "음악 폴더를 모두 제거했습니다",
+      );
+      return true;
+    } catch (error) {
+      this.reportError(error);
+      return false;
+    }
+  }
+
   /** Opens Explorer with the track's folder and highlights the file. */
   async revealInExplorer(track: Track) {
     try {

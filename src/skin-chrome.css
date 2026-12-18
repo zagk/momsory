@@ -87,6 +87,18 @@
   color: var(--od-muted) !important;
 }
 
+.app[data-chrome="odyssey"] .sidebar .lib-collapse-btn {
+  background: var(--od-dark) !important;
+  border-color: var(--od-dark-line) !important;
+  color: #cfc3b2 !important;
+}
+
+.app[data-chrome="odyssey"] .sidebar .lib-collapse-btn:hover:not(:disabled) {
+  background: var(--od-dark-2) !important;
+  border-color: var(--od-orange) !important;
+  color: var(--od-cream) !important;
+}
+
 .app[data-chrome="odyssey"] .sidebar .root-path {
   color: var(--od-ink-soft) !important;
   border-bottom: 1px solid rgba(61, 52, 46, 0.16);
@@ -1059,4 +1071,16 @@
 
 .app[data-chrome="odyssey"] .opt-scan .scan-bar {
   background: #e1d8c8 !important;
+}
+
+.app[data-chrome="odyssey"] .opt-remove-all {
+  background: rgba(200, 57, 43, 0.08) !important;
+  border-color: rgba(200, 57, 43, 0.35) !important;
+  color: #a5342a !important;
+}
+
+.app[data-chrome="odyssey"] .opt-remove-all:hover:not(:disabled) {
+  background: rgba(200, 57, 43, 0.16) !important;
+  border-color: rgba(200, 57, 43, 0.6) !important;
+  color: #8d2119 !important;
 }

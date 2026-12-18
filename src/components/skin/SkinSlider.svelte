@@ -95,7 +95,7 @@
     else runAction(element.action, next);
   }
 
-  // Mouse wheel over a volume slider: one notch (100 delta) = 5% volume.
+  // Mouse wheel over a volume slider: one notch (100 delta) = 1% volume.
   // Seek bars intentionally ignore the wheel.
   function onWheel(event: WheelEvent) {
     if (isSeek || inactive) return;
@@ -107,7 +107,7 @@
     wheelAccum -= steps * 100;
     const next = Math.min(
       1,
-      Math.max(0, Math.round((currentValue - steps * 0.05) * 100) / 100),
+      Math.max(0, Math.round((currentValue - steps * 0.01) * 100) / 100),
     );
     if (Math.abs(next - currentValue) > 1e-6) runAction(element.action, next);
   }

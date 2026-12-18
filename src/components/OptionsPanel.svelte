@@ -15,6 +15,7 @@
 
   let version = $state("");
   let folderBusy = $state(false);
+  let clearBusy = $state(false);
   let storageBusy = $state(false);
 
   const scanning = $derived(player.state.scanning || player.scanning);
@@ -85,6 +86,28 @@
     }
   }
 
+  async function removeAllSources() {
+    if (clearBusy || folderBusy || scanning) return;
+    if (player.state.sources.length === 0 && player.state.queue.length === 0) return;
+    if (player.state.confirmDelete) {
+      const ok = await player.askConfirm({
+        title: "음악 폴더 모두 제거",
+        message: "모든 음악 폴더와 곡을 라이브러리에서 제거할까요?",
+        detail: "파일은 삭제되지 않고 라이브러리에서만 제외됩니다.",
+        confirmLabel: "모두 제거",
+        cancelLabel: "취소",
+        tone: "normal",
+      });
+      if (!ok) return;
+    }
+    clearBusy = true;
+    try {
+      await player.removeAllSources();
+    } finally {
+      clearBusy = false;
+    }
+  }
+
   function openPlugins() {
     player.closeOptions();
     player.openPluginPanel();
@@ -124,25 +147,34 @@
       <section class="opt-section">
         <div class="opt-title-row">
           <h3>음악 폴더</h3>
-          <button
-            type="button"
-            class="opt-primary"
-            onclick={() => void addFolder()}
-            disabled={scanning || folderBusy}
-            title="음악 폴더를 선택하면 하위 폴더의 오디오 파일을 모두 읽어 폴더별로 정리합니다"
-          >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-              <path d="M12 11v5M9.5 13.5h5" />
-            </svg>
-            {player.state.scanning
-              ? scanPercent !== null
-                ? `불러오는 중… ${scanPercent}%`
-                : "불러오는 중…"
-              : player.scanning
-                ? "불러오는 중…"
-                : "음악 폴더 추가"}
-          </button>
+          <div class="opt-title-actions">
+            <button
+              type="button"
+              class="opt-remove-all"
+              onclick={() => void removeAllSources()}
+              disabled={clearBusy || folderBusy || scanning || (player.state.sources.length === 0 && player.state.queue.length === 0)}
+              title="등록된 모든 음악 폴더와 곡을 라이브러리에서 제거합니다 (파일은 삭제하지 않음)"
+            >모두 제거</button>
+            <button
+              type="button"
+              class="opt-primary"
+              onclick={() => void addFolder()}
+              disabled={scanning || folderBusy || clearBusy}
+              title="음악 폴더를 선택하면 하위 폴더의 오디오 파일을 모두 읽어 폴더별로 정리합니다"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+                <path d="M12 11v5M9.5 13.5h5" />
+              </svg>
+              {player.state.scanning
+                ? scanPercent !== null
+                  ? `불러오는 중… ${scanPercent}%`
+                  : "불러오는 중…"
+                : player.scanning
+                  ? "불러오는 중…"
+                  : "음악 폴더 추가"}
+            </button>
+          </div>
         </div>
         <p class="opt-desc">
           음악 폴더를 지정하면 하위 폴더까지 모든 오디오 파일을 자동으로 읽어 폴더별로 정리합니다.
@@ -569,6 +601,37 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
+  }
+
+  .opt-title-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+  }
+
+  .opt-remove-all {
+    height: 28px;
+    padding: 0 9px;
+    border-radius: 8px;
+    background: rgba(255, 112, 112, 0.08);
+    border: 1px solid rgba(255, 112, 112, 0.28);
+    color: #f2a3a3;
+    font-size: 10.5px;
+    font-weight: 600;
+    white-space: nowrap;
+    transition: background 0.12s, border-color 0.12s, color 0.12s;
+  }
+
+  .opt-remove-all:hover:not(:disabled) {
+    background: rgba(255, 112, 112, 0.18);
+    border-color: rgba(255, 112, 112, 0.5);
+    color: #ffc1c1;
+  }
+
+  .opt-remove-all:disabled {
+    opacity: 0.4;
+    cursor: default;
   }
 
   .opt-primary {

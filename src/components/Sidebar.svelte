@@ -88,6 +88,22 @@
     collapsed = { ...collapsed, [key]: !collapsed[key] };
   }
 
+  const allCollapsed = $derived(
+    groups.length > 0 && groups.every((group) => Boolean(collapsed[group.key])),
+  );
+
+  /** Toggle every library folder: collapse all → expand all → collapse all (list view only). */
+  function toggleAllFolders() {
+    if (libraryView !== "list" || groups.length === 0) return;
+    if (allCollapsed) {
+      collapsed = {};
+      return;
+    }
+    const next: Record<string, boolean> = {};
+    for (const group of groups) next[group.key] = true;
+    collapsed = next;
+  }
+
   /** Folder cards (grid / wide thumbnail) play the first track of the folder. */
   function playFolder(group: FolderGroup) {
     const first = group.items[0];
@@ -284,6 +300,27 @@
           {player.state.queue.length}곡
         {/if}
       </span>
+      <button
+        type="button"
+        class="lib-collapse-btn"
+        onclick={toggleAllFolders}
+        disabled={libraryView !== "list" || groups.length === 0}
+        aria-label={allCollapsed ? "모든 폴더 펼치기" : "모든 폴더 접기"}
+        title={libraryView === "list"
+          ? allCollapsed
+            ? "모든 폴더 펼치기 (리스트형)"
+            : "모든 폴더 접기 (리스트형)"
+          : "폴더 접기/펼치기는 라이브러리 리스트형에서만 사용할 수 있습니다"}
+      >
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+          {#if allCollapsed}
+            <path d="M8.5 11.5 12 15l3.5-3.5M8.5 15.5 12 19l3.5-3.5" />
+          {:else}
+            <path d="M8.5 14.5 12 11l3.5 3.5M8.5 18.5 12 15l3.5 3.5" />
+          {/if}
+        </svg>
+      </button>
     </div>
 
     {#if player.state.queue.length === 0}
@@ -617,6 +654,30 @@
     font-weight: 500;
     letter-spacing: 0;
     color: var(--dim);
+  }
+
+  .lib-collapse-btn {
+    flex: none;
+    width: 24px;
+    height: 24px;
+    display: grid;
+    place-items: center;
+    border-radius: 7px;
+    background: #0d1217;
+    border: 1px solid #1f2935;
+    color: #93a4b8;
+    transition: color 0.12s, border-color 0.12s, background 0.12s;
+  }
+
+  .lib-collapse-btn:hover:not(:disabled) {
+    color: #ffd08a;
+    border-color: rgba(255, 164, 43, 0.4);
+    background: rgba(255, 164, 43, 0.06);
+  }
+
+  .lib-collapse-btn:disabled {
+    opacity: 0.35;
+    cursor: default;
   }
 
   .root-path {

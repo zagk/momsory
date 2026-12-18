@@ -155,6 +155,7 @@
   - **창 너비 드래그 조절**: 사이드바 오른쪽 경계의 핸들(`.lib-resizer`, `role="separator"`, `col-resize` 커서)을 좌우로 드래그하면 라이브러리 창이 220~560px 범위에서 실시간으로 조절되고(`App.svelte`가 그리드 열 너비를 직접 갱신, 드래그 중 주황색 핸들 강조), 놓을 때 `set_library_width`로 설정 저장. **더블클릭**하면 310px로 초기화. 창 너비 변경은 라이브러리 보기·메이슨리 열 수·반응형 스킨이 즉시 재계산됨
   - 하단 풋터에는 **옵션** 버튼만 두고(기존 `Space` 키 힌트 텍스트 제거), 플러그인·자동 시작·폴더 감시·스킨·업데이트는 모두 옵션 패널로 이동
   - 브랜드 헤더가 테두리 없는 창의 타이틀 바 역할 — 드래그로 창 이동, 우측 `─`/`✕` 버튼으로 최소화/닫기(닫기는 `종료 시 트레이` 설정에 따라 트레이 숨김 또는 완전 종료)
+  - **라이브러리 폴더 순서·접기 토글**: 섹션 헤더 오른쪽의 `.lib-collapse-btn` 아이콘 버튼(플레이리스트의 모든 폴더 접기 아이콘과 동일) — 리스트형에서만 활성화되어 한 번 클릭하면 모든 폴더를 접고(`aria-label="모든 폴더 접기"` → `"모든 폴더 펼치기"`, 화살표 아래쪽), 다시 클릭하면 모두 펼침. 그리드·썸네일 리스트형에서는 비활성(툴팁 안내)
   - **라이브러리 폴더 순서 드래그(폴더만, 곡 제외 · 재생목록과 독립)**: 리스트형 폴더 제목(`.dir-name`)·그리드 타일 제목(`.lib-title`)·썸네일 리스트형 제목(`.lib-thumb-title`)을 **포인터로 끌어** 폴더 순서를 변경(`⋮⋮` 핸들 없음, 제목 커서 `grab`). 라이브러리는 자체 폴더 순서(`libraryFolderOrder`)만 바꾸며(`set_library_folder_order`, `moveLibraryFolder`), **재생목록 큐·`trackOrder`·재생목록 그룹 순서에는 영향을 주지 않음**. 반대로 재생목록에서 폴더/곡을 드래그하거나 정렬해도 라이브러리 폴더 순서는 그대로 유지됨(초기 라이브러리 폴더 순서는 스캔/추가 시점에 독립 스냅샷으로 저장되고, 새 폴더는 뒤에 추가·삭제된 폴더는 제거됨). 드롭 대상 폴더에 before/after 주황 인디케이터 표시, 드래그 후 클릭(재생/접기)은 억제. 라이브러리 곡 행(`.track-btn`)은 드래그 대상이 아니며 클릭 재생만 지원
   - **Now Playing 상단 바**: 패널 전체(상단 바·커버·제목/아티스트/파일·스펙트럼)에 `data-tauri-drag-region`을 지정해 Now Playing 영역을 클릭·드래그해도 창 이동 가능. 상단 바 왼쪽은 드래그 영역만 두고(삭제 버튼 없음), 오른쪽에 `─`(최소화)·`✕`(닫기) 버튼만 추가(사이드바 브랜드 헤더의 기존 버튼과 동일 동작). `CoverImage`에 `dragRegion` prop 추가
   - **드래그 영역 더블클릭 최대화/복원 후 드래그 수정**: Tauri 기본 드래그 스크립트 대신 `player.installDragRegions()`가 window 캡처 단계 `mousedown`을 직접 처리 — `detail === 2`만 `toggleMaximize()`(최대화 ↔ 원위치 복원)로 처리하고, 그 외 클릭(`detail` 1·3 이상 포함)은 최대화 상태가 아닐 때 `startDragging()` 실행(최대화 상태의 첫 클릭은 복원 더블클릭을 위해 건너뜀). 이로써 "더블클릭 최대화 → 더블클릭 복원 → 바로 드래그"가 항상 동작(기본 스크립트가 `detail >= 3`을 무시하거나 최대화 중 드래그를 시작해 멈추던 문제 해결). 버튼·입력 등 클릭 가능한 요소는 드래그 영역에서 제외
@@ -174,7 +175,7 @@
 - **자동 업데이트 UI** (`UpdateDialog.svelte`): 옵션 → **업데이트** → 모달에서 `확인 중` / `최신 버전(vX)` / `새 버전 vY 사용 가능`(현재 버전·게시일·릴리스 노트·`지금 설치`) / `다운로드 중`(진행률 바 `role="progressbar"`·`aria-valuenow`·MB) / `설치 프로그램을 실행하는 중` / `완료` / `오류`(한국어 메시지 + `다시 확인`)를 표시. `updater:progress` 이벤트 구독, Esc·✕ 닫기(다운로드·설치 중에는 잠금), 오류 화면에 엔드포인트 설정·`MOMSORY_UPDATER_ENDPOINT` 안내 표시
 - **폴더 추가**: 옵션의 "음악 폴더 추가" 버튼(다중 선택) 또는 **창으로 폴더/파일 드래그&드롭** → 대기열에 추가(기존 재생 유지). 드래그 중 오버레이 표시
 - **Now Playing**: 커버 아트(자동 인식) 또는 회전 바이닐, 메타데이터, 형식 배지, 실시간 스펙트럼 캔버스(기본 바 또는 **활성 시각화 플러그인**)
-- **Transport**: 이전/재생·일시정지/다음/정지, 시크, 볼륨(뮤트·**볼륨 슬라이더 위에서 마우스 휠로 5%/노치 조절** — 작은 트랙패드 델타는 100단위로 누적, 스킨 볼륨 슬라이더도 동일; 시크바는 휠 무시), **셔플·반복(off→all→one)·EQ 토글·ReplayGain 전환(끔→트랙 `T`→앨범 `A`)**
+- **Transport**: 이전/재생·일시정지/다음/정지, 시크, 볼륨(뮤트·**볼륨 슬라이더 위에서 마우스 휠로 1%/노치 조절** — 작은 트랙패드 델타는 100단위로 누적, 스킨 볼륨 슬라이더도 동일; 시크바는 휠 무시), **셔플·반복(off→all→one)·EQ 토글·ReplayGain 전환(끔→트랙 `T`→앨범 `A`)**
 - **이퀄라이저 패널**: 10밴드 세로 슬라이더(±12dB, 실시간 반영), 프리셋 8종 + 초기화, ON/OFF
 - **재생목록** (루트에 `--pl-title-size/color`, `--pl-track-size/color`, `--pl-thumb-scale` CSS 변수를 설정해 화면 설정을 즉시 반영):
   - **리스트 보기**: **폴더(앨범)별 그룹**으로 표시 — 각 그룹 헤더(`.pl-group`, 38px)에 접기/펼치기 화살표·폴더 아이콘·폴더 제목·`N곡 · 총 길이`를 표시하고 클릭으로 곡 목록을 접기/펼치기(접힘 상태 유지). 폴더 제목과 곡 행(제목·아티스트·앨범)에 앨범 제목/노래 목록의 크기·색 적용, 현재 곡 이퀄라이저 애니메이션
@@ -418,7 +419,7 @@ cargo test -p momsory --lib
 target\debug\skin.exe validate skins\classic-demo
 ```
 
-> 현재 자동 테스트 **78개 통과**: `app-core` 41(단위 6 + 통합 35), `audio-core` 11, `skin-core` 17, `plugin-host` 6, `momsory` 라이브러리 3(SMTC). `npm run check` 0 errors / 0 warnings.
+> 현재 자동 테스트 **79개 통과**: `app-core` 42(단위 6 + 통합 36), `audio-core` 11, `skin-core` 17, `plugin-host` 6, `momsory` 라이브러리 3(SMTC). `npm run check` 0 errors / 0 warnings.
 - `audio-core` 테스트는 실제 출력 장치가 필요하며, 볼륨 0으로 생성한 WAV를 재생해
   디코딩→리샘플→EQ→스펙트럼→출력→종료→일시정지→시크를 검증합니다.
 - `audio-core`의 ReplayGain 단위 테스트(감쇠 변환·피크 리미팅·부스트 무시), 갭리스 E2E(예약한 다음 WAV가 같은 ring에서 이어지고 `TrackAdvanced` 경계가 맞으며 첫 스트림에 `TrackEnded`가 오지 않음, 경계 후 위치 리셋), 플러그인 체인 E2E를 포함합니다.
@@ -438,6 +439,7 @@ target\debug\skin.exe validate skins\classic-demo
 - `app-core`의 `panel_visibility_toggles_persist_and_default_visible`은 `libraryHidden`/`playlistHidden` 기본 false, `set_library_hidden(true)` 시 dirty 스냅샷·같은 값 반복은 dirty 아님, `set_playlist_hidden(true)` 설정 파일 저장, 재시작 복원, 다시 표시, 필드 없는 이전 설정의 기본 표시를 검증합니다.
 - `app-core`의 `library_folder_order_is_independent_from_playlist_order`는 3폴더×2곡에서 초기 `libraryFolderOrder`가 큐 폴더 순서로 저장되는지, 재생목록 `move_folder(C→A 앞)` 후 큐는 `C,A,B`로 바뀌어도 `libraryFolderOrder`는 `A,B,C` 그대로인지, 라이브러리 `set_library_folder_order(C,B,A)` 후 라이브러리 순서만 바뀌고 큐 순서는 `C,A,B` 그대로인지, 중복/빈/없는 키가 정리되고 누락 폴더가 뒤에 추가되는지(`[B, missing, B]` → `B,C,A`), 재시작 후 큐 순서와 라이브러리 순서가 각각 독립적으로 복원되는지 검증합니다.
 - `app-core`의 `background_add_scan_reports_progress_and_appends_tracks`는 `begin_add_scan`이 `scanning=true`·`scanProgress={0,0}`으로 시작하고 스캔 중 중복 시작을 거부하는지, `run_add_paths_scan`이 락 밖에서 `(0,3)…(3,3)` 진행률을 보고하고 3트랙을 반환하는지, 스캔 중 기존 큐가 유지되는지, `finish_add_paths_scan` 후 큐 3트랙·소스 등록·`scanning=false`·설정 `sources`/`trackOrder` 저장·같은 폴더 재추가 시 중복 0인지, 없는 경로는 즉시 오류로 `scanning=false` 유지인지 검증합니다. `background_add_scan_cancel_keeps_partial_tracks_and_clears_state`는 6파일 스캔 중 첫 파일 읽고 취소 시 `cancelled=true`·`scanned=1`·부분 1트랙만 반환·`finish` 후 큐 1트랙·소스 등록·`scanning=false`·`scanProgress=None`을 검증합니다.
+- `app-core`의 `remove_all_sources_clears_library_and_readding_restores`는 2개 소스·3트랙(재생 중)에서 `remove_all_sources()`가 큐·소스·현재 곡·재생 상태·`libraryFolderOrder`를 비우고(3곡 제거), 파일은 유지되며 `excludedTracks` 3개·설정 `sources`/`trackOrder` 빈 배열 저장, 빈 상태에서 재호출 시 0 반환(멱등), 첫 폴더를 다시 추가하면 해당 폴더의 제외 항목만 지워져 2트랙 복원·`excludedTracks` 1개(다른 폴더는 제외 유지)를 검증합니다.
 - `app-core`의 `save_user_skin_roundtrip_and_validation`은 `chrome: "odyssey"` 프리셋과 기본 `responsive=true`가 저장·재로드되고 알 수 없는 크롬 프리셋(`"neon"`)이 거부되는지도 확인합니다.
 - `app-core`의 `appearance_settings_are_sanitized_and_persist`는 두 팬의 기본값(`13px / #e3eaf2 / 12.5px / #c6d2e0 / 100%`), 라이브러리 범위 클램프(제목 99→24, 트랙 1→9, 썸네일 999→160)·색 정규화(`#AbCdEf`→`#abcdef`)·잘못된 색 기본값 폴백, 다른 팬 미변경, 재생목록 유효 값 저장(`"appearance"`의 `titleSize/titleColor/...`), 재시작 복원, `NaN` 크기 기본값 폴백·잘못된 색 기본값·범위 밖 클램프, 설정 파일의 잘못된 저장값 로드 시 정규화, 이전 설정 파일의 기본값을 검증합니다.
 - `app-core`의 `close_to_tray_defaults_on_and_persists`는 기본 `true`, `set_close_to_tray(false)` 후 스냅샷·`closeToTray:false` 저장·재시작 복원, 다시 켜기, 필드 없는 이전 설정 파일의 기본 `true`를 검증합니다.
@@ -578,10 +580,15 @@ target\debug\skin.exe validate skins\classic-demo
     - 옵션 모달을 연 상태에서 `add_paths` 호출: **IPC 명령이 2.9ms 만에 반환**(백그라운드 워커 시작 후 즉시 반환, UI 프리징 없음)
     - 스캔 중 UI: 옵션 패널 `.opt-scan` 표시(`음악을 불러오는 중… 0%`, `0 / 5000곡`, `스캔 취소` 버튼), 추가 버튼 `불러오는 중… 0%`로 비활성, 기존 큐가 있으므로 상단 중앙 `.scan-banner`도 표시(`불러오는 중… 0%`·취소 버튼)·스크린샷(`r25-scanning.png`). 스캔 중 `set_volume(0.66)` 14ms·`get_state` 7ms로 정상 응답(큐는 아직 4곡, `scanning=true`, `0/5000`)
     - 완료: 추가 반환 후 약 2.0초 뒤 `scanning=false`·큐 **5004곡**·소스 2개·`volume=0.66` 유지, 옵션 진행률/배너 사라짐·추가 버튼 `음악 폴더 추가`로 복귀, 설정 `sources` 2개·`trackOrder` 5004개 저장, stderr `[scan] 음악 폴더 추가 완료: 5000/5000곡 (+5000)`·스크린샷(`r25-done.png`), `Ctrl+Q` 종료·사용자 설정 원상 복구
+  - 26차(휠 1% 단위·라이브러리 폴더 접기 토글·옵션 모두 제거·10폴더 드롭 후 최대화/복원 창 이동 수정): 디버그 앱 8곡·4폴더 + 10폴더×1000파일 픽스처 + CDP + 실제 Win32 마우스 입력 + 스크린샷:
+    - **휠 1%**: Modern Transport 볼륨 슬라이더에서 `mouseWheel deltaY=-100` → `volume=0.71`·표시 `71`, `+100` → `0.70`·`70`. Odyssey 스킨 볼륨 슬라이더에서도 `0.70→0.71→0.70` 확인
+    - **라이브러리 폴더 접기**: 헤더 오른쪽 `.lib-collapse-btn`(초기 `모든 폴더 접기`, 활성, right=307/headRight=315) 클릭 → 곡 행 0·4폴더 `aria-expanded=false`·라벨 `모든 폴더 펼치기`, 다시 클릭 → 8곡 행 복귀·라벨 `모든 폴더 접기`, 그리드 보기에서는 `disabled=true`
+    - **옵션 모두 제거**: `.opt-remove-all`(`모두 제거`)이 `.opt-primary`(`음악 폴더 추가`) 왼쪽 같은 줄에 배치. 클릭 시 확인 창(`음악 폴더 모두 제거` / `모든 음악 폴더와 곡을 라이브러리에서 제거할까요?` / `모두 제거`·`취소`), 취소 시 8곡·소스 1개 유지. 다시 클릭→확인 시 큐 0·소스 0·파일 유지·빈 안내 표시, 옵션 닫고 같은 폴더를 `add_paths`로 다시 추가하면 8곡 복원
+    - **10폴더 드롭 + 최대화/복원 + 창 이동**: 10개 폴더×1000파일을 한 번에 `add_paths`로 추가(스캔 중 `.scan-banner` 표시, `data-tauri-drag-region="true"`). 스캔 중 실제 마우스 더블클릭(NowPlaying 드래그 영역) → 최대화(`IsZoomed=true`), 다시 더블클릭 → 복원(`IsZoomed=false`, 배너 유지). 이어 **스캔 배너 자체를 실제 마우스로 드래그** → 창 `(44,24)` 이동, NowPlaying 상단 드래그 영역 드래그 → `(32,18)` 이동 확인(이전에는 배너가 상단 중앙 드래그 영역을 가려 창 이동이 막혔음). `Ctrl+Q` 종료, 사용자 설정·인덱스·창 상태 원상 복구
 
 - **옵션 패널 · 보기 방식 · 음악 폴더 관리**:
   - 사이드바 하단의 플러그인·자동 시작·폴더 감시·스킨·업데이트를 모두 **옵션** 모달(`OptionsPanel.svelte`)로 이동(풋터에는 옵션 버튼만, `Space` 힌트 텍스트 제거). 옵션에서 플러그인 관리자·스킨 메이커·업데이트 모달을 열면 옵션은 자동으로 닫힘
-  - 옵션의 `음악 폴더 추가`는 네이티브 폴더 선택 다이얼로그(다중 선택)로 `add_paths`를 호출해 하위 폴더의 모든 오디오 파일을 폴더별로 자동 인식(스캔은 백그라운드 스레드에서 진행되고 진행률·취소 UI 표시), 소스 목록의 ✕는 `remove_source`로 소스와 곡을 제거하고 설정에 저장
+  - 옵션의 `음악 폴더 추가`는 네이티브 폴더 선택 다이얼로그(다중 선택)로 `add_paths`를 호출해 하위 폴더의 모든 오디오 파일을 폴더별로 자동 인식(스캔은 백그라운드 스레드에서 진행되고 진행률·취소 UI 표시). 추가 버튼 왼쪽의 **`모두 제거`**(`.opt-remove-all`)는 등록된 모든 음악 폴더와 곡을 라이브러리에서 제거(파일은 유지, `remove_all_sources`, `excludedTracks`에 기록되어 폴더 재추가 시 복원, `삭제 시 확인` 설정에 따라 확인 창 표시). 소스 목록의 ✕는 `remove_source`로 소스와 곡을 제거하고 설정에 저장
   - 왼쪽 라이브러리: **리스트형 / 섬네일 – 사각 그리드 / 섬네일 리스트형(가로로 길게 제목 바탕에 섬네일)** 3개 아이콘 토글. 그리드 타일·썸네일 행 클릭 시 폴더 첫 곡 재생, 현재 폴더 강조, 실제 폴더 커버(없으면 CoverImage 폴백) 표시
   - 오른쪽 재생목록: 헤더의 4개 아이콘 토글 — **리스트형**(폴더별 그룹 헤더 + 접기/펼치기, 고정 높이 가상 스크롤) / **섬네일 그리드**(폴더 카드) / **섬네일 리스트형**(앨범당 사진 한 장 위에 헤더+전체 곡 행, 가상화) / **메이슨리 그리드**(폴더 카드에 전체 곡 목록, 가장 짧은 열 우선 배치)
   - 옵션의 `종료 시 트레이`(기본 켜짐)와 `화면 설정`(라이브러리·재생목록 각각 썸네일 60~160%, 앨범 제목·노래 목록 크기/색, 슬라이더 더블클릭으로 해당 값 기본값 초기화, 전체 `기본값` 초기화)이 `closeToTray`·`appearance` 설정으로 저장되어 재시작 후에도 유지

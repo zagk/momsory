@@ -59,6 +59,7 @@ export const api = {
   deleteFolder: (folderKey: string, toTrash: boolean) =>
     invoke<number>("delete_folder", { folderKey, toTrash }),
   removeSource: (path: string) => invoke<boolean>("remove_source", { path }),
+  removeAllSources: () => invoke<number>("remove_all_sources"),
   setSpectrumActive: (active: boolean) => invoke<void>("set_spectrum_active", { active }),
   clearError: () => invoke<void>("clear_error"),
   moveTrack: (from: number, to: number) => invoke<void>("move_track", { from, to }),

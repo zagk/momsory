@@ -2007,6 +2007,63 @@ fn move_folder_reorders_groups_keeps_current_and_persists() {
 }
 
 #[test]
+fn remove_all_sources_clears_library_and_readding_restores() {
+    let root = unique_root("remove-all-sources-test");
+    let first = root.join("first-album");
+    let second = root.join("second-album");
+    write_wav(&first.join("a.wav"), 22_050, 3_000, 440.0);
+    write_wav(&first.join("b.wav"), 22_050, 3_000, 480.0);
+    write_wav(&second.join("c.wav"), 22_050, 3_000, 560.0);
+    let config = root.join("config").join("settings.json");
+    let mut core = AppCore::new(Some(config.clone())).expect("audio device is required");
+    core.set_volume(0.0).expect("mute");
+    core.add_paths(&[
+        first.to_string_lossy().to_string(),
+        second.to_string_lossy().to_string(),
+    ])
+    .expect("add two sources");
+    core.play_index(0).expect("play first");
+    assert_eq!(core.state().queue.len(), 3);
+    assert_eq!(core.state().sources.len(), 2);
+
+    let removed = core.remove_all_sources().expect("remove all sources");
+    assert_eq!(removed, 3);
+    let state = core.state();
+    assert!(state.queue.is_empty());
+    assert!(state.sources.is_empty());
+    assert_eq!(state.status, PlaybackStatus::Stopped);
+    assert_eq!(state.current_index, None);
+    assert!(state.library_folder_order.is_empty());
+    // Files are untouched; removed tracks are remembered as excluded.
+    assert!(first.join("a.wav").is_file());
+    assert!(second.join("c.wav").is_file());
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("read settings")).expect("json");
+    assert_eq!(saved["excludedTracks"].as_array().map(Vec::len), Some(3));
+    assert!(saved["sources"].as_array().expect("sources").is_empty());
+    assert!(saved["trackOrder"].as_array().expect("trackOrder").is_empty());
+
+    // Idempotent when already empty.
+    assert_eq!(core.remove_all_sources().expect("remove empty"), 0);
+
+    // Re-adding an explicit folder clears its exclusions and restores its tracks.
+    core.add_paths(&[first.to_string_lossy().to_string()])
+        .expect("re-add first folder");
+    let restored = core.state();
+    assert_eq!(restored.queue.len(), 2);
+    assert_eq!(restored.sources.len(), 1);
+    let saved_after: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("read settings")).expect("json");
+    assert_eq!(
+        saved_after["excludedTracks"].as_array().map(Vec::len),
+        Some(1),
+        "second folder stays excluded"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn background_add_scan_reports_progress_and_appends_tracks() {
     use std::sync::atomic::AtomicBool;
     let root = unique_root("background-add-scan-test");
