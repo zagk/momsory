@@ -74,7 +74,7 @@
   }
 
   function toggleMute() {
-    player.setVolume(player.state.volume > 0 ? 0 : 0.7);
+    player.toggleMute();
   }
 </script>
 

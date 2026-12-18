@@ -148,7 +148,7 @@ export function runAction(name: string, value?: number, point?: { x: number; y: 
       player.toggleEqPanel();
       break;
     case "player.toggleMute":
-      player.setVolume(player.state.volume > 0 ? 0 : 0.7);
+      player.toggleMute();
       break;
     case "player.cycleReplayGain":
       void player.cycleReplayGain();
@@ -165,8 +165,8 @@ export function runAction(name: string, value?: number, point?: { x: number; y: 
         break;
       }
       player.requestLayoutMenu(
-        point ? point.x + 12 : window.innerWidth - 48,
-        point ? point.y + 8 : 44,
+        point ? point.x : window.innerWidth - 48,
+        point ? point.y : 44,
       );
       break;
     case "window.minimize":

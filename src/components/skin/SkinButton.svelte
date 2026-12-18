@@ -33,7 +33,8 @@
 
   function onClick(event: MouseEvent) {
     if (disabled) return;
-    runAction(element.action, undefined, { x: event.clientX, y: event.clientY });
+    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    runAction(element.action, undefined, { x: rect.right, y: rect.bottom });
   }
 </script>
 

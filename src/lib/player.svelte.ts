@@ -198,6 +198,7 @@ class PlayerStore {
   /** OS login autostart registration (fetched from Rust; not part of PlayerState). */
   autostart = $state(false);
 
+  private volumeBeforeMute: number | null = null;
   private volumeTimer: ReturnType<typeof setTimeout> | undefined;
   private eqTimer: ReturnType<typeof setTimeout> | undefined;
   private noticeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -678,6 +679,16 @@ class PlayerStore {
     this.volumeTimer = setTimeout(() => {
       api.setVolume(volume).catch((error) => this.reportError(error));
     }, 120);
+  }
+
+  /** Mutes at 0, or restores the last non-zero volume (70% when unknown). */
+  toggleMute() {
+    if (this.state.volume > 0) {
+      this.volumeBeforeMute = this.state.volume;
+      this.setVolume(0);
+    } else {
+      this.setVolume(this.volumeBeforeMute ?? 0.7);
+    }
   }
 
   async cycleRepeat() {

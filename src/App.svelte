@@ -27,12 +27,26 @@
   import LayoutMenu from "./components/LayoutMenu.svelte";
   import type { SkinElement } from "./lib/skin/types";
 
+  const NATIVE_STAGE_ACTIONS = [
+    "ui.toggleLibrary",
+    "ui.togglePlaylist",
+    "ui.openLayout",
+  ] as const;
+
+  function collectNativeStageActions(elements: SkinElement[], found: Set<string>) {
+    for (const element of elements) {
+      if (element.type === "Button" && element.action.startsWith("ui.")) {
+        found.add(element.action);
+      } else if (element.type === "Container") {
+        collectNativeStageActions(element.children, found);
+      }
+    }
+  }
+
   function hasNativeStageControls(elements: SkinElement[]): boolean {
-    return elements.some((element) => {
-      if (element.type === "Button") return element.action.startsWith("ui.");
-      if (element.type === "Container") return hasNativeStageControls(element.children);
-      return false;
-    });
+    const found = new Set<string>();
+    collectNativeStageActions(elements, found);
+    return NATIVE_STAGE_ACTIONS.every((action) => found.has(action));
   }
 
   const nativeStageControls = $derived(

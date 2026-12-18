@@ -276,7 +276,7 @@ fn preview_text(name: &str, state: PreviewState, fixture: &PreviewFixture) -> St
                     format!("{} • {}", fixture.artist, fixture.album)
                 }
             }
-            "track.location" => fixture.path.clone(),
+            "track.location" => fixture.file_name.clone(),
             _ => String::new(),
         },
         // Stopped: no current track, so bound track texts are empty (fallbacks show).

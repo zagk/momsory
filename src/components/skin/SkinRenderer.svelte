@@ -184,6 +184,7 @@
   .skin-viewport {
     position: relative;
     flex: none;
+    /* Match the app's --radius (14px); Classic's authored card uses the same corner radius. */
     border-radius: 14px;
     overflow: hidden;
     box-shadow: 0 14px 34px rgba(0, 0, 0, 0.35);
