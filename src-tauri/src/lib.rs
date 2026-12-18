@@ -277,6 +277,14 @@ fn set_playlist_hidden(state: State<'_, CoreState>, hidden: bool) -> Result<(), 
 }
 
 #[tauri::command]
+fn set_library_folder_order(
+    state: State<'_, CoreState>,
+    order: Vec<String>,
+) -> Result<(), String> {
+    lock_core(&state)?.set_library_folder_order(order)
+}
+
+#[tauri::command]
 fn set_appearance(
     state: State<'_, CoreState>,
     scope: AppearanceScope,
@@ -873,6 +881,7 @@ pub fn run() {
             set_library_width,
             set_library_hidden,
             set_playlist_hidden,
+            set_library_folder_order,
             set_appearance,
             set_close_to_tray,
             set_track_color,

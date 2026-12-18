@@ -122,6 +122,8 @@ export interface PlayerState {
   libraryHidden: boolean;
   /** Playlist panel hidden (panel dock toggle, persisted). */
   playlistHidden: boolean;
+  /** Independent folder display order for the library sidebar (not synced with playlist). */
+  libraryFolderOrder: string[];
 }
 
 export interface PluginParamInfo {

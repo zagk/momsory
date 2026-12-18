@@ -142,6 +142,7 @@ function emptyState(): PlayerState {
     deleteToTrash: false,
     libraryHidden: false,
     playlistHidden: false,
+    libraryFolderOrder: [],
   };
 }
 
@@ -1174,6 +1175,62 @@ class PlayerStore {
     try {
       await api.moveFolder(folderKey, targetKey, after);
     } catch (error) {
+      this.reportError(error);
+      await this.refreshState();
+    }
+  }
+
+  /** Distinct folder keys currently present in the queue, in queue order. */
+  private queueFolderKeys(): string[] {
+    const keys: string[] = [];
+    for (const track of this.state.queue) {
+      if (!keys.some((key) => key.toLowerCase() === track.folderKey.toLowerCase())) {
+        keys.push(track.folderKey);
+      }
+    }
+    return keys;
+  }
+
+  /** Library folder order normalized against the current queue folders. */
+  private effectiveLibraryFolderOrder(): string[] {
+    const queueKeys = this.queueFolderKeys();
+    const result: string[] = [];
+    for (const saved of this.state.libraryFolderOrder) {
+      const canonical = queueKeys.find((key) => key.toLowerCase() === saved.toLowerCase());
+      if (canonical && !result.some((key) => key.toLowerCase() === canonical.toLowerCase())) {
+        result.push(canonical);
+      }
+    }
+    for (const key of queueKeys) {
+      if (!result.some((existing) => existing.toLowerCase() === key.toLowerCase())) {
+        result.push(key);
+      }
+    }
+    return result;
+  }
+
+  /**
+   * Moves a folder in the library sidebar only. Independent from the playlist
+   * queue order: does not touch queue/trackOrder or playlist folder groups.
+   */
+  async moveLibraryFolder(folderKey: string, targetKey: string, after: boolean) {
+    if (folderKey.toLowerCase() === targetKey.toLowerCase()) return;
+    const order = this.effectiveLibraryFolderOrder();
+    const fromPos = order.findIndex((key) => key.toLowerCase() === folderKey.toLowerCase());
+    if (fromPos < 0 || !order.some((key) => key.toLowerCase() === targetKey.toLowerCase())) return;
+    const next = order.slice();
+    const [moved] = next.splice(fromPos, 1);
+    let targetPos = next.findIndex((key) => key.toLowerCase() === targetKey.toLowerCase());
+    if (targetPos < 0) return;
+    const insertAt = after ? targetPos + 1 : targetPos;
+    if (insertAt === fromPos) return;
+    next.splice(insertAt, 0, moved);
+    const previous = this.state.libraryFolderOrder;
+    this.state = { ...this.state, libraryFolderOrder: next };
+    try {
+      await api.setLibraryFolderOrder(next);
+    } catch (error) {
+      this.state = { ...this.state, libraryFolderOrder: previous };
       this.reportError(error);
       await this.refreshState();
     }

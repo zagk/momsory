@@ -47,6 +47,8 @@ export const api = {
   setDeleteToTrash: (enabled: boolean) => invoke<void>("set_delete_to_trash", { enabled }),
   setLibraryHidden: (hidden: boolean) => invoke<void>("set_library_hidden", { hidden }),
   setPlaylistHidden: (hidden: boolean) => invoke<void>("set_playlist_hidden", { hidden }),
+  setLibraryFolderOrder: (order: string[]) =>
+    invoke<void>("set_library_folder_order", { order }),
   moveFolder: (folderKey: string, targetKey: string, after: boolean) =>
     invoke<void>("move_folder", { folderKey, targetKey, after }),
   revealInExplorer: (path: string) => invoke<void>("reveal_in_explorer", { path }),

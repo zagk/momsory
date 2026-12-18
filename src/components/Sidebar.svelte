@@ -65,7 +65,16 @@
       group.totalMs += track.durationMs;
       group.items.push({ track, index });
     });
-    return [...map.values()];
+    // Library folder order is independent from the playlist queue order.
+    const list = [...map.values()];
+    const order = new Map<string, number>();
+    for (const key of player.state.libraryFolderOrder) {
+      if (!order.has(key)) order.set(key, order.size);
+    }
+    return list
+      .map((group, index) => ({ group, index, rank: order.get(group.key) ?? Number.MAX_SAFE_INTEGER }))
+      .sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.index - b.index))
+      .map((entry) => entry.group);
   });
 
   const sourceSummary = $derived.by(() => {
@@ -174,7 +183,7 @@
     folderDragTarget = null;
     if (!moved || !from || !target || target.key === from) return;
     suppressNextClick();
-    await player.moveFolder(from, target.key, target.after);
+    await player.moveLibraryFolder(from, target.key, target.after);
   }
 
   onDestroy(() => {

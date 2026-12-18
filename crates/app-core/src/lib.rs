@@ -354,6 +354,8 @@ pub struct PlayerState {
     pub library_hidden: bool,
     /// Hide the playlist panel below the player (panel dock toggle; default off).
     pub playlist_hidden: bool,
+    /// Independent folder display order for the library sidebar.
+    pub library_folder_order: Vec<String>,
 }
 
 /// Result of reconciling the queue with the configured sources on disk.
@@ -527,6 +529,9 @@ struct Settings {
     /// Hide the library sidebar / playlist panel (panel dock toggles).
     library_hidden: bool,
     playlist_hidden: bool,
+    /// Independent folder order for the library sidebar (not synced with the
+    /// playlist queue / `track_order`).
+    library_folder_order: Vec<String>,
 }
 
 impl Default for Settings {
@@ -558,6 +563,7 @@ impl Default for Settings {
             delete_to_trash: false,
             library_hidden: false,
             playlist_hidden: false,
+            library_folder_order: Vec::new(),
         }
     }
 }
@@ -828,6 +834,15 @@ impl AppCore {
         if let Err(error) = core.rebuild_plugins() {
             core.error = Some(error);
         }
+        // Snapshot the initial library folder order independently from the
+        // playlist queue so later playlist reorders never move library folders.
+        if !core.queue.is_empty() {
+            let effective = core.effective_library_folder_order();
+            if core.settings.library_folder_order != effective {
+                core.settings.library_folder_order = effective;
+                core.save_settings();
+            }
+        }
         core.state_dirty = true;
 
         Ok(core)
@@ -875,6 +890,7 @@ impl AppCore {
             delete_to_trash: self.delete_to_trash,
             library_hidden: self.settings.library_hidden,
             playlist_hidden: self.settings.playlist_hidden,
+            library_folder_order: self.effective_library_folder_order(),
         }
     }
 
@@ -1635,6 +1651,83 @@ impl AppCore {
             return Ok(());
         }
         self.settings.playlist_hidden = hidden;
+        self.state_dirty = true;
+        self.save_settings();
+        Ok(())
+    }
+
+    /// Distinct folder keys in queue (playlist) order.
+    fn queue_folder_order(queue: &[Track]) -> Vec<String> {
+        let mut order: Vec<String> = Vec::new();
+        for track in queue {
+            if !order
+                .iter()
+                .any(|key| key.eq_ignore_ascii_case(&track.folder_key))
+            {
+                order.push(track.folder_key.clone());
+            }
+        }
+        order
+    }
+
+    /// Effective library folder order: saved library order (filtered to folders
+    /// currently in the queue) followed by any unseen folders in queue order.
+    fn effective_library_folder_order(&self) -> Vec<String> {
+        let queue_order = Self::queue_folder_order(&self.queue);
+        let mut result: Vec<String> = Vec::with_capacity(queue_order.len());
+        for saved in &self.settings.library_folder_order {
+            if let Some(canonical) = queue_order
+                .iter()
+                .find(|key| key.eq_ignore_ascii_case(saved))
+            {
+                if !result
+                    .iter()
+                    .any(|key| key.eq_ignore_ascii_case(canonical))
+                {
+                    result.push(canonical.clone());
+                }
+            }
+        }
+        for key in queue_order {
+            if !result.iter().any(|existing| existing.eq_ignore_ascii_case(&key)) {
+                result.push(key);
+            }
+        }
+        result
+    }
+
+    /// Replaces the library sidebar's folder order without touching the
+    /// playlist queue or `trackOrder`. Unknown/duplicate keys are dropped and
+    /// any missing current folder is appended in queue order.
+    pub fn set_library_folder_order(&mut self, order: Vec<String>) -> Result<(), String> {
+        let queue_order = Self::queue_folder_order(&self.queue);
+        let mut next: Vec<String> = Vec::with_capacity(queue_order.len());
+        for requested in order {
+            let trimmed = requested.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(canonical) = queue_order
+                .iter()
+                .find(|key| key.eq_ignore_ascii_case(trimmed))
+            {
+                if !next
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(canonical))
+                {
+                    next.push(canonical.clone());
+                }
+            }
+        }
+        for key in queue_order {
+            if !next.iter().any(|existing| existing.eq_ignore_ascii_case(&key)) {
+                next.push(key);
+            }
+        }
+        if next == self.settings.library_folder_order {
+            return Ok(());
+        }
+        self.settings.library_folder_order = next;
         self.state_dirty = true;
         self.save_settings();
         Ok(())
@@ -2901,6 +2994,9 @@ impl AppCore {
 
     fn persist_order(&mut self) {
         self.settings.track_order = self.queue.iter().map(|track| track.path.clone()).collect();
+        // Keep the library's independent folder order complete for new/removed
+        // folders, but never reorder existing entries to match the playlist.
+        self.settings.library_folder_order = self.effective_library_folder_order();
     }
 
     /// Called frequently by the host: processes engine events, auto-advances the

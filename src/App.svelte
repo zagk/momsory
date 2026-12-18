@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
+  import { getCurrentWindow } from "@tauri-apps/api/window";
   import { player } from "./lib/player.svelte";
   import { api } from "./lib/ipc/api";
   import Sidebar from "./components/Sidebar.svelte";
@@ -41,6 +42,16 @@
       tag === "SELECT" ||
       target.isContentEditable
     );
+  }
+
+  /** Bottom-right corner resize grip: native SouthEast resize loop. */
+  function startCornerResize(event: PointerEvent) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    void getCurrentWindow()
+      .startResizeDragging("SouthEast")
+      .catch(() => {});
   }
 
   // ---- Resizable library pane (drag the right edge of the sidebar) ----
@@ -193,6 +204,18 @@
 
   <TrackColorMenu />
   <ConfirmDialog />
+
+  <button
+    type="button"
+    class="window-resize-grip"
+    onpointerdown={startCornerResize}
+    aria-label="창 크기 조절 (오른쪽 아래)"
+    title="드래그하여 창 크기 조절"
+  >
+    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">
+      <path d="M11 3 3 11M11 6.5 6.5 11M11 10 10 11" />
+    </svg>
+  </button>
 </div>
 
 <style>
@@ -263,6 +286,28 @@
     top: 5px;
     right: 5px;
     z-index: 40;
+  }
+
+  .window-resize-grip {
+    position: fixed;
+    right: 0;
+    bottom: 0;
+    width: 22px;
+    height: 22px;
+    z-index: 130;
+    display: grid;
+    place-items: end;
+    padding: 0 4px 4px 0;
+    color: #73859a;
+    opacity: 0.6;
+    cursor: nwse-resize;
+    touch-action: none;
+    transition: opacity 0.12s, color 0.12s;
+  }
+
+  .window-resize-grip:hover {
+    opacity: 1;
+    color: #ffd08a;
   }
 
   .drop-overlay {

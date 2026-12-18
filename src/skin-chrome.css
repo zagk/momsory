@@ -1006,3 +1006,11 @@
   background: var(--od-orange) !important;
   box-shadow: inset 0 0 0 1px rgba(255, 244, 220, 0.35) !important;
 }
+
+.app[data-chrome="odyssey"] .window-resize-grip {
+  color: var(--od-muted) !important;
+}
+
+.app[data-chrome="odyssey"] .window-resize-grip:hover {
+  color: var(--od-orange) !important;
+}

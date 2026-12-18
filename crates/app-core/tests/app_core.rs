@@ -2007,6 +2007,68 @@ fn move_folder_reorders_groups_keeps_current_and_persists() {
 }
 
 #[test]
+fn library_folder_order_is_independent_from_playlist_order() {
+    let root = unique_root("library-folder-order-test");
+    let music = root.join("music");
+    for (folder, files) in [
+        ("A", ["a1.wav", "a2.wav"]),
+        ("B", ["b1.wav", "b2.wav"]),
+        ("C", ["c1.wav", "c2.wav"]),
+    ] {
+        for file in files {
+            write_wav(&music.join(folder).join(file), 22_050, 1_000, 440.0);
+        }
+    }
+    let config = root.join("config").join("settings.json");
+    let mut core = AppCore::new(Some(config.clone())).expect("audio device is required");
+    core.add_paths(&[music.to_string_lossy().to_string()])
+        .expect("add music folders");
+    let initial = core.state();
+    let keys: Vec<String> = initial
+        .queue
+        .iter()
+        .map(|track| track.folder_key.clone())
+        .collect();
+    let (a, b, c) = (keys[0].clone(), keys[2].clone(), keys[4].clone());
+    assert_ne!(a, b);
+    assert_ne!(b, c);
+    assert_eq!(initial.library_folder_order, vec![a.clone(), b.clone(), c.clone()]);
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("read settings")).expect("json");
+    assert_eq!(saved["libraryFolderOrder"].as_array().map(Vec::len), Some(3));
+
+    // Reordering folders in the playlist queue must not change the library order.
+    core.move_folder(&c, &a, false).expect("playlist folder reorder");
+    let names = |core: &AppCore| -> Vec<String> {
+        core.state().queue.iter().map(|track| track.file_name.clone()).collect()
+    };
+    assert_eq!(names(&core), ["c1.wav", "c2.wav", "a1.wav", "a2.wav", "b1.wav", "b2.wav"]);
+    assert_eq!(core.state().library_folder_order, vec![a.clone(), b.clone(), c.clone()]);
+
+    // Reordering the library must not change the playlist queue order.
+    core.set_library_folder_order(vec![c.clone(), b.clone(), a.clone()])
+        .expect("library folder reorder");
+    assert_eq!(names(&core), ["c1.wav", "c2.wav", "a1.wav", "a2.wav", "b1.wav", "b2.wav"]);
+    assert_eq!(core.state().library_folder_order, vec![c.clone(), b.clone(), a.clone()]);
+
+    // Unknown/duplicate/empty keys are sanitized; missing current folders are appended.
+    core.set_library_folder_order(vec![b.clone(), "Z:\\missing".into(), b.clone(), "".into()])
+        .expect("sanitize library order");
+    assert_eq!(core.state().library_folder_order, vec![b.clone(), c.clone(), a.clone()]);
+
+    // Independent queue order and library order both survive a restart.
+    let reopened = AppCore::new(Some(config)).expect("reopen core");
+    let restored = reopened.state();
+    assert_eq!(
+        restored.queue.iter().map(|track| track.file_name.clone()).collect::<Vec<_>>(),
+        ["c1.wav", "c2.wav", "a1.wav", "a2.wav", "b1.wav", "b2.wav"]
+    );
+    assert_eq!(restored.library_folder_order, vec![b, c, a]);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn panel_visibility_toggles_persist_and_default_visible() {
     let root = unique_root("panel-visibility-test");
     let config = root.join("config").join("settings.json");
