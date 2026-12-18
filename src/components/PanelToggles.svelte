@@ -151,6 +151,10 @@
                 <rect x="1" y="1" width="26" height="8" rx="1.5" fill="currentColor" fill-opacity="0.22" />
                 <rect x="1" y="11" width="8" height="8" rx="1.5" />
                 <rect x="11" y="11" width="16" height="8" rx="1.5" fill="currentColor" fill-opacity="0.12" />
+              {:else if preset.id === "player-top-library-right"}
+                <rect x="1" y="1" width="26" height="8" rx="1.5" fill="currentColor" fill-opacity="0.22" />
+                <rect x="1" y="11" width="16" height="8" rx="1.5" fill="currentColor" fill-opacity="0.12" />
+                <rect x="19" y="11" width="8" height="8" rx="1.5" />
               {:else if preset.id === "library-right"}
                 <rect x="1" y="1" width="16" height="8" rx="1.5" fill="currentColor" fill-opacity="0.22" />
                 <rect x="1" y="11" width="16" height="8" rx="1.5" fill="currentColor" fill-opacity="0.12" />
