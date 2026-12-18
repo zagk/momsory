@@ -119,6 +119,8 @@ pub enum Element {
     Knob(SliderElement),
     CoverArt(CoverArtElement),
     Spectrum(SpectrumElement),
+    /// Segmented LED VU meter driven by stereo audio levels.
+    VuMeter(VuMeterElement),
     /// Frame-by-frame animation from a horizontal sprite strip resource.
     Animator(AnimatorElement),
     /// Layout group: children use coordinates relative to this container's rect.
@@ -134,6 +136,7 @@ impl Element {
             Element::Slider(item) | Element::SeekBar(item) | Element::Knob(item) => &item.id,
             Element::CoverArt(item) => &item.id,
             Element::Spectrum(item) => &item.id,
+            Element::VuMeter(item) => &item.id,
             Element::Animator(item) => &item.id,
             Element::Container(item) => &item.id,
         }
@@ -147,6 +150,7 @@ impl Element {
             Element::Slider(item) | Element::SeekBar(item) | Element::Knob(item) => item.rect,
             Element::CoverArt(item) => item.rect,
             Element::Spectrum(item) => item.rect,
+            Element::VuMeter(item) => item.rect,
             Element::Animator(item) => item.rect,
             Element::Container(item) => item.rect,
         }
@@ -160,6 +164,7 @@ impl Element {
             Element::Slider(item) | Element::SeekBar(item) | Element::Knob(item) => item.rect = rect,
             Element::CoverArt(item) => item.rect = rect,
             Element::Spectrum(item) => item.rect = rect,
+            Element::VuMeter(item) => item.rect = rect,
             Element::Animator(item) => item.rect = rect,
             Element::Container(item) => item.rect = rect,
         }
@@ -173,6 +178,7 @@ impl Element {
             Element::Slider(item) | Element::SeekBar(item) | Element::Knob(item) => &item.anchor,
             Element::CoverArt(item) => &item.anchor,
             Element::Spectrum(item) => &item.anchor,
+            Element::VuMeter(item) => &item.anchor,
             Element::Animator(item) => &item.anchor,
             Element::Container(item) => &item.anchor,
         }
@@ -407,6 +413,18 @@ pub struct SliderStyle {
     pub thumb_size: Option<f32>,
     #[serde(default, skip_serializing_if = "is_none")]
     pub track_height: Option<f32>,
+    /// Resource key: slider track image (overrides vector track) or knob dial backdrop.
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub track_resource: Option<String>,
+    /// Resource key: slider fill image clipped to the current value.
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub fill_resource: Option<String>,
+    /// Resource key: slider thumb image (size = thumbSize or slider rect height).
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub thumb_resource: Option<String>,
+    /// Resource key: knob center cap image (replaces the vector cap circle).
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub cap_resource: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -446,6 +464,68 @@ pub struct SpectrumStyle {
     /// Gap between bars in pixels (default 2).
     #[serde(default, skip_serializing_if = "is_none")]
     pub gap: Option<f32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VuMeterElement {
+    pub id: String,
+    pub rect: [f32; 4],
+    #[serde(default, skip_serializing_if = "Anchor::is_default")]
+    pub anchor: Anchor,
+    /// Number of LED segments per channel (4..=32, default 12).
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub segments: Option<u32>,
+    /// `mono` (one bar) or `stereo` (left + right, default).
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub channels: Option<MeterChannels>,
+    /// `horizontal` rows fill left-to-right (default) or `vertical` columns fill bottom-to-top.
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub orientation: Option<MeterOrientation>,
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub style: Option<VuMeterStyle>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum MeterChannels {
+    Mono,
+    #[default]
+    Stereo,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum MeterOrientation {
+    #[default]
+    Horizontal,
+    Vertical,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VuMeterStyle {
+    /// Theme color token for low-level segments.
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub low_color: Option<String>,
+    /// Theme color token for mid-level segments.
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub mid_color: Option<String>,
+    /// Theme color token for high-level/peak segments.
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub high_color: Option<String>,
+    /// Theme color token for unlit segments (defaults to translucent white).
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub off_color: Option<String>,
+    /// Theme color token for the peak-hold segment (defaults to highColor).
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub peak_color: Option<String>,
+    /// Gap between segments in pixels (default 2).
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub gap: Option<f32>,
+    /// Hold the loudest segment briefly before it decays (default true).
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub peak_hold: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

@@ -935,6 +935,9 @@ pub fn run() {
                         if let Some(spectrum) = tick.spectrum {
                             let _ = handle.emit("player:spectrum", spectrum);
                         }
+                        if let Some(levels) = tick.levels {
+                            let _ = handle.emit("player:levels", levels);
+                        }
                     }
                 })
                 .ok();

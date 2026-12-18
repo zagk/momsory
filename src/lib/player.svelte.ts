@@ -170,6 +170,8 @@ class PlayerStore {
   now = $state(0);
   /** Latest 32 spectrum band levels (0..1) streamed from Rust while playing. */
   spectrum = $state<number[]>(new Array(SPECTRUM_BANDS).fill(0));
+  /** Latest stereo RMS meter levels `[left, right]` (0..1) streamed from Rust while playing. */
+  levels = $state<[number, number]>([0, 0]);
   ready = $state(false);
   scanning = $state(false);
   dragActive = $state(false);
@@ -500,6 +502,16 @@ class PlayerStore {
       await api.onSpectrum((bands) => {
         if (Array.isArray(bands) && bands.length === SPECTRUM_BANDS) {
           this.spectrum = bands;
+        }
+      });
+      await api.onLevels((levels) => {
+        if (
+          Array.isArray(levels) &&
+          levels.length === 2 &&
+          Number.isFinite(levels[0]) &&
+          Number.isFinite(levels[1])
+        ) {
+          this.levels = [levels[0], levels[1]];
         }
       });
 

@@ -49,6 +49,7 @@
     SpectrumElement,
     TextElement,
     TextStyle,
+    VuMeterElement,
   } from "../../lib/skin/types";
   import SkinRenderer from "./SkinRenderer.svelte";
 
@@ -653,6 +654,17 @@
           style: { lowColor: firstColor, highColor: firstColor, gap: 2 },
         };
         break;
+      case "VuMeter":
+        element = {
+          type: "VuMeter",
+          id,
+          rect: place(140, 42),
+          segments: 12,
+          channels: "stereo",
+          orientation: "horizontal",
+          style: { lowColor: firstColor, highColor: firstColor, gap: 2 },
+        };
+        break;
       case "Animator":
         element = {
           type: "Animator",
@@ -955,6 +967,55 @@
     recordHistory();
     const style = (element.style ??= {});
     style[key] = clamped;
+  }
+
+  function setSliderResource(
+    element: SliderElement,
+    key: "trackResource" | "fillResource" | "thumbResource" | "capResource",
+    value: string,
+  ) {
+    const current = element.style?.[key];
+    const next = value.length > 0 ? value : undefined;
+    if (current === next) return;
+    recordHistory();
+    const style = (element.style ??= {});
+    const record = style as Record<string, unknown>;
+    if (next !== undefined) record[key] = next;
+    else delete record[key];
+  }
+
+  function setMeterColor(
+    element: VuMeterElement,
+    key: "lowColor" | "midColor" | "highColor" | "offColor" | "peakColor",
+    value: string,
+  ) {
+    const current = element.style
+      ? (element.style as Record<string, unknown>)[key]
+      : undefined;
+    const next = value.length > 0 ? value : undefined;
+    if (current === next) return;
+    recordHistory();
+    const style = (element.style ??= {});
+    const record = style as Record<string, unknown>;
+    if (next !== undefined) record[key] = next;
+    else delete record[key];
+  }
+
+  function setMeterGap(element: VuMeterElement, value: number) {
+    if (!Number.isFinite(value)) return;
+    const clamped = Math.min(24, Math.max(0, value));
+    if (element.style?.gap === clamped) return;
+    recordHistory();
+    const style = (element.style ??= {});
+    style.gap = clamped;
+  }
+
+  function setMeterPeakHold(element: VuMeterElement, value: boolean) {
+    if ((element.style?.peakHold ?? true) === value) return;
+    recordHistory();
+    const style = (element.style ??= {});
+    if (value) delete style.peakHold;
+    else style.peakHold = false;
   }
 
   function setSpectrumColor(
@@ -1374,6 +1435,15 @@
           setToken(element.style, "highColor", element.style.highColor, colors);
         }
         break;
+      case "VuMeter":
+        if (element.style) {
+          setToken(element.style, "lowColor", element.style.lowColor, colors);
+          setToken(element.style, "midColor", element.style.midColor, colors);
+          setToken(element.style, "highColor", element.style.highColor, colors);
+          setToken(element.style, "offColor", element.style.offColor, colors);
+          setToken(element.style, "peakColor", element.style.peakColor, colors);
+        }
+        break;
       case "Container":
         element.children.forEach((child) => remapTemplateTokens(child, skin));
         break;
@@ -1623,6 +1693,7 @@
             <option value="Knob">Knob</option>
             <option value="CoverArt">CoverArt</option>
             <option value="Spectrum">Spectrum</option>
+            <option value="VuMeter">VuMeter</option>
             <option value="Animator">Animator</option>
             <option value="Container">Container</option>
           </select>
@@ -2082,6 +2153,41 @@
                   </label>
                 {/if}
               </div>
+              <div class="field-grid">
+                <label class="field">
+                  <span>{el.type === "Knob" ? "다이얼 배경 이미지" : "트랙 이미지"}</span>
+                  <select value={el.style?.trackResource ?? ""} onchange={(event) => setSliderResource(el, "trackResource", (event.currentTarget as HTMLSelectElement).value)}>
+                    <option value="">(색상/기본)</option>
+                    {#each resourceKeys as key (key)}<option value={key}>{key}</option>{/each}
+                  </select>
+                </label>
+                {#if el.type === "Knob"}
+                  <label class="field">
+                    <span>노브 캡 이미지</span>
+                    <select value={el.style?.capResource ?? ""} onchange={(event) => setSliderResource(el, "capResource", (event.currentTarget as HTMLSelectElement).value)}>
+                      <option value="">(색상/기본)</option>
+                      {#each resourceKeys as key (key)}<option value={key}>{key}</option>{/each}
+                    </select>
+                  </label>
+                {:else}
+                  <label class="field">
+                    <span>썸 이미지</span>
+                    <select value={el.style?.thumbResource ?? ""} onchange={(event) => setSliderResource(el, "thumbResource", (event.currentTarget as HTMLSelectElement).value)}>
+                      <option value="">(색상/기본)</option>
+                      {#each resourceKeys as key (key)}<option value={key}>{key}</option>{/each}
+                    </select>
+                  </label>
+                {/if}
+              </div>
+              {#if el.type !== "Knob"}
+                <label class="field">
+                  <span>채움 이미지 (현재 값 비율까지 잘림)</span>
+                  <select value={el.style?.fillResource ?? ""} onchange={(event) => setSliderResource(el, "fillResource", (event.currentTarget as HTMLSelectElement).value)}>
+                    <option value="">(색상/기본)</option>
+                    {#each resourceKeys as key (key)}<option value={key}>{key}</option>{/each}
+                  </select>
+                </label>
+              {/if}
             {:else if el.type === "CoverArt"}
               <label class="field">
                 <span>라운드(px)</span>
@@ -2142,6 +2248,76 @@
                   </select>
                 </label>
               </div>
+            {:else if el.type === "VuMeter"}
+              <div class="field-grid">
+                <label class="field">
+                  <span>세그먼트 수 (4~32)</span>
+                  <input type="number" min="4" max="32" step="1" value={el.segments ?? 12} onchange={(event) => setOptionalNumber(el, "segments", Number((event.currentTarget as HTMLInputElement).value), 4, 32)} />
+                </label>
+                <label class="field">
+                  <span>간격(px)</span>
+                  <input type="number" min="0" max="24" step="1" value={el.style?.gap ?? 2} onchange={(event) => setMeterGap(el, Number((event.currentTarget as HTMLInputElement).value))} />
+                </label>
+              </div>
+              <div class="field-grid">
+                <label class="field">
+                  <span>채널</span>
+                  <select value={el.channels ?? "stereo"} onchange={(event) => setOptionalField(el, "channels", (event.currentTarget as HTMLSelectElement).value === "stereo" ? "" : "mono")}>
+                    <option value="stereo">스테레오 (L / R)</option>
+                    <option value="mono">모노</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>방향</span>
+                  <select value={el.orientation ?? "horizontal"} onchange={(event) => setOptionalField(el, "orientation", (event.currentTarget as HTMLSelectElement).value === "horizontal" ? "" : "vertical")}>
+                    <option value="horizontal">가로 (좌 → 우)</option>
+                    <option value="vertical">세로 (아래 → 위)</option>
+                  </select>
+                </label>
+              </div>
+              <div class="field-grid-3">
+                <label class="field">
+                  <span>낮은 단계 색</span>
+                  <select value={el.style?.lowColor ?? ""} onchange={(event) => setMeterColor(el, "lowColor", (event.currentTarget as HTMLSelectElement).value)}>
+                    <option value="">(기본)</option>
+                    {#each colorTokens as token (token)}<option value={token}>{token}</option>{/each}
+                  </select>
+                </label>
+                <label class="field">
+                  <span>중간 단계 색</span>
+                  <select value={el.style?.midColor ?? ""} onchange={(event) => setMeterColor(el, "midColor", (event.currentTarget as HTMLSelectElement).value)}>
+                    <option value="">(기본)</option>
+                    {#each colorTokens as token (token)}<option value={token}>{token}</option>{/each}
+                  </select>
+                </label>
+                <label class="field">
+                  <span>높은 단계 색</span>
+                  <select value={el.style?.highColor ?? ""} onchange={(event) => setMeterColor(el, "highColor", (event.currentTarget as HTMLSelectElement).value)}>
+                    <option value="">(기본)</option>
+                    {#each colorTokens as token (token)}<option value={token}>{token}</option>{/each}
+                  </select>
+                </label>
+              </div>
+              <div class="field-grid">
+                <label class="field">
+                  <span>꺼진 세그먼트 색</span>
+                  <select value={el.style?.offColor ?? ""} onchange={(event) => setMeterColor(el, "offColor", (event.currentTarget as HTMLSelectElement).value)}>
+                    <option value="">(기본)</option>
+                    {#each colorTokens as token (token)}<option value={token}>{token}</option>{/each}
+                  </select>
+                </label>
+                <label class="field">
+                  <span>피크 홀드 색</span>
+                  <select value={el.style?.peakColor ?? ""} onchange={(event) => setMeterColor(el, "peakColor", (event.currentTarget as HTMLSelectElement).value)}>
+                    <option value="">(높은 단계 색)</option>
+                    {#each colorTokens as token (token)}<option value={token}>{token}</option>{/each}
+                  </select>
+                </label>
+              </div>
+              <label class="check-field">
+                <input type="checkbox" checked={el.style?.peakHold ?? true} onchange={(event) => setMeterPeakHold(el, (event.currentTarget as HTMLInputElement).checked)} />
+                <span>피크 홀드 표시 (가장 높은 세그먼트를 잠시 유지)</span>
+              </label>
             {:else if el.type === "Container"}
               <label class="check-field">
                 <input type="checkbox" checked={el.clip ?? true} onchange={(event) => setContainerClip(el, (event.currentTarget as HTMLInputElement).checked)} />

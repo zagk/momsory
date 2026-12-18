@@ -155,11 +155,12 @@ fn validate_elements(
             Element::Image(item) => validate_image(skin, item, &base, diagnostics),
             Element::Text(item) => validate_text(skin, item, &base, diagnostics),
             Element::Button(item) => validate_button(skin, item, &base, diagnostics),
-            Element::Slider(item) => validate_slider(skin, item, &base, false, diagnostics),
-            Element::SeekBar(item) => validate_slider(skin, item, &base, true, diagnostics),
-            Element::Knob(item) => validate_slider(skin, item, &base, false, diagnostics),
+            Element::Slider(item) => validate_slider(skin, item, &base, false, false, diagnostics),
+            Element::SeekBar(item) => validate_slider(skin, item, &base, true, false, diagnostics),
+            Element::Knob(item) => validate_slider(skin, item, &base, false, true, diagnostics),
             Element::CoverArt(item) => validate_cover_art(item, &base, diagnostics),
             Element::Spectrum(item) => validate_spectrum(skin, item, &base, diagnostics),
+            Element::VuMeter(item) => validate_vu_meter(skin, item, &base, diagnostics),
             Element::Animator(item) => validate_animator(skin, item, &base, diagnostics),
             Element::Container(item) => {
                 if let Some(radius) = item.radius {
@@ -589,6 +590,7 @@ fn validate_slider(
     item: &SliderElement,
     base: &str,
     seek_bar: bool,
+    is_knob: bool,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     check_number_binding(&item.bind, &format!("{base}.bind"), diagnostics);
@@ -668,6 +670,41 @@ fn validate_slider(
                 ));
             }
         }
+        for (key, resource, path) in [
+            ("trackResource", style.track_resource.as_ref(), "trackResource"),
+            ("fillResource", style.fill_resource.as_ref(), "fillResource"),
+            ("thumbResource", style.thumb_resource.as_ref(), "thumbResource"),
+            ("capResource", style.cap_resource.as_ref(), "capResource"),
+        ] {
+            if let Some(resource) = resource {
+                check_resource_ref(
+                    skin,
+                    resource,
+                    &format!("{base}.style.{path}"),
+                    diagnostics,
+                );
+                let allowed = if is_knob {
+                    matches!(key, "trackResource" | "capResource")
+                } else {
+                    matches!(key, "trackResource" | "fillResource" | "thumbResource")
+                };
+                if !allowed {
+                    diagnostics.push(Diagnostic::with_hint(
+                        "UNSUPPORTED_STYLE_RESOURCE",
+                        format!("{base}.style.{path}"),
+                        format!(
+                            "{key} is not supported on {}",
+                            if is_knob { "Knob" } else { "Slider/SeekBar" }
+                        ),
+                        if is_knob {
+                            "Knob accepts trackResource (dial backdrop) and capResource (center cap image); use thumbResource/fillResource on Slider/SeekBar."
+                        } else {
+                            "Slider/SeekBar accept trackResource, fillResource and thumbResource; use capResource on Knob."
+                        },
+                    ));
+                }
+            }
+        }
     }
 }
 
@@ -714,6 +751,47 @@ fn validate_spectrum(
             if !gap.is_finite() || gap < 0.0 {
                 diagnostics.push(Diagnostic::with_hint(
                     "INVALID_SPECTRUM_GAP",
+                    format!("{base}.style.gap"),
+                    "gap must be >= 0",
+                    "Use pixels, e.g. 2.",
+                ));
+            }
+        }
+    }
+}
+
+fn validate_vu_meter(
+    skin: &Skin,
+    item: &VuMeterElement,
+    base: &str,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    if let Some(segments) = item.segments {
+        if !(4..=32).contains(&segments) {
+            diagnostics.push(Diagnostic::with_hint(
+                "INVALID_METER_SEGMENTS",
+                format!("{base}.segments"),
+                format!("segments {segments} is out of range"),
+                "Use between 4 and 32 LED segments (default 12).",
+            ));
+        }
+    }
+    if let Some(style) = &item.style {
+        for (token, path) in [
+            (style.low_color.as_ref(), "lowColor"),
+            (style.mid_color.as_ref(), "midColor"),
+            (style.high_color.as_ref(), "highColor"),
+            (style.off_color.as_ref(), "offColor"),
+            (style.peak_color.as_ref(), "peakColor"),
+        ] {
+            if let Some(token) = token {
+                check_color_token(skin, token, &format!("{base}.style.{path}"), diagnostics);
+            }
+        }
+        if let Some(gap) = style.gap {
+            if !gap.is_finite() || gap < 0.0 {
+                diagnostics.push(Diagnostic::with_hint(
+                    "INVALID_METER_GAP",
                     format!("{base}.style.gap"),
                     "gap must be >= 0",
                     "Use pixels, e.g. 2.",

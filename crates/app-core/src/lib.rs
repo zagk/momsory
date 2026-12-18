@@ -601,6 +601,9 @@ pub struct TickResult {
     pub position: Option<PositionUpdate>,
     /// Present while the visualizer is active and audio is playing.
     pub spectrum: Option<[f32; SPECTRUM_BANDS]>,
+    /// Present while the visualizer is active and audio is playing:
+    /// `[left, right]` RMS meter levels (0..=1) for LED VU widgets.
+    pub levels: Option<[f32; 2]>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3553,16 +3556,20 @@ impl AppCore {
             None
         };
 
-        let spectrum = if self.spectrum_active && self.status == PlaybackStatus::Playing {
-            Some(self.engine.spectrum_snapshot())
+        let (spectrum, levels) = if self.spectrum_active && self.status == PlaybackStatus::Playing {
+            (
+                Some(self.engine.spectrum_snapshot()),
+                Some(self.engine.levels_snapshot()),
+            )
         } else {
-            None
+            (None, None)
         };
 
         TickResult {
             state,
             position: position_out,
             spectrum,
+            levels,
         }
     }
 

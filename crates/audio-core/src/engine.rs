@@ -125,6 +125,8 @@ struct Shared {
     eq: Mutex<EqParams>,
     spectrum_active: AtomicBool,
     spectrum: Mutex<[f32; SPECTRUM_BANDS]>,
+    /// Smoothed stereo RMS levels (0..=1) for LED VU meter skins.
+    levels: Mutex<[f32; 2]>,
     /// Active DSP plugin chain, applied in order on final output-rate audio.
     plugins: Mutex<Vec<PluginInstance>>,
     /// Runtime plugin failures drained by the host (app-core) for display.
@@ -145,6 +147,7 @@ impl Shared {
             eq: Mutex::new(EqParams::default()),
             spectrum_active: AtomicBool::new(false),
             spectrum: Mutex::new([0.0; SPECTRUM_BANDS]),
+            levels: Mutex::new([0.0; 2]),
             plugins: Mutex::new(Vec::new()),
             plugin_errors: Mutex::new(Vec::new()),
         }
@@ -359,6 +362,9 @@ impl AudioEngine {
             if let Ok(mut spectrum) = self.shared.spectrum.lock() {
                 spectrum.fill(0.0);
             }
+            if let Ok(mut levels) = self.shared.levels.lock() {
+                *levels = [0.0; 2];
+            }
         }
     }
 
@@ -370,6 +376,16 @@ impl AudioEngine {
             .lock()
             .map(|guard| *guard)
             .unwrap_or([0.0; SPECTRUM_BANDS])
+    }
+
+    /// Latest stereo RMS meter levels `[left, right]` (0..=1). Refreshed with
+    /// `spectrum_snapshot` while analysis is active.
+    pub fn levels_snapshot(&self) -> [f32; 2] {
+        self.shared
+            .levels
+            .lock()
+            .map(|guard| *guard)
+            .unwrap_or([0.0; 2])
     }
 
     /// Replaces the active DSP plugin chain. Plugins run in order on final
@@ -813,7 +829,14 @@ impl Session {
             }
 
             self.eq.process(&mut buf[..samples]);
-            if let Some(bands) = self.analyzer.push(&buf[..samples], compute_spectrum) {
+            let analyzed = self.analyzer.push(&buf[..samples], compute_spectrum);
+            if compute_spectrum {
+                let levels = self.analyzer.levels();
+                if let Ok(mut guard) = shared.levels.lock() {
+                    *guard = levels;
+                }
+            }
+            if let Some(bands) = analyzed {
                 if let Ok(mut guard) = shared.spectrum.lock() {
                     *guard = bands;
                 }
@@ -930,6 +953,9 @@ fn open_session(
     shared.track_offset_frames.store(0, Ordering::Release);
     if let Ok(mut spectrum) = shared.spectrum.lock() {
         spectrum.fill(0.0);
+    }
+    if let Ok(mut levels) = shared.levels.lock() {
+        *levels = [0.0; 2];
     }
     sessions.force_push(consumer);
 

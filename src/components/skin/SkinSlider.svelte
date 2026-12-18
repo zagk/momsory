@@ -3,6 +3,7 @@
   import {
     evalNumberBinding,
     rectStyle,
+    resolveAsset,
     resolveColor,
     runAction,
   } from "../../lib/skin/runtime";
@@ -30,6 +31,14 @@
   const thumbColor = $derived(resolveColor(bundle, element.style?.thumbColor, "#ffffff"));
   const trackHeight = $derived(element.style?.trackHeight ?? Math.min(6, element.rect[3]));
   const thumbSize = $derived(element.style?.thumbSize ?? 0);
+  const trackSrc = $derived(resolveAsset(bundle, element.style?.trackResource));
+  const fillSrc = $derived(resolveAsset(bundle, element.style?.fillResource));
+  const thumbSrc = $derived(resolveAsset(bundle, element.style?.thumbResource));
+  const imageThumbSize = $derived(
+    element.style?.thumbSize && element.style.thumbSize > 0
+      ? element.style.thumbSize
+      : element.rect[3],
+  );
 
   function valueAt(event: PointerEvent): number {
     const el = barEl;
@@ -132,15 +141,46 @@
   onkeydown={onKeydown}
   onwheel={onWheel}
 >
-  <div class="track" style={`height:${trackHeight}px;background:${trackColor};`}>
-    <div class="fill" style={`width:${ratio * 100}%;background:${fillColor};`}></div>
-    {#if thumbSize > 0}
-      <span
-        class="thumb"
-        style={`left:${ratio * 100}%;width:${thumbSize}px;height:${thumbSize}px;background:${thumbColor};`}
-      ></span>
-    {/if}
-  </div>
+  {#if trackSrc}
+    <img class="art" src={trackSrc} alt="" draggable="false" />
+  {:else}
+    <div class="track" style={`height:${trackHeight}px;background:${trackColor};`}>
+      {#if fillSrc}
+        <img
+          class="art fill-art"
+          src={fillSrc}
+          alt=""
+          draggable="false"
+          style={`clip-path:inset(0 ${(1 - ratio) * 100}% 0 0);`}
+        />
+      {:else}
+        <div class="fill" style={`width:${ratio * 100}%;background:${fillColor};`}></div>
+      {/if}
+    </div>
+  {/if}
+  {#if trackSrc && fillSrc}
+    <img
+      class="art fill-art"
+      src={fillSrc}
+      alt=""
+      draggable="false"
+      style={`clip-path:inset(0 ${(1 - ratio) * 100}% 0 0);`}
+    />
+  {/if}
+  {#if thumbSrc}
+    <img
+      class="thumb-image"
+      src={thumbSrc}
+      alt=""
+      draggable="false"
+      style={`left:${ratio * 100}%;width:${imageThumbSize}px;height:${imageThumbSize}px;`}
+    />
+  {:else if thumbSize > 0}
+    <span
+      class="thumb"
+      style={`left:${ratio * 100}%;width:${thumbSize}px;height:${thumbSize}px;background:${thumbColor};`}
+    ></span>
+  {/if}
 </div>
 
 <style>
@@ -173,6 +213,33 @@
     height: 100%;
     border-radius: 999px;
     pointer-events: none;
+  }
+
+  .art {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: fill;
+    pointer-events: none;
+    -webkit-user-drag: none;
+    display: block;
+  }
+
+  .fill-art {
+    pointer-events: none;
+  }
+
+  .thumb-image {
+    position: absolute;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    object-fit: contain;
+    pointer-events: none;
+    -webkit-user-drag: none;
+    display: block;
+    filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.4));
   }
 
   .thumb {

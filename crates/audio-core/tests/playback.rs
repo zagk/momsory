@@ -169,8 +169,27 @@ fn spectrum_and_equalizer_run_while_playing() {
     );
     assert!(peak_value > 0.2, "spectrum peak too low: {peak_value}");
 
+    // The same FFT worker feeds stereo LED VU meter levels.
+    engine.set_spectrum_active(true);
+    engine.play(&path, 46).expect("play tone");
+    let mut peak_levels = [0.0f32; 2];
+    let level_start = Instant::now();
+    while level_start.elapsed() < Duration::from_millis(700) {
+        std::thread::sleep(Duration::from_millis(40));
+        let levels = engine.levels_snapshot();
+        for (slot, value) in peak_levels.iter_mut().zip(levels) {
+            *slot = slot.max(value);
+        }
+    }
+    engine.stop();
+    assert!(
+        peak_levels.iter().all(|value| *value > 0.2),
+        "stereo VU levels should rise while playing: {peak_levels:?}"
+    );
+
     engine.set_spectrum_active(false);
     assert_eq!(engine.spectrum_snapshot().iter().sum::<f32>(), 0.0);
+    assert_eq!(engine.levels_snapshot(), [0.0, 0.0]);
 }
 
 #[test]

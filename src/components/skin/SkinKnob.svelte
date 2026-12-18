@@ -3,6 +3,7 @@
   import {
     evalNumberBinding,
     rectStyle,
+    resolveAsset,
     resolveColor,
     runAction,
   } from "../../lib/skin/runtime";
@@ -30,6 +31,8 @@
   const trackColor = $derived(resolveColor(bundle, element.style?.trackColor, "#2a3644"));
   const fillColor = $derived(resolveColor(bundle, element.style?.fillColor, "#ffa42b"));
   const thumbColor = $derived(resolveColor(bundle, element.style?.thumbColor, "#e9eef5"));
+  const trackSrc = $derived(resolveAsset(bundle, element.style?.trackResource));
+  const capSrc = $derived(resolveAsset(bundle, element.style?.capResource));
 
   const ring = $derived.by(() => {
     const size = Math.max(2, Math.min(element.rect[2], element.rect[3]));
@@ -155,12 +158,33 @@
   onkeydown={onKeydown}
 >
   <svg viewBox="0 0 100 100" aria-hidden="true">
+    {#if trackSrc}
+      <image href={trackSrc} x="0" y="0" width="100" height="100" preserveAspectRatio="xMidYMid meet" />
+    {/if}
     <path d={trackPath} fill="none" stroke={trackColor} stroke-width={ring} stroke-linecap="round" />
     {#if fillPath}
       <path d={fillPath} fill="none" stroke={fillColor} stroke-width={ring} stroke-linecap="round" />
     {/if}
-    <circle cx="50" cy="50" r={capRadius} fill={thumbColor} stroke="rgba(0,0,0,0.42)" stroke-width="2" />
-    <circle cx="50" cy="50" r={Math.max(1, capRadius - 4)} fill="rgba(255,255,255,0.18)" />
+    {#if capSrc}
+      <defs>
+        <clipPath id={`sk-knob-cap-${element.id}`}>
+          <circle cx="50" cy="50" r={capRadius} />
+        </clipPath>
+      </defs>
+      <image
+        href={capSrc}
+        x={50 - capRadius}
+        y={50 - capRadius}
+        width={capRadius * 2}
+        height={capRadius * 2}
+        preserveAspectRatio="xMidYMid slice"
+        clip-path={`url(#sk-knob-cap-${element.id})`}
+      />
+      <circle cx="50" cy="50" r={capRadius} fill="none" stroke="rgba(0,0,0,0.42)" stroke-width="2" />
+    {:else}
+      <circle cx="50" cy="50" r={capRadius} fill={thumbColor} stroke="rgba(0,0,0,0.42)" stroke-width="2" />
+      <circle cx="50" cy="50" r={Math.max(1, capRadius - 4)} fill="rgba(255,255,255,0.18)" />
+    {/if}
     <line
       x1={indicator.x1}
       y1={indicator.y1}

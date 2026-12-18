@@ -180,21 +180,22 @@ pub fn catalog() -> serde_json::Value {
                 "purpose": "Interactive value slider for seeking or volume.",
                 "required": ["id", "rect", "bind", "action"],
                 "optional": ["maxBind", "style", "anchor"],
-                "styleFields": ["trackColor", "fillColor", "thumbColor", "thumbSize", "trackHeight"],
-                "notes": "Seek: bind player.positionMs, maxBind player.durationMs, action player.seek. Volume: bind player.volume, action player.setVolume (no maxBind)."
+                "styleFields": ["trackColor", "fillColor", "thumbColor", "thumbSize", "trackHeight", "trackResource", "fillResource", "thumbResource"],
+                "notes": "Seek: bind player.positionMs, maxBind player.durationMs, action player.seek. Volume: bind player.volume, action player.setVolume (no maxBind). Image styles: trackResource fills the rect, fillResource is clipped to the current ratio (uses full rect height), thumbResource replaces the vector thumb (thumbSize or rect height in px); missing images fall back or are omitted."
             },
             "SeekBar": {
                 "purpose": "Alias of Slider restricted to seeking.",
                 "required": ["id", "rect", "bind", "maxBind", "action"],
                 "optional": ["style", "anchor"],
-                "notes": "Must use bind player.positionMs, maxBind player.durationMs, action player.seek."
+                "styleFields": ["trackColor", "fillColor", "thumbColor", "thumbSize", "trackHeight", "trackResource", "fillResource", "thumbResource"],
+                "notes": "Must use bind player.positionMs, maxBind player.durationMs, action player.seek. Supports the same image resources as Slider."
             },
             "Knob": {
                 "purpose": "Rotary knob for volume or seeking; drag vertically, use the mouse wheel, or arrow keys.",
                 "required": ["id", "rect", "bind", "action"],
                 "optional": ["maxBind", "style", "anchor"],
-                "styleFields": ["trackColor", "fillColor", "thumbColor", "trackHeight"],
-                "notes": "Seek: bind player.positionMs, maxBind player.durationMs, action player.seek. Volume: bind player.volume, action player.setVolume (no maxBind). trackColor = arc track, fillColor = value arc/indicator, thumbColor = knob cap; trackHeight = ring thickness in pixels."
+                "styleFields": ["trackColor", "fillColor", "thumbColor", "trackHeight", "trackResource", "capResource"],
+                "notes": "Seek: bind player.positionMs, maxBind player.durationMs, action player.seek. Volume: bind player.volume, action player.setVolume (no maxBind). trackColor = arc track, fillColor = value arc/indicator, thumbColor = knob cap; trackHeight = ring thickness in pixels. Image styles: trackResource = dial backdrop under the arc, capResource = center cap image (clipped to a circle; replaces the vector cap while arc/indicator stay live)."
             },
             "CoverArt": {
                 "purpose": "Album art of the current track's folder; built-in placeholder when no image exists.",
@@ -208,6 +209,13 @@ pub fn catalog() -> serde_json::Value {
                 "optional": ["bars", "style", "anchor"],
                 "styleFields": ["lowColor", "highColor", "gap"],
                 "notes": "bars: 8..=64 (default 24). Only streams data while playing."
+            },
+            "VuMeter": {
+                "purpose": "Segmented LED VU meter driven by stereo left/right audio levels with peak hold.",
+                "required": ["id", "rect"],
+                "optional": ["segments", "channels", "orientation", "style", "anchor"],
+                "styleFields": ["lowColor", "midColor", "highColor", "offColor", "peakColor", "gap", "peakHold"],
+                "notes": "segments 4..=32 (default 12). channels: mono|stereo (default stereo: horizontal stacks L/R rows, vertical places L/R columns). orientation: horizontal fills segments left-to-right (default), vertical fills bottom-to-top. Colors are theme tokens: low 0..60%, mid 60..85%, high 85..100%, off unlit segments, peak hold marker (defaults to highColor). gap in pixels (default 2); peakHold defaults to true."
             },
             "Animator": {
                 "purpose": "Frame-by-frame sprite animation from a horizontal sprite strip resource (e.g. bouncing EQ bars).",
@@ -544,11 +552,103 @@ mod tests {
     }
 
     #[test]
+    fn image_slider_and_knob_resources_validate_and_render() {
+        let source = r##"{
+          "formatVersion": 1, "id": "image-controls", "name": "Image Controls",
+          "size": { "width": 220, "height": 130 },
+          "theme": { "colors": { "panel": "#121820", "accent": "#ffa42b", "text": "#ffffff" }, "fonts": {} },
+          "resources": {
+            "track": { "src": "assets/track.svg" },
+            "fill": { "src": "assets/fill.svg" },
+            "thumb": { "src": "assets/thumb.svg" },
+            "cap": { "src": "assets/cap.svg" }
+          },
+          "elements": [
+            { "type": "Slider", "id": "vol", "rect": [20, 18, 180, 24], "bind": "player.volume", "action": "player.setVolume",
+              "style": { "trackResource": "track", "fillResource": "fill", "thumbResource": "thumb", "thumbSize": 22 } },
+            { "type": "Knob", "id": "knob", "rect": [80, 60, 56, 56], "bind": "player.volume", "action": "player.setVolume",
+              "style": { "trackResource": "track", "capResource": "cap", "fillColor": "accent", "trackColor": "panel", "trackHeight": 4 } }
+          ]
+        }"##;
+        let skin = validate_skin(source, None).expect("image controls skin valid");
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><rect width="16" height="16" rx="4" fill="#ffa42b"/></svg>"##;
+        let assets: std::collections::BTreeMap<String, Vec<u8>> = [
+            ("assets/track.svg", svg.to_vec()),
+            ("assets/fill.svg", svg.to_vec()),
+            ("assets/thumb.svg", svg.to_vec()),
+            ("assets/cap.svg", svg.to_vec()),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        let png = preview::render_preview(&skin, &assets, 1.0).expect("render image controls");
+        assert_eq!(&png[..4], &[0x89, b'P', b'N', b'G']);
+        let formatted = format_skin(&skin);
+        assert!(formatted.contains("trackResource"));
+        assert!(formatted.contains("capResource"));
+        let reparsed = parse_skin(&formatted).expect("formatted image controls parse");
+        assert_eq!(skin, reparsed);
+
+        let bad_cap_on_slider = source.replace(
+            "\"style\": { \"trackResource\": \"track\", \"fillResource\": \"fill\", \"thumbResource\": \"thumb\", \"thumbSize\": 22 }",
+            "\"style\": { \"thumbResource\": \"thumb\", \"capResource\": \"cap\" }",
+        );
+        let diagnostics = validate_skin(&bad_cap_on_slider, None).expect_err("capResource rejected on Slider");
+        assert!(diagnostics.iter().any(|d| d.code == "UNSUPPORTED_STYLE_RESOURCE"));
+
+        let bad_thumb_on_knob = source.replace(
+            "\"style\": { \"trackResource\": \"track\", \"capResource\": \"cap\", \"fillColor\": \"accent\", \"trackColor\": \"panel\", \"trackHeight\": 4 }",
+            "\"style\": { \"thumbResource\": \"thumb\" }",
+        );
+        let diagnostics = validate_skin(&bad_thumb_on_knob, None).expect_err("thumbResource rejected on Knob");
+        assert!(diagnostics.iter().any(|d| d.code == "UNSUPPORTED_STYLE_RESOURCE"));
+
+        let unknown_resource = source.replace("\"capResource\": \"cap\"", "\"capResource\": \"missing\"");
+        let diagnostics = validate_skin(&unknown_resource, None).expect_err("unknown cap resource rejected");
+        assert!(diagnostics.iter().any(|d| d.code == "UNKNOWN_RESOURCE"));
+    }
+
+    #[test]
+    fn vu_meter_validates_roundtrips_and_renders() {
+        let source = r##"{
+          "formatVersion": 1, "id": "vu-meter", "name": "VU Meter",
+          "size": { "width": 200, "height": 100 },
+          "theme": { "colors": { "green": "#56d98b", "amber": "#ffd166", "red": "#ff5c5c", "dim": "#203040", "peak": "#ffffff" }, "fonts": {} },
+          "elements": [
+            { "type": "VuMeter", "id": "vu", "rect": [12, 12, 176, 48], "segments": 16, "channels": "stereo", "orientation": "horizontal",
+              "style": { "lowColor": "green", "midColor": "amber", "highColor": "red", "offColor": "dim", "peakColor": "peak", "gap": 2, "peakHold": true } },
+            { "type": "VuMeter", "id": "vu-mono", "rect": [80, 66, 26, 28], "segments": 8, "channels": "mono", "orientation": "vertical" }
+          ]
+        }"##;
+        let skin = validate_skin(source, None).expect("vu meter skin valid");
+        let png = preview::render_preview(&skin, &std::collections::BTreeMap::new(), 1.0)
+            .expect("render vu meter preview");
+        assert_eq!(&png[..4], &[0x89, b'P', b'N', b'G']);
+        let formatted = format_skin(&skin);
+        assert!(formatted.contains("\"type\": \"VuMeter\""));
+        assert!(formatted.contains("\"orientation\": \"vertical\""));
+        let reparsed = parse_skin(&formatted).expect("formatted vu meter parses");
+        assert_eq!(skin, reparsed);
+
+        let bad_segments = source.replace("\"segments\": 16", "\"segments\": 40");
+        let diagnostics = validate_skin(&bad_segments, None).expect_err("segments range validated");
+        assert!(diagnostics.iter().any(|d| d.code == "INVALID_METER_SEGMENTS"));
+
+        let bad_gap = source.replace("\"gap\": 2", "\"gap\": -1");
+        let diagnostics = validate_skin(&bad_gap, None).expect_err("gap range validated");
+        assert!(diagnostics.iter().any(|d| d.code == "INVALID_METER_GAP"));
+
+        let bad_color = source.replace("\"lowColor\": \"green\"", "\"lowColor\": \"missing\"");
+        let diagnostics = validate_skin(&bad_color, None).expect_err("meter color token validated");
+        assert!(diagnostics.iter().any(|d| d.code == "UNKNOWN_COLOR_TOKEN"));
+    }
+
+    #[test]
     fn catalog_lists_widgets_and_bindings() {
         let value = catalog();
         assert_eq!(value["formatVersion"], 1);
         for widget in [
-            "Image", "Text", "Button", "Slider", "SeekBar", "Knob", "CoverArt", "Spectrum",
+            "Image", "Text", "Button", "Slider", "SeekBar", "Knob", "CoverArt", "Spectrum", "VuMeter",
             "Animator", "Container",
         ] {
             assert!(value["widgets"].get(widget).is_some(), "missing widget {widget}");

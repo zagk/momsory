@@ -28,6 +28,8 @@ pub struct SpectrumAnalyzer {
     bin_ranges: [(usize, usize); SPECTRUM_BANDS],
     buffer: Vec<Complex<f32>>,
     scale: f32,
+    /// Smoothed stereo RMS levels (0..=1) for LED VU meters.
+    levels: [f32; 2],
 }
 
 impl SpectrumAnalyzer {
@@ -66,6 +68,38 @@ impl SpectrumAnalyzer {
             bin_ranges,
             buffer: vec![Complex::default(); FFT_SIZE],
             scale: 1.0 / (FFT_SIZE as f32 / 2.0),
+            levels: [0.0; 2],
+        }
+    }
+
+    /// Latest smoothed stereo RMS meter levels (0..=1); updated when `push` is
+    /// called with `compute = true`.
+    pub fn levels(&self) -> [f32; 2] {
+        self.levels
+    }
+
+    fn analyze_levels(&mut self, stereo: &[f32]) {
+        let mut sum = [0.0f64; 2];
+        let mut frames = 0usize;
+        for frame in stereo.chunks_exact(2) {
+            let left = frame[0] as f64;
+            let right = frame[1] as f64;
+            sum[0] += left * left;
+            sum[1] += right * right;
+            frames += 1;
+        }
+        if frames == 0 {
+            return;
+        }
+        let frames = frames as f64;
+        for (channel, total) in sum.iter().enumerate() {
+            let rms = (*total / frames).sqrt() as f32;
+            // -48 dB floor .. 0 dB full scale, like a mixer LED meter.
+            let db = 20.0 * (rms + 1e-9).log10();
+            let target = ((db + 48.0) / 48.0).clamp(0.0, 1.0);
+            let previous = self.levels[channel];
+            let smoothing = if target > previous { 0.55 } else { 0.16 };
+            self.levels[channel] = previous + (target - previous) * smoothing;
         }
     }
 
@@ -73,6 +107,9 @@ impl SpectrumAnalyzer {
     /// FFT ran (roughly every 21 ms). When `compute` is false the ring still
     /// advances, so enabling the visualizer mid-playback starts immediately.
     pub fn push(&mut self, stereo: &[f32], compute: bool) -> Option<[f32; SPECTRUM_BANDS]> {
+        if compute {
+            self.analyze_levels(stereo);
+        }
         for frame in stereo.chunks_exact(2) {
             let mono = (frame[0] + frame[1]) * 0.5;
             self.ring[self.ring_pos] = mono;
@@ -160,5 +197,26 @@ mod tests {
         let mut analyzer = SpectrumAnalyzer::new(48_000);
         let stereo = vec![0.1f32; 200 * 2];
         assert!(analyzer.push(&stereo, true).is_none());
+    }
+
+    #[test]
+    fn meter_levels_are_stereo_and_ignore_right_when_left_only() {
+        let mut analyzer = SpectrumAnalyzer::new(48_000);
+        let mut stereo = Vec::new();
+        for _ in 0..512 {
+            stereo.push(0.8f32);
+            stereo.push(0.0f32);
+        }
+        analyzer.push(&stereo, true);
+        let levels = analyzer.levels();
+        assert!(levels[0] > 0.3, "left level should rise: {levels:?}");
+        assert!(levels[1] < 0.01, "silent right level should stay near zero: {levels:?}");
+
+        let silent = vec![0.0f32; 512 * 2];
+        for _ in 0..24 {
+            analyzer.push(&silent, true);
+        }
+        let decayed = analyzer.levels();
+        assert!(decayed[0] < levels[0], "level should decay when silent: {decayed:?}");
     }
 }

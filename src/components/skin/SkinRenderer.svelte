@@ -19,6 +19,7 @@
   import SkinSlider from "./SkinSlider.svelte";
   import SkinKnob from "./SkinKnob.svelte";
   import SkinSpectrum from "./SkinSpectrum.svelte";
+  import SkinVuMeter from "./SkinVuMeter.svelte";
   import SkinAnimator from "./SkinAnimator.svelte";
 
   let { bundle }: { bundle: SkinBundle } = $props();
@@ -138,6 +139,8 @@
         gap={element.style?.gap ?? 2}
       />
     </div>
+  {:else if element.type === "VuMeter"}
+    <SkinVuMeter {element} {bundle} />
   {:else if element.type === "Animator"}
     <SkinAnimator {element} {bundle} />
   {:else if element.type === "Container"}

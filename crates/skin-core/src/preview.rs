@@ -643,24 +643,78 @@ fn render_element(
                     .unwrap_or_else(|| item.rect[3].min(6.0))
                     .max(1.0);
                 let track_y = item.rect[1] + (item.rect[3] - track_height) / 2.0;
-                let mut content = format!(
-                    "<rect x=\"{}\" y=\"{track_y}\" width=\"{}\" height=\"{track_height}\" rx=\"{}\" fill=\"{}\"/>",
-                    item.rect[0],
-                    item.rect[2],
-                    track_height / 2.0,
-                    xml_escape(&track_color)
-                );
-                let fill_width = item.rect[2] * ratio;
-                if fill_width > 0.0 {
+                let track_src = style
+                    .track_resource
+                    .as_deref()
+                    .and_then(|key| asset_for(skin, assets, key));
+                let fill_src = style
+                    .fill_resource
+                    .as_deref()
+                    .and_then(|key| asset_for(skin, assets, key));
+                let thumb_src = style
+                    .thumb_resource
+                    .as_deref()
+                    .and_then(|key| asset_for(skin, assets, key));
+                let fill_y = if track_src.is_some() { item.rect[1] } else { track_y };
+                let fill_height = if track_src.is_some() { item.rect[3] } else { track_height };
+                let mut content = String::new();
+                if let Some(src) = track_src {
                     let _ = write!(
                         content,
-                        "<rect x=\"{}\" y=\"{track_y}\" width=\"{fill_width}\" height=\"{track_height}\" rx=\"{}\" fill=\"{}\"/>",
+                        "<image x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" preserveAspectRatio=\"none\" href=\"{}\"/>",
                         item.rect[0],
+                        item.rect[1],
+                        item.rect[2],
+                        item.rect[3],
+                        xml_escape(src)
+                    );
+                } else {
+                    let _ = write!(
+                        content,
+                        "<rect x=\"{}\" y=\"{track_y}\" width=\"{}\" height=\"{track_height}\" rx=\"{}\" fill=\"{}\"/>",
+                        item.rect[0], item.rect[2],
                         track_height / 2.0,
-                        xml_escape(&fill_color)
+                        xml_escape(&track_color)
                     );
                 }
-                if let Some(thumb) = style.thumb_size {
+                let fill_width = item.rect[2] * ratio;
+                if fill_width > 0.0 {
+                    if let Some(src) = fill_src {
+                        let clip = format!("fillClip{id_prefix}{index}");
+                        let _ = write!(
+                            defs,
+                            "<clipPath id=\"{clip}\"><rect x=\"{}\" y=\"{fill_y}\" width=\"{fill_width}\" height=\"{fill_height}\"/></clipPath>",
+                            item.rect[0]
+                        );
+                        let _ = write!(
+                            content,
+                            "<g clip-path=\"url(#{clip})\"><image x=\"{}\" y=\"{fill_y}\" width=\"{}\" height=\"{fill_height}\" preserveAspectRatio=\"none\" href=\"{}\"/></g>",
+                            item.rect[0],
+                            item.rect[2],
+                            xml_escape(src)
+                        );
+                    } else if track_src.is_none() {
+                        let _ = write!(
+                            content,
+                            "<rect x=\"{}\" y=\"{track_y}\" width=\"{fill_width}\" height=\"{track_height}\" rx=\"{}\" fill=\"{}\"/>",
+                            item.rect[0],
+                            track_height / 2.0,
+                            xml_escape(&fill_color)
+                        );
+                    }
+                }
+                if let Some(src) = thumb_src {
+                    let thumb = style.thumb_size.unwrap_or(item.rect[3]).max(1.0);
+                    let cx = item.rect[0] + item.rect[2] * ratio;
+                    let cy = item.rect[1] + item.rect[3] / 2.0;
+                    let _ = write!(
+                        content,
+                        "<image x=\"{:.2}\" y=\"{:.2}\" width=\"{thumb:.2}\" height=\"{thumb:.2}\" preserveAspectRatio=\"xMidYMid meet\" href=\"{}\"/>",
+                        cx - thumb / 2.0,
+                        cy - thumb / 2.0,
+                        xml_escape(src)
+                    );
+                } else if let Some(thumb) = style.thumb_size {
                     if thumb > 0.0 {
                         let cx = item.rect[0] + fill_width;
                         let cy = item.rect[1] + item.rect[3] / 2.0;
@@ -707,7 +761,28 @@ fn render_element(
                     let large = if sweep * 270.0 > 180.0 { 1 } else { 0 };
                     format!("M {x1:.2} {y1:.2} A {arc_r:.2} {arc_r:.2} 0 {large} 1 {x2:.2} {y2:.2}")
                 };
-                let mut content = format!(
+                let track_src = style
+                    .track_resource
+                    .as_deref()
+                    .and_then(|key| asset_for(skin, assets, key));
+                let cap_src = style
+                    .cap_resource
+                    .as_deref()
+                    .and_then(|key| asset_for(skin, assets, key));
+                let mut content = String::new();
+                if let Some(src) = track_src {
+                    let _ = write!(
+                        content,
+                        "<image x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" preserveAspectRatio=\"xMidYMid meet\" href=\"{}\"/>",
+                        item.rect[0],
+                        item.rect[1],
+                        item.rect[2],
+                        item.rect[3],
+                        xml_escape(src)
+                    );
+                }
+                let _ = write!(
+                    content,
                     "<path d=\"{}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{ring:.2}\" stroke-linecap=\"round\"/>",
                     arc(1.0),
                     xml_escape(&track_color)
@@ -720,6 +795,31 @@ fn render_element(
                         xml_escape(&fill_color)
                     );
                 }
+                if let Some(src) = cap_src {
+                    let clip = format!("knobCap{id_prefix}{index}");
+                    let _ = write!(
+                        defs,
+                        "<clipPath id=\"{clip}\"><circle cx=\"{cx:.2}\" cy=\"{cy:.2}\" r=\"{cap_r:.2}\"/></clipPath>"
+                    );
+                    let _ = write!(
+                        content,
+                        "<g clip-path=\"url(#{clip})\"><image x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" preserveAspectRatio=\"xMidYMid slice\" href=\"{}\"/></g>\
+                         <circle cx=\"{cx:.2}\" cy=\"{cy:.2}\" r=\"{cap_r:.2}\" fill=\"none\" stroke=\"rgba(0,0,0,0.42)\" stroke-width=\"2\"/>",
+                        cx - cap_r,
+                        cy - cap_r,
+                        cap_r * 2.0,
+                        cap_r * 2.0,
+                        xml_escape(src)
+                    );
+                } else {
+                    let _ = write!(
+                        content,
+                        "<circle cx=\"{cx:.2}\" cy=\"{cy:.2}\" r=\"{cap_r:.2}\" fill=\"{}\" stroke=\"rgba(0,0,0,0.42)\" stroke-width=\"2\"/>\
+                         <circle cx=\"{cx:.2}\" cy=\"{cy:.2}\" r=\"{:.2}\" fill=\"rgba(255,255,255,0.18)\"/>",
+                        xml_escape(&thumb_color),
+                        (cap_r - 3.0).max(0.0)
+                    );
+                }
                 let deg = (135.0 + 270.0 * ratio).to_radians();
                 let x1 = cx + deg.cos() * cap_r * 0.25;
                 let y1 = cy + deg.sin() * cap_r * 0.25;
@@ -727,12 +827,8 @@ fn render_element(
                 let y2 = cy + deg.sin() * cap_r * 0.72;
                 let _ = write!(
                     content,
-                    "<circle cx=\"{cx:.2}\" cy=\"{cy:.2}\" r=\"{cap_r:.2}\" fill=\"{}\" stroke=\"rgba(0,0,0,0.42)\" stroke-width=\"2\"/>\
-                     <circle cx=\"{cx:.2}\" cy=\"{cy:.2}\" r=\"{:.2}\" fill=\"rgba(255,255,255,0.18)\"/>\
-                     <line x1=\"{x1:.2}\" y1=\"{y1:.2}\" x2=\"{x2:.2}\" y2=\"{y2:.2}\" stroke=\"{}\" stroke-width=\"{:.2}\" stroke-linecap=\"round\"/>\
+                    "<line x1=\"{x1:.2}\" y1=\"{y1:.2}\" x2=\"{x2:.2}\" y2=\"{y2:.2}\" stroke=\"{}\" stroke-width=\"{:.2}\" stroke-linecap=\"round\"/>\
                      <circle cx=\"{cx:.2}\" cy=\"{cy:.2}\" r=\"{:.2}\" fill=\"{}\"/>",
-                    xml_escape(&thumb_color),
-                    (cap_r - 3.0).max(0.0),
                     xml_escape(&fill_color),
                     (ring * 0.42).max(1.5),
                     (ring * 0.32).max(1.5),
@@ -802,6 +898,102 @@ fn render_element(
                     }
                     let _ = write!(body, "<g>{content}</g>");
                 }
+            }
+            Element::VuMeter(item) => {
+                let segments = item.segments.unwrap_or(12).clamp(4, 32) as usize;
+                let channel_count = match item.channels.unwrap_or_default() {
+                    MeterChannels::Mono => 1usize,
+                    MeterChannels::Stereo => 2usize,
+                };
+                let horizontal = matches!(
+                    item.orientation.unwrap_or_default(),
+                    MeterOrientation::Horizontal
+                );
+                let style = item.style.clone().unwrap_or_default();
+                let low = css_color(skin, style.low_color.as_deref(), "#56d98b");
+                let mid = css_color(skin, style.mid_color.as_deref(), "#ffd166");
+                let high = css_color(skin, style.high_color.as_deref(), "#ff5c5c");
+                let off = css_color(skin, style.off_color.as_deref(), "rgba(255,255,255,0.10)");
+                let gap = style.gap.unwrap_or(2.0).max(0.0);
+                let levels = match options.state {
+                    PreviewState::Playing => [0.90f32, 0.66f32],
+                    _ => [0.0f32, 0.0f32],
+                };
+                let low_cut = (segments as f32 * 0.60).ceil() as usize;
+                let high_cut = (segments as f32 * 0.85).ceil() as usize;
+                let segment_color = |index: usize| -> &str {
+                    if index < low_cut {
+                        &low
+                    } else if index < high_cut {
+                        &mid
+                    } else {
+                        &high
+                    }
+                };
+                let mut content = String::new();
+                if horizontal {
+                    let row_h =
+                        ((item.rect[3] - gap * (channel_count as f32 - 1.0)) / channel_count as f32)
+                            .max(0.5);
+                    let seg_w =
+                        ((item.rect[2] - gap * (segments as f32 - 1.0)) / segments as f32).max(0.5);
+                    let radius = (seg_w.min(row_h) / 2.0).min(2.0);
+                    for ch in 0..channel_count {
+                        let level = if channel_count == 1 {
+                            (levels[0] + levels[1]) * 0.5
+                        } else {
+                            levels[ch]
+                        };
+                        let lit = ((level.clamp(0.0, 1.0) * segments as f32).round() as usize)
+                            .min(segments);
+                        let y = item.rect[1] + ch as f32 * (row_h + gap);
+                        for index in 0..segments {
+                            let x = item.rect[0] + index as f32 * (seg_w + gap);
+                            let fill = if index < lit {
+                                segment_color(index)
+                            } else {
+                                &off
+                            };
+                            let _ = write!(
+                                content,
+                                "<rect x=\"{x:.2}\" y=\"{y:.2}\" width=\"{seg_w:.2}\" height=\"{row_h:.2}\" rx=\"{radius:.2}\" fill=\"{}\"/>",
+                                xml_escape(fill)
+                            );
+                        }
+                    }
+                } else {
+                    let col_w =
+                        ((item.rect[2] - gap * (channel_count as f32 - 1.0)) / channel_count as f32)
+                            .max(0.5);
+                    let seg_h =
+                        ((item.rect[3] - gap * (segments as f32 - 1.0)) / segments as f32).max(0.5);
+                    let radius = (col_w.min(seg_h) / 2.0).min(2.0);
+                    for ch in 0..channel_count {
+                        let level = if channel_count == 1 {
+                            (levels[0] + levels[1]) * 0.5
+                        } else {
+                            levels[ch]
+                        };
+                        let lit = ((level.clamp(0.0, 1.0) * segments as f32).round() as usize)
+                            .min(segments);
+                        let x = item.rect[0] + ch as f32 * (col_w + gap);
+                        for index in 0..segments {
+                            let y = item.rect[1]
+                                + (segments - 1 - index) as f32 * (seg_h + gap);
+                            let fill = if index < lit {
+                                segment_color(index)
+                            } else {
+                                &off
+                            };
+                            let _ = write!(
+                                content,
+                                "<rect x=\"{x:.2}\" y=\"{y:.2}\" width=\"{col_w:.2}\" height=\"{seg_h:.2}\" rx=\"{radius:.2}\" fill=\"{}\"/>",
+                                xml_escape(fill)
+                            );
+                        }
+                    }
+                }
+                let _ = write!(body, "<g>{content}</g>");
             }
             Element::Animator(item) => {
                 if let Some(src) = asset_for(skin, assets, &item.resource) {

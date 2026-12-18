@@ -107,4 +107,6 @@ export const api = {
     listen<PositionUpdate>("player:position", (event) => callback(event.payload)),
   onSpectrum: (callback: (bands: number[]) => void): Promise<UnlistenFn> =>
     listen<number[]>("player:spectrum", (event) => callback(event.payload)),
+  onLevels: (callback: (levels: [number, number]) => void): Promise<UnlistenFn> =>
+    listen<[number, number]>("player:levels", (event) => callback(event.payload)),
 };

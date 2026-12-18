@@ -135,6 +135,14 @@ export interface SliderStyle {
   thumbColor?: string;
   thumbSize?: number;
   trackHeight?: number;
+  /** Resource key: slider track image (overrides vector track) or knob dial backdrop. */
+  trackResource?: string;
+  /** Resource key: slider fill image clipped to the current value. */
+  fillResource?: string;
+  /** Resource key: slider thumb image (size = thumbSize or slider rect height). */
+  thumbResource?: string;
+  /** Resource key: knob center cap image (replaces the vector cap circle). */
+  capResource?: string;
 }
 
 export interface SliderElement extends ElementBase {
@@ -160,6 +168,30 @@ export interface SpectrumElement extends ElementBase {
   type: "Spectrum";
   bars?: number;
   style?: SpectrumStyle;
+}
+
+export type VuMeterChannels = "mono" | "stereo";
+export type VuMeterOrientation = "horizontal" | "vertical";
+
+export interface VuMeterStyle {
+  lowColor?: string;
+  midColor?: string;
+  highColor?: string;
+  offColor?: string;
+  peakColor?: string;
+  gap?: number;
+  peakHold?: boolean;
+}
+
+export interface VuMeterElement extends ElementBase {
+  type: "VuMeter";
+  /** LED segments per channel (4..=32, default 12). */
+  segments?: number;
+  /** mono (one bar) or stereo (left + right rows/columns, default stereo). */
+  channels?: VuMeterChannels;
+  /** horizontal fills left-to-right (default); vertical fills bottom-to-top. */
+  orientation?: VuMeterOrientation;
+  style?: VuMeterStyle;
 }
 
 export interface AnimatorElement extends ElementBase {
@@ -189,5 +221,6 @@ export type SkinElement =
   | SliderElement
   | CoverArtElement
   | SpectrumElement
+  | VuMeterElement
   | AnimatorElement
   | ContainerElement;
