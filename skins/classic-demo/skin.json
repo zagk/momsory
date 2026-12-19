@@ -256,7 +256,7 @@
       "anchor": [
         "left",
         "right",
-        "top"
+        "bottom"
       ],
       "color": "border-soft"
     },
@@ -274,7 +274,11 @@
         "font": "time",
         "color": "muted",
         "align": "center"
-      }
+      },
+      "anchor": [
+        "left",
+        "bottom"
+      ]
     },
     {
       "type": "Slider",
@@ -287,8 +291,8 @@
       ],
       "anchor": [
         "left",
-        "top",
-        "right"
+        "right",
+        "bottom"
       ],
       "bind": "player.positionMs",
       "maxBind": "player.durationMs",
@@ -312,7 +316,7 @@
       ],
       "anchor": [
         "right",
-        "top"
+        "bottom"
       ],
       "bind": "player.durationText",
       "style": {
@@ -333,7 +337,11 @@
       "resource": "btn-prev",
       "action": "player.previous",
       "tooltip": "이전 곡",
-      "disabledWhen": "player.queueEmpty"
+      "disabledWhen": "player.queueEmpty",
+      "anchor": [
+        "left",
+        "bottom"
+      ]
     },
     {
       "type": "Button",
@@ -351,7 +359,11 @@
         "resource": "btn-pause"
       },
       "tooltip": "재생/일시정지 (Space)",
-      "disabledWhen": "player.queueEmpty"
+      "disabledWhen": "player.queueEmpty",
+      "anchor": [
+        "left",
+        "bottom"
+      ]
     },
     {
       "type": "Button",
@@ -365,7 +377,11 @@
       "resource": "btn-next",
       "action": "player.next",
       "tooltip": "다음 곡",
-      "disabledWhen": "player.queueEmpty"
+      "disabledWhen": "player.queueEmpty",
+      "anchor": [
+        "left",
+        "bottom"
+      ]
     },
     {
       "type": "Button",
@@ -379,7 +395,11 @@
       "resource": "btn-stop",
       "action": "player.stop",
       "tooltip": "정지",
-      "disabledWhen": "player.stopped"
+      "disabledWhen": "player.stopped",
+      "anchor": [
+        "left",
+        "bottom"
+      ]
     },
     {
       "type": "Container",
@@ -392,7 +412,7 @@
       ],
       "anchor": [
         "right",
-        "top"
+        "bottom"
       ],
       "radius": 0.0,
       "children": [

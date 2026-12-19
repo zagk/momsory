@@ -29,8 +29,9 @@
   const WRAP_PAD_BOTTOM = 2;
 
   let wrapEl: HTMLDivElement | undefined = $state();
-  /** Measured wrapper width (content + padding; excludes scrollbars). */
+  /** Measured wrapper size (content + padding; excludes scrollbars). */
   let wrapWidth = $state(0);
+  let wrapHeight = $state(0);
 
   // Own ResizeObserver (content-box) instead of `bind:clientWidth`: content-box
   // also fires when a scrollbar appears or disappears, which changes the usable
@@ -40,6 +41,7 @@
     if (!el) return;
     const measure = () => {
       wrapWidth = el.clientWidth;
+      wrapHeight = el.clientHeight;
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -48,11 +50,10 @@
   });
 
   /**
-   * Responsive skins (the default) stretch their root width to the available
-   * stage width (never below the authored size) and re-flow elements through
-   * their anchors. The authored height stays fixed so the skin keeps the same
-   * vertical size as the base skin and the playlist takes the rest of the
-   * stage. `responsive: false` renders at the declared width.
+   * Responsive skins stretch to the available player stage: width to the
+   * dock width, and height when the user drags the player/playlist splitter
+   * taller than the authored height. Top/bottom anchors keep transport
+   * controls pinned to the bottom instead of leaving a transparent gap.
    */
   const responsive = $derived(bundle.skin.responsive !== false);
   const viewportWidth = $derived.by(() => {
@@ -62,7 +63,11 @@
     // `clientWidth`, and a 0.x px overflow would spawn a scrollbar.
     return Math.max(authored, Math.floor(wrapWidth) - 1);
   });
-  const viewportHeight = $derived(bundle.skin.size.height);
+  const viewportHeight = $derived.by(() => {
+    const authored = bundle.skin.size.height;
+    if (!responsive || wrapHeight <= 0) return authored;
+    return Math.max(authored, Math.floor(wrapHeight - WRAP_PAD_BOTTOM));
+  });
   /** Elements with rects resolved for the current root width (same array when not stretched). */
   const layoutElements = $derived.by(() =>
     resolvedElements(
@@ -207,9 +212,10 @@
   }
 
   .skin-wrap.responsive {
-    /* Fill the stage width and stretch the viewport horizontally; height
-       stays authored so the playlist keeps the rest of the stage column. */
+    /* Fill the stage width and the player dock height; the viewport grows
+       vertically with the dragged splitter and re-flows via anchors. */
     width: 100%;
+    flex: 1 1 auto;
   }
 
   .skin-viewport {
