@@ -270,7 +270,7 @@
 
 <style>
   .vu-analog {
-    width: clamp(200px, 26vw, 360px);
+    width: clamp(200px, 26vw, 344px);
     aspect-ratio: 1280 / 405;
     border-radius: 8px;
     overflow: hidden;
@@ -280,8 +280,11 @@
     outline: 1px solid rgba(255, 255, 255, 0.06);
   }
 
+  /* Single-panel skins (square/round/etc.) size by height so they never
+     stretch the Now Playing bar taller than its artwork row. */
   .vu-analog.single {
-    width: clamp(150px, 18vw, 250px);
+    width: auto;
+    height: clamp(72px, 7.5vw, 112px);
   }
 
   .vu-analog.slot {
