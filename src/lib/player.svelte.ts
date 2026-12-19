@@ -315,6 +315,8 @@ class PlayerStore {
       };
     }
 
+    // Player/playlist vertical sizes are locked (player natural height, playlist fills).
+    incoming = { ...incoming, layout: normalizeLayout(incoming.layout) };
     const previous = this.state;
     const trackChanged = previous.currentTrack?.id !== incoming.currentTrack?.id;
 

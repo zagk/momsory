@@ -289,7 +289,7 @@ function normalizeNode(node: LayoutNode): LayoutNode {
     return { type: "panel", panel: node.panel, hidden: !!node.hidden };
   }
   const direction = node.direction;
-  const sizes = node.sizes.map((size, index) => {
+  let sizes = node.sizes.map((size, index) => {
     const child = node.children[index];
     if (typeof size !== "number") return size;
     if (!Number.isFinite(size)) return "auto";
@@ -304,6 +304,24 @@ function normalizeNode(node: LayoutNode): LayoutNode {
     }
     return clampPx(size, MIN_PANEL_SIZE, MAX_PANEL_SIZE);
   });
+  // Lock the player/playlist height split: player stays at its natural height
+  // and the other pane takes the remaining space. Older saved drag heights are
+  // normalized away.
+  if (direction === "column") {
+    const playerIndex = node.children.findIndex(
+      (child) => child.type === "panel" && child.panel === "player",
+    );
+    if (playerIndex >= 0) {
+      const fillIndex = node.children.findIndex(
+        (_, index) => index !== playerIndex && sizes[index] === "fill",
+      );
+      sizes = sizes.map((size, index) => {
+        if (index === playerIndex) return "auto";
+        if (index === fillIndex) return "fill";
+        return size;
+      });
+    }
+  }
   return {
     type: "split",
     direction,
@@ -327,9 +345,8 @@ export function layoutForPreset(preset: string, current: LayoutConfig): LayoutCo
     typeof libraryRaw === "number"
       ? clampPx(libraryRaw, MIN_LIBRARY_WIDTH, MAX_LIBRARY_WIDTH)
       : DEFAULT_LIBRARY_WIDTH;
-  const playerRaw = findPanelSize(root, "player");
-  const playerSize: LayoutSize =
-    typeof playerRaw === "number" ? clampPx(playerRaw, MIN_PLAYER_HEIGHT, MAX_PANEL_SIZE) : "auto";
+  // Player height is locked to natural content height; presets only move panes.
+  const playerSize: LayoutSize = "auto";
 
   const playerPane = panelLeaf("player", playerHidden);
   const libraryPane = panelLeaf("library", libraryHidden);

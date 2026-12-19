@@ -68,7 +68,10 @@
     return node.type === "panel" && !!node.hidden;
   }
 
-  /** Visible children with effective sizes (single child / no fill promote). */
+  /** Visible children with effective sizes (single child / no fill promote).
+   *  The player/playlist height split is locked: the player always keeps its
+   *  intrinsic ("auto") height and the playlist takes the remaining space.
+   *  Saved numeric player heights from older drags are ignored. */
   function slotsFor(node: LayoutSplit, sizes: LayoutSize[]): SlotInfo[] {
     const visible = node.children
       .map((child, index) => ({ child, index }))
@@ -80,6 +83,23 @@
       let size = raw[order];
       if (visible.length === 1) size = "fill";
       else if (!hasFill && order === visible.length - 1) size = "fill";
+      if (
+        node.direction === "column" &&
+        visible.length === 2 &&
+        child.type === "panel" &&
+        child.panel === "player"
+      ) {
+        size = "auto";
+      } else if (
+        node.direction === "column" &&
+        visible.length === 2 &&
+        visible.some(
+          ({ child: other }) =>
+            other.type === "panel" && other.panel === "player",
+        )
+      ) {
+        size = "fill";
+      }
       return { node: child, index, size, fill: size === "fill" };
     });
   }
@@ -132,6 +152,8 @@
     resizerEl: HTMLElement,
   ) {
     if (event.button !== 0 || drag) return;
+    // Vertical (player/playlist) layout is locked; only row splitters resize.
+    if (node.direction !== "row") return;
     event.preventDefault();
     event.stopPropagation();
     stopDrag?.();
@@ -253,6 +275,7 @@
   ) {
     event.preventDefault();
     event.stopPropagation();
+    if (node.direction !== "row") return;
     const sizes = node.sizes.slice();
     const beforeSpec = sizes[beforeIndex] ?? "fill";
     const afterSpec = sizes[afterIndex] ?? "fill";
@@ -288,14 +311,14 @@
           style={sizeStyle(slot.size)}
         >
           {@render renderNode(slot.node, [...path, slot.index])}
-          {#if next && meta}
+          {#if next && meta && node.direction === "row"}
             <div
               class="dock-resizer {node.direction}"
               class:dragging={drag?.pathKey === key}
               role="separator"
-              aria-orientation={node.direction === "row" ? "vertical" : "horizontal"}
+              aria-orientation="vertical"
               aria-label={meta.label}
-              aria-valuemin={node.direction === "row" ? MIN_LIBRARY_WIDTH : MIN_PLAYER_HEIGHT}
+              aria-valuemin={MIN_LIBRARY_WIDTH}
               title={meta.title}
               onpointerdown={(event) =>
                 startResize(event, node, path, slot.index, next.index, event.currentTarget as HTMLElement)}
