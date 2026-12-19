@@ -12,17 +12,6 @@
   } from "./lib/chrome";
   import type { LayoutConfig, LayoutNode, PanelId } from "./lib/layout";
   import {
-    FALLBACK_SHAPE,
-    analyzeAlphaMask,
-    maskPayload,
-    shapeGripPosition,
-    shapeVisualStyle,
-    windowShapePayload,
-    type MaskGeometry,
-    type WindowShapePayload,
-  } from "./lib/skin/shape";
-  import type { SkinShape } from "./lib/skin/types";
-  import {
     MIN_PLAYLIST_WIDTH,
     MIN_STAGE_WIDTH,
     MIN_WINDOW_HEIGHT,
@@ -76,77 +65,8 @@
   // that window closes or saves.
   let chromePreview = $state<ChromePreviewState | null>(null);
 
-  // ---- Whole-window skin shape (native region + CSS mask + shape-aware grip) ----
-  let viewport = $state({ w: 0, h: 0 });
-  let effectiveShape = $state<SkinShape | null>(null);
-  let shapeMask = $state<MaskGeometry | null>(null);
-  let shapeSeq = 0;
-
-  async function applyNativeShape(payload: WindowShapePayload | null) {
-    try {
-      await api.setWindowShape(payload);
-    } catch {
-      // Plain browser preview (no Tauri IPC) or window closing.
-    }
-  }
-
-  $effect(() => {
-    const bundle = player.skin;
-    const declared = bundle?.skin.shape ?? null;
-    const seq = ++shapeSeq;
-    let cancelled = false;
-    void (async () => {
-      if (!declared) {
-        effectiveShape = null;
-        shapeMask = null;
-        await applyNativeShape(null);
-        return;
-      }
-      if (declared.type === "mask") {
-        effectiveShape = declared;
-        shapeMask = null;
-        try {
-          if (!bundle) throw new Error("스킨 번들이 없습니다.");
-          const geometry = await analyzeAlphaMask(bundle, declared.resource);
-          if (cancelled || seq !== shapeSeq) return;
-          shapeMask = geometry;
-          await applyNativeShape(maskPayload(geometry));
-        } catch {
-          if (cancelled || seq !== shapeSeq) return;
-          effectiveShape = FALLBACK_SHAPE;
-          shapeMask = null;
-          await applyNativeShape(windowShapePayload(FALLBACK_SHAPE));
-        }
-        return;
-      }
-      effectiveShape = declared;
-      shapeMask = null;
-      const payload = windowShapePayload(declared);
-      if (payload) await applyNativeShape(payload);
-    })();
-    return () => {
-      cancelled = true;
-    };
-  });
-
-  const grip = $derived(
-    effectiveShape && viewport.w > 0 && viewport.h > 0
-      ? shapeGripPosition(effectiveShape, viewport.w, viewport.h, shapeMask)
-      : null,
-  );
-  const gripStyle = $derived(
-    grip
-      ? `left:${(grip.x - 11).toFixed(1)}px;top:${(grip.y - 11).toFixed(1)}px;right:auto;bottom:auto;`
-      : "",
-  );
-
   onMount(() => {
     void player.init();
-    const updateViewport = () => {
-      viewport = { w: window.innerWidth, h: window.innerHeight };
-    };
-    updateViewport();
-    window.addEventListener("resize", updateViewport);
     const unlisteners: UnlistenFn[] = [];
     let disposed = false;
     const register = <T,>(event: string, handler: (payload: T) => void) => {
@@ -172,7 +92,6 @@
     });
     return () => {
       disposed = true;
-      window.removeEventListener("resize", updateViewport);
       for (const unlisten of unlisteners) unlisten();
     };
   });
@@ -321,10 +240,7 @@
       style: palette ? paletteCssVars(palette) : "",
     };
   });
-  const shapeStyle = $derived(
-    effectiveShape ? shapeVisualStyle(effectiveShape, player.skin) : "",
-  );
-  const appStyle = $derived([chromeTheme.style, shapeStyle].filter(Boolean).join(";"));
+  const appStyle = $derived(chromeTheme.style);
 
   function handleKeydown(event: KeyboardEvent) {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "q") {
@@ -439,7 +355,6 @@
   <button
     type="button"
     class="window-resize-grip"
-    style={gripStyle}
     onpointerdown={startCornerResize}
     aria-label="창 크기 조절 (오른쪽 아래)"
     title="드래그하여 창 크기 조절"

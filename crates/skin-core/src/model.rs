@@ -47,11 +47,11 @@ pub struct Skin {
     /// false for a fixed-size skin. Omitted when true.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub responsive: bool,
-    /// Optional non-rectangular window shape. When present the whole app
-    /// window is masked/clipped visually and the native window region is
-    /// shaped to match (transparent outside areas ignore pointer input).
-    #[serde(default, skip_serializing_if = "is_none")]
-    pub shape: Option<SkinShape>,
+    /// Legacy field from the removed whole-window shape feature. Accepted on
+    /// load for backward compatibility (skins open as normal rectangular
+    /// windows) and dropped when the skin is formatted/saved again.
+    #[serde(default, skip_serializing)]
+    pub shape: Option<serde_json::Value>,
     /// Optional app chrome theme preset (see [`CHROME_PRESETS`]). `None`
     /// with no `chromePalette` auto-derives the surrounding UI palette from
     /// `theme.colors`; `"default"` keeps the plain dark Modern chrome.
@@ -65,21 +65,6 @@ pub struct Skin {
     #[serde(default)]
     pub resources: BTreeMap<String, Resource>,
     pub elements: Vec<Element>,
-}
-
-/// Non-rectangular window silhouette. Geometry is normalized so the same skin
-/// shape scales with any window size; `roundedRect.radius` is in CSS pixels.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
-pub enum SkinShape {
-    /// Full-window ellipse.
-    Ellipse,
-    /// Full-window rectangle with rounded corners.
-    RoundedRect { radius: f32 },
-    /// Arbitrary polygon; points are normalized `[x, y]` in `0..=1`.
-    Polygon { points: Vec<[f32; 2]> },
-    /// Alpha mask image stretched to the window (theme resource key).
-    Mask { resource: String },
 }
 
 /// Custom app-chrome palette: the colors of the UI surrounding the player

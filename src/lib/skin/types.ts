@@ -39,13 +39,6 @@ export interface SkinResource {
   src: string;
 }
 
-/** Non-rectangular window silhouette; polygon points are normalized 0..1. */
-export type SkinShape =
-  | { type: "ellipse" }
-  | { type: "roundedRect"; radius: number }
-  | { type: "polygon"; points: [number, number][] }
-  | { type: "mask"; resource: string };
-
 export interface Skin {
   $schema?: string;
   formatVersion: number;
@@ -56,8 +49,6 @@ export interface Skin {
   size: SkinSize;
   /** Stretch the root width to the available stage width using anchor rules (default true; false = fixed size). */
   responsive?: boolean;
-  /** Optional non-rectangular window shape (whole app window). */
-  shape?: SkinShape;
   /** Optional app chrome theme preset ("default" or "odyssey"); omit to auto-derive the surrounding UI colors from `theme.colors`. */
   chrome?: string;
   /** Optional custom app-chrome palette (edited in the Skin Maker); overrides `chrome` and auto-derivation. */

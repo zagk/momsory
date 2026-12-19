@@ -1116,73 +1116,10 @@ fn build_preview_svg(
 
     let width = skin.size.width;
     let height = skin.size.height;
-    let shaped_body = wrap_with_shape(skin, assets, width, height, &mut defs, &body)?;
     Ok(format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\">\
-         <defs>{defs}</defs>{shaped_body}</svg>"
+         <defs>{defs}</defs>{body}</svg>"
     ))
-}
-
-/// Applies the skin's window shape to the offline preview: `clipPath` for
-/// analytic shapes, or an SVG `<mask>` using the mask resource's alpha for
-/// arbitrary masks (outside pixels stay transparent in the PNG).
-fn wrap_with_shape(
-    skin: &Skin,
-    assets: &BTreeMap<String, String>,
-    width: f32,
-    height: f32,
-    defs: &mut String,
-    body: &str,
-) -> Result<String, String> {
-    match &skin.shape {
-        None => Ok(body.to_string()),
-        Some(SkinShape::Ellipse) => {
-            let _ = write!(
-                defs,
-                "<clipPath id=\"skinShapeClip\"><ellipse cx=\"{:.2}\" cy=\"{:.2}\" rx=\"{:.2}\" ry=\"{:.2}\"/></clipPath>",
-                width / 2.0,
-                height / 2.0,
-                width / 2.0,
-                height / 2.0
-            );
-            Ok(format!("<g clip-path=\"url(#skinShapeClip)\">{body}</g>"))
-        }
-        Some(SkinShape::RoundedRect { radius }) => {
-            let r = radius.max(0.0).min(width.min(height) / 2.0);
-            let _ = write!(
-                defs,
-                "<clipPath id=\"skinShapeClip\"><rect x=\"0\" y=\"0\" width=\"{width}\" height=\"{height}\" rx=\"{r}\"/></clipPath>"
-            );
-            Ok(format!("<g clip-path=\"url(#skinShapeClip)\">{body}</g>"))
-        }
-        Some(SkinShape::Polygon { points }) => {
-            let points_attr = points
-                .iter()
-                .map(|[x, y]| format!("{:.2},{:.2}", x * width, y * height))
-                .collect::<Vec<_>>()
-                .join(" ");
-            let _ = write!(
-                defs,
-                "<clipPath id=\"skinShapeClip\"><polygon points=\"{points_attr}\"/></clipPath>"
-            );
-            Ok(format!("<g clip-path=\"url(#skinShapeClip)\">{body}</g>"))
-        }
-        Some(SkinShape::Mask { resource }) => {
-            let Some(entry) = skin.resources.get(resource) else {
-                return Ok(body.to_string());
-            };
-            let Some(src) = assets.get(&entry.src) else {
-                return Ok(body.to_string());
-            };
-            let _ = write!(
-                defs,
-                "<mask id=\"skinShapeMask\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"{width}\" height=\"{height}\" style=\"mask-type:alpha\">\
-                 <image x=\"0\" y=\"0\" width=\"{width}\" height=\"{height}\" preserveAspectRatio=\"none\" href=\"{}\"/></mask>",
-                xml_escape(src)
-            );
-            Ok(format!("<g mask=\"url(#skinShapeMask)\">{body}</g>"))
-        }
-    }
 }
 
 #[cfg(test)]

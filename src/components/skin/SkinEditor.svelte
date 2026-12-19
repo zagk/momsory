@@ -51,7 +51,6 @@
     TextStyle,
     VuMeterElement,
   } from "../../lib/skin/types";
-  import { shapeVisualStyle } from "../../lib/skin/shape";
   import SkinRenderer from "./SkinRenderer.svelte";
 
   let {
@@ -386,62 +385,6 @@
     // Responsive is the default (omitted); only a fixed-size skin writes false.
     if (value) delete draft.responsive;
     else draft.responsive = false;
-  }
-
-  function setShapeType(type: string) {
-    if (!draft) return;
-    recordHistory();
-    if (type === "ellipse") draft.shape = { type: "ellipse" };
-    else if (type === "roundedRect") draft.shape = { type: "roundedRect", radius: 24 };
-    else if (type === "polygon") draft.shape = { type: "polygon", points: [[0.5, 0], [1, 1], [0, 1]] };
-    else if (type === "mask") draft.shape = { type: "mask", resource: resourceKeys[0] ?? "" };
-    else delete draft.shape;
-    error = null;
-  }
-
-  function setShapeRadius(value: number) {
-    if (!draft || draft.shape?.type !== "roundedRect" || !Number.isFinite(value)) return;
-    const radius = Math.min(500, Math.max(0, value));
-    if (draft.shape.radius === radius) return;
-    recordHistory();
-    draft.shape.radius = radius;
-  }
-
-  function setShapeResource(value: string) {
-    if (!draft || draft.shape?.type !== "mask") return;
-    if (draft.shape.resource === value) return;
-    recordHistory();
-    draft.shape = { type: "mask", resource: value };
-  }
-
-  function shapePointsText(points: [number, number][]): string {
-    return points.map(([x, y]) => `${Number(x.toFixed(4))},${Number(y.toFixed(4))}`).join("; ");
-  }
-
-  function setShapePoints(value: string) {
-    if (!draft || draft.shape?.type !== "polygon") return;
-    const parts = value
-      .split(/[;\n]+/)
-      .map((part) => part.trim())
-      .filter(Boolean);
-    const points = parts.map((part) => part.split(/[\s,]+/).filter(Boolean).map(Number));
-    if (
-      points.length !== parts.length ||
-      points.some(
-        (point) =>
-          point.length !== 2 || point.some((number) => !Number.isFinite(number) || number < 0 || number > 1),
-      )
-    ) {
-      error = "다각형 점은 0~1 사이의 x,y 쌍을 세미콜론(;)으로 구분해 입력하세요. 예: 0.5,0; 1,1; 0,1";
-      return;
-    }
-    if (points.length < 3) {
-      error = "다각형은 3개 이상의 점이 필요합니다.";
-      return;
-    }
-    recordHistory();
-    draft.shape = { type: "polygon", points: points as [number, number][] };
-    error = null;
   }
 
   function setChromeMode(mode: string) {
@@ -1960,7 +1903,7 @@
               style={`width:${skin.size.width}px;height:${skin.size.height}px;`}
             >
               {#if previewBundle}
-                <div class="render-layer" inert style={shapeVisualStyle(skin.shape, previewBundle)}>
+                <div class="render-layer" inert>
                   <SkinRenderer bundle={previewBundle} />
                 </div>
               {/if}
@@ -2536,47 +2479,6 @@
           </label>
           <p class="container-hint">
             기본 켜짐: 스테이지가 저장한 가로 크기보다 넓으면 스킨 폭을 스테이지 폭에 맞춰 늘리고 최상위 요소를 앵커 규칙(고정·늘이기·가운데)으로 재배치합니다. 세로 높이는 저장한 크기를 유지해 재생목록이 남는 높이를 가져갑니다. 끄면 저장한 가로·세로 크기로 고정됩니다. 편집 캔버스와 오프라인 미리보기는 항상 선언 크기입니다.
-          </p>
-          <label class="field">
-            <span>창 모양 (shape · 앱 전체 창)</span>
-            <select
-              value={skin.shape?.type ?? "none"}
-              onchange={(event) => setShapeType((event.currentTarget as HTMLSelectElement).value)}
-              aria-label="창 모양"
-            >
-              <option value="none">(없음) 사각형 창</option>
-              <option value="ellipse">원 / 타원</option>
-              <option value="roundedRect">둥근 사각형</option>
-              <option value="polygon">삼각형 / 다각형</option>
-              <option value="mask">PNG/SVG 알파 마스크</option>
-            </select>
-          </label>
-          {#if skin.shape?.type === "roundedRect"}
-            <label class="field">
-              <span>모서리 라운드(px)</span>
-              <input type="number" min="0" max="500" step="1" value={skin.shape.radius} onchange={(event) => setShapeRadius(Number((event.currentTarget as HTMLInputElement).value))} />
-            </label>
-          {:else if skin.shape?.type === "polygon"}
-            <label class="field">
-              <span>다각형 점 (정규화 0~1, x,y; x,y; …)</span>
-              <textarea
-                rows="3"
-                value={shapePointsText(skin.shape.points)}
-                onchange={(event) => setShapePoints((event.currentTarget as HTMLTextAreaElement).value)}
-                spellcheck="false"
-              ></textarea>
-            </label>
-          {:else if skin.shape?.type === "mask"}
-            <label class="field">
-              <span>알파 마스크 리소스</span>
-              <select value={skin.shape.resource} onchange={(event) => setShapeResource((event.currentTarget as HTMLSelectElement).value)}>
-                {#if resourceKeys.length === 0}<option value="">(리소스를 먼저 추가하세요)</option>{/if}
-                {#each resourceKeys as key (key)}<option value={key}>{key}</option>{/each}
-              </select>
-            </label>
-          {/if}
-          <p class="container-hint">
-            모양은 앱 전체 창에 적용됩니다(바깥은 투명, Windows 클릭 영역도 모양대로 잘림). 마스크는 이미지의 <strong>알파 채널</strong>을 사용하며 창 크기에 맞춰 늘어납니다. 마스크를 읽지 못하면 14px 둥근 사각형으로 폴백하고, 리사이즈 그립은 모양 안쪽으로 이동합니다.
           </p>
           <label class="field">
             <span>앱 크롬 테마 (플레이어 주변 UI)</span>

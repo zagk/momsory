@@ -84,7 +84,7 @@
   - `Image.inset`: `[left, top, right, bottom]`(소스 픽셀) **9-slice** — 모서리는 픽셀 크기 유지, 가장자리·중앙은 늘어남 (리소스 필요, `left+right < rect.width`, `top+bottom < rect.height` 검증). Svelte 렌더러는 CSS `border-image`, 프리뷰는 9개 클립 조각으로 렌더
   - `Animator`: 가로 스프라이트 스트립(`resource`)을 `frames`(2~64) 프레임으로 잘라 `fps`(1~60, 기본 12)로 재생. `loop`(기본 true), `playWhen`(불리언 바인딩 — false면 0번 프레임 표시)
   - `Button.disabledResource`: 비활성 상태에서 흐리게 대신 교체 표시할 리소스
-- **비사각형 창 모양(`shape`, 하이브리드)**: 스킨 최상위 `shape`로 앱 전체 창 실루엣을 지정합니다. `{ "type": "ellipse" }`, `{ "type": "roundedRect", "radius": 24 }`, `{ "type": "polygon", "points": [[0.5,0],[1,1],[0,1]] }`(정규화 0~1, 3~256점, 면적 0 금지), `{ "type": "mask", "resource": "shape-mask" }`(리소스 이미지 알파 채널, 창 크기에 맞춰 늘어남). `App.svelte`는 `.app`에 `clip-path`(원/둥근 사각형/다각형) 또는 `mask-image`(마스크)를 적용하고, `src/lib/skin/shape.ts`가 마스크를 384×384 캔버스로 샘플링(알파 임계값 16)해 정규화 스캔라인 런으로 변환합니다. `set_window_shape` 커맨드 → `src-tauri/src/shape.rs`가 Windows GDI로 `CreateEllipticRgn`/`CreateRoundRectRgn`/`CreatePolygonRgn` 또는 `ExtCreateRegion`(스캔라인 사각형) 영역을 만들어 `SetWindowRgn`으로 실제 창 영역을 자릅니다(바깥 투명 영역은 클릭 통과). 창 `Resized`·`ScaleFactorChanged` 이벤트마다 저장된 모양을 새 물리 픽셀 크기로 자동 재적용합니다. 마스크 분석/영역 생성 실패 시 `roundedRect radius 14`로 폴백하고, 리사이즈 그립은 `shapeGripPosition`이 원/둥근 사각형/다각형/마스크 내부의 우하단 지점으로 이동시켜 창 영역 밖으로 잘리지 않게 합니다. 한계: 네이티브 영역은 1비트 임계값 영역이라 시각적 안티앨리어싱과 클릭 경계가 1~2px 다를 수 있고, 모양은 앱 전체 창(라이브러리·재생목록 포함)에 적용되므로 전체 창 스킨과 함께 쓸 때 가장 자연스럽습니다. 완전한 픽셀 단위 소프트 클릭 통과(레이어드 창)는 구현하지 않았습니다
+- **창 모양(`shape`) 기능 제거**: 스킨 메이커의 `창 모양 (shape · 앱 전체 창)` 설정과 앱 전체 창 클리핑·마스크·네이티브 `SetWindowRgn` 영역·모양 인식 리사이즈 그립 기능을 삭제했습니다. 스킨은 항상 일반 사각형 창으로 열립니다. 예전 스킨 JSON에 남아 있는 `shape` 필드는 하위 호환을 위해 로드 시 무시하고(사각형 창), `skin fmt`/저장 시 제거됩니다.
 - **오프라인 프리뷰 렌더러** (`preview.rs`, resvg 0.51): `render_preview`(기본: 재생 중·프레임 0·기본 픽스처) / `render_preview_with(PreviewOptions { state, frame, fixture })`
   - `state`: `PreviewState` `playing`/`paused`/`stopped` — 트랙 텍스트, `player.status`/`playing`/`paused`/`stopped`, 버튼 alternate 아이콘, 슬라이더 값, `positionText`/`durationText` 변화(stopped는 트랙 없음 → 폴백 텍스트·`0:00`)
   - `frame`: 각 `Animator`의 `frames`로 나눈 나머지로 스프라이트 스트립을 왼쪽으로 이동해 그 프레임 표시
@@ -121,7 +121,7 @@
   `set_playlist_view`, `set_library_view`, `set_layout`, `open_skin_editor_window`, `set_library_width`, `set_library_hidden`, `set_playlist_hidden`, `set_library_folder_order`, `set_appearance`, `set_close_to_tray`,
   `set_track_color`, `set_confirm_delete`, `set_delete_to_trash`, `set_portable_storage`, `delete_track`, `delete_folder`, `remove_source`, `remove_all_sources`, `set_spectrum_active`, `clear_error`, `move_track`, `move_folder`, `reveal_in_explorer`, `sort_queue`, `search_tracks`, `save_smart_playlist`, `delete_smart_playlist`,
   `export_m3u`, `import_m3u`, `get_skin_bundle`, `set_skin`, `get_skin_bundle_for`, `save_skin`, `delete_skin`,
-  `set_plugin_enabled`, `set_plugin_param`, `get_visualizer_script`, `find_cover_for_track`, `set_window_shape`, `set_replay_gain_mode`,
+  `set_plugin_enabled`, `set_plugin_param`, `get_visualizer_script`, `find_cover_for_track`, `set_replay_gain_mode`,
   `quit_app`, `set_watch_folders`, `get_autostart`, `set_autostart`,
   `app_version`, `check_update`, `install_update`, `cancel_scan`, `save_custom_template`, `delete_custom_template`
 - `read_cover`은 `tauri::ipc::Response`로 원시 이미지 바이트를 반환 → JS에서 `ArrayBuffer`/Blob URL
@@ -325,14 +325,14 @@ momsory/
 ├─ plugins-src/example-dsp/    # 예제 DSP 소스 (독립 crate, wasm32 타깃으로 빌드)
 ├─ skins/modern/               # 숨김 Modern 템플릿 (Modern 기본 플레이어의 선언형 구현, 768×281, responsive 가로·세로 확장, chrome: default, SVG 21개, Modern(기본)과 Modern Copy가 같은 템플릿을 렌더링)
 ├─ skins/odyssey/              # 내장 Odyssey Synth 스킨 (560×236, responsive 가로 확장, chrome: odyssey, SVG 16개, 앱에 임베드)
-├─ src-tauri/                  # Tauri 2 앱 (커맨드/호스트 루프/트레이/SMTC/폴더 감시/자동 업데이터/자동 시작·단일 인스턴스·창 상태/창 모양)
-│  └─ src/{lib,watcher,smtc,updater,shape}.rs
+├─ src-tauri/                  # Tauri 2 앱 (커맨드/호스트 루프/트레이/SMTC/폴더 감시/자동 업데이터/자동 시작·단일 인스턴스·창 상태)
+│  └─ src/{lib,watcher,smtc,updater}.rs
 ├─ src/                        # Svelte 5
 │  ├─ App.svelte               # data-skin={activeSkin}
 │  ├─ skin-chrome.css          # 주변 UI 팔레트 CSS(data-chrome odyssey/custom + --c-* 9색 변수 → 사이드바·재생목록·옵션·확인창·메뉴·토스트)
 │  ├─ lib/chrome.ts             # 스킨 theme.colors에서 주변 UI 팔레트 자동 유도 / chromePalette 해석 / --c-* 인라인 변수
 │  ├─ lib/{ipc/{types,api}.ts, player.svelte.ts, covers.ts, eq-presets.ts, format.ts}
-│  ├─ lib/skin/{types.ts, runtime.ts, tree.ts, catalog.ts, shape.ts}
+│  ├─ lib/skin/{types.ts, runtime.ts, tree.ts, catalog.ts}
 │  └─ components/
 │     ├─ Sidebar.svelte        # 커스텀 타이틀 바(드래그·최소화·닫기), 라이브러리 3개 보기, 옵션 버튼
 │     ├─ OptionsPanel.svelte   # 옵션 모달(음악 폴더·환경 설정(종료 시 트레이·삭제 시 확인·삭제 시 휴지통으로 이동)·화면 설정(슬라이더 더블클릭 초기화)·설정 저장·스킨·플러그인·업데이트)
@@ -451,7 +451,7 @@ target\debug\skin.exe validate skins\modern
 - `app-core`의 액션 플러그인 테스트는 `album-cover-finder` 내장 메타데이터(kind `action`, action `cover-finder`, menuLabel `커버 찾기`), `actionPluginsEnabled` 저장·재시작 복원, DSP 체인과 독립적인 활성화, 플러그인 비활성 시 `cover_query_for_track`/`apply_downloaded_cover` 거부, 다운로드 커버의 `cover.jpg` 저장·같은 폴더 곡 전체 `cover_path` 갱신·상태 dirty 표시를 검증합니다. `cover_finder` 단위 테스트는 앨범/곡 검색 폴백, 유사도 기반 결과 선택, 100→600 아트워크 URL 승격, 이미지 매직 검증, 로컬 HTTP 서버를 통한 검색·다운로드·저장을 검증합니다.
 - `plugin-host` 테스트는 매니페스트 파싱·파라미터 범위·ABI 검증, 잘못된 WASM 차단, 청크 처리, 파라미터 반영(dry/wet·drive·mix 클램프), 오류 반환/연료 소진, `action` 매니페스트(`action`/`menuLabel` 필요·파라미터 금지) 검증을 다룹니다.
 - `skin-core`의 `knob_widget_validates_and_renders`는 `Knob` 위젯(볼륨 `player.volume`/`player.setVolume`, 시크 `player.positionMs`/`player.durationMs`/`player.seek`)이 검증·정규 포맷 왕복되고 오프라인 프리뷰 PNG로 렌더되는지, 버튼 액션을 넣으면 `ACTION_KIND_MISMATCH`, 볼륨에 잘못된 바인딩을 넣으면 `SLIDER_BINDING_MISMATCH`로 거부되는지 검증합니다.
-- `skin-core`의 `window_shapes_validate_roundtrip_and_render`은 `shape`의 `ellipse`·`roundedRect`·`polygon`·`mask` 변형이 검증·정규 포맷 왕복·오프라인 프리뷰 렌더되는지, 음수 라운드/점 부족/0~1 범위 밖 다각형은 `INVALID_SHAPE_POLYGON`·`INVALID_SHAPE_RADIUS`, 없는 마스크 리소스는 `UNKNOWN_RESOURCE`로 거부되는지 검증합니다.
+- `skin-core`의 `legacy_window_shape_is_ignored_and_dropped`은 창 모양 기능 제거 후에도 예전 스킨의 `shape` 필드가 하위 호환으로 로드·프리뷰되고 정규 포맷에서 제거되는지 검증합니다.
 - `skin-core`의 `image_slider_and_knob_resources_validate_and_render`는 `Slider`의 `trackResource`/`fillResource`/`thumbResource`와 `Knob`의 `trackResource`/`capResource`가 검증·포맷 왕복되고 프리뷰 PNG로 렌더되는지, `Slider`의 `capResource`·`Knob`의 `thumbResource`는 `UNSUPPORTED_STYLE_RESOURCE`, 없는 리소스는 `UNKNOWN_RESOURCE`로 거부되는지 검증합니다. `vu_meter_validates_roundtrips_and_renders`는 `VuMeter`의 가로 스테레오/세로 모노 구성·스타일 토큰·정규 포맷 왕복·프리뷰 렌더와 `INVALID_METER_SEGMENTS`/`INVALID_METER_GAP`/`UNKNOWN_COLOR_TOKEN` 진단을 검증합니다. `audio-core`의 `meter_levels_are_stereo_and_ignore_right_when_left_only`는 좌채널 전용 신호에서 L만 상승하고 R은 0에 가까우며 무음에서 감쇠하는지, `spectrum_and_equalizer_run_while_playing`은 실제 재생 중 `levels_snapshot()`의 좌우 레벨이 상승하고 `set_spectrum_active(false)` 시 0으로 초기화되는지 검증합니다.
 - `skin-core`의 `responsive_defaults_true_and_false_roundtrips_with_chrome_theme`은 `responsive` 미지정 스킨이 기본 `true`로 파싱되고 정규 포맷에서 `true`·`chrome` 생략, `"responsive": false` 명시 시 포맷에 유지·왕복/멱등성, `"responsive": true` 명시도 기본값과 동일하게 생략, `"chrome": "odyssey"`/`"default"` 프리셋은 포맷·재파싱 보존, 알 수 없는 `"chrome"`은 `UNKNOWN_CHROME_THEME`(`$.chrome`) 진단, 루트 가로 확장 시 앵커 요소가 늘어나는지 검증합니다. 내장 스킨 테스트는 숨김 Modern 템플릿(`responsive` 기본 true·`chrome: "default"`·768×281·1024 확장 및 430 세로 확장 시 커버·제목 세로 가운데 정렬, 시크·트랜스포트 하단 고정)·Odyssey(최상위 41요소·`responsive: true`·`chrome: "odyssey"`·SVG 에셋 16개·767 확장 시 `mod-program` 455·`mod-output` x=613·`mod-faders` x=703·`brand` x=635·`stage-controls` x=667·높이 236 유지)를 검증합니다.
 - `skin-core`의 `chrome_palette_roundtrips_and_validates_colors`는 9색 `chromePalette`(camelCase `panelAlt`/`onControl`/`accentAlt` 포함)가 검증·저장되고 정규 포맷에 그대로 직렬화·재파싱되는지, 잘못된 색은 `INVALID_CHROME_PALETTE_COLOR`(`$.chromePalette.panel`), 필드 누락은 파싱 오류로 거부되는지 검증합니다.

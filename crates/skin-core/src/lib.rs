@@ -156,7 +156,6 @@ pub fn catalog() -> serde_json::Value {
             "chrome": "Optional surrounding-UI theming. Omit `chrome` and `chromePalette` to auto-derive the chrome palette from theme.colors when the skin is applied. `chrome` can be \"default\" (plain dark Modern chrome) or \"odyssey\" (cream synth-paper preset). `chromePalette` adds explicit colors for the UI around the player panel (library sidebar, playlist, options dialog, confirm dialog, right-click menu, toast): { panel, panelAlt, text, muted, border, control, onControl, accent, accentAlt } as CSS colors; it overrides `chrome` and auto-derivation. Does not change the skin's own elements.",
             "theme": "Every color/font field takes a token name from theme.colors / theme.fonts, never a raw CSS value.",
             "resources": "resources maps kebab-case keys to { src } paths relative to the skin folder (svg, png, jpg, jpeg, webp, gif, bmp). No absolute paths or '..'.",
-            "shape": "Optional non-rectangular window silhouette (whole app window): {type:'ellipse'}, {type:'roundedRect', radius:<px>}, {type:'polygon', points:[[x,y],...]} (normalized 0..=1, 3..=256 non-collinear points), or {type:'mask', resource:'<resource-key>'} (alpha mask image stretched to the window). The renderer clips/masks the window and the native window region follows the shape so outside pixels pass clicks through; mask failures fall back to a 14px rounded rectangle.",
             "skins": "User skins live in <app config>/skins/<id>/skin.json and assets; folder name must equal the skin id.",
         },
         "widgets": {
@@ -664,7 +663,7 @@ mod tests {
     }
 
     #[test]
-    fn window_shapes_validate_roundtrip_and_render() {
+    fn legacy_window_shape_is_ignored_and_dropped() {
         let source = r##"{
           "formatVersion": 1, "id": "shape-skin", "name": "Shape Skin",
           "size": { "width": 120, "height": 80 },
@@ -679,44 +678,16 @@ mod tests {
         )]
         .into_iter()
         .collect();
-        for (shape_json, expected_key) in [
-            (r#"{ "type": "ellipse" }"#, "\"type\": \"ellipse\""),
-            (r#"{ "type": "roundedRect", "radius": 18 }"#, "\"radius\": 18.0"),
-            (r#"{ "type": "polygon", "points": [[0.5, 0.0], [1.0, 1.0], [0.0, 1.0]] }"#, "\"polygon\""),
-            (r#"{ "type": "mask", "resource": "mask" }"#, "\"mask\""),
-        ] {
-            let json = source.replace(r#"{ "type": "ellipse" }"#, shape_json);
-            let skin = validate_skin(&json, None).expect("shape skin valid");
-            let png = preview::render_preview(&skin, &assets, 1.0).expect("shape preview renders");
-            assert_eq!(&png[..4], &[0x89, b'P', b'N', b'G']);
-            let formatted = format_skin(&skin);
-            assert!(formatted.contains("\"shape\""), "{formatted}");
-            assert!(formatted.contains(expected_key), "{formatted}");
-            let reparsed = parse_skin(&formatted).expect("shape skin formatted parses");
-            assert_eq!(skin, reparsed);
-        }
-
-        let bad_radius = source.replace(r#"{ "type": "ellipse" }"#, r#"{ "type": "roundedRect", "radius": -4 }"#);
-        let diagnostics = validate_skin(&bad_radius, None).expect_err("negative radius rejected");
-        assert!(diagnostics.iter().any(|d| d.code == "INVALID_SHAPE_RADIUS"));
-
-        let bad_points = source.replace(
-            r#"{ "type": "ellipse" }"#,
-            r#"{ "type": "polygon", "points": [[0.1, 0.1], [0.9, 0.9]] }"#,
-        );
-        let diagnostics = validate_skin(&bad_points, None).expect_err("short polygon rejected");
-        assert!(diagnostics.iter().any(|d| d.code == "INVALID_SHAPE_POLYGON"));
-
-        let out_of_range = source.replace(
-            r#"{ "type": "ellipse" }"#,
-            r#"{ "type": "polygon", "points": [[0.5, 0.0], [1.5, 1.0], [0.0, 1.0]] }"#,
-        );
-        let diagnostics = validate_skin(&out_of_range, None).expect_err("polygon range rejected");
-        assert!(diagnostics.iter().any(|d| d.code == "INVALID_SHAPE_POLYGON"));
-
-        let bad_mask = source.replace(r#"{ "type": "ellipse" }"#, r#"{ "type": "mask", "resource": "missing" }"#);
-        let diagnostics = validate_skin(&bad_mask, None).expect_err("mask resource checked");
-        assert!(diagnostics.iter().any(|d| d.code == "UNKNOWN_RESOURCE"));
+        // The shape editor/runtime feature was removed, but skins saved with
+        // the legacy `shape` field still load as rectangular windows.
+        let skin = validate_skin(source, None).expect("legacy shape skin remains valid");
+        assert!(skin.shape.is_some());
+        let png = preview::render_preview(&skin, &assets, 1.0).expect("preview renders");
+        assert_eq!(&png[..4], &[0x89, b'P', b'N', b'G']);
+        let formatted = format_skin(&skin);
+        assert!(!formatted.contains("\"shape\""), "{formatted}");
+        let reparsed = parse_skin(&formatted).expect("formatted skin parses");
+        assert!(reparsed.shape.is_none());
     }
 
     #[test]

@@ -19,7 +19,6 @@ import type {
   VuMeterSkinBundle,
   VuMeterSkinsResponse,
 } from "./types";
-import type { WindowShapePayload } from "../skin/shape";
 import type { SkinBundle, SkinInfo } from "../skin/types";
 import type { LayoutConfig } from "../layout";
 
@@ -84,8 +83,6 @@ export const api = {
   getSkinBundle: () => invoke<SkinBundle | null>("get_skin_bundle"),
   openSkinEditorWindow: () => invoke<void>("open_skin_editor_window"),
   setSkin: (id: string) => invoke<void>("set_skin", { id }),
-  setWindowShape: (shape: WindowShapePayload | null) =>
-    invoke<void>("set_window_shape", { shape }),
   getSkinBundleFor: (id: string) => invoke<SkinBundle | null>("get_skin_bundle_for", { id }),
   saveSkin: (skinJson: string, assets: Record<string, string>) =>
     invoke<SkinInfo>("save_skin", { skinJson, assets }),
