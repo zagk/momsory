@@ -331,7 +331,7 @@ pub struct PlayerState {
     pub smart_playlists: Vec<SmartPlaylist>,
     /// User-defined container templates ("symbols") saved from the skin maker.
     pub custom_templates: Vec<CustomTemplate>,
-    /// Active skin id: "default" (Modern UI) or a skin id such as "classic-demo".
+    /// Active skin id: "default" (Modern UI) or a skin id such as "odyssey".
     pub active_skin: String,
     /// All available skins (built-in + valid user skins).
     pub skins: Vec<SkinInfo>,
@@ -1519,7 +1519,7 @@ impl AppCore {
         if skin.id == skins::DEFAULT_SKIN_ID {
             return Err("'default'는 스킨 id로 사용할 수 없습니다".to_string());
         }
-        if skin_core::builtin::builtin_skins()
+        if skin_core::builtin::all_builtins()
             .iter()
             .any(|(builtin_id, _)| *builtin_id == skin.id)
         {
@@ -1605,7 +1605,7 @@ impl AppCore {
     pub fn delete_user_skin(&mut self, id: &str) -> Result<bool, String> {
         let id = id.trim();
         if id == skins::DEFAULT_SKIN_ID
-            || skin_core::builtin::builtin_skins()
+            || skin_core::builtin::all_builtins()
                 .iter()
                 .any(|(builtin_id, _)| *builtin_id == id)
         {

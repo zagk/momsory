@@ -84,6 +84,7 @@ pub fn list_skins(skins_dir: Option<&Path>) -> Vec<SkinInfo> {
                     continue;
                 };
                 if folder_name == DEFAULT_SKIN_ID
+                    || folder_name == builtin::MODERN_TEMPLATE_ID
                     || skins.iter().any(|item| item.id == folder_name)
                 {
                     continue;
@@ -121,7 +122,7 @@ pub fn load_bundle(skins_dir: Option<&Path>, id: &str) -> Result<Option<SkinBund
         return Ok(None);
     }
 
-    for (builtin_id, source) in builtin::builtin_skins() {
+    for (builtin_id, source) in builtin::all_builtins() {
         if builtin_id == id {
             let skin =
                 validate_skin(source, None).map_err(|diagnostics| format_diagnostics(&diagnostics))?;

@@ -218,9 +218,9 @@
   /**
    * Minimum window width that keeps the playlist at least 560px wide and the
    * player stage unclipped (560px floor or the active skin's authored width,
-   * e.g. Classic 768px). Fixed row siblings such as the 310px library and dock
+   * e.g. Modern template / saved Modern Copy 768px). Fixed row siblings such as the 310px library and dock
    * spacing for the current layout are added. Default layout: Modern and
-   * 560px skins need 900px, Classic needs 1120px; player-top presets need 900px
+   * 560px skins need 900px, 768px Modern Copy needs 1120px; player-top presets need 900px
    * so the playlist stays 560px beside the library.
    */
   function minimumWindowWidth(layout: LayoutConfig): number {

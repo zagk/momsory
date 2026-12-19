@@ -223,7 +223,7 @@
     const parsed: Skin = JSON.parse(JSON.stringify(bundle.skin));
     if (asCopy) {
       const builtin = player.state.skins.some((item) => item.id === parsed.id && item.builtIn);
-      if (builtin || parsed.id === "classic-demo") {
+      if (builtin || parsed.id === "modern") {
         parsed.id = makeCopyId(parsed.id);
         parsed.name = `${parsed.name} Copy`;
       }
@@ -269,14 +269,14 @@
 
   /**
    * The built-in Modern UI is rendered by Svelte, not a skin bundle. Editing it
-   * starts from the Modern-equivalent built-in template (classic-demo) renamed
-   * to an editable "Modern Copy" draft, mirroring other built-in skin copies.
+   * starts from the hidden built-in Modern template (`modern`) renamed to an
+   * editable "Modern Copy" draft, mirroring other built-in skin copies.
    */
   async function openModernTemplate() {
     loading = true;
     error = null;
     try {
-      const bundle = await api.getSkinBundleFor("classic-demo");
+      const bundle = await api.getSkinBundleFor("modern");
       if (!bundle) {
         error = "Modern 템플릿 스킨을 찾을 수 없습니다.";
         return;
@@ -1677,7 +1677,7 @@
    */
   function uniqueSaveId(baseId: string): string {
     const existing = new Set(player.state.skins.map((item) => item.id));
-    const reserved = new Set(["default", "classic-demo", "odyssey"]);
+    const reserved = new Set(["default", "modern", "odyssey"]);
     const root = (baseId || "skin").replace(/-copy(?:-\d+)?$/i, "").trim() || "skin";
     let candidate = `${root}-copy`;
     let n = 2;
@@ -1706,7 +1706,7 @@
     saving = true;
     error = null;
     try {
-      const reserved = new Set(["default", "classic-demo", "odyssey"]);
+      const reserved = new Set(["default", "modern", "odyssey"]);
       const exists = player.state.skins.some((item) => item.id === draft!.id);
       if (exists || reserved.has(draft.id.trim())) {
         draft.id = uniqueSaveId(draft.id);

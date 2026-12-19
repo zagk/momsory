@@ -38,7 +38,7 @@ Run momsory.exe from this folder.
 
 Portable data:
 - settings.json and library-index.sqlite3 are stored in this folder.
-- User skins are stored in .\skins\ (built-in Modern, Classic and Odyssey
+- User skins are stored in .\skins\ (built-in Modern and Odyssey
   Synth skins are embedded in the executable).
 - User plugins remain in %APPDATA%\com.momsory.desktop\plugins.
 

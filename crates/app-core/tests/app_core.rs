@@ -291,45 +291,63 @@ fn builtin_and_user_skin_loading() {
     assert!(state
         .skins
         .iter()
-        .any(|skin| skin.id == "classic-demo" && skin.built_in));
+        .any(|skin| skin.id == "odyssey" && skin.built_in));
+    assert!(
+        !state.skins.iter().any(|skin| skin.id == "modern" || skin.id == "classic-demo"),
+        "hidden Modern template and removed Classic skin must not be listed"
+    );
     assert!(core.get_skin_bundle().expect("bundle query").is_none());
 
     // Unknown skin ids are rejected and leave the active skin untouched.
     assert!(core.set_skin("does-not-exist").is_err());
     assert_eq!(core.state().active_skin, "default");
+    assert!(core.set_skin("classic-demo").is_err(), "Classic built-in was removed");
 
-    // Built-in declarative skin loads with every asset embedded as a data URL.
-    core.set_skin("classic-demo").expect("activate builtin skin");
+    // Built-in Odyssey loads with every asset embedded as a data URL.
+    core.set_skin("odyssey").expect("activate builtin skin");
     let bundle = core
         .get_skin_bundle()
         .expect("builtin bundle")
-        .expect("classic-demo present");
-    assert_eq!(bundle.id, "classic-demo");
+        .expect("odyssey present");
+    assert_eq!(bundle.id, "odyssey");
     assert!(bundle.skin.responsive, "responsive defaults to true for every skin");
-    assert_eq!(bundle.skin.chrome.as_deref(), Some("default"));
-    assert_eq!(bundle.skin.name, "Classic");
-    assert_eq!(bundle.skin.elements.len(), 18);
-    assert_eq!(bundle.assets.len(), 20);
-    assert!(bundle.assets.contains_key("assets/card-bg.svg"));
+    assert_eq!(bundle.skin.chrome.as_deref(), Some("odyssey"));
+    assert_eq!(bundle.skin.name, "Odyssey Synth");
+    assert_eq!(bundle.skin.elements.len(), 41);
+    assert_eq!(bundle.assets.len(), 16);
+    assert!(bundle.assets.contains_key("assets/panel-bg.svg"));
     assert!(bundle.assets.values().all(|value| value.starts_with("data:")));
-    assert!(bundle.assets["assets/card-bg.svg"].starts_with("data:image/svg+xml;base64,"));
-    assert_eq!(core.state().active_skin, "classic-demo");
+    assert!(bundle.assets["assets/panel-bg.svg"].starts_with("data:image/svg+xml;base64,"));
+    assert_eq!(core.state().active_skin, "odyssey");
 
     // Active skin persists across restart.
     drop(core);
     let mut reopened = AppCore::new(Some(config.clone())).expect("reopen with builtin skin");
-    assert_eq!(reopened.state().active_skin, "classic-demo");
+    assert_eq!(reopened.state().active_skin, "odyssey");
+
+    // Hidden Modern template loads for the Skin Maker but stays out of the list.
+    let template = reopened
+        .get_skin_bundle_for("modern")
+        .expect("modern template bundle")
+        .expect("modern template present");
+    assert_eq!(template.id, "modern");
+    assert_eq!(template.skin.name, "Modern");
+    assert_eq!(template.skin.elements.len(), 18);
+    assert_eq!(template.assets.len(), 20);
+    assert!(template.assets.contains_key("assets/card-bg.svg"));
+    assert!(template.assets.values().all(|value| value.starts_with("data:")));
+    assert!(reopened.get_skin_bundle_for("classic-demo").is_err());
 
     // User skin in <config>/skins/<id>/ is discovered and selectable.
     let user_dir = root.join("config").join("skins").join("my-skin");
     fs::create_dir_all(user_dir.join("assets")).expect("create user skin dir");
-    let skin_json = include_str!("../../../skins/classic-demo/skin.json")
-        .replace("\"id\": \"classic-demo\"", "\"id\": \"my-skin\"")
-        .replace("\"name\": \"Classic\"", "\"name\": \"My Skin\"");
+    let skin_json = include_str!("../../../skins/modern/skin.json")
+        .replace("\"id\": \"modern\"", "\"id\": \"my-skin\"")
+        .replace("\"name\": \"Modern\"", "\"name\": \"My Skin\"");
     fs::write(user_dir.join("skin.json"), skin_json).expect("write user skin.json");
-    for (src, _) in skin_core::builtin::classic_demo_assets() {
+    for (src, _) in skin_core::builtin::modern_template_assets() {
         let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../skins/classic-demo")
+            .join("../../skins/modern")
             .join(src);
         fs::copy(source, user_dir.join(src)).expect("copy skin asset");
     }
@@ -723,14 +741,14 @@ fn save_user_skin_roundtrip_and_validation() {
     let mut core =
         AppCore::new(Some(config.clone())).expect("audio device is required for this test");
 
-    // Start from the built-in demo, give it a fresh id, and save via the skin maker API.
+    // Start from the hidden Modern template, give it a fresh id, and save via the skin maker API.
     let bundle = core
-        .get_skin_bundle_for("classic-demo")
-        .expect("builtin bundle")
-        .expect("classic-demo present");
+        .get_skin_bundle_for("modern")
+        .expect("modern template bundle")
+        .expect("modern template present");
     let assets: std::collections::HashMap<String, String> = bundle.assets.into_iter().collect();
     let mut value: serde_json::Value =
-        serde_json::from_str(skin_core::builtin::CLASSIC_DEMO_JSON).expect("demo json");
+        serde_json::from_str(skin_core::builtin::MODERN_TEMPLATE_JSON).expect("template json");
     value["id"] = serde_json::json!("made-skin");
     value["name"] = serde_json::json!("Made In Editor");
     value["chrome"] = serde_json::json!("odyssey");
@@ -765,7 +783,7 @@ fn save_user_skin_roundtrip_and_validation() {
     assert_eq!(loaded.skin.chrome.as_deref(), Some("odyssey"), "chrome preset survives save/load");
 
     // Reserved ids and unknown chrome presets are rejected.
-    let reserved = skin_json.replace("\"made-skin\"", "\"classic-demo\"");
+    let reserved = skin_json.replace("\"made-skin\"", "\"modern\"");
     assert!(core.save_user_skin(&reserved, &assets).is_err());
     let default_id = skin_json.replace("\"made-skin\"", "\"default\"");
     assert!(core.save_user_skin(&default_id, &assets).is_err());
@@ -833,12 +851,12 @@ fn skins_dir_override_and_delete_user_skin_to_recycle_bin() {
     .expect("core with explicit skins dir");
 
     let bundle = core
-        .get_skin_bundle_for("classic-demo")
-        .expect("builtin bundle")
-        .expect("classic-demo present");
+        .get_skin_bundle_for("modern")
+        .expect("modern template bundle")
+        .expect("modern template present");
     let assets: std::collections::HashMap<String, String> = bundle.assets.into_iter().collect();
     let mut value: serde_json::Value =
-        serde_json::from_str(skin_core::builtin::CLASSIC_DEMO_JSON).expect("demo json");
+        serde_json::from_str(skin_core::builtin::MODERN_TEMPLATE_JSON).expect("template json");
     value["id"] = serde_json::json!("exe-side-skin");
     value["name"] = serde_json::json!("Exe Side Skin");
     let skin_json = serde_json::to_string_pretty(&value).expect("serialize draft");
@@ -855,7 +873,8 @@ fn skins_dir_override_and_delete_user_skin_to_recycle_bin() {
     assert_eq!(core.state().active_skin, "exe-side-skin");
 
     // Built-in / unsafe / missing ids are rejected without touching anything.
-    assert!(core.delete_user_skin("classic-demo").is_err());
+    assert!(core.delete_user_skin("modern").is_err());
+    assert!(core.delete_user_skin("classic-demo").is_err(), "removed Classic is not a user skin");
     assert!(core.delete_user_skin("odyssey").is_err());
     assert!(core.delete_user_skin("default").is_err());
     assert!(core.delete_user_skin("../escape").is_err());

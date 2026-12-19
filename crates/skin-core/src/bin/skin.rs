@@ -50,7 +50,7 @@ Usage:
                                            --size re-flows anchors for another root size (e.g. 720x280);
                                            --frame picks the Animator sprite frame (modulo frames);
                                            --title/--artist/--album/--duration/--position/--volume override the fixture
-  skin init <dir> [--force]                Create a starter skin from the built-in Classic
+  skin init <dir> [--force]                Create a starter skin from the built-in Modern template
   skin help                                Show this help"
 }
 
@@ -513,7 +513,7 @@ fn cmd_init(args: &[String]) -> ExitCode {
         return ExitCode::from(1);
     }
 
-    let skin = match parse_skin(builtin::CLASSIC_DEMO_JSON) {
+    let skin = match parse_skin(builtin::MODERN_TEMPLATE_JSON) {
         Ok(skin) => skin,
         Err(diagnostics) => {
             eprintln!(
@@ -537,7 +537,7 @@ fn cmd_init(args: &[String]) -> ExitCode {
     }
     created.push("skin.json".to_string());
 
-    for (relative, content) in builtin::classic_demo_assets() {
+    for (relative, content) in builtin::modern_template_assets() {
         let target = root.join(relative);
         if let Some(parent) = target.parent() {
             let _ = fs::create_dir_all(parent);

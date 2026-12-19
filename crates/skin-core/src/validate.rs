@@ -63,7 +63,7 @@ pub fn validate(skin: &Skin, base_dir: Option<&Path>) -> Vec<Diagnostic> {
             "INVALID_SKIN_ID",
             "$.id",
             format!("invalid skin id '{}'", skin.id),
-            "Use lowercase letters, digits and single hyphens (2-64 chars), e.g. 'classic-demo'. The skin folder name must match this id for user skins.",
+            "Use lowercase letters, digits and single hyphens (2-64 chars), e.g. 'my-skin'. The skin folder name must match this id for user skins.",
         ));
     }
     if skin.name.trim().is_empty() {

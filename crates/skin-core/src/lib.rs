@@ -289,13 +289,14 @@ mod tests {
     }
 
     #[test]
-    fn builtin_demo_is_valid_and_deterministic() {
-        let skin = validate_skin(builtin::CLASSIC_DEMO_JSON, None).expect("builtin skin must be valid");
-        assert_eq!(skin.id, "classic-demo");
-        assert!(skin.responsive, "classic-demo uses the default responsive mode");
+    fn builtin_modern_template_is_valid_and_deterministic() {
+        let skin =
+            validate_skin(builtin::MODERN_TEMPLATE_JSON, None).expect("modern template must be valid");
+        assert_eq!(skin.id, "modern");
+        assert!(skin.responsive, "modern template uses the default responsive mode");
         assert_eq!(skin.chrome.as_deref(), Some("default"));
         assert_eq!((skin.size.width, skin.size.height), (768.0, 281.0));
-        // Responsive anchors re-flow the card horizontally to match the Modern default panel.
+        // Wide: horizontal anchors stretch the card like the Modern default panel.
         let mut wide = skin.clone();
         layout::resize_skin(&mut wide, 1024.0, 281.0);
         assert_eq!(top_level_rect(&wide, "background"), [0.0, 0.0, 1024.0, 281.0]);
@@ -307,6 +308,19 @@ mod tests {
         assert_eq!(top_level_rect(&wide, "spectrum"), [799.0, 54.0, 200.0, 78.0]);
         assert_eq!(top_level_rect(&wide, "right-controls"), [627.0, 224.0, 374.0, 34.0]);
         assert_eq!(top_level_rect(&wide, "stage-controls"), [888.0, 4.0, 129.0, 24.0]);
+        // Tall (player dock dragged down): Now Playing stays vertically centered
+        // while transport controls stay pinned to the bottom, matching Modern.
+        let mut tall = skin.clone();
+        layout::resize_skin(&mut tall, 768.0, 430.0);
+        assert_eq!(top_level_rect(&tall, "background"), [0.0, 0.0, 768.0, 430.0]);
+        assert_eq!(top_level_rect(&tall, "cover"), [25.0, 111.5, 112.0, 112.0]);
+        assert_eq!(top_level_rect(&tall, "title"), [159.0, 139.5, 362.0, 31.0]);
+        assert_eq!(top_level_rect(&tall, "spectrum"), [543.0, 128.5, 200.0, 78.0]);
+        assert_eq!(top_level_rect(&tall, "transport-divider"), [1.0, 320.0, 766.0, 1.0]);
+        assert_eq!(top_level_rect(&tall, "seek"), [79.0, 337.0, 610.0, 18.0]);
+        assert_eq!(top_level_rect(&tall, "play"), [69.0, 365.0, 50.0, 50.0]);
+        assert_eq!(top_level_rect(&tall, "right-controls"), [371.0, 373.0, 374.0, 34.0]);
+        assert_eq!(top_level_rect(&tall, "stage-controls"), [632.0, 4.0, 129.0, 24.0]);
         let formatted = format_skin(&skin);
         let reparsed = parse_skin(&formatted).expect("formatted skin must parse");
         assert_eq!(skin, reparsed, "fmt -> parse must be lossless");
@@ -351,9 +365,12 @@ mod tests {
         let png = preview::render_preview(&skin, &assets, 1.0).expect("render odyssey preview");
         assert_eq!(&png[..4], &[0x89, b'P', b'N', b'G']);
         let ids: Vec<&str> = builtin::builtin_skins().iter().map(|(id, _)| *id).collect();
-        assert_eq!(ids, vec!["classic-demo", "odyssey"]);
+        assert_eq!(ids, vec!["odyssey"]);
+        let templates: Vec<&str> = builtin::builtin_templates().iter().map(|(id, _)| *id).collect();
+        assert_eq!(templates, vec!["modern"]);
         assert_eq!(builtin::builtin_assets("odyssey").len(), 16);
-        assert_eq!(builtin::builtin_assets("classic-demo").len(), 20);
+        assert_eq!(builtin::builtin_assets("modern").len(), 20);
+        assert_eq!(builtin::builtin_assets("classic-demo").len(), 0);
     }
 
     #[test]
@@ -477,7 +494,7 @@ mod tests {
         }"##;
         let skin = validate_skin(good, None).expect("9-slice skin should validate");
         let builtin_assets: std::collections::BTreeMap<&str, &str> =
-            builtin::classic_demo_assets().into_iter().collect();
+            builtin::modern_template_assets().into_iter().collect();
         let mut assets = std::collections::BTreeMap::new();
         assets.insert(
             "assets/bg.svg".to_string(),
@@ -501,8 +518,8 @@ mod tests {
 
     #[test]
     fn preview_renders_png_for_builtin_skin() {
-        let skin = validate_skin(builtin::CLASSIC_DEMO_JSON, None).expect("builtin skin");
-        let assets: std::collections::BTreeMap<String, Vec<u8>> = builtin::classic_demo_assets()
+        let skin = validate_skin(builtin::MODERN_TEMPLATE_JSON, None).expect("builtin skin");
+        let assets: std::collections::BTreeMap<String, Vec<u8>> = builtin::modern_template_assets()
             .into_iter()
             .map(|(src, content)| (src.to_string(), content.as_bytes().to_vec()))
             .collect();

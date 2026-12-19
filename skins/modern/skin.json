@@ -1,10 +1,10 @@
 {
   "$schema": "https://momsory.app/schema/skin-v1.json",
   "formatVersion": 1,
-  "id": "classic-demo",
-  "name": "Classic",
+  "id": "modern",
+  "name": "Modern",
   "author": "momsory",
-  "description": "Modern 기본 플레이어(Now Playing + Transport)와 같은 모던 다크 카드 스킨. 창 정리·레이아웃·창 제어 버튼도 편집 가능한 스킨 요소로 포함합니다.",
+  "description": "Modern 기본 플레이어(기본값)를 편집 가능한 선언형 스킨으로 옮긴 내장 템플릿. 스킨 메이커에서 Modern(기본)을 편집하면 이 템플릿이 Modern Copy 초안으로 열립니다.",
   "size": {
     "width": 768.0,
     "height": 281.0
@@ -130,7 +130,10 @@
         112.0,
         112.0
       ],
-      "radius": 14.0
+      "radius": 14.0,
+      "anchor": [
+        "left"
+      ]
     },
     {
       "type": "Spectrum",
@@ -142,8 +145,7 @@
         78.0
       ],
       "anchor": [
-        "right",
-        "top"
+        "right"
       ],
       "bars": 32,
       "style": {
@@ -162,7 +164,10 @@
         7.0
       ],
       "color": "dim",
-      "radius": 4.0
+      "radius": 4.0,
+      "anchor": [
+        "left"
+      ]
     },
     {
       "type": "Text",
@@ -179,7 +184,10 @@
         "font": "status",
         "color": "accent",
         "letterSpacing": "0.09em"
-      }
+      },
+      "anchor": [
+        "left"
+      ]
     },
     {
       "type": "Text",
@@ -192,7 +200,6 @@
       ],
       "anchor": [
         "left",
-        "top",
         "right"
       ],
       "bind": "track.title",
@@ -214,7 +221,6 @@
       ],
       "anchor": [
         "left",
-        "top",
         "right"
       ],
       "bind": "track.artistAlbum",
@@ -235,7 +241,6 @@
       ],
       "anchor": [
         "left",
-        "top",
         "right"
       ],
       "bind": "track.location",

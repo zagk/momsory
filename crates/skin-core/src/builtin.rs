@@ -1,92 +1,92 @@
 //! Built-in skins embedded at compile time from `skins/<id>/`.
 
-pub const CLASSIC_DEMO_ID: &str = "classic-demo";
-pub const CLASSIC_DEMO_JSON: &str = include_str!("../../../skins/classic-demo/skin.json");
+pub const MODERN_TEMPLATE_ID: &str = "modern";
+pub const MODERN_TEMPLATE_JSON: &str = include_str!("../../../skins/modern/skin.json");
 
 pub const ODYSSEY_ID: &str = "odyssey";
 pub const ODYSSEY_JSON: &str = include_str!("../../../skins/odyssey/skin.json");
 
-pub fn classic_demo_assets() -> Vec<(&'static str, &'static str)> {
+pub fn modern_template_assets() -> Vec<(&'static str, &'static str)> {
     vec![
         (
             "assets/card-bg.svg",
-            include_str!("../../../skins/classic-demo/assets/card-bg.svg"),
+            include_str!("../../../skins/modern/assets/card-bg.svg"),
         ),
         (
             "assets/btn-prev.svg",
-            include_str!("../../../skins/classic-demo/assets/btn-prev.svg"),
+            include_str!("../../../skins/modern/assets/btn-prev.svg"),
         ),
         (
             "assets/btn-next.svg",
-            include_str!("../../../skins/classic-demo/assets/btn-next.svg"),
+            include_str!("../../../skins/modern/assets/btn-next.svg"),
         ),
         (
             "assets/btn-stop.svg",
-            include_str!("../../../skins/classic-demo/assets/btn-stop.svg"),
+            include_str!("../../../skins/modern/assets/btn-stop.svg"),
         ),
         (
             "assets/btn-play.svg",
-            include_str!("../../../skins/classic-demo/assets/btn-play.svg"),
+            include_str!("../../../skins/modern/assets/btn-play.svg"),
         ),
         (
             "assets/btn-pause.svg",
-            include_str!("../../../skins/classic-demo/assets/btn-pause.svg"),
+            include_str!("../../../skins/modern/assets/btn-pause.svg"),
         ),
         (
             "assets/btn-shuffle.svg",
-            include_str!("../../../skins/classic-demo/assets/btn-shuffle.svg"),
+            include_str!("../../../skins/modern/assets/btn-shuffle.svg"),
         ),
         (
             "assets/btn-shuffle-active.svg",
-            include_str!("../../../skins/classic-demo/assets/btn-shuffle-active.svg"),
+            include_str!("../../../skins/modern/assets/btn-shuffle-active.svg"),
         ),
         (
             "assets/btn-repeat.svg",
-            include_str!("../../../skins/classic-demo/assets/btn-repeat.svg"),
+            include_str!("../../../skins/modern/assets/btn-repeat.svg"),
         ),
         (
             "assets/btn-repeat-active.svg",
-            include_str!("../../../skins/classic-demo/assets/btn-repeat-active.svg"),
+            include_str!("../../../skins/modern/assets/btn-repeat-active.svg"),
         ),
         (
             "assets/btn-eq.svg",
-            include_str!("../../../skins/classic-demo/assets/btn-eq.svg"),
+            include_str!("../../../skins/modern/assets/btn-eq.svg"),
         ),
         (
             "assets/btn-eq-active.svg",
-            include_str!("../../../skins/classic-demo/assets/btn-eq-active.svg"),
+            include_str!("../../../skins/modern/assets/btn-eq-active.svg"),
         ),
         (
             "assets/btn-rg.svg",
-            include_str!("../../../skins/classic-demo/assets/btn-rg.svg"),
+            include_str!("../../../skins/modern/assets/btn-rg.svg"),
         ),
         (
             "assets/btn-rg-active.svg",
-            include_str!("../../../skins/classic-demo/assets/btn-rg-active.svg"),
+            include_str!("../../../skins/modern/assets/btn-rg-active.svg"),
         ),
         (
             "assets/btn-mute.svg",
-            include_str!("../../../skins/classic-demo/assets/btn-mute.svg"),
+            include_str!("../../../skins/modern/assets/btn-mute.svg"),
         ),
         (
             "assets/topbar-library.svg",
-            include_str!("../../../skins/classic-demo/assets/topbar-library.svg"),
+            include_str!("../../../skins/modern/assets/topbar-library.svg"),
         ),
         (
             "assets/topbar-playlist.svg",
-            include_str!("../../../skins/classic-demo/assets/topbar-playlist.svg"),
+            include_str!("../../../skins/modern/assets/topbar-playlist.svg"),
         ),
         (
             "assets/topbar-layout.svg",
-            include_str!("../../../skins/classic-demo/assets/topbar-layout.svg"),
+            include_str!("../../../skins/modern/assets/topbar-layout.svg"),
         ),
         (
             "assets/topbar-minimize.svg",
-            include_str!("../../../skins/classic-demo/assets/topbar-minimize.svg"),
+            include_str!("../../../skins/modern/assets/topbar-minimize.svg"),
         ),
         (
             "assets/topbar-close.svg",
-            include_str!("../../../skins/classic-demo/assets/topbar-close.svg"),
+            include_str!("../../../skins/modern/assets/topbar-close.svg"),
         ),
     ]
 }
@@ -160,19 +160,30 @@ pub fn odyssey_assets() -> Vec<(&'static str, &'static str)> {
     ]
 }
 
-/// Assets for one built-in skin id.
+/// Assets for one built-in skin or template id.
 pub fn builtin_assets(id: &str) -> Vec<(&'static str, &'static str)> {
     match id {
-        CLASSIC_DEMO_ID => classic_demo_assets(),
+        MODERN_TEMPLATE_ID => modern_template_assets(),
         ODYSSEY_ID => odyssey_assets(),
         _ => Vec::new(),
     }
 }
 
-/// (id, skin.json source) for every skin embedded in the application.
+/// (id, skin.json source) for every selectable built-in skin.
 pub fn builtin_skins() -> Vec<(&'static str, &'static str)> {
-    vec![
-        (CLASSIC_DEMO_ID, CLASSIC_DEMO_JSON),
-        (ODYSSEY_ID, ODYSSEY_JSON),
-    ]
+    vec![(ODYSSEY_ID, ODYSSEY_JSON)]
+}
+
+/// Hidden built-in template(s) used by the Skin Maker (not listed as skins):
+/// the declarative Modern layout opened as "Modern Copy" when editing default.
+pub fn builtin_templates() -> Vec<(&'static str, &'static str)> {
+    vec![(MODERN_TEMPLATE_ID, MODERN_TEMPLATE_JSON)]
+}
+
+/// Every embedded skin source: selectable built-ins followed by hidden templates.
+pub fn all_builtins() -> Vec<(&'static str, &'static str)> {
+    builtin_skins()
+        .into_iter()
+        .chain(builtin_templates())
+        .collect()
 }
