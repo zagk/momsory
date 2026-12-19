@@ -8,12 +8,15 @@
     dragRegion = false,
     placeholder = "note",
     spin = false,
+    frameRadius = undefined,
   }: {
     path?: string | null;
     alt?: string;
     dragRegion?: boolean;
     placeholder?: "note" | "vinyl";
     spin?: boolean;
+    /** When set, a loaded cover image gets its own rounded frame (vinyl-placeholder skins). */
+    frameRadius?: number;
   } = $props();
   let url = $state<string | null>(null);
 
@@ -41,6 +44,8 @@
   class="cover"
   class:has-image={url !== null}
   class:vinyl
+  class:framed={frameRadius !== undefined}
+  style={url !== null && frameRadius !== undefined ? `border-radius:${frameRadius}px;` : undefined}
   role={url ? undefined : "img"}
   aria-label={url ? undefined : alt}
   data-tauri-drag-region={dragRegion ? "true" : undefined}
@@ -93,6 +98,14 @@
     overflow: visible;
     border-radius: 50%;
     background: transparent;
+  }
+
+  /* A real cover in a vinyl-placeholder skin keeps the framed rounded card look. */
+  .cover.framed {
+    overflow: hidden;
+    border: 1px solid #2e3a48;
+    background: #0c1116;
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
   }
 
   .cover img {

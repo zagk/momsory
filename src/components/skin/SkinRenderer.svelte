@@ -149,6 +149,7 @@
         alt="커버 아트"
         placeholder={element.placeholder ?? "note"}
         spin={player.state.status === "playing"}
+        frameRadius={element.placeholder === "vinyl" ? (element.radius ?? 0) : undefined}
       />
     </div>
   {:else if element.type === "Spectrum"}
@@ -215,10 +216,13 @@
   }
 
   .skin-wrap.responsive {
-    /* Fill the stage width and the player dock height; the viewport grows
-       vertically with the dragged splitter and re-flows via anchors. */
+    /* Fill the player dock height (flex-basis 0 + height 0 break the
+       min-content feedback loop with the measured viewport height, so the
+       player/playlist splitter can shrink back up as well as grow down).
+       The inline min-height still keeps the authored skin height floor. */
     width: 100%;
-    flex: 1 1 auto;
+    flex: 1 1 0;
+    height: 0;
   }
 
   .skin-viewport {
@@ -243,11 +247,13 @@
   .sk-cover {
     position: absolute;
     overflow: hidden;
-    border: 1px solid rgba(255, 255, 255, 0.08);
+    border: 1px solid #2e3a48;
     box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
     background: #0c1116;
   }
 
+  /* Only the vinyl placeholder (no cover image) drops the framed card box;
+     a real cover image keeps the Modern-style rounded border + shadow. */
   .sk-cover.vinyl {
     overflow: visible;
     border: 0;
