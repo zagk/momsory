@@ -70,6 +70,26 @@
   let zoom = $state(1);
   let newType = $state<SkinElement["type"]>("Text");
   let canvasEl: HTMLDivElement | undefined = $state();
+  let canvasScrollEl: HTMLDivElement | undefined = $state();
+  let fitRaf = 0;
+
+  /** Fit the whole authored skin inside the editor canvas (so nothing looks cut off). */
+  function fitZoomToStage() {
+    const el = canvasScrollEl;
+    if (!el || !draft) return;
+    const availW = el.clientWidth - 52;
+    const availH = el.clientHeight - 52;
+    if (availW <= 0 || availH <= 0) return;
+    const scale = Math.min(1, availW / draft.size.width, availH / draft.size.height);
+    zoom = Math.max(0.25, Math.min(1.5, Math.round(scale * 20) / 20));
+  }
+
+  function scheduleFitZoom() {
+    cancelAnimationFrame(fitRaf);
+    fitRaf = requestAnimationFrame(() => {
+      fitRaf = requestAnimationFrame(() => fitZoomToStage());
+    });
+  }
 
   // ---------------- Undo / redo history ----------------
   type EditorSnapshot = { skin: string; assets: string; selectedId: string | null };
@@ -233,6 +253,7 @@
     selectedId = parsed.elements[0]?.id ?? null;
     error = null;
     resetHistory();
+    scheduleFitZoom();
     sourceNote = asCopy
       ? "템플릿을 복사했습니다. id/이름을 바꾸고 요소를 편집한 뒤 저장하세요."
       : `'${bundle.skin.name}' 불러옴 — 편집 후 저장하면 같은 스킨이 업데이트됩니다.`;
@@ -291,6 +312,7 @@
       selectedId = parsed.elements[0]?.id ?? null;
       error = null;
       resetHistory();
+      scheduleFitZoom();
       sourceNote =
         "Modern 기본 스킨을 편집용 복사본(Modern Copy)으로 불러왔습니다. 편집 후 저장하면 사용자 스킨으로 저장됩니다.";
     } catch (err) {
@@ -1737,7 +1759,7 @@
   }
 </script>
 
-<svelte:window onkeydown={onEditorKeydown} />
+<svelte:window onkeydown={onEditorKeydown} onresize={() => scheduleFitZoom()} />
 
 {#if draft}
   {@const skin = draft}
@@ -1930,7 +1952,7 @@
             >+</button>
           </div>
         </div>
-        <div class="canvas-scroll">
+        <div class="canvas-scroll" bind:this={canvasScrollEl}>
           <div class="canvas-zoom" style={`zoom:${zoom};`}>
             <div
               class="canvas-stage"
@@ -2064,6 +2086,22 @@
                   {#each colorTokens as token (token)}<option value={token}>{token}</option>{/each}
                 </select>
               </label>
+              <div class="field-grid">
+                <label class="field">
+                  <span>재생 중 색</span>
+                  <select value={el.colorPlaying ?? ""} onchange={(event) => setOptionalField(el, "colorPlaying", (event.currentTarget as HTMLSelectElement).value)}>
+                    <option value="">(기본 색)</option>
+                    {#each colorTokens as token (token)}<option value={token}>{token}</option>{/each}
+                  </select>
+                </label>
+                <label class="field">
+                  <span>일시정지 색</span>
+                  <select value={el.colorPaused ?? ""} onchange={(event) => setOptionalField(el, "colorPaused", (event.currentTarget as HTMLSelectElement).value)}>
+                    <option value="">(기본 색)</option>
+                    {#each colorTokens as token (token)}<option value={token}>{token}</option>{/each}
+                  </select>
+                </label>
+              </div>
               <div class="field-grid">
                 <label class="field">
                   <span>불투명도</span>
@@ -2302,6 +2340,13 @@
               <label class="field">
                 <span>라운드(px)</span>
                 <input type="number" min="0" step="1" value={el.radius ?? 0} onchange={(event) => setOptionalNumber(el, "radius", Number((event.currentTarget as HTMLInputElement).value), 0, 500)} />
+              </label>
+              <label class="field">
+                <span>커버 없을 때 표시</span>
+                <select value={el.placeholder ?? "note"} onchange={(event) => setOptionalField(el, "placeholder", (event.currentTarget as HTMLSelectElement).value === "vinyl" ? "vinyl" : "")}>
+                  <option value="note">음표 플레이스홀더</option>
+                  <option value="vinyl">회전 바이닐 (Modern)</option>
+                </select>
               </label>
             {:else if el.type === "Animator"}
               <label class="field">

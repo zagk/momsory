@@ -141,11 +141,14 @@
   {:else if element.type === "CoverArt"}
     <div
       class="sk-cover"
+      class:vinyl={element.placeholder === "vinyl"}
       style={`${rectStyle(element.rect)}border-radius:${element.radius ?? 0}px;`}
     >
       <CoverImage
         path={player.state.currentTrack?.coverPath ?? null}
         alt="커버 아트"
+        placeholder={element.placeholder ?? "note"}
+        spin={player.state.status === "playing"}
       />
     </div>
   {:else if element.type === "Spectrum"}
@@ -243,6 +246,14 @@
     border: 1px solid rgba(255, 255, 255, 0.08);
     box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
     background: #0c1116;
+  }
+
+  .sk-cover.vinyl {
+    overflow: visible;
+    border: 0;
+    border-radius: 0 !important;
+    background: transparent;
+    box-shadow: none;
   }
 
   .sk-spectrum-slot {

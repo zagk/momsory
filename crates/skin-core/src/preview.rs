@@ -517,7 +517,17 @@ fn render_element(
                             "<image x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" preserveAspectRatio=\"none\" href=\"{src}\"/>",
                             item.rect[0], item.rect[1], item.rect[2], item.rect[3]
                         );
-                    } else if let Some(color) = item.color.as_deref() {
+                    } else if let Some(color) = item
+                        .color_playing
+                        .as_deref()
+                        .filter(|_| matches!(options.state, PreviewState::Playing))
+                        .or_else(|| {
+                            item.color_paused
+                                .as_deref()
+                                .filter(|_| matches!(options.state, PreviewState::Paused))
+                        })
+                        .or(item.color.as_deref())
+                    {
                         let _ = write!(
                             content,
                             "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"{}\"/>",
@@ -841,19 +851,33 @@ fn render_element(
                 let cx = item.rect[0] + item.rect[2] * 0.5;
                 let cy = item.rect[1] + item.rect[3] * 0.5;
                 let r = item.rect[2].min(item.rect[3]) * 0.24;
-                let content = format!(
-                    "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"{radius}\" fill=\"url(#coverGrad)\" stroke=\"#2e3a48\" stroke-width=\"1\"/>\
+                let content = if matches!(item.placeholder, Some(CoverPlaceholder::Vinyl)) {
+                    let disc = item.rect[2].min(item.rect[3]) * 0.5;
+                    format!(
+                        "<circle cx=\"{cx}\" cy=\"{cy}\" r=\"{disc}\" fill=\"#171d24\" stroke=\"#2a3440\" stroke-width=\"1\"/>\
+                         <circle cx=\"{cx}\" cy=\"{cy}\" r=\"{}\" fill=\"#0d1115\"/>\
+                         <circle cx=\"{cx}\" cy=\"{cy}\" r=\"{}\" fill=\"#ff8a1f\"/>\
+                         <text x=\"{cx}\" y=\"{}\" text-anchor=\"middle\" font-family=\"monospace\" font-weight=\"800\" font-size=\"{}\" fill=\"#1a1208\">M</text>",
+                        disc * 0.88,
+                        disc * 0.36,
+                        cy + disc * 0.15,
+                        disc * 0.34
+                    )
+                } else {
+                    format!(
+                        "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"{radius}\" fill=\"url(#coverGrad)\" stroke=\"#2e3a48\" stroke-width=\"1\"/>\
                      <circle cx=\"{cx}\" cy=\"{cy}\" r=\"{}\" fill=\"#10161d\" opacity=\"0.85\"/>\
                      <circle cx=\"{cx}\" cy=\"{cy}\" r=\"{}\" fill=\"#ffa42b\"/>\
                      <circle cx=\"{cx}\" cy=\"{cy}\" r=\"{}\" fill=\"#141b24\"/>",
-                    item.rect[0],
-                    item.rect[1],
-                    item.rect[2],
-                    item.rect[3],
-                    r * 1.5,
-                    r * 0.62,
-                    r * 0.18
-                );
+                        item.rect[0],
+                        item.rect[1],
+                        item.rect[2],
+                        item.rect[3],
+                        r * 1.5,
+                        r * 0.62,
+                        r * 0.18
+                    )
+                };
                 push_clipped(
                     body,
                     defs,

@@ -6,7 +6,15 @@
     path = null,
     alt = "",
     dragRegion = false,
-  }: { path?: string | null; alt?: string; dragRegion?: boolean } = $props();
+    placeholder = "note",
+    spin = false,
+  }: {
+    path?: string | null;
+    alt?: string;
+    dragRegion?: boolean;
+    placeholder?: "note" | "vinyl";
+    spin?: boolean;
+  } = $props();
   let url = $state<string | null>(null);
 
   $effect(() => {
@@ -25,11 +33,14 @@
       cancelled = true;
     };
   });
+
+  const vinyl = $derived(url === null && placeholder === "vinyl");
 </script>
 
 <div
   class="cover"
   class:has-image={url !== null}
+  class:vinyl
   role={url ? undefined : "img"}
   aria-label={url ? undefined : alt}
   data-tauri-drag-region={dragRegion ? "true" : undefined}
@@ -41,6 +52,10 @@
       draggable="false"
       data-tauri-drag-region={dragRegion ? "true" : undefined}
     />
+  {:else if vinyl}
+    <div class="vinyl" class:spinning={spin} aria-hidden="true" data-tauri-drag-region={dragRegion ? "true" : undefined}>
+      <div class="vinyl-label" data-tauri-drag-region={dragRegion ? "true" : undefined}>M</div>
+    </div>
   {:else}
     <div class="fallback" aria-hidden="true" data-tauri-drag-region={dragRegion ? "true" : undefined}>
       <svg
@@ -74,6 +89,12 @@
     color: #6a7d92;
   }
 
+  .cover.vinyl {
+    overflow: visible;
+    border-radius: 50%;
+    background: transparent;
+  }
+
   .cover img {
     width: 100%;
     height: 100%;
@@ -85,5 +106,51 @@
     display: grid;
     place-items: center;
     opacity: 0.85;
+  }
+
+  /* Matches the Modern Now Playing vinyl placeholder. */
+  .vinyl {
+    width: 100%;
+    height: 100%;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    background: repeating-radial-gradient(circle at 50% 50%, #171d24 0 2px, #0d1115 2px 5px);
+    border: 1px solid #2a3440;
+    box-shadow:
+      inset 0 0 0 6px rgba(0, 0, 0, 0.3),
+      0 10px 28px rgba(0, 0, 0, 0.45);
+    animation: cover-spin 9s linear infinite;
+    animation-play-state: paused;
+  }
+
+  .vinyl.spinning {
+    animation-play-state: running;
+  }
+
+  .vinyl-label {
+    width: 36%;
+    height: 36%;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    background: linear-gradient(135deg, #ffb43a, #ff6a00);
+    color: #1a1208;
+    font-family: var(--mono, "Cascadia Mono", Consolas, monospace);
+    font-weight: 800;
+    font-size: 15px;
+    box-shadow: 0 0 0 3px #0d1116;
+  }
+
+  @keyframes cover-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .vinyl {
+      animation: none;
+    }
   }
 </style>

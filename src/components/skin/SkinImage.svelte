@@ -1,5 +1,6 @@
 <script lang="ts">
   import { rectStyle, resolveAsset, resolveColor } from "../../lib/skin/runtime";
+  import { player } from "../../lib/player.svelte";
   import type { ImageElement, SkinBundle } from "../../lib/skin/types";
 
   let { element, bundle }: { element: ImageElement; bundle: SkinBundle } = $props();
@@ -8,6 +9,13 @@
   const opacity = $derived(element.opacity ?? 1);
   const radius = $derived(element.radius ?? 0);
   const opacityStyle = $derived(`opacity:${opacity};`);
+  /** Flat-fill color token; playing/paused overrides apply when no resource is set. */
+  const fillToken = $derived.by(() => {
+    const status = player.state.status;
+    if (status === "playing" && element.colorPlaying) return element.colorPlaying;
+    if (status === "paused" && element.colorPaused) return element.colorPaused;
+    return element.color;
+  });
 
   const sliceStyle = $derived.by(() => {
     if (!element.inset || !src) return "";
@@ -41,12 +49,12 @@
   >
     <img src={src} alt="" draggable="false" />
   </div>
-{:else if element.color}
+{:else if fillToken}
   <div
     class="sk-image"
     style={`${rectStyle(element.rect)}${opacityStyle}border-radius:${radius}px;overflow:hidden;`}
   >
-    <div class="fill" style={`background:${resolveColor(bundle, element.color)};`}></div>
+    <div class="fill" style={`background:${resolveColor(bundle, fillToken)};`}></div>
   </div>
 {/if}
 

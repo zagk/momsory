@@ -95,6 +95,10 @@ export interface ImageElement extends ElementBase {
   type: "Image";
   resource?: string;
   color?: string;
+  /** Flat-fill color token while playing (optional). */
+  colorPlaying?: string;
+  /** Flat-fill color token while paused (optional). */
+  colorPaused?: string;
   opacity?: number;
   radius?: number;
   /** 9-slice insets [left, top, right, bottom] in source pixels. */
@@ -165,6 +169,8 @@ export interface SliderElement extends ElementBase {
 export interface CoverArtElement extends ElementBase {
   type: "CoverArt";
   radius?: number;
+  /** Artwork placeholder when the track has no cover ("note" default, "vinyl"). */
+  placeholder?: "note" | "vinyl";
 }
 
 export interface SpectrumStyle {

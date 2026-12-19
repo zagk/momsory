@@ -304,6 +304,12 @@ pub struct ImageElement {
     /// Theme color token used as a flat fill when `resource` is absent.
     #[serde(default, skip_serializing_if = "is_none")]
     pub color: Option<String>,
+    /// Flat-fill color token while playback status is `playing` (optional).
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub color_playing: Option<String>,
+    /// Flat-fill color token while playback status is `paused` (optional).
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub color_paused: Option<String>,
     #[serde(default, skip_serializing_if = "is_none")]
     pub opacity: Option<f32>,
     #[serde(default, skip_serializing_if = "is_none")]
@@ -447,6 +453,15 @@ pub struct SliderStyle {
     pub cap_resource: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum CoverPlaceholder {
+    /// Generic rounded square with a music note (default CoverArt fallback).
+    Note,
+    /// Spinning vinyl disc with an "M" label, matching the Modern Now Playing art.
+    Vinyl,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CoverArtElement {
@@ -456,6 +471,9 @@ pub struct CoverArtElement {
     pub anchor: Anchor,
     #[serde(default, skip_serializing_if = "is_none")]
     pub radius: Option<f32>,
+    /// Artwork placeholder style when the track has no cover image.
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub placeholder: Option<CoverPlaceholder>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

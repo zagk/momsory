@@ -509,6 +509,12 @@ fn validate_image(skin: &Skin, item: &ImageElement, base: &str, diagnostics: &mu
     if let Some(color) = &item.color {
         check_color_token(skin, color, &format!("{base}.color"), diagnostics);
     }
+    if let Some(color) = &item.color_playing {
+        check_color_token(skin, color, &format!("{base}.colorPlaying"), diagnostics);
+    }
+    if let Some(color) = &item.color_paused {
+        check_color_token(skin, color, &format!("{base}.colorPaused"), diagnostics);
+    }
     if let Some(opacity) = item.opacity {
         if !(0.0..=1.0).contains(&opacity) {
             diagnostics.push(Diagnostic::with_hint(

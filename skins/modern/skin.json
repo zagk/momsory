@@ -30,7 +30,8 @@
       "spec-low": "#ff5e00",
       "text": "#e9eef5",
       "track": "#263140",
-      "white": "#ffffff"
+      "white": "#ffffff",
+      "ok": "#56d98b"
     },
     "fonts": {
       "body": "400 14px 'Segoe UI', 'Malgun Gothic', sans-serif",
@@ -133,7 +134,8 @@
       "radius": 14.0,
       "anchor": [
         "left"
-      ]
+      ],
+      "placeholder": "vinyl"
     },
     {
       "type": "Spectrum",
@@ -167,7 +169,9 @@
       "radius": 4.0,
       "anchor": [
         "left"
-      ]
+      ],
+      "colorPlaying": "ok",
+      "colorPaused": "accent"
     },
     {
       "type": "Text",
