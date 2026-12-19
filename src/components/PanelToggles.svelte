@@ -1,6 +1,6 @@
 <script lang="ts">
   import { player } from "../lib/player.svelte";
-  import { LAYOUT_PRESETS, presetLabel } from "../lib/layout";
+  import { LAYOUT_PRESETS, canHidePlaylist, presetLabel } from "../lib/layout";
 
   let { variant = "bar" }: { variant?: "bar" | "overlay" } = $props();
 
@@ -9,6 +9,8 @@
   const activePreset = $derived(player.state.layout.preset);
   const activePresetLabel = $derived(presetLabel(activePreset));
   const layoutOpen = $derived(player.layoutMenuRequest !== null);
+  /** 기본 / 라이브러리 오른쪽: playlist stacks under the fixed-height player, so hiding it would stretch/shrink the skin. */
+  const playlistHideDisabled = $derived(!canHidePlaylist(player.state.layout));
 
   function openLayoutMenu() {
     if (player.layoutMenuRequest) {
@@ -48,10 +50,13 @@
     type="button"
     class="pt-btn"
     class:off={player.state.playlistHidden}
-    onclick={() => void player.setPlaylistHidden(!player.state.playlistHidden)}
+    disabled={playlistHideDisabled}
+    onclick={() => {
+      if (!playlistHideDisabled) void player.setPlaylistHidden(!player.state.playlistHidden);
+    }}
     aria-pressed={player.state.playlistHidden}
-    aria-label={player.state.playlistHidden ? "재생목록 보이기" : "재생목록 숨기기"}
-    title={player.state.playlistHidden ? "재생목록 보이기" : "재생목록 숨기기"}
+    aria-label={playlistHideDisabled ? "이 레이아웃에서는 재생목록을 숨길 수 없습니다" : player.state.playlistHidden ? "재생목록 보이기" : "재생목록 숨기기"}
+    title={playlistHideDisabled ? "이 레이아웃에서는 재생목록 숨기기 비활성화 (플레이어 높이/스킨 찌그러짐 방지)" : player.state.playlistHidden ? "재생목록 보이기" : "재생목록 숨기기"}
   >
     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <rect x="3" y="4" width="18" height="16" rx="2.5" />
@@ -98,6 +103,12 @@
   .pt-btn:hover {
     background: #1a2430;
     color: #fff;
+  }
+
+  .pt-btn:disabled {
+    opacity: 0.32;
+    cursor: not-allowed;
+    pointer-events: none;
   }
 
   .pt-btn.off {

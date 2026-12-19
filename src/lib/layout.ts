@@ -273,14 +273,34 @@ export function layoutLibraryWidth(layout: LayoutConfig): number | null {
   return typeof size === "number" ? clampPx(size, MIN_LIBRARY_WIDTH, MAX_LIBRARY_WIDTH) : null;
 }
 
+/** True when player and playlist are stacked in the same column (default / library-right). */
+function locksPlaylistHidden(node: LayoutNode): boolean {
+  if (node.type === "panel") return false;
+  if (node.direction === "column" && node.children.length === 2) {
+    const hasPlayer = node.children.some((child) => child.type === "panel" && child.panel === "player");
+    const hasPlaylist = node.children.some((child) => child.type === "panel" && child.panel === "playlist");
+    if (hasPlayer && hasPlaylist) return true;
+  }
+  return node.children.some(locksPlaylistHidden);
+}
+
+/** Whether the current layout allows hiding the playlist pane. */
+export function canHidePlaylist(layout: LayoutConfig): boolean {
+  return !locksPlaylistHidden(layout.root);
+}
+
 /** Client-side mirror of the backend clamping rules (keeps sizes valid). */
 export function normalizeLayout(layout: LayoutConfig): LayoutConfig {
+  let root = normalizeNode(layout.root);
+  if (locksPlaylistHidden(root) && findPanelHidden(root, "playlist")) {
+    root = setPanelHiddenInTree(root, "playlist", false);
+  }
   return {
     version: LAYOUT_VERSION,
     preset: KNOWN_PRESETS.has(layout.preset) || layout.preset === LAYOUT_PRESET_CUSTOM
       ? layout.preset
       : LAYOUT_PRESET_CUSTOM,
-    root: normalizeNode(layout.root),
+    root,
   };
 }
 

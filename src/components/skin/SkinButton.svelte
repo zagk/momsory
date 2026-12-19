@@ -5,6 +5,8 @@
     resolveAsset,
     runAction,
   } from "../../lib/skin/runtime";
+  import { canHidePlaylist } from "../../lib/layout";
+  import { player } from "../../lib/player.svelte";
   import type { ButtonElement, SkinBundle } from "../../lib/skin/types";
 
   let { element, bundle }: { element: ButtonElement; bundle: SkinBundle } = $props();
@@ -12,8 +14,18 @@
   let hovered = $state(false);
   let pressed = $state(false);
 
+  /** 기본 / 라이브러리 오른쪽: hiding playlist would stretch the fixed-height player. */
+  const actionLocked = $derived(
+    element.action === "ui.togglePlaylist" && !canHidePlaylist(player.state.layout),
+  );
   const disabled = $derived(
-    element.disabledWhen ? evalBooleanBinding(element.disabledWhen) : false,
+    actionLocked ||
+      (element.disabledWhen ? evalBooleanBinding(element.disabledWhen) : false),
+  );
+  const buttonTitle = $derived(
+    actionLocked
+      ? "이 레이아웃에서는 재생목록 숨기기 비활성화 (플레이어 높이/스킨 찌그러짐 방지)"
+      : (element.tooltip ?? ""),
   );
   const active = $derived(
     element.activeWhen ? evalBooleanBinding(element.activeWhen) : false,
@@ -43,8 +55,8 @@
   class:active
   style={style}
   {disabled}
-  title={element.tooltip ?? ""}
-  aria-label={element.tooltip ?? element.id}
+  title={buttonTitle}
+  aria-label={buttonTitle || element.id}
   aria-pressed={element.activeWhen ? active : undefined}
   onpointerenter={() => (hovered = true)}
   onpointerleave={() => {

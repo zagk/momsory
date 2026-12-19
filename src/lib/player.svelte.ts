@@ -27,6 +27,7 @@ import {
   defaultLayout,
   findPanelHidden,
   layoutForPreset,
+  canHidePlaylist,
   layoutLibraryWidth,
   normalizeLayout,
   setPanelHiddenInTree,
@@ -897,6 +898,7 @@ class PlayerStore {
 
   /** Shows or hides one panel leaf inside the layout tree. */
   async setPanelHidden(panel: PanelId, hidden: boolean) {
+    if (panel === "playlist" && hidden && !canHidePlaylist(this.state.layout)) return;
     if (findPanelHidden(this.state.layout.root, panel) === hidden) return;
     const root = setPanelHiddenInTree(this.state.layout.root, panel, hidden);
     await this.setLayout({ ...this.state.layout, root });

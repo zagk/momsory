@@ -1,6 +1,7 @@
 // Runtime glue between the declarative skin format and the player store:
 // token resolution, binding evaluation and action dispatch.
 import { formatTime } from "../format";
+import { canHidePlaylist } from "../layout";
 import { player } from "../player.svelte";
 import type { SkinBundle } from "./types";
 
@@ -164,6 +165,7 @@ export function runAction(name: string, value?: number, point?: { x: number; y: 
       void player.setLibraryHidden(!player.state.libraryHidden);
       break;
     case "ui.togglePlaylist":
+      if (!canHidePlaylist(player.state.layout)) break;
       void player.setPlaylistHidden(!player.state.playlistHidden);
       break;
     case "ui.openLayout":
