@@ -238,6 +238,18 @@
       : `'${bundle.skin.name}' 불러옴 — 편집 후 저장하면 같은 스킨이 업데이트됩니다.`;
   }
 
+  function nextCopyName(base: string): string {
+    const existingNames = new Set(
+      player.state.skins.map((item) => (item.name || "").trim().toLowerCase()),
+    );
+    let candidate = `${base} Copy`;
+    let n = 2;
+    while (existingNames.has(candidate.toLowerCase())) {
+      candidate = `${base} Copy ${n++}`;
+    }
+    return candidate;
+  }
+
   async function openSkinById(id: string, asCopy: boolean) {
     loading = true;
     error = null;
@@ -255,18 +267,59 @@
     }
   }
 
+  /**
+   * The built-in Modern UI is rendered by Svelte, not a skin bundle. Editing it
+   * starts from the Modern-equivalent built-in template (classic-demo) renamed
+   * to an editable "Modern Copy" draft, mirroring other built-in skin copies.
+   */
+  async function openModernTemplate() {
+    loading = true;
+    error = null;
+    try {
+      const bundle = await api.getSkinBundleFor("classic-demo");
+      if (!bundle) {
+        error = "Modern 템플릿 스킨을 찾을 수 없습니다.";
+        return;
+      }
+      const parsed: Skin = JSON.parse(JSON.stringify(bundle.skin));
+      parsed.id = makeCopyId("modern");
+      parsed.name = nextCopyName("Modern");
+      parsed.description =
+        "Modern 기본 플레이어(Now Playing + Transport)를 편집 가능한 선언형 스킨으로 복사한 템플릿";
+      draft = parsed;
+      assets = { ...bundle.assets };
+      selectedId = parsed.elements[0]?.id ?? null;
+      error = null;
+      resetHistory();
+      sourceNote =
+        "Modern 기본 스킨을 편집용 복사본(Modern Copy)으로 불러왔습니다. 편집 후 저장하면 사용자 스킨으로 저장됩니다.";
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    } finally {
+      loading = false;
+    }
+  }
+
   function onOpenSelect(event: Event) {
     const select = event.currentTarget as HTMLSelectElement;
     const id = select.value;
     select.value = "";
     if (!id) return;
+    if (id === "default") {
+      void openModernTemplate();
+      return;
+    }
     const builtin = player.state.skins.some((item) => item.id === id && item.builtIn);
     void openSkinById(id, builtin);
   }
 
   onMount(() => {
     if (draft) return;
-    const startId = player.state.activeSkin !== "default" ? player.state.activeSkin : "classic-demo";
+    const startId = player.state.activeSkin;
+    if (startId === "default") {
+      void openModernTemplate();
+      return;
+    }
     // Built-in skins are always opened as an editable copy (reserved ids
     // cannot be overwritten by save_skin).
     const builtin = player.state.skins.some((item) => item.id === startId && item.builtIn);
@@ -1700,13 +1753,13 @@
         <button class="hist-btn" onclick={redo} disabled={!canRedo} title="다시 실행 (Ctrl+Shift+Z)" aria-label="다시 실행">↷</button>
         <select class="open-select" onchange={onOpenSelect} aria-label="편집할 스킨 불러오기" disabled={loading || saving}>
           <option value="">스킨 불러오기…</option>
-          {#each player.state.skins.filter((item) => item.id !== "default") as item (item.id)}
+          {#each player.state.skins as item (item.id)}
             <option value={item.id}>{item.name}{item.builtIn ? " (내장)" : ""}</option>
           {/each}
         </select>
         <button
           class="ghost-btn"
-          onclick={() => openSkinById("classic-demo", true)}
+          onclick={() => openModernTemplate()}
           disabled={loading || saving}
         >템플릿으로 새로 만들기</button>
         <button
