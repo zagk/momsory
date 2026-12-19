@@ -108,8 +108,62 @@ fn compare_skin_ids(id: &str, name: &str) -> (String, String) {
     (id.to_ascii_lowercase(), name.to_string())
 }
 
+fn same_dir(a: &Path, b: &Path) -> bool {
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
+}
+
+fn push_dir_unique(dirs: &mut Vec<PathBuf>, dir: PathBuf) {
+    if dir.is_dir() && !dirs.iter().any(|existing| same_dir(existing, &dir)) {
+        dirs.push(dir);
+    }
+}
+
+/// Folders scanned for user AIMP VU skins (each contains `*.zip` or skin folders):
+/// 1. `<data dir>/plugins/vumeter` (AppData plugins)
+/// 2. `<exe dir>/plugins/vumeter` (portable / next to the executable)
+/// 3. `<working dir>/plugins/vumeter`
+/// 4. repository `plugins/vumeter` (dev builds; built-in sources live there)
+fn runtime_skin_dirs(plugins_dir: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(plugins_dir) = plugins_dir {
+        push_dir_unique(&mut dirs, plugins_dir.join("vumeter"));
+    }
+    if let Some(exe_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+    {
+        push_dir_unique(&mut dirs, exe_dir.join("plugins").join("vumeter"));
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        push_dir_unique(&mut dirs, cwd.join("plugins").join("vumeter"));
+    }
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    if let Some(repo_root) = manifest_dir.parent().and_then(Path::parent) {
+        push_dir_unique(&mut dirs, repo_root.join("plugins").join("vumeter"));
+    }
+    dirs
+}
+
+fn is_readable_zip(path: &Path) -> bool {
+    let Ok(metadata) = fs::metadata(path) else {
+        return false;
+    };
+    if metadata.len() == 0 {
+        return false;
+    }
+    let Ok(file) = fs::File::open(path) else {
+        return false;
+    };
+    ZipArchive::new(file).is_ok_and(|archive| archive.len() > 0)
+}
+
 fn collect_descriptors(plugins_dir: Option<&Path>) -> Vec<SkinDescriptor> {
     let mut entries: BTreeMap<String, SkinDescriptor> = BTreeMap::new();
+    // Built-ins always win their ids (`meter1`, `meter2`); repo copies of those
+    // zips are ignored instead of being listed twice as user skins.
     for &(id, bytes) in BUILTIN_VUMETER_ZIPS {
         entries.insert(
             id.to_string(),
@@ -123,58 +177,59 @@ fn collect_descriptors(plugins_dir: Option<&Path>) -> Vec<SkinDescriptor> {
             },
         );
     }
-    if let Some(plugins_dir) = plugins_dir {
-        let skin_dir = plugins_dir.join("vumeter");
-        if let Ok(read_dir) = fs::read_dir(&skin_dir) {
-            for entry in read_dir.filter_map(Result::ok) {
-                let path = entry.path();
-                let Some(raw_name) = path.file_name().and_then(|name| name.to_str()) else {
+    for skin_dir in runtime_skin_dirs(plugins_dir) {
+        let Ok(read_dir) = fs::read_dir(&skin_dir) else {
+            continue;
+        };
+        let mut paths: Vec<PathBuf> = read_dir.filter_map(Result::ok).map(|entry| entry.path()).collect();
+        paths.sort();
+        for path in paths {
+            let Some(raw_name) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            if path.is_file() {
+                let is_zip = path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
+                if !is_zip || !is_readable_zip(&path) {
                     continue;
-                };
-                if path.is_file() {
-                    let is_zip = path
-                        .extension()
-                        .and_then(|ext| ext.to_str())
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
-                    if !is_zip {
-                        continue;
-                    }
-                    let stem = path
-                        .file_stem()
-                        .and_then(|stem| stem.to_str())
-                        .unwrap_or(raw_name);
-                    let (id, name) = compare_skin_ids(stem, stem);
-                    if id.is_empty() {
-                        continue;
-                    }
-                    entries.insert(
-                        id.clone(),
-                        SkinDescriptor {
-                            info: VuMeterSkinInfo {
-                                id,
-                                name,
-                                built_in: false,
-                            },
-                            source: SkinSource::ZipFile(path),
-                        },
-                    );
-                } else if path.is_dir() && has_skin_ini(&path) {
-                    let (id, name) = compare_skin_ids(raw_name, raw_name);
-                    if id.is_empty() {
-                        continue;
-                    }
-                    entries.insert(
-                        id.clone(),
-                        SkinDescriptor {
-                            info: VuMeterSkinInfo {
-                                id,
-                                name,
-                                built_in: false,
-                            },
-                            source: SkinSource::Folder(path),
-                        },
-                    );
                 }
+                let stem = path
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .unwrap_or(raw_name);
+                let (id, name) = compare_skin_ids(stem, stem);
+                if id.is_empty() || entries.contains_key(&id) {
+                    continue;
+                }
+                entries.insert(
+                    id.clone(),
+                    SkinDescriptor {
+                        info: VuMeterSkinInfo {
+                            id,
+                            name,
+                            built_in: false,
+                        },
+                        source: SkinSource::ZipFile(path),
+                    },
+                );
+            } else if path.is_dir() && has_skin_ini(&path) {
+                let (id, name) = compare_skin_ids(raw_name, raw_name);
+                if id.is_empty() || entries.contains_key(&id) {
+                    continue;
+                }
+                entries.insert(
+                    id.clone(),
+                    SkinDescriptor {
+                        info: VuMeterSkinInfo {
+                            id,
+                            name,
+                            built_in: false,
+                        },
+                        source: SkinSource::Folder(path),
+                    },
+                );
             }
         }
     }
@@ -494,6 +549,11 @@ mod tests {
         // Reuse the unchanged AIMP zip bytes as an external skin archive.
         fs::write(skin_dir.join("custom.zip"), BUILTIN_VUMETER_ZIPS[0].1)
             .expect("write external zip");
+        // Broken/empty archives are ignored, and external copies of built-in ids
+        // do not shadow the embedded skins.
+        fs::write(skin_dir.join("broken.zip"), b"").expect("write empty zip");
+        fs::write(skin_dir.join("meter1.zip"), BUILTIN_VUMETER_ZIPS[0].1)
+            .expect("write builtin-named external zip");
 
         // Folder skin (single-panel AIMP layout: 0/1/2.png + [VU]).
         let folder = skin_dir.join("mini");
@@ -511,6 +571,9 @@ mod tests {
         let ids: Vec<&str> = skins.iter().map(|skin| skin.id.as_str()).collect();
         assert!(ids.contains(&"custom"));
         assert!(ids.contains(&"mini"));
+        assert!(!ids.contains(&"broken"));
+        assert_eq!(ids.iter().filter(|id| **id == "meter1").count(), 1);
+        assert!(skins.iter().find(|skin| skin.id == "meter1").is_some_and(|skin| skin.built_in));
         assert!(skins.iter().find(|skin| skin.id == "custom").is_some_and(|skin| !skin.built_in));
 
         let custom = load_skin(Some(&plugins_dir), "custom").expect("load external zip");
