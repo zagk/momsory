@@ -121,6 +121,7 @@ function emptyState(): PlayerState {
     currentTrack: null,
     currentIndex: null,
     queue: [],
+    libraryTracks: [],
     volume: 0.7,
     sources: [],
     error: null,
@@ -180,6 +181,8 @@ class PlayerStore {
   ready = $state(false);
   scanning = $state(false);
   dragActive = $state(false);
+  /** Which pane the OS file drag is currently hovering: library / playlist. */
+  dragTarget = $state<"library" | "playlist" | null>(null);
   eqOpen = $state(false);
   /** Transient success notice (e.g. "M3U 저장 완료"). */
   notice = $state<string | null>(null);
@@ -582,18 +585,24 @@ class PlayerStore {
         }
       });
 
-      // Native folder/file drag & drop onto the window appends to the queue.
+      // Native folder/file drag & drop: target pane decides library vs playlist.
       await getCurrentWebview().onDragDropEvent((event) => {
         const payload = event.payload;
         if (payload.type === "enter" || payload.type === "over") {
           this.dragActive = true;
+          this.dragTarget = this.dropTargetAt(payload.position.x, payload.position.y);
         } else if (payload.type === "drop") {
+          const target = this.dropTargetAt(payload.position.x, payload.position.y) ?? this.dragTarget;
           this.dragActive = false;
+          this.dragTarget = null;
           if (payload.paths.length > 0) {
-            void this.addPaths(payload.paths);
+            if (target === "library") void this.addLibraryPaths(payload.paths);
+            else if (target === "playlist") void this.addPlaylistPaths(payload.paths);
+            else this.showNotice("음악 폴더/파일은 라이브러리 창 또는 재생목록 창 위에 놓아주세요");
           }
         } else if (payload.type === "leave") {
           this.dragActive = false;
+          this.dragTarget = null;
         }
       });
 
@@ -657,6 +666,15 @@ class PlayerStore {
     }
   }
 
+  /** Resolves the drop target pane from physical webview coordinates. */
+  private dropTargetAt(physicalX: number, physicalY: number): "library" | "playlist" | null {
+    const dpr = window.devicePixelRatio || 1;
+    const element = document.elementFromPoint(physicalX / dpr, physicalY / dpr);
+    if (element?.closest(".sidebar")) return "library";
+    if (element?.closest(".playlist")) return "playlist";
+    return null;
+  }
+
   async chooseFolder() {
     try {
       const selected = await open({
@@ -671,8 +689,47 @@ class PlayerStore {
             ? selected
             : [];
       if (paths.length > 0) {
-        await this.addPaths(paths);
+        await this.addLibraryPaths(paths);
       }
+    } catch (error) {
+      this.reportError(error);
+    }
+  }
+
+  /** Library pane drop / Options folder add: library only, never playlist. */
+  async addLibraryPaths(paths: string[]) {
+    if (paths.length === 0 || this.state.scanning || this.scanning) return;
+    this.scanning = true;
+    try {
+      await api.addLibraryPaths(paths);
+      const state = await api.getState();
+      this.applyState(state);
+    } catch (error) {
+      this.reportError(error);
+    } finally {
+      this.scanning = false;
+    }
+  }
+
+  /** Playlist pane drop: playlist queue only, never registers library sources. */
+  async addPlaylistPaths(paths: string[]) {
+    if (paths.length === 0 || this.state.scanning || this.scanning) return;
+    this.scanning = true;
+    try {
+      await api.addPlaylistPaths(paths);
+      const state = await api.getState();
+      this.applyState(state);
+    } catch (error) {
+      this.reportError(error);
+    } finally {
+      this.scanning = false;
+    }
+  }
+
+  /** Plays a library item; appends it to the playlist queue if not present yet. */
+  async playLibraryTrack(track: Track) {
+    try {
+      await api.playLibraryPath(track.path);
     } catch (error) {
       this.reportError(error);
     }
@@ -682,8 +739,7 @@ class PlayerStore {
     if (paths.length === 0 || this.state.scanning || this.scanning) return;
     this.scanning = true;
     try {
-      // The backend starts a background worker and returns immediately; progress
-      // and completion arrive through player state snapshots.
+      // Legacy combined add (sources + playlist); kept for compatibility.
       await api.addPaths(paths);
       const state = await api.getState();
       this.applyState(state);
@@ -1388,10 +1444,10 @@ class PlayerStore {
     }
   }
 
-  /** Distinct folder keys currently present in the queue, in queue order. */
-  private queueFolderKeys(): string[] {
+  /** Distinct folder keys currently present in the library catalog, in catalog order. */
+  private libraryFolderKeys(): string[] {
     const keys: string[] = [];
-    for (const track of this.state.queue) {
+    for (const track of this.state.libraryTracks) {
       if (!keys.some((key) => key.toLowerCase() === track.folderKey.toLowerCase())) {
         keys.push(track.folderKey);
       }
@@ -1399,17 +1455,17 @@ class PlayerStore {
     return keys;
   }
 
-  /** Library folder order normalized against the current queue folders. */
+  /** Library folder order normalized against the current library folders. */
   private effectiveLibraryFolderOrder(): string[] {
-    const queueKeys = this.queueFolderKeys();
+    const libraryKeys = this.libraryFolderKeys();
     const result: string[] = [];
     for (const saved of this.state.libraryFolderOrder) {
-      const canonical = queueKeys.find((key) => key.toLowerCase() === saved.toLowerCase());
+      const canonical = libraryKeys.find((key) => key.toLowerCase() === saved.toLowerCase());
       if (canonical && !result.some((key) => key.toLowerCase() === canonical.toLowerCase())) {
         result.push(canonical);
       }
     }
-    for (const key of queueKeys) {
+    for (const key of libraryKeys) {
       if (!result.some((existing) => existing.toLowerCase() === key.toLowerCase())) {
         result.push(key);
       }

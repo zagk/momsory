@@ -3018,6 +3018,282 @@ fn layout_split(
     }
 }
 
+#[test]
+fn library_and_playlist_drops_are_managed_separately() {
+    let root = unique_root("library-playlist-separation-test");
+    let library_folder = root.join("library");
+    let playlist_folder = root.join("playlist");
+    write_wav(&library_folder.join("lib1.wav"), 22_050, 400, 440.0);
+    write_wav(&library_folder.join("lib2.wav"), 22_050, 400, 550.0);
+    write_wav(&playlist_folder.join("pl1.wav"), 22_050, 400, 660.0);
+    let config = root.join("config").join("settings.json");
+    let mut core = AppCore::new(Some(config.clone())).expect("audio device is required");
+    core.set_volume(0.0).expect("mute");
+    let run_add = |core: &mut AppCore, request: app_core::AddScanRequest| -> usize {
+        let cancel = AtomicBool::new(false);
+        let outcome = run_add_paths_scan(request.clone(), &cancel, &mut |_, _| {});
+        core.finish_add_paths_scan(&request, outcome)
+    };
+    let names = |core: &AppCore| -> Vec<String> {
+        core.state().queue.iter().map(|track| track.file_name.clone()).collect()
+    };
+    let library_names = |core: &AppCore| -> Vec<String> {
+        core.state()
+            .library_tracks
+            .iter()
+            .map(|track| track.file_name.clone())
+            .collect()
+    };
+
+    // Library drop: registers in the library/Options source list only.
+    let request = core
+        .begin_library_scan(&[library_folder.to_string_lossy().to_string()])
+        .expect("begin library scan");
+    assert_eq!(run_add(&mut core, request), 2);
+    let state = core.state();
+    assert_eq!(library_names(&core), vec!["lib1.wav", "lib2.wav"]);
+    assert!(state.queue.is_empty(), "library drop must not touch the playlist");
+    assert_eq!(state.sources.len(), 1);
+    assert!(state.sources[0].ends_with("library"));
+    // The finished scan dirties state so the UI receives the updated library.
+    let tick = core.tick();
+    let emitted = tick.state.expect("library scan emits state");
+    assert_eq!(emitted.library_tracks.len(), 2);
+    assert!(emitted.queue.is_empty());
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("read settings")).expect("json");
+    assert_eq!(saved["sources"].as_array().map(Vec::len), Some(1));
+    assert_eq!(saved["libraryOnlySources"].as_array().map(Vec::len), Some(1));
+    assert_eq!(saved["trackOrder"].as_array().map(Vec::len), Some(0));
+    // Rescan/restart keep the library-only source out of the playlist.
+    assert!(!core.rescan_sources().changed);
+    assert_eq!(library_names(&core), vec!["lib1.wav", "lib2.wav"]);
+    assert!(names(&core).is_empty());
+    let mut core = AppCore::new(Some(config.clone())).expect("reopen after library drop");
+    core.set_volume(0.0).expect("mute");
+    assert_eq!(library_names(&core), vec!["lib1.wav", "lib2.wav"]);
+    assert!(names(&core).is_empty());
+    assert_eq!(core.state().sources.len(), 1);
+
+    // Playlist drop: adds to the playlist queue only, never to the library or
+    // the Options source list.
+    let request = core
+        .begin_playlist_scan(&[playlist_folder.to_string_lossy().to_string()])
+        .expect("begin playlist scan");
+    assert_eq!(run_add(&mut core, request), 1);
+    assert_eq!(names(&core), vec!["pl1.wav"]);
+    assert_eq!(library_names(&core), vec!["lib1.wav", "lib2.wav"]);
+    assert_eq!(core.state().sources.len(), 1, "playlist drop is not a source");
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("read settings")).expect("json");
+    assert_eq!(saved["sources"].as_array().map(Vec::len), Some(1));
+    assert_eq!(saved["playlistExtras"].as_array().map(Vec::len), Some(1));
+    // Rescan keeps playlist-only tracks; restart restores them from playlistExtras.
+    assert!(!core.rescan_sources().changed);
+    assert_eq!(names(&core), vec!["pl1.wav"]);
+    assert_eq!(library_names(&core), vec!["lib1.wav", "lib2.wav"]);
+    let mut core = AppCore::new(Some(config.clone())).expect("reopen after playlist drop");
+    core.set_volume(0.0).expect("mute");
+    assert_eq!(names(&core), vec!["pl1.wav"]);
+    assert_eq!(library_names(&core), vec!["lib1.wav", "lib2.wav"]);
+    assert_eq!(core.state().sources.len(), 1);
+
+    // A playlist-only folder is not watched: new files there are not auto-added.
+    write_wav(&playlist_folder.join("pl2.wav"), 22_050, 400, 770.0);
+    let pl2 = fs::canonicalize(playlist_folder.join("pl2.wav")).expect("canonical pl2");
+    let summary = core.apply_fs_changes(&[pl2]);
+    assert!(!summary.changed, "playlist-only folder must not be watched as a source");
+    assert_eq!(names(&core), vec!["pl1.wav"]);
+    assert_eq!(library_names(&core), vec!["lib1.wav", "lib2.wav"]);
+
+    // Deleting from the playlist keeps the library entry; re-dropping the folder
+    // onto the playlist restores removed tracks (including the newly added file).
+    core.remove_track(0).expect("remove from playlist");
+    assert!(names(&core).is_empty());
+    assert_eq!(library_names(&core), vec!["lib1.wav", "lib2.wav"]);
+    let request = core
+        .begin_playlist_scan(&[playlist_folder.to_string_lossy().to_string()])
+        .expect("begin playlist rescan");
+    assert_eq!(run_add(&mut core, request), 2);
+    assert_eq!(names(&core), vec!["pl1.wav", "pl2.wav"]);
+    assert_eq!(library_names(&core), vec!["lib1.wav", "lib2.wav"]);
+    assert_eq!(core.state().sources.len(), 1);
+
+    // Playing from the library appends the track to the playlist queue and
+    // persists it without registering a new library source.
+    let lib1 = core
+        .state()
+        .library_tracks
+        .iter()
+        .find(|track| track.file_name == "lib1.wav")
+        .expect("lib1 in library")
+        .path
+        .clone();
+    core.play_library_path(&lib1).expect("play library track");
+    assert_eq!(names(&core), vec!["pl1.wav", "pl2.wav", "lib1.wav"]);
+    assert_eq!(core.playback_status(), PlaybackStatus::Playing);
+    assert_eq!(library_names(&core), vec!["lib1.wav", "lib2.wav"]);
+    assert_eq!(core.state().sources.len(), 1);
+
+    let reopened = AppCore::new(Some(config)).expect("reopen after library play");
+    assert_eq!(names(&reopened), vec!["pl1.wav", "pl2.wav", "lib1.wav"]);
+    assert_eq!(library_names(&reopened), vec!["lib1.wav", "lib2.wav"]);
+    assert_eq!(reopened.state().sources.len(), 1);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn library_drop_keeps_removed_playlist_tracks_out_of_playlist() {
+    let root = unique_root("library-playlist-exclusion-test");
+    let legacy = root.join("legacy");
+    let library_folder = root.join("library");
+    write_wav(&legacy.join("a.wav"), 22_050, 400, 440.0);
+    write_wav(&legacy.join("b.wav"), 22_050, 400, 550.0);
+    write_wav(&library_folder.join("x.wav"), 22_050, 400, 660.0);
+    let config = root.join("config").join("settings.json");
+    let mut core = AppCore::new(Some(config.clone())).expect("audio device is required");
+    core.set_volume(0.0).expect("mute");
+    let run_add = |core: &mut AppCore, request: app_core::AddScanRequest| -> usize {
+        let cancel = AtomicBool::new(false);
+        let outcome = run_add_paths_scan(request.clone(), &cancel, &mut |_, _| {});
+        core.finish_add_paths_scan(&request, outcome)
+    };
+    let names = |core: &AppCore| -> Vec<String> {
+        core.state().queue.iter().map(|track| track.file_name.clone()).collect()
+    };
+    let library_names = |core: &AppCore| -> Vec<String> {
+        core.state()
+            .library_tracks
+            .iter()
+            .map(|track| track.file_name.clone())
+            .collect()
+    };
+
+    // Legacy add: existing behavior keeps legacy sources in both library and playlist.
+    core.add_paths(&[legacy.to_string_lossy().to_string()])
+        .expect("legacy add");
+    assert_eq!(names(&core), vec!["a.wav", "b.wav"]);
+    assert_eq!(library_names(&core), vec!["a.wav", "b.wav"]);
+
+    // Removing a track from the playlist must not remove it from the library.
+    core.remove_track(0).expect("remove a.wav from playlist");
+    assert_eq!(names(&core), vec!["b.wav"]);
+    assert_eq!(library_names(&core), vec!["a.wav", "b.wav"]);
+    assert!(!core.rescan_sources().changed);
+    assert_eq!(names(&core), vec!["b.wav"]);
+    assert_eq!(library_names(&core), vec!["a.wav", "b.wav"]);
+    let reopened = AppCore::new(Some(config.clone())).expect("reopen after removal");
+    assert_eq!(names(&reopened), vec!["b.wav"]);
+    assert_eq!(library_names(&reopened), vec!["a.wav", "b.wav"]);
+
+    // Dropping a new folder on the library must not clear playlist removal memory
+    // or re-add the removed legacy track to the playlist.
+    let request = core
+        .begin_library_scan(&[library_folder.to_string_lossy().to_string()])
+        .expect("begin library scan");
+    assert_eq!(run_add(&mut core, request), 1);
+    assert_eq!(names(&core), vec!["b.wav"]);
+    assert_eq!(library_names(&core), vec!["a.wav", "b.wav", "x.wav"]);
+    let reopened = AppCore::new(Some(config.clone())).expect("reopen after library drop");
+    assert_eq!(names(&reopened), vec!["b.wav"]);
+    assert_eq!(library_names(&reopened), vec!["a.wav", "b.wav", "x.wav"]);
+    assert_eq!(reopened.state().sources.len(), 2);
+
+    // Re-adding the already-known legacy source (legacy combined add) restores the
+    // removed track and the source stays a legacy auto-playlist source.
+    let _ = core
+        .add_paths(&[legacy.to_string_lossy().to_string()])
+        .expect("legacy re-add restores a.wav");
+    assert_eq!(names(&core), vec!["b.wav", "a.wav"]);
+    let mut core = AppCore::new(Some(config.clone())).expect("reopen after legacy re-add");
+    core.set_volume(0.0).expect("mute");
+    assert_eq!(names(&core), vec!["b.wav", "a.wav"]);
+
+    // Dropping the existing legacy source on the library leaves playlist untouched.
+    let request = core
+        .begin_library_scan(&[legacy.to_string_lossy().to_string()])
+        .expect("begin library drop of legacy source");
+    assert_eq!(run_add(&mut core, request), 0);
+    assert_eq!(names(&core), vec!["b.wav", "a.wav"]);
+    let reopened = AppCore::new(Some(config.clone())).expect("reopen after legacy library drop");
+    assert_eq!(names(&reopened), vec!["b.wav", "a.wav"]);
+    assert_eq!(library_names(&reopened), vec!["a.wav", "b.wav", "x.wav"]);
+
+    // Explicitly dropping the legacy folder on the playlist clears removals only
+    // for that folder and restores the removed tracks to the playlist.
+    core.remove_track(0).expect("remove b.wav");
+    core.remove_track(0).expect("remove a.wav");
+    assert!(names(&core).is_empty());
+    assert_eq!(library_names(&core), vec!["a.wav", "b.wav", "x.wav"]);
+    let request = core
+        .begin_playlist_scan(&[legacy.to_string_lossy().to_string()])
+        .expect("begin playlist scan of legacy folder");
+    assert_eq!(run_add(&mut core, request), 2);
+    assert_eq!(names(&core), vec!["a.wav", "b.wav"]);
+    assert_eq!(library_names(&core), vec!["a.wav", "b.wav", "x.wav"]);
+    assert_eq!(core.state().sources.len(), 2, "playlist drop adds no source");
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn background_initial_scan_separates_library_only_sources() {
+    let root = unique_root("bgscan-library-only-test");
+    let legacy = root.join("legacy");
+    let library_only = root.join("library-only");
+    write_wav(&legacy.join("a.wav"), 22_050, 400, 440.0);
+    write_wav(&library_only.join("x.wav"), 22_050, 400, 550.0);
+    let config = root.join("config").join("settings.json");
+    fs::create_dir_all(root.join("config")).expect("create config dir");
+    fs::write(
+        &config,
+        serde_json::json!({
+            "sources": [legacy.to_string_lossy(), library_only.to_string_lossy()],
+            "libraryOnlySources": [library_only.to_string_lossy()],
+            "volume": 0.0
+        })
+        .to_string(),
+    )
+    .expect("write settings");
+
+    let mut core = AppCore::new_deferred(Some(config.clone())).expect("deferred core");
+    let request = core.begin_scan();
+    let cancel = AtomicBool::new(false);
+    let outcome = app_core::run_background_scan(request.clone(), &cancel, &mut |_, _| {});
+    assert_eq!(outcome.tracks.len(), 2, "background scan covers the whole library");
+    let summary = core.finish_background_scan(&request, outcome);
+    assert!(summary.changed);
+    let state = core.state();
+    let library: Vec<&str> = state
+        .library_tracks
+        .iter()
+        .map(|track| track.file_name.as_str())
+        .collect();
+    let queue: Vec<&str> = state.queue.iter().map(|track| track.file_name.as_str()).collect();
+    assert_eq!(library, vec!["a.wav", "x.wav"]);
+    assert_eq!(queue, vec!["a.wav"], "library-only source stays out of the playlist");
+    assert_eq!(state.sources.len(), 2);
+    assert!(core.tick().state.is_some(), "scanned library is emitted");
+
+    let reopened = AppCore::new(Some(config)).expect("reopen with library-only source");
+    let reopened_state = reopened.state();
+    let library: Vec<&str> = reopened_state
+        .library_tracks
+        .iter()
+        .map(|track| track.file_name.as_str())
+        .collect();
+    let queue: Vec<&str> = reopened_state
+        .queue
+        .iter()
+        .map(|track| track.file_name.as_str())
+        .collect();
+    assert_eq!(library, vec!["a.wav", "x.wav"]);
+    assert_eq!(queue, vec!["a.wav"]);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
 fn player_top_layout(player_height: f32, library_width: f32, hidden_library: bool) -> LayoutConfig {
     LayoutConfig {
         version: LAYOUT_VERSION,

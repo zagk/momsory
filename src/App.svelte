@@ -296,18 +296,35 @@
   </DockLayout>
 
   {#if player.dragActive}
-    <div class="drop-overlay" aria-hidden="true">
+    <div
+      class="drop-overlay"
+      class:target-library={player.dragTarget === "library"}
+      class:target-playlist={player.dragTarget === "playlist"}
+      aria-hidden="true"
+    >
       <div class="drop-box">
         <div class="drop-icon">＋</div>
-        <div class="drop-title">여기에 폴더를 놓아 재생목록에 추가</div>
-        <div class="drop-sub">
-          폴더를 재귀적으로 스캔하고, 폴더 안의 커버 이미지(cover/folder/front 등)를 자동으로 인식합니다
-        </div>
+        {#if player.dragTarget === "library"}
+          <div class="drop-title">라이브러리에만 추가</div>
+          <div class="drop-sub">
+            라이브러리와 옵션 폴더 목록에 등록하며, 재생목록에는 추가하지 않습니다
+          </div>
+        {:else if player.dragTarget === "playlist"}
+          <div class="drop-title">재생목록에만 추가</div>
+          <div class="drop-sub">
+            재생목록에만 추가하며, 라이브러리와 옵션 폴더 목록은 바뀌지 않습니다
+          </div>
+        {:else}
+          <div class="drop-title">놓을 위치를 선택하세요</div>
+          <div class="drop-sub">
+            라이브러리 창에 놓으면 라이브러리에만, 재생목록 창에 놓으면 재생목록에만 추가됩니다
+          </div>
+        {/if}
       </div>
     </div>
   {/if}
 
-  {#if player.state.scanning && player.state.queue.length > 0}
+  {#if player.state.scanning && (player.state.libraryTracks.length > 0 || player.state.queue.length > 0)}
     {@const progress = player.state.scanProgress}
     <div class="scan-banner" role="status" aria-live="polite" data-tauri-drag-region="true">
       <span class="scan-banner-label">
@@ -544,6 +561,17 @@
     background: rgba(8, 11, 15, 0.78);
     backdrop-filter: blur(5px);
     pointer-events: none;
+    transition: border-color 0.1s;
+  }
+
+  .drop-overlay.target-library {
+    border-color: rgba(111, 210, 255, 0.9);
+    background: rgba(8, 13, 20, 0.78);
+  }
+
+  .drop-overlay.target-playlist {
+    border-color: rgba(255, 164, 43, 0.9);
+    background: rgba(8, 11, 15, 0.78);
   }
 
   .drop-box {

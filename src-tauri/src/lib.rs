@@ -190,10 +190,32 @@ fn get_state(state: State<'_, CoreState>) -> Result<PlayerState, String> {
 /// `PlayerState.scanning/scanProgress`; `cancel_scan` stops at the next file.
 #[tauri::command]
 fn add_paths(app: tauri::AppHandle, paths: Vec<String>) -> Result<(), String> {
+    spawn_add_paths(app, paths, "both")
+}
+
+/// Library pane drop / Options folder add: register sources and scan into the
+/// library catalog only (not appended to the playlist).
+#[tauri::command]
+fn add_library_paths(app: tauri::AppHandle, paths: Vec<String>) -> Result<(), String> {
+    spawn_add_paths(app, paths, "library")
+}
+
+/// Playlist pane drop: scan paths directly into the playlist queue without
+/// registering them as library sources.
+#[tauri::command]
+fn add_playlist_paths(app: tauri::AppHandle, paths: Vec<String>) -> Result<(), String> {
+    spawn_add_paths(app, paths, "playlist")
+}
+
+fn spawn_add_paths(app: tauri::AppHandle, paths: Vec<String>, target: &str) -> Result<(), String> {
     let request = {
         let state = app.state::<CoreState>();
         let mut core = lock_core(&state)?;
-        core.begin_add_scan(&paths)?
+        match target {
+            "library" => core.begin_library_scan(&paths)?,
+            "playlist" => core.begin_playlist_scan(&paths)?,
+            _ => core.begin_add_scan(&paths)?,
+        }
     };
     let cancel = app.state::<ScanState>().cancel.clone();
     cancel.store(false, Ordering::SeqCst);
@@ -254,6 +276,11 @@ fn read_cover(path: String) -> Result<tauri::ipc::Response, String> {
 #[tauri::command]
 fn play_index(state: State<'_, CoreState>, index: usize) -> Result<(), String> {
     lock_core(&state)?.play_index(index)
+}
+
+#[tauri::command]
+fn play_library_path(state: State<'_, CoreState>, path: String) -> Result<(), String> {
+    lock_core(&state)?.play_library_path(&path)
 }
 
 #[tauri::command]
@@ -1009,6 +1036,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_state,
             add_paths,
+            add_library_paths,
+            add_playlist_paths,
+            play_library_path,
             read_cover,
             play_index,
             toggle_pause,

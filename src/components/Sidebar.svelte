@@ -13,7 +13,7 @@
     label: string;
     coverPath: string | null;
     totalMs: number;
-    items: { track: Track; index: number }[];
+    items: { track: Track }[];
   };
 
   const LIBRARY_VIEWS: { id: LibraryViewId; label: string; title: string }[] = [
@@ -56,7 +56,7 @@
 
   const groups: FolderGroup[] = $derived.by(() => {
     const map = new Map<string, FolderGroup>();
-    player.state.queue.forEach((track, index) => {
+    for (const track of player.state.libraryTracks) {
       let group = map.get(track.folderKey);
       if (!group) {
         const label =
@@ -66,8 +66,8 @@
       }
       if (!group.coverPath && track.coverPath) group.coverPath = track.coverPath;
       group.totalMs += track.durationMs;
-      group.items.push({ track, index });
-    });
+      group.items.push({ track });
+    }
     // Library folder order is independent from the playlist queue order.
     const list = [...map.values()];
     const order = new Map<string, number>();
@@ -110,7 +110,13 @@
   /** Folder cards (grid / wide thumbnail) play the first track of the folder. */
   function playFolder(group: FolderGroup) {
     const first = group.items[0];
-    if (first) void player.playIndex(first.index);
+    if (first) void player.playLibraryTrack(first.track);
+  }
+
+  /** True when the library track is the one currently loaded in the player. */
+  function isCurrentTrack(track: Track): boolean {
+    const current = player.state.currentTrack;
+    return Boolean(current && current.path.toLowerCase() === track.path.toLowerCase());
   }
 
   // ---- Folder-level drag reorder (by title; library has no track dragging) ----
@@ -212,8 +218,10 @@
   });
 
   function groupHasCurrent(group: FolderGroup): boolean {
-    const current = player.state.currentIndex;
-    return current !== null && group.items.some((item) => item.index === current);
+    const current = player.state.currentTrack;
+    if (!current) return false;
+    const path = current.path.toLowerCase();
+    return group.items.some((item) => item.track.path.toLowerCase() === path);
   }
 
   const scanPercent = $derived.by(() => {
@@ -295,12 +303,12 @@
         {/each}
       </div>
       <span class="count">
-        {#if player.state.scanning && player.state.queue.length === 0}
+        {#if player.state.scanning && player.state.libraryTracks.length === 0}
           <span class="scan-label">
             {scanPercent !== null ? `불러오는 중… ${scanPercent}%` : "불러오는 중…"}
           </span>
         {:else}
-          {player.state.queue.length}곡
+          {player.state.libraryTracks.length}곡
         {/if}
       </span>
       <button
@@ -326,7 +334,7 @@
       </button>
     </div>
 
-    {#if player.state.queue.length === 0}
+    {#if player.state.libraryTracks.length === 0}
       {#if player.state.scanning}
         {@const progress = player.state.scanProgress}
         <div class="empty scanning" role="status" aria-live="polite">
@@ -389,17 +397,18 @@
                 <ul class="tracks">
                   {#each group.items as item (item.track.id)}
                     {@const bg = player.state.trackColors[item.track.id]}
+                    {@const active = isCurrentTrack(item.track)}
                     <li>
                       <button
                         class="track-btn"
-                        class:active={player.state.currentIndex === item.index}
+                        class:active
                         class:custom-color={Boolean(bg)}
                         style={bg ? `--track-bg:${bg};` : undefined}
-                        onclick={() => player.playIndex(item.index)}
-                        oncontextmenu={(event) => player.openTrackMenu(event, item.track, item.index)}
+                        onclick={() => void player.playLibraryTrack(item.track)}
+                        oncontextmenu={(event) => player.openTrackMenu(event, item.track)}
                         title={`${item.track.title}\n${item.track.fileName}`}
                       >
-                        {#if player.state.currentIndex === item.index}
+                        {#if active}
                           <span
                             class="playing-dot"
                             class:paused={player.state.status !== "playing"}

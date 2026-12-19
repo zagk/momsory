@@ -315,6 +315,8 @@ pub struct PlayerState {
     pub current_track: Option<Track>,
     pub current_index: Option<usize>,
     pub queue: Vec<Track>,
+    /// All tracks scanned from configured library sources (independent of the playlist queue).
+    pub library_tracks: Vec<Track>,
     pub volume: f32,
     pub sources: Vec<String>,
     pub error: Option<String>,
@@ -410,15 +412,25 @@ impl BackgroundScan {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AddScanTarget {
+    /// Scan into the library catalog only (do not append to the playlist).
+    Library,
+    /// Append to the playlist only (never register library sources).
+    Playlist,
+    /// Legacy: register sources and append to both library and playlist.
+    Both,
+}
+
 /// Request for an incremental background scan of newly added paths. Created by
 /// [`AppCore::begin_add_scan`]; applied by [`AppCore::finish_add_paths_scan`].
 #[derive(Debug, Clone)]
 pub struct AddScanRequest {
     config_path: Option<PathBuf>,
-    /// Canonical folder/file paths to scan (existing queue sources are untouched).
+    /// Canonical folder/file paths to scan (existing sources are untouched).
     paths: Vec<String>,
-    /// Lower-cased excluded track paths after clearing exclusions under `paths`.
-    excluded: HashSet<String>,
+    /// Where the scanned tracks are applied.
+    target: AddScanTarget,
     /// Path validation errors collected when the scan started.
     errors: Vec<String>,
 }
@@ -452,12 +464,7 @@ pub fn run_background_scan(
     on_progress(0, total);
 
     let mut ctx = ScanContext::with_progress(index.as_mut(), total, cancel, on_progress);
-    let tracks = scan_sources(
-        &request.sources,
-        &request.excluded,
-        &request.saved_order,
-        &mut ctx,
-    );
+    let tracks = scan_sources(&request.sources, &mut ctx);
     let cancelled = ctx.cancelled();
     let scanned = ctx.scanned();
     ctx.flush();
@@ -548,9 +555,6 @@ pub fn run_add_paths_scan(
         };
         for track in candidates {
             let lower = track.path.to_lowercase();
-            if request.excluded.contains(&lower) {
-                continue;
-            }
             if seen.insert(lower) {
                 tracks.push(track);
             }
@@ -615,6 +619,14 @@ pub struct TickResult {
 struct Settings {
     volume: Option<f32>,
     sources: Vec<String>,
+    /// Library-only sources (dropped on the library pane / added via Options):
+    /// scanned into the library sidebar but never auto-added to the playlist.
+    #[serde(default)]
+    library_only_sources: Vec<String>,
+    /// Explicit playlist-only track paths (dropped on playlist / played from
+    /// library-only sources); persisted separately from library sources.
+    #[serde(default)]
+    playlist_extras: Vec<String>,
     /// Lower-cased track paths removed from the playlist; skipped on restore.
     excluded_tracks: Vec<String>,
     /// Saved queue order (absolute paths) so manual reordering survives restarts.
@@ -673,6 +685,8 @@ impl Default for Settings {
         Self {
             volume: None,
             sources: Vec::new(),
+            library_only_sources: Vec::new(),
+            playlist_extras: Vec::new(),
             excluded_tracks: Vec::new(),
             track_order: Vec::new(),
             repeat_mode: RepeatMode::Off,
@@ -748,6 +762,9 @@ pub struct AppCore {
     /// SQLite metadata cache next to settings.json (best-effort; None if unavailable).
     index: Option<LibraryIndex>,
     settings: Settings,
+    /// Library catalog scanned from `settings.sources` (library pane data).
+    library: Vec<Track>,
+    /// Playlist queue (independent persistence and ordering from the library).
     queue: Vec<Track>,
     current_index: Option<usize>,
     status: PlaybackStatus,
@@ -931,6 +948,7 @@ impl AppCore {
             portable,
             index,
             settings,
+            library: Vec::new(),
             queue: Vec::new(),
             current_index: None,
             status: PlaybackStatus::Stopped,
@@ -980,14 +998,9 @@ impl AppCore {
                 .iter()
                 .map(|path| path.to_lowercase())
                 .collect();
-            core.queue = {
+            let library = {
                 let mut ctx = ScanContext::new(core.index.as_mut());
-                let tracks = scan_sources(
-                    &core.settings.sources,
-                    &excluded,
-                    &core.settings.track_order,
-                    &mut ctx,
-                );
+                let tracks = scan_sources(&core.settings.sources, &mut ctx);
                 ctx.flush();
                 let keep: HashSet<String> = tracks
                     .iter()
@@ -996,6 +1009,15 @@ impl AppCore {
                 ctx.retain(&keep);
                 tracks
             };
+            core.queue = build_queue_tracks(
+                &library,
+                &core.settings.library_only_sources,
+                &core.settings.playlist_extras,
+                &excluded,
+                &core.settings.track_order,
+                core.index.as_mut(),
+            );
+            core.library = library;
         }
         core.error = None;
         if core.shuffle && core.shuffle_order.len() != core.queue.len() {
@@ -1068,6 +1090,7 @@ impl AppCore {
             current_track: self.current_index.and_then(|i| self.queue.get(i).cloned()),
             current_index: self.current_index,
             queue: self.queue.clone(),
+            library_tracks: self.library.clone(),
             volume: self.engine.volume(),
             sources: self.settings.sources.clone(),
             error: self.error.clone(),
@@ -1329,8 +1352,9 @@ impl AppCore {
         let track = self
             .queue
             .iter()
+            .chain(self.library.iter())
             .find(|track| track.id == track_id)
-            .ok_or_else(|| "재생목록에서 곡을 찾을 수 없습니다.".to_string())?;
+            .ok_or_else(|| "재생목록 또는 라이브러리에서 곡을 찾을 수 없습니다.".to_string())?;
         let folder = if track.folder_key.trim().is_empty() {
             Path::new(&track.path)
                 .parent()
@@ -1368,8 +1392,10 @@ impl AppCore {
                     .to_string(),
             );
         }
-        if !self.queue.iter().any(|track| track.id == query.track_id) {
-            return Err("곡이 재생목록에서 사라졌습니다.".to_string());
+        if !self.queue.iter().any(|track| track.id == query.track_id)
+            && !self.library.iter().any(|track| track.id == query.track_id)
+        {
+            return Err("곡이 재생목록과 라이브러리에서 사라졌습니다.".to_string());
         }
         let saved_path = cover_finder::save_cover_bytes(&query.folder, &downloaded.bytes)?;
         let saved_string = saved_path.to_string_lossy().to_string();
@@ -1378,28 +1404,47 @@ impl AppCore {
         let mut cover_dirs = HashSet::new();
         cover_dirs.insert(target_lower.clone());
         let _ = refresh_affected_covers(&mut self.queue, &cover_dirs, &sources);
+        let _ = refresh_affected_covers(&mut self.library, &cover_dirs, &sources);
 
         let saved_lower = saved_string.to_lowercase();
-        let mut applied = self
-            .queue
-            .iter()
-            .filter(|track| {
-                let folder_lower = clean_lower(Path::new(&track.folder_key));
-                is_within(&folder_lower, &target_lower)
-                    && track
-                        .cover_path
-                        .as_deref()
-                        .is_some_and(|path| path.to_lowercase() == saved_lower)
-            })
-            .count();
-        if applied == 0 {
+        let mut applied_ids: HashSet<String> = HashSet::new();
+        for track in &mut self.queue {
+            let folder_lower = clean_lower(Path::new(&track.folder_key));
+            if is_within(&folder_lower, &target_lower)
+                && track
+                    .cover_path
+                    .as_deref()
+                    .is_some_and(|path| path.to_lowercase() == saved_lower)
+            {
+                applied_ids.insert(track.id.clone());
+            }
+        }
+        for track in &mut self.library {
+            let folder_lower = clean_lower(Path::new(&track.folder_key));
+            if is_within(&folder_lower, &target_lower)
+                && track
+                    .cover_path
+                    .as_deref()
+                    .is_some_and(|path| path.to_lowercase() == saved_lower)
+            {
+                applied_ids.insert(track.id.clone());
+            }
+        }
+        if applied_ids.is_empty() {
             for track in &mut self.queue {
                 if clean_lower(Path::new(&track.folder_key)) == target_lower {
                     track.cover_path = Some(saved_string.clone());
-                    applied += 1;
+                    applied_ids.insert(track.id.clone());
+                }
+            }
+            for track in &mut self.library {
+                if clean_lower(Path::new(&track.folder_key)) == target_lower {
+                    track.cover_path = Some(saved_string.clone());
+                    applied_ids.insert(track.id.clone());
                 }
             }
         }
+        let applied = applied_ids.len();
 
         self.state_dirty = true;
         self.error = None;
@@ -1654,8 +1699,10 @@ impl AppCore {
             return Ok(Vec::new());
         }
 
-        let mut prepared: Vec<Vec<Track>> = Vec::new();
+        let mut scanned: Vec<Track> = Vec::new();
+        let mut seen_scanned: HashSet<String> = HashSet::new();
         let mut new_sources = self.settings.sources.clone();
+        let mut touched_sources: Vec<String> = Vec::new();
         let mut errors: Vec<String> = Vec::new();
         let mut exclusions_changed = false;
 
@@ -1670,6 +1717,11 @@ impl AppCore {
                     }
                 };
                 let is_dir = canonical.is_dir();
+                let is_audio = canonical.is_file() && is_audio_file(&canonical);
+                if !is_dir && !is_audio {
+                    errors.push(format!("{raw}: 폴더 또는 지원되는 오디오 파일이 아닙니다"));
+                    continue;
+                }
 
                 // Explicitly adding a folder/file clears earlier removals underneath it,
                 // so drop/re-adding a folder brings its removed tracks back.
@@ -1686,23 +1738,52 @@ impl AppCore {
 
                 let candidates: Vec<Track> = if is_dir {
                     scan_source(&canonical, &mut ctx)
-                } else if is_audio_file(&canonical) {
-                    vec![scan_single_file(&canonical, &mut ctx)]
                 } else {
-                    errors.push(format!("{raw}: 폴더 또는 지원되는 오디오 파일이 아닙니다"));
-                    continue;
+                    vec![scan_single_file(&canonical, &mut ctx)]
                 };
+                for track in candidates {
+                    if seen_scanned.insert(track.path.to_lowercase()) {
+                        scanned.push(track);
+                    }
+                }
 
                 let source_string = canonical.to_string_lossy().to_string();
                 if !new_sources
                     .iter()
                     .any(|source| source.eq_ignore_ascii_case(&source_string))
                 {
-                    new_sources.push(source_string);
+                    new_sources.push(source_string.clone());
                 }
-                prepared.push(candidates);
+                if !touched_sources
+                    .iter()
+                    .any(|source| source.eq_ignore_ascii_case(&source_string))
+                {
+                    touched_sources.push(source_string);
+                }
             }
             ctx.flush();
+        }
+
+        if scanned.is_empty() && !errors.is_empty() {
+            let message = errors.join(" / ");
+            self.error = Some(message.clone());
+            self.state_dirty = true;
+            return Err(message);
+        }
+
+        // Legacy combined add (add_paths / M3U): scanned tracks populate the
+        // library catalog and are appended to the playlist.
+        let mut library_changed = false;
+        let mut existing_library: HashSet<String> = self
+            .library
+            .iter()
+            .map(|track| track.path.to_lowercase())
+            .collect();
+        for track in &scanned {
+            if existing_library.insert(track.path.to_lowercase()) {
+                self.library.push(track.clone());
+                library_changed = true;
+            }
         }
 
         let excluded: HashSet<String> = self
@@ -1711,50 +1792,47 @@ impl AppCore {
             .iter()
             .map(|path| path.to_lowercase())
             .collect();
-        let mut existing: HashSet<String> = self
+        let mut existing_queue: HashSet<String> = self
             .queue
             .iter()
             .map(|track| track.path.to_lowercase())
             .collect();
         let mut added: Vec<Track> = Vec::new();
-        for candidates in prepared {
-            for track in candidates {
-                let lower = track.path.to_lowercase();
-                if excluded.contains(&lower) {
-                    continue;
-                }
-                if existing.insert(lower) {
-                    added.push(track);
-                }
+        for track in &scanned {
+            let lower = track.path.to_lowercase();
+            if excluded.contains(&lower) {
+                continue;
+            }
+            if existing_queue.insert(lower) {
+                added.push(track.clone());
             }
         }
 
+        let sources_changed = new_sources.len() != self.settings.sources.len()
+            || new_sources
+                .iter()
+                .zip(&self.settings.sources)
+                .any(|(left, right)| !left.eq_ignore_ascii_case(right));
+        let library_only_before = self.settings.library_only_sources.len();
+        for source in &touched_sources {
+            self.settings
+                .library_only_sources
+                .retain(|existing| !existing.eq_ignore_ascii_case(source));
+        }
+        let library_only_changed =
+            self.settings.library_only_sources.len() != library_only_before;
+        self.settings.sources = new_sources;
+        self.error = None;
+        self.state_dirty = true;
+
         if added.is_empty() {
-            if !errors.is_empty() {
-                let message = errors.join(" / ");
-                self.error = Some(message.clone());
-                self.state_dirty = true;
-                return Err(message);
-            }
-            // Re-adding an already-queued path must still register it as a source
-            // if it was missing from the configured source list.
-            let sources_changed = new_sources.len() != self.settings.sources.len()
-                || new_sources
-                    .iter()
-                    .zip(&self.settings.sources)
-                    .any(|(left, right)| !left.eq_ignore_ascii_case(right));
-            if exclusions_changed || sources_changed {
-                self.settings.sources = new_sources;
-                self.state_dirty = true;
+            if exclusions_changed || sources_changed || library_changed || library_only_changed {
                 self.save_settings();
             }
             return Ok(added);
         }
 
         self.queue.extend(added.iter().cloned());
-        self.settings.sources = new_sources;
-        self.error = None;
-        self.state_dirty = true;
         self.persist_order();
         if self.shuffle {
             self.shuffle_order = shuffled_order(self.queue.len(), self.current_index);
@@ -1766,6 +1844,49 @@ impl AppCore {
         self.save_settings();
 
         Ok(added)
+    }
+
+    /// Plays a track clicked in the library sidebar. If it is not in the
+    /// playlist queue yet, it is appended to the playlist first (which keeps
+    /// playback/next/previous behavior consistent), without registering a new
+    /// library source.
+    pub fn play_library_path(&mut self, path: &str) -> Result<(), String> {
+        let track = self
+            .library
+            .iter()
+            .find(|track| track.path.eq_ignore_ascii_case(path))
+            .cloned()
+            .ok_or_else(|| format!("라이브러리에서 곡을 찾을 수 없습니다: {path}"))?;
+        if let Some(index) = self
+            .queue
+            .iter()
+            .position(|item| item.path.eq_ignore_ascii_case(&track.path))
+        {
+            return self.play_index(index);
+        }
+        let lower = track.path.to_lowercase();
+        self.settings
+            .excluded_tracks
+            .retain(|entry| !entry.eq_ignore_ascii_case(&lower));
+        if !self
+            .settings
+            .playlist_extras
+            .iter()
+            .any(|extra| extra.eq_ignore_ascii_case(&track.path))
+        {
+            self.settings.playlist_extras.push(track.path.clone());
+        }
+        self.queue.push(track);
+        self.persist_order();
+        self.state_dirty = true;
+        self.save_settings();
+        if self.shuffle {
+            let len = self.queue.len();
+            self.shuffle_order = shuffled_order(len, self.current_index);
+            self.shuffle_pos = 0;
+        }
+        let index = self.queue.len() - 1;
+        self.play_index(index)
     }
 
     pub fn play_index(&mut self, index: usize) -> Result<(), String> {
@@ -2145,7 +2266,7 @@ impl AppCore {
         Ok(())
     }
 
-    /// Distinct folder keys in queue (playlist) order.
+    /// Distinct folder keys in playlist queue order.
     fn queue_folder_order(queue: &[Track]) -> Vec<String> {
         let mut order: Vec<String> = Vec::new();
         for track in queue {
@@ -2160,12 +2281,13 @@ impl AppCore {
     }
 
     /// Effective library folder order: saved library order (filtered to folders
-    /// currently in the queue) followed by any unseen folders in queue order.
+    /// currently in the library catalog) followed by unseen folders in catalog
+    /// order.
     fn effective_library_folder_order(&self) -> Vec<String> {
-        let queue_order = Self::queue_folder_order(&self.queue);
-        let mut result: Vec<String> = Vec::with_capacity(queue_order.len());
+        let library_order = Self::queue_folder_order(&self.library);
+        let mut result: Vec<String> = Vec::with_capacity(library_order.len());
         for saved in &self.settings.library_folder_order {
-            if let Some(canonical) = queue_order
+            if let Some(canonical) = library_order
                 .iter()
                 .find(|key| key.eq_ignore_ascii_case(saved))
             {
@@ -2177,7 +2299,7 @@ impl AppCore {
                 }
             }
         }
-        for key in queue_order {
+        for key in library_order {
             if !result.iter().any(|existing| existing.eq_ignore_ascii_case(&key)) {
                 result.push(key);
             }
@@ -2187,16 +2309,17 @@ impl AppCore {
 
     /// Replaces the library sidebar's folder order without touching the
     /// playlist queue or `trackOrder`. Unknown/duplicate keys are dropped and
-    /// any missing current folder is appended in queue order.
+    /// any missing current folder is appended in library order.
     pub fn set_library_folder_order(&mut self, order: Vec<String>) -> Result<(), String> {
-        let queue_order = Self::queue_folder_order(&self.queue);
-        let mut next: Vec<String> = Vec::with_capacity(queue_order.len());
+        let library_order = Self::queue_folder_order(&self.library);
+        let previous = self.effective_library_folder_order();
+        let mut next: Vec<String> = Vec::with_capacity(library_order.len());
         for requested in order {
             let trimmed = requested.trim();
             if trimmed.is_empty() {
                 continue;
             }
-            if let Some(canonical) = queue_order
+            if let Some(canonical) = library_order
                 .iter()
                 .find(|key| key.eq_ignore_ascii_case(trimmed))
             {
@@ -2208,7 +2331,9 @@ impl AppCore {
                 }
             }
         }
-        for key in queue_order {
+        // Missing current folders keep their previous effective library order
+        // (never the playlist queue order).
+        for key in previous {
             if !next.iter().any(|existing| existing.eq_ignore_ascii_case(&key)) {
                 next.push(key);
             }
@@ -2264,8 +2389,10 @@ impl AppCore {
         track_id: &str,
         color: Option<&str>,
     ) -> Result<(), String> {
-        if !self.queue.iter().any(|track| track.id == track_id) {
-            return Err("재생목록에서 곡을 찾을 수 없습니다".to_string());
+        if !self.queue.iter().any(|track| track.id == track_id)
+            && !self.library.iter().any(|track| track.id == track_id)
+        {
+            return Err("재생목록 또는 라이브러리에서 곡을 찾을 수 없습니다".to_string());
         }
         match color {
             Some(value) if !value.trim().is_empty() => {
@@ -2425,11 +2552,19 @@ impl AppCore {
         self.settings
             .sources
             .retain(|source| comparable_path(source) != track_key);
+        self.settings
+            .library_only_sources
+            .retain(|source| comparable_path(source) != track_key);
+        self.settings
+            .playlist_extras
+            .retain(|path| !path.eq_ignore_ascii_case(&track.path));
         self.prepare_paths_for_trash(&[index]);
         let path = PathBuf::from(&track.path);
         if path.is_file() {
             recycle::move_to_recycle_bin(&[path])?;
         }
+        self.library
+            .retain(|item| !item.path.eq_ignore_ascii_case(&track.path));
         self.remove_indices(&[index], false);
         let mut colors_changed = self.track_colors.remove(&track.id).is_some();
         colors_changed |= self.settings.track_colors.remove(&track.id).is_some();
@@ -2478,6 +2613,14 @@ impl AppCore {
             self.settings
                 .sources
                 .retain(|source| !deleted_keys.contains(&comparable_path(source)));
+            self.settings
+                .library_only_sources
+                .retain(|source| !deleted_keys.contains(&comparable_path(source)));
+            self.settings
+                .playlist_extras
+                .retain(|path| !deleted_keys.contains(&comparable_path(path)));
+            self.library
+                .retain(|track| !deleted_keys.contains(&comparable_path(&track.path)));
         }
         self.remove_indices(&indices, false);
         let mut colors_changed = false;
@@ -2699,14 +2842,9 @@ impl AppCore {
             .iter()
             .map(|path| path.to_lowercase())
             .collect();
-        let new_queue = {
+        let library = {
             let mut ctx = ScanContext::new(self.index.as_mut());
-            let tracks = scan_sources(
-                &self.settings.sources,
-                &excluded,
-                &self.settings.track_order,
-                &mut ctx,
-            );
+            let tracks = scan_sources(&self.settings.sources, &mut ctx);
             ctx.flush();
             let keep: HashSet<String> = tracks
                 .iter()
@@ -2715,7 +2853,22 @@ impl AppCore {
             ctx.retain(&keep);
             tracks
         };
-        self.reconcile_queue(new_queue)
+        let new_queue = build_queue_tracks(
+            &library,
+            &self.settings.library_only_sources,
+            &self.settings.playlist_extras,
+            &excluded,
+            &self.settings.track_order,
+            self.index.as_mut(),
+        );
+        let library_changed = self.library != library;
+        self.library = library;
+        let mut summary = self.reconcile_queue(new_queue);
+        if library_changed {
+            self.state_dirty = true;
+            summary.changed = true;
+        }
+        summary
     }
 
     /// Captures the library sources for an off-lock background scan
@@ -2747,6 +2900,25 @@ impl AppCore {
     /// validation/exclusion cleanup happens here; walking the folders and reading
     /// tags runs inside [`run_add_paths_scan`] off the core lock.
     pub fn begin_add_scan(&mut self, paths: &[String]) -> Result<AddScanRequest, String> {
+        self.begin_add_scan_target(paths, AddScanTarget::Both)
+    }
+
+    /// Prepares a background scan that registers the paths in the library only.
+    pub fn begin_library_scan(&mut self, paths: &[String]) -> Result<AddScanRequest, String> {
+        self.begin_add_scan_target(paths, AddScanTarget::Library)
+    }
+
+    /// Prepares a background scan that appends the paths to the playlist only
+    /// (no library source registration).
+    pub fn begin_playlist_scan(&mut self, paths: &[String]) -> Result<AddScanRequest, String> {
+        self.begin_add_scan_target(paths, AddScanTarget::Playlist)
+    }
+
+    fn begin_add_scan_target(
+        &mut self,
+        paths: &[String],
+        target: AddScanTarget,
+    ) -> Result<AddScanRequest, String> {
         if self.scanning {
             return Err("이미 음악 스캔이 진행 중입니다".to_string());
         }
@@ -2771,11 +2943,17 @@ impl AppCore {
                         canonical_lower,
                         std::path::MAIN_SEPARATOR
                     );
-                    self.settings.excluded_tracks.retain(|entry| {
-                        let lower = entry.to_lowercase();
-                        !(lower == canonical_lower
-                            || (is_dir && lower.starts_with(&prefix)))
-                    });
+                    // Explicitly adding to the playlist (or legacy combined add)
+                    // clears earlier removals under the dropped paths so removed
+                    // tracks come back. A library-only add never touches the
+                    // playlist or its removal memory.
+                    if target != AddScanTarget::Library {
+                        self.settings.excluded_tracks.retain(|entry| {
+                            let lower = entry.to_lowercase();
+                            !(lower == canonical_lower
+                                || (is_dir && lower.starts_with(&prefix)))
+                        });
+                    }
                     let source_string = canonical.to_string_lossy().to_string();
                     if !canonical_paths
                         .iter()
@@ -2800,82 +2978,151 @@ impl AppCore {
         self.scanning = true;
         self.scan_progress = Some(ScanProgress::default());
         self.state_dirty = true;
-        let excluded = self
-            .settings
-            .excluded_tracks
-            .iter()
-            .map(|path| path.to_lowercase())
-            .collect();
         Ok(AddScanRequest {
             config_path: self.config_path.clone(),
             paths: canonical_paths,
-            excluded,
+            target,
             errors,
         })
     }
 
-    /// Merges the tracks from an incremental scan into the queue and clears the
-    /// scanning state. Existing queue order and playback stay intact; new tracks
-    /// append at the end (partial tracks are kept when cancelled). Returns the
-    /// number of newly added tracks.
+    /// Applies the tracks from an incremental background scan and clears the
+    /// scanning state. Library scans register sources and extend only the
+    /// library catalog; playlist scans append only to the playlist queue
+    /// (persisted as explicit playlist extras, never registering sources).
+    /// Legacy combined scans do both. Existing playlist order and playback stay
+    /// intact; new playlist tracks append at the end (partial tracks are kept
+    /// when cancelled). Returns the number of newly added tracks.
     pub fn finish_add_paths_scan(
         &mut self,
         request: &AddScanRequest,
         outcome: AddScanOutcome,
     ) -> usize {
-        let excluded: HashSet<String> = self
-            .settings
-            .excluded_tracks
-            .iter()
-            .map(|path| path.to_lowercase())
-            .collect();
-        let mut existing: HashSet<String> = self
-            .queue
-            .iter()
-            .map(|track| track.path.to_lowercase())
-            .collect();
-        let mut added: Vec<Track> = Vec::new();
-        for track in outcome.tracks {
-            let lower = track.path.to_lowercase();
-            if excluded.contains(&lower) {
-                continue;
-            }
-            if existing.insert(lower) {
-                added.push(track);
-            }
-        }
-        let added_count = added.len();
-        let register_sources = added_count > 0 || request.errors.is_empty();
-        if register_sources {
-            for source in &request.paths {
-                if !self
-                    .settings
-                    .sources
+        let scanned_tracks: Vec<Track> = outcome.tracks;
+        let added_count;
+        match request.target {
+            AddScanTarget::Playlist => {
+                // Playlist-only drop: never register sources or library entries.
+                let mut existing: HashSet<String> = self
+                    .queue
                     .iter()
-                    .any(|existing| existing.eq_ignore_ascii_case(source))
-                {
-                    self.settings.sources.push(source.clone());
+                    .map(|track| track.path.to_lowercase())
+                    .collect();
+                let mut added: Vec<Track> = Vec::new();
+                for track in scanned_tracks {
+                    let lower = track.path.to_lowercase();
+                    if existing.insert(lower) {
+                        added.push(track);
+                    }
+                }
+                added_count = added.len();
+                if added_count > 0 {
+                    for track in &added {
+                        if !self
+                            .settings
+                            .playlist_extras
+                            .iter()
+                            .any(|path| path.eq_ignore_ascii_case(&track.path))
+                        {
+                            self.settings.playlist_extras.push(track.path.clone());
+                        }
+                    }
+                    self.queue.extend(added);
+                    self.error = None;
+                    if self.shuffle {
+                        let len = self.queue.len();
+                        self.shuffle_order = shuffled_order(len, self.current_index);
+                        self.shuffle_pos = 0;
+                    }
+                    if self.status != PlaybackStatus::Stopped {
+                        self.schedule_gapless();
+                    }
+                } else if !request.errors.is_empty() {
+                    self.error = Some(request.errors.join(" / "));
                 }
             }
-        }
-        if added_count > 0 {
-            self.queue.extend(added);
-            self.error = None;
-            if self.shuffle {
-                let len = self.queue.len();
-                self.shuffle_order = shuffled_order(len, self.current_index);
-                self.shuffle_pos = 0;
+            AddScanTarget::Library | AddScanTarget::Both => {
+                // Library (and legacy Both): register sources in the library.
+                let register_sources = !scanned_tracks.is_empty() || request.errors.is_empty();
+                if register_sources {
+                    for source in &request.paths {
+                        let already_known = self
+                            .settings
+                            .sources
+                            .iter()
+                            .any(|existing| existing.eq_ignore_ascii_case(source));
+                        if !already_known {
+                            self.settings.sources.push(source.clone());
+                            if request.target == AddScanTarget::Library {
+                                // New library-only source: its tracks stay out of
+                                // the playlist unless explicitly added there.
+                                self.settings.library_only_sources.push(source.clone());
+                            }
+                        } else if request.target == AddScanTarget::Both {
+                            // Legacy combined add restores playlist membership.
+                            self.settings
+                                .library_only_sources
+                                .retain(|existing| !existing.eq_ignore_ascii_case(source));
+                        }
+                    }
+                }
+                let mut existing_library: HashSet<String> = self
+                    .library
+                    .iter()
+                    .map(|track| track.path.to_lowercase())
+                    .collect();
+                let mut added_library: Vec<Track> = Vec::new();
+                for track in &scanned_tracks {
+                    if existing_library.insert(track.path.to_lowercase()) {
+                        added_library.push(track.clone());
+                    }
+                }
+                let added_library_count = added_library.len();
+                self.library.extend(added_library);
+                if request.target == AddScanTarget::Both {
+                    let mut existing_queue: HashSet<String> = self
+                        .queue
+                        .iter()
+                        .map(|track| track.path.to_lowercase())
+                        .collect();
+                    let mut added_queue: Vec<Track> = Vec::new();
+                    for track in scanned_tracks {
+                        if existing_queue.insert(track.path.to_lowercase()) {
+                            added_queue.push(track);
+                        }
+                    }
+                    added_count = added_queue.len();
+                    if added_count > 0 {
+                        self.queue.extend(added_queue);
+                        self.error = None;
+                        if self.shuffle {
+                            let len = self.queue.len();
+                            self.shuffle_order = shuffled_order(len, self.current_index);
+                            self.shuffle_pos = 0;
+                        }
+                        if self.status != PlaybackStatus::Stopped {
+                            self.schedule_gapless();
+                        }
+                    } else if !request.errors.is_empty() {
+                        self.error = Some(request.errors.join(" / "));
+                    }
+                } else {
+                    // Library-only: playlist queue is untouched.
+                    added_count = added_library_count;
+                    if !request.errors.is_empty() && self.library.is_empty() {
+                        self.error = Some(request.errors.join(" / "));
+                    } else {
+                        self.error = None;
+                    }
+                }
             }
-            if self.status != PlaybackStatus::Stopped {
-                self.schedule_gapless();
-            }
-        } else if !request.errors.is_empty() {
-            self.error = Some(request.errors.join(" / "));
         }
         self.scanning = false;
         self.scan_progress = None;
         self.state_dirty = true;
-        self.persist_order();
+        if request.target == AddScanTarget::Both || request.target == AddScanTarget::Playlist {
+            self.persist_order();
+        }
         self.save_settings();
         added_count
     }
@@ -2925,7 +3172,22 @@ impl AppCore {
         let summary = if config_changed && !cancelled {
             self.rescan_sources()
         } else {
-            self.reconcile_queue(tracks)
+            let library_changed = self.library != tracks;
+            self.library = tracks;
+            let new_queue = build_queue_tracks(
+                &self.library,
+                &self.settings.library_only_sources,
+                &self.settings.playlist_extras,
+                &current_excluded,
+                &request.saved_order,
+                self.index.as_mut(),
+            );
+            let mut summary = self.reconcile_queue(new_queue);
+            if library_changed {
+                self.state_dirty = true;
+                summary.changed = true;
+            }
+            summary
         };
         self.scanning = false;
         self.scan_progress = None;
@@ -3106,8 +3368,7 @@ impl AppCore {
                     scan_subtree(&root, &canonical, &mut ctx)
                 };
                 ctx.flush();
-                tracks.retain(|track| !excluded.contains(&track.path.to_lowercase()));
-                for track in tracks {
+                for track in tracks.drain(..) {
                     upserts.insert(track.path.to_lowercase(), track);
                 }
                 continue;
@@ -3125,9 +3386,7 @@ impl AppCore {
                 let mut ctx = ScanContext::new(self.index.as_mut());
                 let track = scan_single_file(&single.canonical, &mut ctx);
                 ctx.flush();
-                if !excluded.contains(&lower) {
-                    upserts.insert(lower, track);
-                }
+                upserts.insert(lower, track);
                 continue;
             }
 
@@ -3140,7 +3399,6 @@ impl AppCore {
                     &root,
                     &canonical,
                     &lower,
-                    &excluded,
                     &mut upserts,
                     &mut cover_dirs,
                     self.index.as_mut(),
@@ -3181,6 +3439,7 @@ impl AppCore {
             .current_index
             .and_then(|index| self.queue.get(index))
             .map(|track| track.path.to_lowercase());
+        let upserts_snapshot = upserts.clone();
         let old_queue = std::mem::take(&mut self.queue);
         let mut removed = 0usize;
         let mut updated = 0usize;
@@ -3210,16 +3469,66 @@ impl AppCore {
             .filter(|track| !excluded.contains(&track.path.to_lowercase()))
             .collect();
         added_tracks.sort_by(|a, b| a.path.to_lowercase().cmp(&b.path.to_lowercase()));
-        let added = added_tracks.len();
-        new_queue.extend(added_tracks);
+        // New files under library-only sources or removed from the playlist stay
+        // in the library and are not auto-added to the playlist. Normal sources
+        // keep the legacy auto-playlist behavior.
+        let queue_added: Vec<Track> = added_tracks
+            .iter()
+            .filter(|track| {
+                let lower = track.path.to_lowercase();
+                !excluded.contains(&lower)
+                    && !path_in_sources(&track.path, &self.settings.library_only_sources)
+            })
+            .cloned()
+            .collect();
+        let added = queue_added.len();
+        new_queue.extend(queue_added);
+
+        // Update the independent library catalog (all source changes).
+        let old_library = std::mem::take(&mut self.library);
+        let mut library_changed = false;
+        let mut new_library: Vec<Track> = Vec::with_capacity(old_library.len() + added_tracks.len());
+        for track in old_library {
+            let lower = track.path.to_lowercase();
+            let removed_file = remove_files.contains(&lower)
+                || remove_prefixes
+                    .iter()
+                    .any(|prefix| is_strictly_within(&lower, prefix));
+            if removed_file {
+                library_changed = true;
+                continue;
+            }
+            match upserts_snapshot.get(&lower) {
+                Some(fresh) => {
+                    if *fresh != track {
+                        library_changed = true;
+                    }
+                    new_library.push(fresh.clone());
+                }
+                None => new_library.push(track),
+            }
+        }
+        for track in added_tracks {
+            if !new_library
+                .iter()
+                .any(|existing| existing.path.eq_ignore_ascii_case(&track.path))
+            {
+                new_library.push(track);
+                library_changed = true;
+            }
+        }
 
         // Cover image changes: re-resolve covers for the affected folder subtrees.
         if !cover_dirs.is_empty() {
             updated += refresh_affected_covers(&mut new_queue, &cover_dirs, &sources);
+            if refresh_affected_covers(&mut new_library, &cover_dirs, &sources) > 0 {
+                library_changed = true;
+            }
         }
 
-        let changed = added > 0 || removed > 0 || updated > 0;
+        let changed = added > 0 || removed > 0 || updated > 0 || library_changed;
         self.queue = new_queue;
+        self.library = new_library;
         if !changed {
             return RescanSummary::default();
         }
@@ -3273,24 +3582,21 @@ impl AppCore {
         }
     }
 
-    /// Removes one track from the queue and remembers the removal so it stays
-    /// gone after restart. Removing the playing track stops playback.
+    /// Removes one track from the playlist and remembers the removal so it stays
+    /// gone from the playlist after restart. The library catalog and library
+    /// sources are untouched. Removing the playing track stops playback.
     pub fn remove_track(&mut self, index: usize) -> Result<(), String> {
         if index >= self.queue.len() {
             return Err(format!("invalid queue index: {index}"));
         }
-        if let Some(track) = self.queue.get(index) {
-            let lower = track.path.to_lowercase();
-            if let Some(pos) = self
-                .settings
-                .sources
-                .iter()
-                .position(|source| source.eq_ignore_ascii_case(&lower))
-            {
-                self.settings.sources.remove(pos);
-            }
-        }
+        let removed_path = self.queue.get(index).map(|track| track.path.clone());
         self.remove_indices(&[index], true);
+        if let Some(path) = removed_path {
+            self.settings
+                .playlist_extras
+                .retain(|extra| !extra.eq_ignore_ascii_case(&path));
+            self.save_settings();
+        }
         Ok(())
     }
 
@@ -3329,6 +3635,14 @@ impl AppCore {
         if self.settings.sources.len() == before {
             return Ok(false);
         }
+        self.settings
+            .library_only_sources
+            .retain(|source| comparable_path(source) != target);
+        self.settings
+            .playlist_extras
+            .retain(|path| !is_within(&comparable_path(path), &target));
+        self.library
+            .retain(|track| !is_within(&comparable_path(&track.path), &target));
         let indices: Vec<usize> = self
             .queue
             .iter()
@@ -3359,6 +3673,9 @@ impl AppCore {
             self.remove_indices(&indices, true);
         }
         self.settings.sources.clear();
+        self.settings.library_only_sources.clear();
+        self.settings.playlist_extras.clear();
+        self.library.clear();
         self.state_dirty = true;
         self.persist_order();
         self.save_settings();
@@ -3990,14 +4307,67 @@ fn shuffled_order(len: usize, first: Option<usize>) -> Vec<usize> {
     order
 }
 
-/// Scans every configured source, skipping excluded tracks, and orders the
-/// result by the saved queue order (unknown/new paths keep scan order at the end).
-fn scan_sources(
-    sources: &[String],
+/// True when `path` is one of the configured library-only sources or lies under one.
+fn path_in_sources(path: &str, sources: &[String]) -> bool {
+    let target = comparable_path(path);
+    sources.iter().any(|source| {
+        let root = comparable_path(source);
+        is_within(&target, &root)
+    })
+}
+
+/// Builds the playlist queue from the scanned library: tracks from normal
+/// (auto) sources are included, tracks from library-only sources are excluded
+/// unless explicitly listed in `playlist_extras` (e.g. played from library or
+/// dropped directly onto the playlist). Extra paths outside the library are
+/// scanned on demand without registering sources.
+fn build_queue_tracks(
+    library: &[Track],
+    library_only_sources: &[String],
+    playlist_extras: &[String],
     excluded: &HashSet<String>,
     saved_order: &[String],
-    ctx: &mut ScanContext,
+    index: Option<&mut LibraryIndex>,
 ) -> Vec<Track> {
+    let mut tracks: Vec<Track> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut by_path: HashMap<String, Track> = HashMap::new();
+    for track in library {
+        by_path.insert(track.path.to_lowercase(), track.clone());
+    }
+    for track in library {
+        let lower = track.path.to_lowercase();
+        if excluded.contains(&lower) || path_in_sources(&track.path, library_only_sources) {
+            continue;
+        }
+        if seen.insert(lower) {
+            tracks.push(track.clone());
+        }
+    }
+    let mut ctx = ScanContext::new(index);
+    for raw in playlist_extras {
+        let lower = raw.to_lowercase();
+        if excluded.contains(&lower) || !seen.insert(lower.clone()) {
+            continue;
+        }
+        if let Some(track) = by_path.get(&lower) {
+            tracks.push(track.clone());
+            continue;
+        }
+        let path = Path::new(raw);
+        if path.is_file() && is_audio_file(path) {
+            tracks.push(scan_single_file(path, &mut ctx));
+        }
+    }
+    ctx.flush();
+    apply_saved_order(&mut tracks, saved_order);
+    tracks
+}
+
+/// Scans every configured source for the library catalog. Library data is
+/// independent from the playlist: exclusions and saved playlist order are
+/// applied later when the playlist queue is built from the catalog.
+fn scan_sources(sources: &[String], ctx: &mut ScanContext) -> Vec<Track> {
     let mut tracks: Vec<Track> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     for source in sources {
@@ -4020,15 +4390,11 @@ fn scan_sources(
         };
         for track in candidates {
             let lower = track.path.to_lowercase();
-            if excluded.contains(&lower) {
-                continue;
-            }
             if seen.insert(lower) {
                 tracks.push(track);
             }
         }
     }
-    apply_saved_order(&mut tracks, saved_order);
     tracks
 }
 
@@ -4322,7 +4688,6 @@ fn handle_source_file(
     root: &Path,
     canonical: &Path,
     lower: &str,
-    excluded: &HashSet<String>,
     upserts: &mut HashMap<String, Track>,
     cover_dirs: &mut HashSet<String>,
     index: Option<&mut LibraryIndex>,
@@ -4336,9 +4701,7 @@ fn handle_source_file(
         let mut ctx = ScanContext::new(index);
         let track = build_track_cached(root, canonical, &parent, cover, &mut ctx);
         ctx.flush();
-        if !excluded.contains(lower) {
-            upserts.insert(lower.to_string(), track);
-        }
+        upserts.insert(lower.to_string(), track);
     } else if is_image_file(canonical) {
         if let Some(parent) = canonical.parent() {
             cover_dirs.insert(clean_lower(parent));

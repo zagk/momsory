@@ -103,9 +103,9 @@
       <p class="np-file" title={track.path} data-tauri-drag-region="true">
         {#if folder}<span class="folder" data-tauri-drag-region="true">{folder}/</span>{/if}{track.fileName}
       </p>
-    {:else if player.state.queue.length > 0}
+    {:else if player.state.libraryTracks.length > 0 || player.state.queue.length > 0}
       <h1 class="np-title muted" data-tauri-drag-region="true">재생할 곡을 선택하세요</h1>
-      <p class="np-artist" data-tauri-drag-region="true">왼쪽 라이브러리나 아래 재생목록에서 곡을 클릭하면 바로 재생됩니다.</p>
+      <p class="np-artist" data-tauri-drag-region="true">왼쪽 라이브러리나 재생목록에서 곡을 클릭하면 바로 재생됩니다.</p>
     {:else if player.state.scanning}
       <h1 class="np-title muted" data-tauri-drag-region="true">라이브러리를 불러오는 중…</h1>
       <p class="np-artist" data-tauri-drag-region="true">
@@ -113,7 +113,7 @@
           저장된 음악 폴더를 스캔하고 있습니다. {player.state.scanProgress.scanned} / {player.state.scanProgress.total}곡
           ({Math.round((player.state.scanProgress.scanned / player.state.scanProgress.total) * 100)}%)
         {:else}
-          저장된 음악 폴더를 백그라운드에서 스캔하고 있습니다. 곧 재생목록이 채워집니다.
+          저장된 음악 폴더를 백그라운드에서 스캔하고 있습니다. 곧 라이브러리가 채워집니다.
         {/if}
       </p>
     {:else}

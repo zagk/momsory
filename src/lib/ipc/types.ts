@@ -82,7 +82,10 @@ export interface PlayerState {
   status: PlaybackStatus;
   currentTrack: Track | null;
   currentIndex: number | null;
+  /** Playlist queue (playback order, independent from the library catalog). */
   queue: Track[];
+  /** All tracks scanned from configured library sources (library sidebar). */
+  libraryTracks: Track[];
   volume: number;
   sources: string[];
   error: string | null;

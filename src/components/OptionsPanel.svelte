@@ -253,8 +253,8 @@
             {/each}
           </ul>
         {/if}
-        {#if player.state.queue.length > 0}
-          <div class="opt-meta">현재 {player.state.queue.length}곡 · 음악 폴더 {player.state.sources.length}개</div>
+        {#if player.state.sources.length > 0 || player.state.libraryTracks.length > 0}
+          <div class="opt-meta">라이브러리 {player.state.libraryTracks.length}곡 · 음악 폴더 {player.state.sources.length}개</div>
         {/if}
       </section>
 

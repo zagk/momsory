@@ -26,6 +26,9 @@ import type { LayoutConfig } from "../layout";
 export const api = {
   getState: () => invoke<PlayerState>("get_state"),
   addPaths: (paths: string[]) => invoke<void>("add_paths", { paths }),
+  addLibraryPaths: (paths: string[]) => invoke<void>("add_library_paths", { paths }),
+  addPlaylistPaths: (paths: string[]) => invoke<void>("add_playlist_paths", { paths }),
+  playLibraryPath: (path: string) => invoke<void>("play_library_path", { path }),
   readCover: (path: string) => invoke<ArrayBuffer | number[]>("read_cover", { path }),
   playIndex: (index: number) => invoke<void>("play_index", { index }),
   togglePause: () => invoke<void>("toggle_pause"),
