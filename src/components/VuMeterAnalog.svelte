@@ -4,14 +4,46 @@
   import { api } from "../lib/ipc/api";
   import type { VuPanelBundle, VuPanelConfig } from "../lib/ipc/types";
 
+  /** `slot` = fit inside a declarative skin's Spectrum/VuMeter rectangle. */
+  let { slot = false }: { slot?: boolean } = $props();
+
+  let rootEl: HTMLDivElement | undefined = $state();
   let leftNeedle: HTMLImageElement | undefined = $state();
   let rightNeedle: HTMLImageElement | undefined = $state();
   let menuEl: HTMLDivElement | undefined = $state();
   let menu = $state<{ x: number; y: number } | null>(null);
+  /** Aspect-preserving pixel size of the meter stage when fitted into a skin slot. */
+  let slotStage = $state<{ width: number; height: number } | null>(null);
 
   const bundle = $derived(player.vumeter?.bundle ?? null);
   const skins = $derived(player.vumeter?.skins ?? []);
   const activeSkin = $derived(player.vumeter?.activeSkin ?? "");
+
+  $effect(() => {
+    if (!slot) {
+      slotStage = null;
+      return;
+    }
+    const el = rootEl;
+    const current = bundle;
+    if (!el || !current) return;
+    const aspectWidth = current.single ? Math.max(1, current.left.width) : 1280;
+    const aspectHeight = current.single ? Math.max(1, current.left.height) : 405;
+    const measure = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 1 || rect.height < 1) return;
+      const scale = Math.min(rect.width / aspectWidth, rect.height / aspectHeight);
+      const width = Math.max(1, Math.floor(aspectWidth * scale));
+      const height = Math.max(1, Math.floor(aspectHeight * scale));
+      if (slotStage?.width !== width || slotStage?.height !== height) {
+        slotStage = { width, height };
+      }
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  });
 
   /** Pivot as a percentage of the panel image so rotation scales with CSS layout. */
   function pivotOrigin(panel: VuPanelBundle): string {
@@ -150,13 +182,18 @@
   <div
     class="vu-analog"
     class:single={bundle.single}
-    style={bundle.single ? `aspect-ratio:${bundle.left.width} / ${bundle.left.height};` : ""}
+    class:slot={slot}
+    bind:this={rootEl}
+    style={!slot && bundle.single ? `aspect-ratio:${bundle.left.width} / ${bundle.left.height};` : ""}
     role="group"
     aria-label="아날로그 VU 미터 (우클릭으로 스킨 변경)"
     title="우클릭: VU 미터 스킨 변경"
     oncontextmenu={openMenu}
   >
-    <div class="vu-stage" style={bgStyle}>
+    <div
+      class="vu-stage"
+      style={`${bgStyle}${slot && slotStage ? `width:${slotStage.width}px;height:${slotStage.height}px;` : ""}`}
+    >
       <div class="vu-panels">
         <div class="vu-panel">
           <img class="vu-layer" src={bundle.left.face} alt="" draggable="false" />
@@ -245,6 +282,24 @@
 
   .vu-analog.single {
     width: clamp(150px, 18vw, 250px);
+  }
+
+  .vu-analog.slot {
+    width: 100%;
+    height: 100%;
+    aspect-ratio: auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 0;
+    box-shadow: none;
+    outline: none;
+    background: transparent;
+  }
+
+  .vu-analog.slot .vu-stage {
+    flex: none;
+    border-radius: 3px;
   }
 
   .vu-stage {

@@ -21,6 +21,7 @@
   import SkinSpectrum from "./SkinSpectrum.svelte";
   import SkinVuMeter from "./SkinVuMeter.svelte";
   import SkinAnimator from "./SkinAnimator.svelte";
+  import VuMeterAnalog from "../VuMeterAnalog.svelte";
 
   let { bundle }: { bundle: SkinBundle } = $props();
 
@@ -107,6 +108,18 @@
     if (clip && radius > 0) parts.push(`border-radius:${radius}px`);
     return parts.join(";");
   }
+
+  function containsType(elements: SkinElement[], type: SkinElement["type"]): boolean {
+    return elements.some(
+      (element) =>
+        element.type === type ||
+        (element.type === "Container" && containsType(element.children, type)),
+    );
+  }
+
+  /** Analog VU plugin replaces Spectrum slots (or VuMeter slots in skins without Spectrum). */
+  const analogActive = $derived(player.vumeter !== null);
+  const hasSpectrumSlot = $derived(containsType(layoutElements, "Spectrum"));
 </script>
 
 {#snippet elementView(element: SkinElement)}
@@ -131,16 +144,28 @@
       />
     </div>
   {:else if element.type === "Spectrum"}
-    <div class="sk-spectrum-slot" style={rectStyle(element.rect)}>
-      <SkinSpectrum
-        bars={element.bars ?? 24}
-        lowColor={resolveColor(bundle, element.style?.lowColor, "#ff6a00")}
-        highColor={resolveColor(bundle, element.style?.highColor, "#ffe6b0")}
-        gap={element.style?.gap ?? 2}
-      />
-    </div>
+    {#if analogActive}
+      <div class="sk-analog-slot" style={rectStyle(element.rect)}>
+        <VuMeterAnalog slot />
+      </div>
+    {:else}
+      <div class="sk-spectrum-slot" style={rectStyle(element.rect)}>
+        <SkinSpectrum
+          bars={element.bars ?? 24}
+          lowColor={resolveColor(bundle, element.style?.lowColor, "#ff6a00")}
+          highColor={resolveColor(bundle, element.style?.highColor, "#ffe6b0")}
+          gap={element.style?.gap ?? 2}
+        />
+      </div>
+    {/if}
   {:else if element.type === "VuMeter"}
-    <SkinVuMeter {element} {bundle} />
+    {#if analogActive && !hasSpectrumSlot}
+      <div class="sk-analog-slot" style={rectStyle(element.rect)}>
+        <VuMeterAnalog slot />
+      </div>
+    {:else}
+      <SkinVuMeter {element} {bundle} />
+    {/if}
   {:else if element.type === "Animator"}
     <SkinAnimator {element} {bundle} />
   {:else if element.type === "Container"}
@@ -216,5 +241,11 @@
 
   .sk-spectrum-slot {
     position: absolute;
+  }
+
+  .sk-analog-slot {
+    position: absolute;
+    overflow: hidden;
+    border-radius: 4px;
   }
 </style>
