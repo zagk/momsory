@@ -251,6 +251,11 @@ fn preview_text(name: &str, state: PreviewState, fixture: &PreviewFixture) -> St
             "track.artist" => fixture.artist.clone(),
             "track.album" => fixture.album.clone(),
             "track.fileName" => fixture.file_name.clone(),
+            "track.format" => fixture
+                .file_name
+                .rsplit_once('.')
+                .map(|(_, ext)| ext.to_ascii_uppercase())
+                .unwrap_or_default(),
             "track.path" => fixture.path.clone(),
             "player.status" => {
                 if state == PreviewState::Playing {
@@ -304,6 +309,7 @@ fn preview_number(name: &str, state: PreviewState, fixture: &PreviewFixture) -> 
 fn preview_bool(name: &str, state: PreviewState) -> bool {
     match name {
         "player.libraryHidden" | "player.playlistHidden" | "player.eqOpen" | "player.replayGainActive" => false,
+        "player.hasTrack" => !matches!(state, PreviewState::Stopped),
         _ => match state {
             PreviewState::Playing => name == "player.playing",
             PreviewState::Paused => name == "player.paused",
@@ -434,6 +440,11 @@ fn render_element(
     let clip_id = format!("{id_prefix}clip{index}");
     match element {
             Element::Image(item) => {
+                if let Some(binding) = item.visible_when.as_deref() {
+                    if !preview_bool(binding, options.state) {
+                        return;
+                    }
+                }
                 let mut content = String::new();
                 let source_src = item
                     .resource

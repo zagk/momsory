@@ -99,6 +99,8 @@ export interface ImageElement extends ElementBase {
   colorPlaying?: string;
   /** Flat-fill color token while paused (optional). */
   colorPaused?: string;
+  /** Optional boolean binding; image hidden while false. */
+  visibleWhen?: string;
   opacity?: number;
   radius?: number;
   /** 9-slice insets [left, top, right, bottom] in source pixels. */

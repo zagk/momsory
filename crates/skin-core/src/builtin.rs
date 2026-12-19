@@ -88,6 +88,10 @@ pub fn modern_template_assets() -> Vec<(&'static str, &'static str)> {
             "assets/topbar-close.svg",
             include_str!("../../../skins/modern/assets/topbar-close.svg"),
         ),
+        (
+            "assets/badge-bg.svg",
+            include_str!("../../../skins/modern/assets/badge-bg.svg"),
+        ),
     ]
 }
 

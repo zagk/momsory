@@ -332,8 +332,8 @@ fn builtin_and_user_skin_loading() {
         .expect("modern template present");
     assert_eq!(template.id, "modern");
     assert_eq!(template.skin.name, "Modern");
-    assert_eq!(template.skin.elements.len(), 18);
-    assert_eq!(template.assets.len(), 20);
+    assert_eq!(template.skin.elements.len(), 20);
+    assert_eq!(template.assets.len(), 21);
     assert!(template.assets.contains_key("assets/card-bg.svg"));
     assert!(template.assets.values().all(|value| value.starts_with("data:")));
     assert!(reopened.get_skin_bundle_for("classic-demo").is_err());

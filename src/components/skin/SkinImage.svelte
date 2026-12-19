@@ -1,9 +1,12 @@
 <script lang="ts">
   import { rectStyle, resolveAsset, resolveColor } from "../../lib/skin/runtime";
+  import { evalBooleanBinding } from "../../lib/skin/runtime";
   import { player } from "../../lib/player.svelte";
   import type { ImageElement, SkinBundle } from "../../lib/skin/types";
 
   let { element, bundle }: { element: ImageElement; bundle: SkinBundle } = $props();
+
+  const visible = $derived(element.visibleWhen ? evalBooleanBinding(element.visibleWhen) : true);
 
   const src = $derived(element.resource ? resolveAsset(bundle, element.resource) : undefined);
   const opacity = $derived(element.opacity ?? 1);
@@ -35,6 +38,7 @@
   });
 </script>
 
+{#if visible}
 {#if element.resource && src && element.inset}
   <div
     class="sk-image"
@@ -56,6 +60,7 @@
   >
     <div class="fill" style={`background:${resolveColor(bundle, fillToken)};`}></div>
   </div>
+{/if}
 {/if}
 
 <style>

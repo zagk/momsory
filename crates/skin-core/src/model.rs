@@ -310,6 +310,9 @@ pub struct ImageElement {
     /// Flat-fill color token while playback status is `paused` (optional).
     #[serde(default, skip_serializing_if = "is_none")]
     pub color_paused: Option<String>,
+    /// Optional boolean binding; the image is hidden while it evaluates to false.
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub visible_when: Option<String>,
     #[serde(default, skip_serializing_if = "is_none")]
     pub opacity: Option<f32>,
     #[serde(default, skip_serializing_if = "is_none")]

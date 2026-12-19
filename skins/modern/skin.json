@@ -31,7 +31,8 @@
       "text": "#e9eef5",
       "track": "#263140",
       "white": "#ffffff",
-      "ok": "#56d98b"
+      "ok": "#56d98b",
+      "badge-text": "#9fb0c4"
     },
     "fonts": {
       "body": "400 14px 'Segoe UI', 'Malgun Gothic', sans-serif",
@@ -39,7 +40,8 @@
       "status": "700 10.5px 'Segoe UI', 'Malgun Gothic', sans-serif",
       "time": "400 11.5px 'Cascadia Mono', Consolas, monospace",
       "title": "700 26px 'Segoe UI', 'Malgun Gothic', sans-serif",
-      "value": "400 11px 'Cascadia Mono', Consolas, monospace"
+      "value": "400 11px 'Cascadia Mono', Consolas, monospace",
+      "badge": "600 9.5px 'Cascadia Mono', Consolas, monospace"
     }
   },
   "resources": {
@@ -102,6 +104,9 @@
     },
     "topbar-playlist": {
       "src": "assets/topbar-playlist.svg"
+    },
+    "badge-bg": {
+      "src": "assets/badge-bg.svg"
     }
   },
   "elements": [
@@ -192,6 +197,42 @@
       "anchor": [
         "left"
       ]
+    },
+    {
+      "type": "Image",
+      "id": "format-badge-bg",
+      "rect": [
+        218.0,
+        45.0,
+        32.0,
+        17.0
+      ],
+      "anchor": [
+        "left"
+      ],
+      "resource": "badge-bg",
+      "visibleWhen": "player.hasTrack"
+    },
+    {
+      "type": "Text",
+      "id": "format-badge",
+      "rect": [
+        218.0,
+        45.0,
+        32.0,
+        17.0
+      ],
+      "anchor": [
+        "left"
+      ],
+      "bind": "track.format",
+      "style": {
+        "font": "badge",
+        "color": "badge-text",
+        "align": "center",
+        "letterSpacing": "0.06em",
+        "uppercase": true
+      }
     },
     {
       "type": "Text",

@@ -22,8 +22,14 @@
   import SkinVuMeter from "./SkinVuMeter.svelte";
   import SkinAnimator from "./SkinAnimator.svelte";
   import VuMeterAnalog from "../VuMeterAnalog.svelte";
+  import VisualizerCanvas from "../VisualizerCanvas.svelte";
 
   let { bundle }: { bundle: SkinBundle } = $props();
+  let jsVisualizerFailed = $state(false);
+  $effect(() => {
+    void (player.visualizerScript?.id ?? null);
+    jsVisualizerFailed = false;
+  });
 
   /** Vertical padding of the wrapper (kept in sync with the CSS `padding-bottom`). */
   const WRAP_PAD_BOTTOM = 2;
@@ -156,6 +162,15 @@
     {#if analogActive}
       <div class="sk-analog-slot" style={rectStyle(element.rect)}>
         <VuMeterAnalog slot />
+      </div>
+    {:else if player.visualizerScript && !jsVisualizerFailed}
+      <div class="sk-spectrum-slot" style={rectStyle(element.rect)}>
+        {#key player.visualizerScript.id}
+          <VisualizerCanvas
+            source={player.visualizerScript.source}
+            onfail={() => (jsVisualizerFailed = true)}
+          />
+        {/key}
       </div>
     {:else}
       <div class="sk-spectrum-slot" style={rectStyle(element.rect)}>

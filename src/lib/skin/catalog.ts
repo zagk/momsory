@@ -14,6 +14,7 @@ export const TEXT_BINDINGS = [
   "player.volumeText",
   "track.artistAlbum",
   "track.location",
+  "track.format",
 ] as const;
 
 export const BOOLEAN_BINDINGS = [
@@ -29,6 +30,7 @@ export const BOOLEAN_BINDINGS = [
   "player.playlistHidden",
   "player.eqOpen",
   "player.replayGainActive",
+  "player.hasTrack",
 ] as const;
 
 export const BUTTON_ACTIONS = [

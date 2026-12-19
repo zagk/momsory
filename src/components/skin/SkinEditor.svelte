@@ -2102,6 +2102,13 @@
                   </select>
                 </label>
               </div>
+              <label class="field">
+                <span>표시 조건 (불리언 바인딩)</span>
+                <select value={el.visibleWhen ?? ""} onchange={(event) => setOptionalField(el, "visibleWhen", (event.currentTarget as HTMLSelectElement).value)}>
+                  <option value="">(항상 표시)</option>
+                  {#each BOOLEAN_BINDINGS as binding (binding)}<option value={binding}>{binding}</option>{/each}
+                </select>
+              </label>
               <div class="field-grid">
                 <label class="field">
                   <span>불투명도</span>

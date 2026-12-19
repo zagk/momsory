@@ -451,14 +451,14 @@ class PlayerStore {
   private async loadActiveSkin(id: string) {
     this.loadedSkinId = id;
     const request = ++this.skinRequest;
-    if (id === "default") {
-      this.skin = null;
-      return;
-    }
     try {
-      const bundle = await api.getSkinBundle();
+      // The built-in Modern UI renders through the exact same declarative
+      // template that "Edit Modern" opens as Modern Copy, so editing and
+      // saving without changes stays pixel/function identical.
+      const bundleId = id === "default" ? "modern" : id;
+      const bundle = await api.getSkinBundleFor(bundleId);
       if (request !== this.skinRequest) return;
-      this.skin = bundle && bundle.id === id ? bundle : null;
+      this.skin = bundle;
     } catch (error) {
       if (request !== this.skinRequest) return;
       this.skin = null;

@@ -65,6 +65,11 @@ export function evalTextBinding(name: string): string {
       const file = parts.pop() ?? track.fileName;
       return parts.length > 0 ? `${parts.join(" / ")}/${file}` : file;
     }
+    case "track.format": {
+      if (!track) return "";
+      const dot = track.fileName.lastIndexOf(".");
+      return dot >= 0 ? track.fileName.slice(dot + 1).toUpperCase() : "";
+    }
     default:
       return "";
   }
@@ -113,6 +118,8 @@ export function evalBooleanBinding(name: string): boolean {
       return player.eqOpen;
     case "player.replayGainActive":
       return state.replayGain !== "off";
+    case "player.hasTrack":
+      return state.currentTrack !== null;
     default:
       return false;
   }

@@ -515,6 +515,9 @@ fn validate_image(skin: &Skin, item: &ImageElement, base: &str, diagnostics: &mu
     if let Some(color) = &item.color_paused {
         check_color_token(skin, color, &format!("{base}.colorPaused"), diagnostics);
     }
+    if let Some(binding) = &item.visible_when {
+        check_boolean_binding(binding, &format!("{base}.visibleWhen"), diagnostics);
+    }
     if let Some(opacity) = item.opacity {
         if !(0.0..=1.0).contains(&opacity) {
             diagnostics.push(Diagnostic::with_hint(

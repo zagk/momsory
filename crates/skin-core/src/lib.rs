@@ -25,6 +25,7 @@ pub mod bindings {
         BindingSpec { name: "player.volumeText", kind: "text", description: "Volume percentage rounded to an integer (0..100)." },
         BindingSpec { name: "track.artistAlbum", kind: "text", description: "Artist, followed by ' • Album' when album metadata exists." },
         BindingSpec { name: "track.location", kind: "text", description: "Relative folder path followed by the file name." },
+        BindingSpec { name: "track.format", kind: "text", description: "Uppercase file extension of the current track (e.g. WAV, FLAC); empty when no track is loaded." },
     ];
 
     pub const BOOLEAN_BINDINGS: &[BindingSpec] = &[
@@ -40,6 +41,7 @@ pub mod bindings {
         BindingSpec { name: "player.playlistHidden", kind: "boolean", description: "True when the playlist pane is hidden." },
         BindingSpec { name: "player.eqOpen", kind: "boolean", description: "True while the equalizer panel is open." },
         BindingSpec { name: "player.replayGainActive", kind: "boolean", description: "True when ReplayGain mode is 'track' or 'album'." },
+        BindingSpec { name: "player.hasTrack", kind: "boolean", description: "True when a current track is loaded." },
     ];
 
     pub const NUMBER_BINDINGS: &[BindingSpec] = &[
@@ -369,7 +371,7 @@ mod tests {
         let templates: Vec<&str> = builtin::builtin_templates().iter().map(|(id, _)| *id).collect();
         assert_eq!(templates, vec!["modern"]);
         assert_eq!(builtin::builtin_assets("odyssey").len(), 16);
-        assert_eq!(builtin::builtin_assets("modern").len(), 20);
+        assert_eq!(builtin::builtin_assets("modern").len(), 21);
         assert_eq!(builtin::builtin_assets("classic-demo").len(), 0);
     }
 
