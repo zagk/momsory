@@ -29,6 +29,8 @@ mod recycle;
 mod search;
 mod plugins;
 pub use plugins::PluginInfo;
+pub mod cover_finder;
+pub use cover_finder::{CoverQuery, CoverResult, DownloadedCover};
 mod skins;
 pub use skins::{SkinBundle, SkinInfo};
 
@@ -633,6 +635,8 @@ struct Settings {
     plugins_enabled: Vec<String>,
     /// Active visualizer plugin id (None = built-in spectrum bars).
     active_visualizer: Option<String>,
+    /// Enabled declarative "action" plugins (e.g. album-cover-finder).
+    action_plugins_enabled: Vec<String>,
     /// Stored DSP parameter values: plugin id -> param id -> value.
     plugin_params: BTreeMap<String, BTreeMap<String, f32>>,
     /// ReplayGain mode: off | track | album.
@@ -679,6 +683,7 @@ impl Default for Settings {
             skin: skins::DEFAULT_SKIN_ID.to_string(),
             plugins_enabled: Vec::new(),
             active_visualizer: None,
+            action_plugins_enabled: Vec::new(),
             plugin_params: BTreeMap::new(),
             replay_gain: ReplayGainMode::Off,
             watch_folders: true,
@@ -1005,6 +1010,11 @@ impl AppCore {
             .filter(|plugin| plugin.manifest.kind == "visualizer")
             .map(|plugin| plugin.manifest.id.as_str())
             .collect();
+        let action_ids: HashSet<&str> = discovered
+            .iter()
+            .filter(|plugin| plugin.manifest.kind == "action")
+            .map(|plugin| plugin.manifest.id.as_str())
+            .collect();
         core.settings
             .plugins_enabled
             .retain(|id| dsp_ids.contains(id.as_str()));
@@ -1016,6 +1026,9 @@ impl AppCore {
         {
             core.settings.active_visualizer = None;
         }
+        core.settings
+            .action_plugins_enabled
+            .retain(|id| action_ids.contains(id.as_str()));
         if let Err(error) = core.rebuild_plugins() {
             core.error = Some(error);
         }
@@ -1096,14 +1109,22 @@ impl AppCore {
         plugins::discover_plugins(self.plugins_dir().as_deref())
             .into_iter()
             .map(|plugin| {
-                let enabled = if plugin.manifest.kind == "dsp" {
-                    self.settings
+                let enabled = match plugin.manifest.kind.as_str() {
+                    "dsp" => self
+                        .settings
                         .plugins_enabled
                         .iter()
-                        .any(|id| id == &plugin.manifest.id)
-                } else {
-                    self.settings.active_visualizer.as_deref()
-                        == Some(plugin.manifest.id.as_str())
+                        .any(|id| id == &plugin.manifest.id),
+                    "visualizer" => {
+                        self.settings.active_visualizer.as_deref()
+                            == Some(plugin.manifest.id.as_str())
+                    }
+                    "action" => self
+                        .settings
+                        .action_plugins_enabled
+                        .iter()
+                        .any(|id| id == &plugin.manifest.id),
+                    _ => false,
                 };
                 let stored = self.settings.plugin_params.get(&plugin.manifest.id);
                 plugins::plugin_info(&plugin, enabled, stored)
@@ -1162,6 +1183,25 @@ impl AppCore {
                 self.settings.active_visualizer = Some(id.to_string());
             } else if self.settings.active_visualizer.as_deref() == Some(id) {
                 self.settings.active_visualizer = None;
+            }
+            self.state_dirty = true;
+            self.save_settings();
+            return Ok(());
+        }
+        if plugin.manifest.kind == "action" {
+            if enabled {
+                if !self
+                    .settings
+                    .action_plugins_enabled
+                    .iter()
+                    .any(|item| item == id)
+                {
+                    self.settings.action_plugins_enabled.push(id.to_string());
+                }
+            } else {
+                self.settings
+                    .action_plugins_enabled
+                    .retain(|item| item != id);
             }
             self.state_dirty = true;
             self.save_settings();
@@ -1252,6 +1292,118 @@ impl AppCore {
             .find(|plugin| plugin.manifest.id == id && plugin.manifest.kind == "visualizer")
             .ok_or_else(|| format!("시각화 플러그인을 찾을 수 없습니다: {id}"))?;
         plugin.js_source()
+    }
+
+    /// True when an enabled action plugin provides the album cover finder.
+    pub fn cover_finder_enabled(&self) -> bool {
+        plugins::discover_plugins(self.plugins_dir().as_deref())
+            .iter()
+            .any(|plugin| {
+                plugin.manifest.kind == "action"
+                    && plugin.manifest.action.as_deref() == Some(plugins::ACTION_COVER_FINDER)
+                    && self
+                        .settings
+                        .action_plugins_enabled
+                        .iter()
+                        .any(|id| id == &plugin.manifest.id)
+            })
+    }
+
+    /// Builds the network query for one queued track. Call off-lock network
+    /// work separately via [`cover_finder::fetch_cover`], then apply the result
+    /// with [`Self::apply_downloaded_cover`].
+    pub fn cover_query_for_track(&self, track_id: &str) -> Result<CoverQuery, String> {
+        if !self.cover_finder_enabled() {
+            return Err(
+                "앨범 커버 찾기 플러그인이 꺼져 있습니다. 플러그인에서 '앨범 커버 찾기'를 켜세요."
+                    .to_string(),
+            );
+        }
+        let track = self
+            .queue
+            .iter()
+            .find(|track| track.id == track_id)
+            .ok_or_else(|| "재생목록에서 곡을 찾을 수 없습니다.".to_string())?;
+        let folder = if track.folder_key.trim().is_empty() {
+            Path::new(&track.path)
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from(&track.folder_key))
+        } else {
+            PathBuf::from(&track.folder_key)
+        };
+        let folder_name = folder
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("")
+            .to_string();
+        Ok(CoverQuery {
+            track_id: track.id.clone(),
+            folder,
+            title: track.title.clone(),
+            artist: track.artist.clone().unwrap_or_default(),
+            album: track.album.clone().unwrap_or_default(),
+            folder_name,
+        })
+    }
+
+    /// Saves downloaded cover art into the track's folder, refreshes cover
+    /// paths for affected queue tracks (nearest-cover rules preserved) and marks
+    /// state dirty so the UI updates immediately.
+    pub fn apply_downloaded_cover(
+        &mut self,
+        query: &CoverQuery,
+        downloaded: DownloadedCover,
+    ) -> Result<CoverResult, String> {
+        if !self.cover_finder_enabled() {
+            return Err(
+                "앨범 커버 찾기 플러그인이 꺼져 있습니다. 플러그인에서 '앨범 커버 찾기'를 켜세요."
+                    .to_string(),
+            );
+        }
+        if !self.queue.iter().any(|track| track.id == query.track_id) {
+            return Err("곡이 재생목록에서 사라졌습니다.".to_string());
+        }
+        let saved_path = cover_finder::save_cover_bytes(&query.folder, &downloaded.bytes)?;
+        let saved_string = saved_path.to_string_lossy().to_string();
+        let target_lower = clean_lower(&query.folder);
+        let sources = SourceEntry::collect(&self.settings.sources);
+        let mut cover_dirs = HashSet::new();
+        cover_dirs.insert(target_lower.clone());
+        let _ = refresh_affected_covers(&mut self.queue, &cover_dirs, &sources);
+
+        let saved_lower = saved_string.to_lowercase();
+        let mut applied = self
+            .queue
+            .iter()
+            .filter(|track| {
+                let folder_lower = clean_lower(Path::new(&track.folder_key));
+                is_within(&folder_lower, &target_lower)
+                    && track
+                        .cover_path
+                        .as_deref()
+                        .is_some_and(|path| path.to_lowercase() == saved_lower)
+            })
+            .count();
+        if applied == 0 {
+            for track in &mut self.queue {
+                if clean_lower(Path::new(&track.folder_key)) == target_lower {
+                    track.cover_path = Some(saved_string.clone());
+                    applied += 1;
+                }
+            }
+        }
+
+        self.state_dirty = true;
+        self.error = None;
+        Ok(CoverResult {
+            track_id: query.track_id.clone(),
+            cover_path: saved_string,
+            matched_album: downloaded.matched_album,
+            matched_artist: downloaded.matched_artist,
+            provider: downloaded.provider,
+            updated_tracks: applied,
+        })
     }
 
     /// Validates the skin (existence, schema, assets) and activates it.

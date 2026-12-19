@@ -603,6 +603,24 @@ fn get_visualizer_script(state: State<'_, CoreState>, id: String) -> Result<Stri
     lock_core(&state)?.get_visualizer_script(&id)
 }
 
+/// Searches and downloads album art off-lock (iTunes Search API), then applies
+/// it to the queue folder and returns the result for the context menu.
+#[tauri::command]
+async fn find_cover_for_track(
+    state: State<'_, CoreState>,
+    track_id: String,
+) -> Result<app_core::CoverResult, String> {
+    let query = { lock_core(&state)?.cover_query_for_track(&track_id)? };
+    let fetch_query = query.clone();
+    let downloaded = tauri::async_runtime::spawn_blocking(move || {
+        app_core::cover_finder::fetch_cover(&fetch_query)
+    })
+    .await
+    .map_err(|error| format!("커버 검색 작업이 중단되었습니다: {error}"))??;
+    let mut core = lock_core(&state)?;
+    core.apply_downloaded_cover(&query, downloaded)
+}
+
 #[tauri::command]
 fn set_replay_gain_mode(
     state: State<'_, CoreState>,
@@ -1023,6 +1041,7 @@ pub fn run() {
             set_plugin_enabled,
             set_plugin_param,
             get_visualizer_script,
+            find_cover_for_track,
             set_replay_gain_mode,
             quit_app,
             set_watch_folders,

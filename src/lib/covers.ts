@@ -19,6 +19,20 @@ export function getCachedCover(path: string): string | null | undefined {
   return urls.get(path);
 }
 
+/** Drops a cached cover (and revokes its Blob URL) so it reloads from disk. */
+export function invalidateCover(path: string) {
+  const url = urls.get(path);
+  if (url) {
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // Best-effort cleanup.
+    }
+  }
+  urls.delete(path);
+  pending.delete(path);
+}
+
 export function loadCover(path: string): Promise<string | null> {
   if (urls.has(path)) return Promise.resolve(urls.get(path) ?? null);
   const inFlight = pending.get(path);

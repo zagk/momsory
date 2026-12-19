@@ -27,6 +27,15 @@
     void player.revealInExplorer(track);
   }
 
+  const coverLabel = $derived(player.coverFinderMenuLabel);
+
+  function findCover() {
+    const track = player.trackMenu?.track;
+    if (!track) return;
+    player.closeTrackMenu();
+    void player.findCoverForTrack(track);
+  }
+
   function onWindowPointerDown(event: PointerEvent) {
     if (!player.trackMenu) return;
     const target = event.target as Node | null;
@@ -120,6 +129,22 @@
       </svg>
       해당 폴더로 가기
     </button>
+
+    {#if coverLabel}
+      <button
+        type="button"
+        class="tm-reveal"
+        onclick={findCover}
+        aria-label={coverLabel}
+        title="플러그인으로 앨범 커버를 검색해 이 곡 폴더에 cover.jpg/png로 저장합니다"
+      >
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="7" />
+          <path d="m16.5 16.5 4.5 4.5M8 11h6M11 8v6" />
+        </svg>
+        {coverLabel}
+      </button>
+    {/if}
 
     <div class="tm-divider" aria-hidden="true"></div>
     <button
@@ -310,6 +335,10 @@
     font-size: 11px;
     font-weight: 600;
     transition: background 0.12s, border-color 0.12s, color 0.12s;
+  }
+
+  .tm-reveal + .tm-reveal {
+    margin-top: 6px;
   }
 
   .tm-reveal:hover {

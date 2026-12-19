@@ -147,10 +147,24 @@ export interface PluginInfo {
   author: string | null;
   description: string | null;
   kind: string;
+  /** Action id for kind "action" (e.g. "cover-finder"). */
+  action: string | null;
+  /** Right-click menu label for kind "action". */
+  menuLabel: string | null;
   builtIn: boolean;
-  /** DSP: in the audio chain. Visualizer: currently active visualizer. */
+  /** DSP: in the audio chain. Visualizer: active visualizer. Action: enabled tool. */
   enabled: boolean;
   params: PluginParamInfo[];
+}
+
+/** Result returned by the `find_cover_for_track` plugin command. */
+export interface CoverFinderResult {
+  trackId: string;
+  coverPath: string;
+  matchedAlbum: string;
+  matchedArtist: string;
+  provider: string;
+  updatedTracks: number;
 }
 
 export interface PositionUpdate {

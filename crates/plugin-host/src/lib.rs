@@ -97,7 +97,8 @@ pub struct PluginManifest {
     pub author: Option<String>,
     #[serde(default)]
     pub description: Option<String>,
-    /// "dsp" (WASM audio effect) or "visualizer" (JS canvas commands in a Worker).
+    /// "dsp" (WASM audio effect), "visualizer" (JS canvas commands in a Worker)
+    /// or "action" (declarative context-menu action, e.g. cover-finder).
     pub kind: String,
     /// WASM module path for kind "dsp".
     #[serde(default = "default_wasm")]
@@ -105,6 +106,12 @@ pub struct PluginManifest {
     /// JS entry path for kind "visualizer".
     #[serde(default = "default_entry")]
     pub entry: String,
+    /// Built-in action id for kind "action" (currently "cover-finder").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    /// Right-click menu label for kind "action" (defaults to the plugin name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub menu_label: Option<String>,
     /// User-adjustable parameters (DSP only).
     #[serde(default)]
     pub params: Vec<PluginParamSpec>,
@@ -154,9 +161,33 @@ impl PluginManifest {
                     ));
                 }
             }
+            "action" => {
+                let Some(action) = self.action.as_deref() else {
+                    return Err(PluginError(
+                        "action 플러그인은 action 필드가 필요합니다".to_string(),
+                    ));
+                };
+                if !is_kebab_id(action) {
+                    return Err(PluginError(format!(
+                        "action id '{action}'가 올바르지 않습니다 (소문자/숫자/하이픈 2~64자)"
+                    )));
+                }
+                if let Some(label) = self.menu_label.as_deref() {
+                    if label.trim().is_empty() {
+                        return Err(PluginError(
+                            "menuLabel은 비어 있지 않아야 합니다".to_string(),
+                        ));
+                    }
+                }
+                if !self.params.is_empty() {
+                    return Err(PluginError(
+                        "파라미터는 DSP 플러그인에서만 사용할 수 있습니다".to_string(),
+                    ));
+                }
+            }
             other => {
                 return Err(PluginError(format!(
-                    "지원하지 않는 플러그인 종류 '{other}' (지원: dsp, visualizer)"
+                    "지원하지 않는 플러그인 종류 '{other}' (지원: dsp, visualizer, action)"
                 )));
             }
         }
@@ -626,6 +657,24 @@ mod tests {
 
         let unknown_kind = visualizer.replace("\"visualizer\"", "\"decoder\"");
         assert!(PluginManifest::parse(&unknown_kind).is_err());
+
+        let action = r#"{
+          "abiVersion": 1, "id": "cover-finder-demo", "name": "Cover Finder", "version": "1.0.0",
+          "kind": "action", "action": "cover-finder", "menuLabel": "커버 찾기"
+        }"#;
+        let manifest = PluginManifest::parse(action).expect("action manifest");
+        assert_eq!(manifest.kind, "action");
+        assert_eq!(manifest.action.as_deref(), Some("cover-finder"));
+        assert_eq!(manifest.menu_label.as_deref(), Some("커버 찾기"));
+        assert!(manifest.params.is_empty());
+        assert!(PluginManifest::parse(&action.replace("\"action\": \"cover-finder\", ", "")).is_err());
+        assert!(PluginManifest::parse(&action.replace("cover-finder", "../bad")).is_err());
+        assert!(PluginManifest::parse(&action.replace("커버 찾기", " ")).is_err());
+        let action_with_params = action.replace(
+            "\"menuLabel\": \"커버 찾기\"",
+            "\"menuLabel\": \"커버 찾기\", \"params\": [{\"id\": \"size\", \"name\": \"Size\", \"min\": 1, \"max\": 2, \"default\": 1}]",
+        );
+        assert!(PluginManifest::parse(&action_with_params).is_err());
     }
 
     #[test]

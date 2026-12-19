@@ -15,6 +15,7 @@ import type {
   UpdateInfo,
   UpdateProgress,
   CustomTemplate,
+  CoverFinderResult,
 } from "./types";
 import type { SkinBundle, SkinInfo } from "../skin/types";
 import type { LayoutConfig } from "../layout";
@@ -89,6 +90,8 @@ export const api = {
   setPluginParam: (pluginId: string, paramId: string, value: number) =>
     invoke<void>("set_plugin_param", { pluginId, paramId, value }),
   getVisualizerScript: (id: string) => invoke<string>("get_visualizer_script", { id }),
+  findCoverForTrack: (trackId: string) =>
+    invoke<CoverFinderResult>("find_cover_for_track", { trackId }),
   setReplayGainMode: (mode: ReplayGainMode) =>
     invoke<void>("set_replay_gain_mode", { mode }),
   quitApp: () => invoke<void>("quit_app"),

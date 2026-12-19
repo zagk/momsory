@@ -360,6 +360,79 @@ fn builtin_and_user_skin_loading() {
 }
 
 #[test]
+fn cover_finder_plugin_saves_cover_and_updates_queue() {
+    let root = std::env::temp_dir().join(format!(
+        "momsory-cover-finder-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    ));
+    let album = root.join("music").join("Test Album");
+    write_wav(&album.join("01-first.wav"), 44_100, 300, 440.0);
+    write_wav(&album.join("02-second.wav"), 44_100, 300, 550.0);
+    let config = root.join("config").join("settings.json");
+    let mut core =
+        AppCore::new(Some(config.clone())).expect("audio device is required for this test");
+    core.set_volume(0.0).expect("mute");
+    core.add_paths(&[root.join("music").to_string_lossy().to_string()])
+        .expect("add music folder");
+    let tracks = core.state().queue;
+    assert_eq!(tracks.len(), 2);
+    let track_id = tracks[0].id.clone();
+    assert!(tracks.iter().all(|track| track.cover_path.is_none()));
+
+    // Disabled action plugin: command-side query is rejected.
+    assert!(core.cover_query_for_track(&track_id).is_err());
+    core.set_plugin_enabled("album-cover-finder", true)
+        .expect("enable cover finder plugin");
+
+    let query = core
+        .cover_query_for_track(&track_id)
+        .expect("query for queued track");
+    assert_eq!(query.folder_name, "Test Album");
+    let downloaded = app_core::DownloadedCover {
+        bytes: vec![0xFF, 0xD8, 0xFF, 0xE0, 0x11, 0x22, 0x33],
+        source_url: "https://example.test/cover.jpg".to_string(),
+        matched_album: "Test Album".to_string(),
+        matched_artist: "Test Artist".to_string(),
+        provider: "iTunes".to_string(),
+    };
+    let result = core
+        .apply_downloaded_cover(&query, downloaded.clone())
+        .expect("apply downloaded cover");
+    assert_eq!(result.matched_album, "Test Album");
+    assert_eq!(result.matched_artist, "Test Artist");
+    assert_eq!(result.updated_tracks, 2, "both album tracks share the cover");
+    let saved_cover = Path::new(&result.cover_path);
+    assert!(saved_cover.is_file(), "cover file written: {}", result.cover_path);
+    assert_eq!(
+        fs::read(saved_cover).expect("read saved cover"),
+        downloaded.bytes
+    );
+    assert!(saved_cover.ends_with("cover.jpg"));
+    let state = core.state();
+    for track in &state.queue {
+        assert_eq!(
+            track.cover_path.as_deref(),
+            Some(result.cover_path.as_str()),
+            "queue track {} should use the found cover",
+            track.id
+        );
+    }
+    assert!(core.tick().state.is_some(), "cover update marks state dirty");
+
+    // Disabling the plugin removes the action; applying afterwards is rejected.
+    core.set_plugin_enabled("album-cover-finder", false)
+        .expect("disable cover finder plugin");
+    assert!(!core.cover_finder_enabled());
+    assert!(core.cover_query_for_track(&track_id).is_err());
+    assert!(core.apply_downloaded_cover(&query, downloaded).is_err());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn plugin_listing_toggling_and_user_plugins() {
     let root = std::env::temp_dir().join(format!(
         "momsory-plugin-test-{}-{}",
@@ -404,6 +477,17 @@ fn plugin_listing_toggling_and_user_plugins() {
     assert!(builtin.built_in);
     assert!(!builtin.enabled);
     assert_eq!(builtin.kind, "dsp");
+    let cover_plugin = plugins
+        .iter()
+        .find(|plugin| plugin.id == "album-cover-finder")
+        .expect("builtin action plugin listed");
+    assert!(cover_plugin.built_in);
+    assert_eq!(cover_plugin.kind, "action");
+    assert_eq!(cover_plugin.action.as_deref(), Some("cover-finder"));
+    assert_eq!(cover_plugin.menu_label.as_deref(), Some("커버 찾기"));
+    assert!(!cover_plugin.enabled);
+    assert!(!core.cover_finder_enabled());
+    assert!(core.cover_query_for_track("missing-track").is_err());
     let user = plugins
         .iter()
         .find(|plugin| plugin.id == "my-plugin")
@@ -426,6 +510,27 @@ fn plugin_listing_toggling_and_user_plugins() {
     let saved = fs::read_to_string(&config).expect("read settings");
     assert!(saved.contains("my-plugin"), "settings: {saved}");
 
+    // Enable the action plugin independently of the DSP chain; state persists.
+    core.set_plugin_enabled("album-cover-finder", true)
+        .expect("enable builtin action plugin");
+    assert!(core.cover_finder_enabled());
+    assert!(core
+        .state()
+        .plugins
+        .iter()
+        .find(|plugin| plugin.id == "album-cover-finder")
+        .is_some_and(|plugin| plugin.enabled));
+    let saved = fs::read_to_string(&config).expect("read settings after action enable");
+    assert!(saved.contains("actionPluginsEnabled"), "settings: {saved}");
+    assert!(saved.contains("album-cover-finder"), "settings: {saved}");
+    // An action plugin must not be treated as a WASM DSP instance.
+    assert!(!core
+        .state()
+        .plugins
+        .iter()
+        .find(|plugin| plugin.id == "album-cover-finder")
+        .is_some_and(|plugin| !plugin.params.is_empty()));
+
     // Enabled state survives a restart.
     drop(core);
     let mut reopened = AppCore::new(Some(config.clone())).expect("reopen with plugin");
@@ -435,6 +540,7 @@ fn plugin_listing_toggling_and_user_plugins() {
         .iter()
         .find(|plugin| plugin.id == "my-plugin")
         .is_some_and(|plugin| plugin.enabled));
+    assert!(reopened.cover_finder_enabled());
 
     // ---- DSP parameters: defaults, clamping, live update, persistence ----
     let dsp = reopened

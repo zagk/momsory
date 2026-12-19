@@ -1,0 +1,11 @@
+{
+  "abiVersion": 1,
+  "id": "album-cover-finder",
+  "name": "앨범 커버 찾기",
+  "version": "0.1.0",
+  "author": "momsory",
+  "description": "플러그인을 켜면 곡 우클릭 메뉴에 '커버 찾기'가 추가됩니다. iTunes Search API에서 앨범 커버를 검색해 곡 폴더에 cover.jpg/cover.png로 저장하고 재생목록과 라이브러리에 즉시 반영합니다. (내장 액션 플러그인)",
+  "kind": "action",
+  "action": "cover-finder",
+  "menuLabel": "커버 찾기"
+}

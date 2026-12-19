@@ -1,9 +1,11 @@
 //! Plugin discovery for the player.
 //!
 //! Built-in plugins are embedded (one DSP example WASM + one visualizer JS
-//! example). User plugins live in `<app config>/plugins/<id>/plugin.json`:
+//! example + one declarative action plugin). User plugins live in
+//! `<app config>/plugins/<id>/plugin.json`:
 //! - kind "dsp": a WASM module (`wasm` path) loaded into wasmtime
 //! - kind "visualizer": a JS file (`entry` path) run in a Web Worker sandbox
+//! - kind "action": declarative right-click action (`action`, `menuLabel`)
 //! Invalid user plugins are skipped silently.
 
 use std::collections::BTreeMap;
@@ -19,6 +21,9 @@ pub const BUILTIN_VISUALIZER_MANIFEST: &str =
     include_str!("../../../plugins/example-visualizer/plugin.json");
 pub const BUILTIN_VISUALIZER_JS: &str =
     include_str!("../../../plugins/example-visualizer/visualizer.js");
+pub const BUILTIN_COVER_FINDER_MANIFEST: &str =
+    include_str!("../../../plugins/album-cover-finder/plugin.json");
+pub const ACTION_COVER_FINDER: &str = "cover-finder";
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -43,8 +48,12 @@ pub struct PluginInfo {
     pub author: Option<String>,
     pub description: Option<String>,
     pub kind: String,
+    /// Action id for kind "action" (e.g. "cover-finder").
+    pub action: Option<String>,
+    /// Right-click menu label for kind "action".
+    pub menu_label: Option<String>,
     pub built_in: bool,
-    /// DSP: present in the audio chain. Visualizer: currently active visualizer.
+    /// DSP: present in the audio chain. Visualizer: active visualizer. Action: enabled tool.
     pub enabled: bool,
     pub params: Vec<PluginParamInfo>,
 }
@@ -54,6 +63,7 @@ enum Source {
     WasmFile(PathBuf),
     JsBuiltin(&'static str),
     JsFile(PathBuf),
+    Declarative,
 }
 
 pub struct DiscoveredPlugin {
@@ -99,6 +109,13 @@ pub fn discover_plugins(plugins_dir: Option<&Path>) -> Vec<DiscoveredPlugin> {
             source: Source::JsBuiltin(BUILTIN_VISUALIZER_JS),
         });
     }
+    if let Ok(manifest) = PluginManifest::parse(BUILTIN_COVER_FINDER_MANIFEST) {
+        plugins.push(DiscoveredPlugin {
+            manifest,
+            built_in: true,
+            source: Source::Declarative,
+        });
+    }
 
     if let Some(dir) = plugins_dir {
         if let Ok(entries) = fs::read_dir(dir) {
@@ -126,18 +143,23 @@ pub fn discover_plugins(plugins_dir: Option<&Path>) -> Vec<DiscoveredPlugin> {
                 if manifest.id != folder_name {
                     continue;
                 }
-                let plugin_source = if manifest.kind == "dsp" {
-                    let wasm_path = path.join(&manifest.wasm);
-                    if !wasm_path.is_file() {
-                        continue;
+                let plugin_source = match manifest.kind.as_str() {
+                    "dsp" => {
+                        let wasm_path = path.join(&manifest.wasm);
+                        if !wasm_path.is_file() {
+                            continue;
+                        }
+                        Source::WasmFile(wasm_path)
                     }
-                    Source::WasmFile(wasm_path)
-                } else {
-                    let entry_path = path.join(&manifest.entry);
-                    if !entry_path.is_file() {
-                        continue;
+                    "visualizer" => {
+                        let entry_path = path.join(&manifest.entry);
+                        if !entry_path.is_file() {
+                            continue;
+                        }
+                        Source::JsFile(entry_path)
                     }
-                    Source::JsFile(entry_path)
+                    "action" => Source::Declarative,
+                    _ => continue,
                 };
                 user_plugins.push(DiscoveredPlugin {
                     manifest,
@@ -192,6 +214,8 @@ pub fn plugin_info(
         author: plugin.manifest.author.clone(),
         description: plugin.manifest.description.clone(),
         kind: plugin.manifest.kind.clone(),
+        action: plugin.manifest.action.clone(),
+        menu_label: plugin.manifest.menu_label.clone(),
         built_in: plugin.built_in,
         enabled,
         params,

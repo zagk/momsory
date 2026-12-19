@@ -18,6 +18,7 @@ import {
   type Track,
 } from "./ipc/types";
 import type { SkinBundle } from "./skin/types";
+import { invalidateCover } from "./covers";
 import {
   DEFAULT_LIBRARY_WIDTH,
   MAX_LIBRARY_WIDTH,
@@ -172,6 +173,8 @@ class PlayerStore {
   spectrum = $state<number[]>(new Array(SPECTRUM_BANDS).fill(0));
   /** Latest stereo RMS meter levels `[left, right]` (0..1) streamed from Rust while playing. */
   levels = $state<[number, number]>([0, 0]);
+  /** Bumped after cover files are written so CoverImage re-runs its loader. */
+  coverRevision = $state(0);
   ready = $state(false);
   scanning = $state(false);
   dragActive = $state(false);
@@ -226,6 +229,14 @@ class PlayerStore {
   get durationMs(): number {
     const fromTrack = this.state.currentTrack?.durationMs ?? 0;
     return fromTrack > 0 ? fromTrack : this.position.durationMs;
+  }
+
+  /** Menu label when an enabled action plugin provides the cover finder. */
+  get coverFinderMenuLabel(): string | null {
+    const plugin = this.state.plugins.find(
+      (item) => item.kind === "action" && item.action === "cover-finder" && item.enabled,
+    );
+    return plugin ? (plugin.menuLabel ?? plugin.name) : null;
   }
 
   get positionMs(): number {
@@ -950,7 +961,7 @@ class PlayerStore {
     event.preventDefault();
     event.stopPropagation();
     const width = 236;
-    const height = 252;
+    const height = this.coverFinderMenuLabel ? 289 : 252;
     const x = Math.max(8, Math.min(event.clientX, window.innerWidth - width - 8));
     const y = Math.max(8, Math.min(event.clientY, window.innerHeight - height - 8));
     const resolved =
@@ -962,6 +973,29 @@ class PlayerStore {
 
   closeTrackMenu() {
     this.trackMenu = null;
+  }
+
+  /**
+   * Runs the enabled album-cover-finder action plugin for one queue track:
+   * backend searches iTunes, saves cover.jpg/png next to the file, refreshes
+   * queue cover paths, then the cover cache is invalidated so artwork updates.
+   */
+  async findCoverForTrack(track: Track) {
+    this.state.error = null;
+    try {
+      const result = await api.findCoverForTrack(track.id);
+      await this.refreshState();
+      invalidateCover(result.coverPath);
+      this.coverRevision += 1;
+      const album = result.matchedAlbum.trim() || track.album || track.title;
+      const artist = result.matchedArtist.trim();
+      const label = artist ? `${album} · ${artist}` : album;
+      this.showNotice(
+        `${label} 커버를 찾았습니다 (${result.updatedTracks}곡 적용 · ${result.provider})`,
+      );
+    } catch (error) {
+      this.reportError(error);
+    }
   }
 
   /** Sets or clears one track's custom row background color (persisted). */

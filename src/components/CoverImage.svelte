@@ -1,5 +1,6 @@
 <script lang="ts">
   import { getCachedCover, loadCover } from "../lib/covers";
+  import { player } from "../lib/player.svelte";
 
   let {
     path = null,
@@ -9,6 +10,8 @@
   let url = $state<string | null>(null);
 
   $effect(() => {
+    // Re-run after the cover-finder plugin rewrites an existing cover file.
+    void player.coverRevision;
     const current = path;
     let cancelled = false;
     const cached = current ? getCachedCover(current) : null;
