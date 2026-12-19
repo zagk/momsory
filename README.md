@@ -41,6 +41,7 @@
   - `to_trash = false`(기본): 파일은 그대로 두고 재생목록에서만 제거(`remove_track`/`remove_folder` — `excludedTracks`에 기록되어 재시작 후에도 유지, 폴더를 다시 추가하면 복원)
   - `to_trash = true`: `recycle.rs`의 `SHFileOperationW(FO_DELETE, FOF_ALLOWUNDO)`로 **Windows 휴지통으로 이동**(`\\?\` verbatim 접두사 제거, 무음·오류 UI 없음). 재생 중/갭리스 예약된 파일은 핸들을 먼저 놓도록 재생 정지, 대기열에서 제거하되 `excludedTracks`에는 넣지 않음(휴지통에서 복원 후 재스캔 시 다시 인식). 삭제한 곡의 `trackColors`·단일 파일 소스도 정리
 - **설정·라이브러리 저장 위치 (휴대용)**: 기본은 `%APPDATA%\com.momsory.desktop\settings.json` + `library-index.sqlite3`. `set_portable_storage(enabled)`로 실행 파일이 있는 폴더(`<exe dir>/settings.json`, `<exe dir>/library-index.sqlite3`)에 저장하도록 전환 — 현재 설정 파일과 SQLite 인덱스(+`-wal`/`-shm`/`-journal`)를 복사한 뒤 활성 경로를 바꾸고, 해제 시 최신 설정·인덱스를 앱 데이터 폴더로 되돌린 뒤 실행 파일 폴더의 사본을 제거. 시작 시 `<exe dir>/settings.json`이 있으면 자동으로 휴대용으로 로드. 사용자 스킨·플러그인(`data_dir`)은 모드와 무관하게 항상 앱 데이터 폴더에 유지. `PlayerState.portable`·`storageDir`로 UI에 표시
+- **라이브러리/재생목록 데이터 분리**: 라이브러리 목록(`library_tracks` — `settings.sources` 전체 스캔)과 재생목록(`queue`)을 독립적으로 관리합니다. 라이브러리 창에 폴더/파일을 끌어다 놓거나 옵션에서 폴더를 추가하면 `add_library_paths`가 `sources`와 `libraryOnlySources`에 등록하고 라이브러리에만 표시하며 재생목록에는 넣지 않습니다. 재생목록 창에 끌어다 놓으면 `add_playlist_paths`가 스캔한 곡을 `queue`와 `playlistExtras`(명시적 곡 경로)에만 추가하고 `sources`/라이브러리/옵션 폴더 목록은 바꾸지 않습니다. 두 목록은 재시작·재스캔 후에도 각각 유지되고(기존 `sources`는 하위 호환으로 자동 재생목록 유지), 라이브러리 곡 클릭 재생(`play_library_path`)은 필요할 때 재생목록에 추가합니다. 재생목록에서 곡을 삭제(`remove_track`)해도 라이브러리 곡/소스는 유지되며(휴지통으로 이동한 경우에만 파일과 라이브러리에서 제거), 폴더 변경 감시도 라이브러리 전용 소스의 새 파일을 재생목록에 자동 추가하지 않습니다. 네이티브 드래그 드롭은 포인터가 놓인 패널(`.sidebar`/`.playlist`)을 판별해 각 명령으로 라우팅하고, 드롭 오버레이에 대상을 표시합니다
 - **재생목록 관리**: 곡 제거(제외 목록에 기록 → 재시작 후에도 유지, 해당 폴더를 다시 추가하면 복원), 폴더 단위 제거, **소스 제거**(`remove_source(path)` — 지정한 음악 폴더/파일 소스를 설정에서 제거하고 그 안의 모든 곡(하위 폴더 포함)을 대기열에서 제거, 재시작 후에도 유지, 일반 경로와 `\\?\` 경로 모두 매칭), 수동 드래그 순서 저장, M3U 저장·불러오기(절대경로·`file://` URL·상대경로 지원, UTF-8 확장 M3U)
 - **재생목록 정렬**: `sort_queue(key, descending)` — `title` / `artist` / `album` / `duration` / `fileName` / `folder`. 대소문자 무시 비교, 2차 기준(아티스트→제목, 앨범→아티스트→제목 등)으로 안정 정렬, 아티스트·앨범이 없는 곡은 방향과 무관하게 뒤로. 현재 곡은 `current_index`가 따라가 재생/일시정지가 유지되고, 셔플 순서 재구성·갭리스 다음 곡 재예약 후 `trackOrder` 저장
 - **고급 검색** (`search.rs`): 공백 구분 다중어(AND), `"문구"`, `-단어`(제외), 필드 지정 `title:` `artist:` `album:` `file:`(파일명+상대경로) `path:`(절대+상대경로) `folder:`(폴더 라벨+절대 폴더) `ext:`(확장자 정확 일치), 필드에 큰따옴표 값(`artist:"Pink Floyd"`), 알 수 없는 접두사(`foo:bar`)는 일반 텍스트로 검색. `search_queue(query)`가 대기열 순서의 일치 인덱스 목록 반환
@@ -115,8 +116,8 @@
 
 ### Tauri — `src-tauri` (얇은 어댑터)
 - 호스트 루프 ~30Hz: `tick()` 호출 → `player:state`(변경 시), `player:position`(~10Hz 앵커), `player:spectrum`(재생 중 32밴드)
-- 커맨드 64개:
-  `get_state`, `add_paths`, `read_cover`, `play_index`, `toggle_pause`, `next_track`, `prev_track`,
+- 커맨드 67개:
+  `get_state`, `add_paths`, `add_library_paths`, `add_playlist_paths`, `play_library_path`, `read_cover`, `play_index`, `toggle_pause`, `next_track`, `prev_track`,
   `stop`, `seek`, `set_volume`, `set_repeat_mode`, `set_shuffle`, `set_eq_enabled`, `set_eq_gains`,
   `set_playlist_view`, `set_library_view`, `set_layout`, `open_skin_editor_window`, `set_library_width`, `set_library_hidden`, `set_playlist_hidden`, `set_library_folder_order`, `set_appearance`, `set_close_to_tray`,
   `set_track_color`, `set_confirm_delete`, `set_delete_to_trash`, `set_portable_storage`, `delete_track`, `delete_folder`, `remove_source`, `remove_all_sources`, `set_spectrum_active`, `clear_error`, `move_track`, `move_folder`, `reveal_in_explorer`, `sort_queue`, `search_tracks`, `save_smart_playlist`, `delete_smart_playlist`,
@@ -376,9 +377,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-release.ps1
 #   npm.cmd run tauri build
 # 결과물:
 #   target\release\momsory.exe                              (포터블 실행 파일, 약 31 MB)
-#   target\release\momsory_0.1.1_portable_x64.zip           (포터블 릴리스: exe + 휴대용 settings.json + README.txt)
-#   target\release\bundle\nsis\momsory_0.1.1_x64-setup.exe   (설치 프로그램, 약 7.9 MiB)
-#   target\release\bundle\nsis\momsory_0.1.1_x64-setup.exe.sig (업데이터 서명, 약 436바이트)
+#   target\release\momsory_0.1.2_portable_x64.zip           (포터블 릴리스: exe + 휴대용 settings.json + README.txt)
+#   target\release\bundle\nsis\momsory_0.1.2_x64-setup.exe   (설치 프로그램, 약 7.9 MiB)
+#   target\release\bundle\nsis\momsory_0.1.2_x64-setup.exe.sig (업데이터 서명, 약 436바이트)
 ```
 
 - **포터블 릴리스**(`scripts\package-portable.ps1`): `momsory.exe` 옆에 빈 `settings.json`을 두면 앱이 자동으로 실행 파일 폴더 저장 모드로 시작합니다(`settings.json`·`library-index.sqlite3`·`skins/`가 실행 파일과 같은 폴더에 저장, 사용자 플러그인만 `%APPDATA%\com.momsory.desktop\plugins` 유지). `build-release.ps1`은 릴리스 빌드 후 `target\release\momsory_<버전>_portable_x64.zip`도 자동 생성하며, GitHub Actions 릴리스에도 같은 zip을 첨부합니다.
@@ -388,19 +389,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-release.ps1
 ### 자동 업데이터 배포
 
 - **서명 키**: `keys\momsory.key`(비밀, `.gitignore` 처리) + `keys\momsory.key.pub`. 공개 키는 `src-tauri/tauri.conf.json`의 `plugins.updater.pubkey`에 이미 들어 있습니다. 키를 잃으면 새 버전을 서명할 수 없고(기존 설치본은 새 키를 신뢰하지 않음), 키가 유출되면 누구나 업데이트를 서명할 수 있으니 배포 시 키 파일은 안전한 곳에 보관하세요. 키를 교체하려면 `npm.cmd run tauri -- signer generate --ci -w <새 키>` 후 `.key.pub` 내용을 `pubkey`에 넣고 앱을 다시 배포해야 합니다(기존 설치본은 자동 업데이트 불가 → 재설치).
-- **버전 올리기**: `src-tauri/tauri.conf.json`의 `version`(앱 버전·비교 기준)과 `Cargo.toml` 워크스페이스 버전을 함께 올립니다(예: `0.1.1`).
+- **버전 올리기**: `src-tauri/tauri.conf.json`의 `version`(앱 버전·비교 기준)과 `Cargo.toml` 워크스페이스 버전을 함께 올립니다(예: `0.1.2`).
 - **빌드**: `scripts\build-release.ps1` → `target\release\bundle\nsis\` 아래 `momsory_<버전>_x64-setup.exe` 와 서명 `momsory_<버전>_x64-setup.exe.sig` 생성. (Tauri 2.14 NSIS 업데이터는 설치 `.exe`를 직접 서명·배포합니다 — zip 불필요, 업데이터가 raw PE `.exe`도 설치기로 인식)
 - **매니페스트**(`latest.json`) 예:
 
 ```json
 {
-  "version": "0.1.1",
+  "version": "0.1.2",
   "notes": "버그 수정\n- 폴더 감시 안정화",
-  "pub_date": "2026-12-18T09:00:00Z",
+  "pub_date": "2026-12-19T09:00:00Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "<momsory_0.1.1_x64-setup.exe.sig 파일의 내용 전체>",
-      "url": "https://github.com/zagk/momsory/releases/download/v0.1.1/momsory_0.1.1_x64-setup.exe"
+      "signature": "<momsory_0.1.2_x64-setup.exe.sig 파일의 내용 전체>",
+      "url": "https://github.com/zagk/momsory/releases/download/v0.1.2/momsory_0.1.2_x64-setup.exe"
     }
   }
 }
