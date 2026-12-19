@@ -64,7 +64,7 @@
 - **플러그인 관리**: `<config>/plugins/<id>/plugin.json` + `.wasm`(DSP) / `.js`(시각화) 사용자 플러그인과 내장 플러그인(DSP 1 + 시각화 1 + 액션 1). `pluginsEnabled` 순서대로 DSP 엔진 체인을 재구성하며, DSP 활성화는 실제 로드·ABI 검증·파라미터 초기화를 통과해야만 적용. 런타임 트랩은 오류 배너로 알리고 엔진이 해당 플러그인을 우회. 재시작 시 사라진 플러그인 id/시각화 id/액션 id는 종류별로 정리
 - **플러그인 파라미터**: `pluginParams`(플러그인 id → 파라미터 id → 값)에 저장, 범위 클램프, 체인 인스턴스 생성 시 `set_param`으로 초기화하고 활성 중 변경은 `set_plugin_param`으로 **재생성 없이 라이브 반영**
 - **시각화 플러그인**: `activeVisualizer`(최대 1개 활성) 설정 저장, `get_visualizer_script`로 JS 소스 제공. 활성 시 DSP 체인과 독립적으로 동작
-- **액션 플러그인 + 내장 `album-cover-finder`**: `kind:"action"` + `action`·`menuLabel`을 가진 선언형 플러그인. `actionPluginsEnabled`에 활성 id를 저장하며(내장 `plugins/album-cover-finder/plugin.json`, `action:"cover-finder"`, `menuLabel:"커버 찾기"`), 플러그인을 켜면 곡/폴더 우클릭 메뉴(`TrackColorMenu.svelte`)에 **커버 찾기**가 추가됩니다. `find_cover_for_track(track_id)`는 코어 잠금을 풀고 작업 스레드에서 iTunes Search API로 앨범을 검색·매칭(앨범명·아티스트 유사도 점수)한 뒤 고해상도 아트워크(600×600)를 내려받아 곡 폴더에 `cover.jpg`/`cover.png`로 저장하고, `refresh_affected_covers`로 같은 폴더/하위 폴더 곡들의 `cover_path`를 갱신합니다. 프론트는 `refreshState()` 후 `invalidateCover()`·`coverRevision`으로 Blob 캐시를 무효화해 커버를 즉시 다시 표시하고, 결과(매칭 앨범·아티스트·적용 곡 수·제공자)를 토스트로 안내합니다. 플러그인이 꺼져 있으면 메뉴가 숨겨지고 백엔드 명령도 거부합니다
+- **액션 플러그인 + 내장 `album-cover-finder`**: `kind:"action"` + `action`·`menuLabel`을 가진 선언형 플러그인. `actionPluginsEnabled`에 활성 id를 저장하며(내장 `plugins/album-cover-finder/plugin.json`, `action:"cover-finder"`, `menuLabel:"커버 찾기"`), 플러그인을 켜면 곡/폴더 우클릭 메뉴(`TrackColorMenu.svelte`)에 **커버 찾기**가 추가됩니다. `find_cover_for_track(track_id)`는 코어 잠금을 풀고 작업 스레드에서 iTunes Search API로 앨범을 검색·매칭(앨범명·아티스트 유사도 점수)한 뒤 고해상도 아트워크(600×600)를 내려받아 곡 폴더에 `cover.jpg`/`cover.png`로 저장합니다. 같은 이름의 `cover.*`(확장자 무관)나 이전에 생성한 `cover-YYYY-MM-DD-N` 파일이 있으면 기존 파일을 보존하고 오늘 날짜·다음 번호를 붙인 `cover-YYYY-MM-DD-N.<ext>`(예: `cover-2026-12-19-1.jpg`)로 저장하며, 스캐너 우선순위도 날짜·번호가 큰 최신 커버를 먼저 선택하도록 확장했습니다. `refresh_affected_covers`로 같은 폴더/하위 폴더 곡들의 `cover_path`를 갱신합니다. 프론트는 `refreshState()` 후 `invalidateCover()`·`coverRevision`으로 Blob 캐시를 무효화해 커버를 즉시 다시 표시하고, 결과(매칭 앨범·아티스트·적용 곡 수·제공자)를 토스트로 안내합니다. 플러그인이 꺼져 있으면 메뉴가 숨겨지고 백엔드 명령도 거부합니다
 - 설정 저장(JSON): 볼륨, 추가한 소스 목록, 반복/셔플, EQ, 재생목록 보기 방식, 활성 스킨, 폴더 감시(`watchFolders`), 종료 시 트레이(`closeToTray`), 삭제 시 확인(`confirmDelete`), 삭제 시 휴지통으로 이동(`deleteToTrash`), 인윈도우 레이아웃 트리(`layout` — `version`/`preset`/`root`, `libraryWidth`·`libraryHidden`·`playlistHidden`과 동기화), 라이브러리 전용 폴더 순서(`libraryFolderOrder` — 재생목록 큐/`trackOrder`와 별개), 화면 설정(`appearance.library`/`appearance.playlist`), 곡 배경색(`trackColors`), 스마트 재생목록(`smartPlaylists`), 사용자 컨테이너 템플릿(`customTemplates`), `actionPluginsEnabled` → 재시작 시 복원. 파일 위치는 실행 파일 폴더(휴대용) 또는 `%APPDATA%\com.momsory.desktop`
 - `tick()`은 dirty 플래그로 상태 변경 시에만 전체 스냅샷을 만들고, 위치/스펙트럼은 별도로 반환
 
@@ -437,7 +437,7 @@ cargo test -p momsory --lib
 target\debug\skin.exe validate skins\classic-demo
 ```
 
-> 현재 자동 테스트 **95개 통과**: `app-core` 53(단위 13 + 통합 40), `audio-core` 12, `skin-core` 21, `plugin-host` 6, `momsory` 라이브러리 3(SMTC). `npm run check` 0 errors / 0 warnings.
+> 현재 자동 테스트 **96개 통과**: `app-core` 54(단위 14 + 통합 40), `audio-core` 12, `skin-core` 21, `plugin-host` 6, `momsory` 라이브러리 3(SMTC). `npm run check` 0 errors / 0 warnings.
 - `audio-core` 테스트는 실제 출력 장치가 필요하며, 볼륨 0으로 생성한 WAV를 재생해
   디코딩→리샘플→EQ→스펙트럼→출력→종료→일시정지→시크를 검증합니다.
 - `audio-core`의 ReplayGain 단위 테스트(감쇠 변환·피크 리미팅·부스트 무시), 갭리스 E2E(예약한 다음 WAV가 같은 ring에서 이어지고 `TrackAdvanced` 경계가 맞으며 첫 스트림에 `TrackEnded`가 오지 않음, 경계 후 위치 리셋), 플러그인 체인 E2E를 포함합니다.
@@ -742,7 +742,7 @@ target\debug\skin.exe validate skins\classic-demo
 - 사용자 플러그인: `%APPDATA%\com.momsory.desktop\plugins\<id>\plugin.json` + 파일 (폴더명 = manifest `id`).
   - DSP: `plugins/example-dsp/plugin.json` 참고 — `kind:"dsp"`, `wasm:"plugin.wasm"`, 선택 `params:[{id,name,min,max,default,step,unit?}]`
   - 시각화: `plugins/example-visualizer/plugin.json` 참고 — `kind:"visualizer"`, `entry:"visualizer.js"` (파라미터 없음)
-  - 액션(우클릭 메뉴): `plugins/album-cover-finder/plugin.json` 참고 — `kind:"action"`, `action:"cover-finder"`, `menuLabel:"커버 찾기"` (파라미터 없음). 활성화하면 곡 우클릭 메뉴에 해당 라벨이 추가되며 백엔드 내장 액션(현재 `cover-finder`: iTunes 검색 → 곡 폴더에 `cover.jpg`/`cover.png` 저장 → 커버 즉시 갱신)을 실행합니다
+  - 액션(우클릭 메뉴): `plugins/album-cover-finder/plugin.json` 참고 — `kind:"action"`, `action:"cover-finder"`, `menuLabel:"커버 찾기"` (파라미터 없음). 활성화하면 곡 우클릭 메뉴에 해당 라벨이 추가되며 백엔드 내장 액션(현재 `cover-finder`: iTunes 검색 → 곡 폴더에 `cover.jpg`/`cover.png` 저장, 동일 이름 존재 시 `cover-YYYY-MM-DD-N`으로 보존 → 최신 날짜·번호 우선으로 커버 즉시 갱신)을 실행합니다
   - 사이드바 **플러그인** → 스위치 ON, DSP는 슬라이더로 파라미터 조절
 - DSP ABI v1: imports **0개** (WASI 없음). exports는 `memory`, `plugin_abi_version`, `alloc`, `process`, (파라미터 사용 시) `set_param(i32, f32) -> i32`. 샘플은 인터리브 f32(LE), 입출력 버퍼 분리, 0 반환 시 성공. 연료 초과·트랩·비정상 반환 시 자동 우회됩니다.
 - 시각화 API: Web Worker에서 `function onFrame(data)` 정의. `data = { bars: number[32], width, height, dpr, playing, time }` (CSS px 기준).

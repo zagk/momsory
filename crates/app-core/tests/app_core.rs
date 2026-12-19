@@ -392,6 +392,8 @@ fn cover_finder_plugin_saves_cover_and_updates_queue() {
         .cover_query_for_track(&track_id)
         .expect("query for queued track");
     assert_eq!(query.folder_name, "Test Album");
+    let previous_cover = album.join("cover.jpg");
+    fs::write(&previous_cover, b"old-cover-bytes").expect("write existing cover");
     let downloaded = app_core::DownloadedCover {
         bytes: vec![0xFF, 0xD8, 0xFF, 0xE0, 0x11, 0x22, 0x33],
         source_url: "https://example.test/cover.jpg".to_string(),
@@ -411,7 +413,32 @@ fn cover_finder_plugin_saves_cover_and_updates_queue() {
         fs::read(saved_cover).expect("read saved cover"),
         downloaded.bytes
     );
-    assert!(saved_cover.ends_with("cover.jpg"));
+    let (year, month, day) = {
+        // Derive the expected local date prefix from the generated file itself.
+        let name = saved_cover
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("cover file name");
+        let prefix = name
+            .strip_prefix("cover-")
+            .and_then(|rest| rest.strip_suffix("-1.jpg"))
+            .expect("dated numbered cover filename");
+        let mut parts = prefix.split('-');
+        (
+            parts.next().unwrap().to_string(),
+            parts.next().unwrap().to_string(),
+            parts.next().unwrap().to_string(),
+        )
+    };
+    assert_eq!(
+        saved_cover.file_name().and_then(|name| name.to_str()),
+        Some(format!("cover-{year}-{month}-{day}-1.jpg").as_str())
+    );
+    assert_eq!(
+        fs::read(&previous_cover).expect("existing cover preserved"),
+        b"old-cover-bytes",
+        "same-name existing cover must not be overwritten"
+    );
     let state = core.state();
     for track in &state.queue {
         assert_eq!(

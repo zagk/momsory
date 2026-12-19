@@ -6,9 +6,106 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+
+/// Returns the current local date as `(year, month, day)`. Windows uses
+/// `GetLocalTime`; other platforms fall back to the UTC date.
+#[cfg(target_os = "windows")]
+fn today_local_date() -> (u16, u16, u16) {
+    #[repr(C)]
+    struct WinSystemTime {
+        year: u16,
+        month: u16,
+        day_of_week: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        milliseconds: u16,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetLocalTime(lp_system_time: *mut WinSystemTime);
+    }
+    let mut value = WinSystemTime {
+        year: 0,
+        month: 0,
+        day_of_week: 0,
+        day: 0,
+        hour: 0,
+        minute: 0,
+        second: 0,
+        milliseconds: 0,
+    };
+    // SAFETY: `GetLocalTime` only writes the 16-byte SYSTEMTIME to the pointer.
+    unsafe { GetLocalTime(&mut value) };
+    if value.year >= 1970 && (1..=12).contains(&value.month) && (1..=31).contains(&value.day) {
+        (value.year, value.month, value.day)
+    } else {
+        utc_date_from_system_time()
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn today_local_date() -> (u16, u16, u16) {
+    utc_date_from_system_time()
+}
+
+fn utc_date_from_system_time() -> (u16, u16, u16) {
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0);
+    let days = seconds.div_euclid(86_400);
+    // Howard Hinnant's civil_from_days algorithm.
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = mp + if mp < 10 { 3 } else { -9 };
+    if month <= 2 {
+        year += 1;
+    }
+    (year as u16, month as u16, day as u16)
+}
+
+/// Parses generated unique cover stems `cover-YYYY-MM-DD-N` (N >= 1).
+pub(crate) fn dated_cover_key(stem: &str) -> Option<(u32, u32)> {
+    let lower = stem.to_ascii_lowercase();
+    let rest = lower.strip_prefix("cover-")?;
+    if !rest.is_ascii() || rest.len() < 12 {
+        return None;
+    }
+    let bytes = rest.as_bytes();
+    if bytes[4] != b'-' || bytes[7] != b'-' || bytes[10] != b'-' {
+        return None;
+    }
+    let year: u32 = rest[..4].parse().ok()?;
+    let month: u32 = rest[5..7].parse().ok()?;
+    let day: u32 = rest[8..10].parse().ok()?;
+    let number_text = &rest[11..];
+    if number_text.is_empty() || !number_text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let number: u32 = number_text.parse().ok()?;
+    if number == 0 || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    Some((year * 10_000 + month * 100 + day, number))
+}
+
+fn file_stem_lower(path: &Path) -> String {
+    path.file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
 
 pub const PROVIDER_NAME: &str = "iTunes";
 pub const DEFAULT_SEARCH_ENDPOINT: &str = "https://itunes.apple.com/search";
@@ -375,7 +472,10 @@ pub fn fetch_cover(query: &CoverQuery) -> Result<DownloadedCover, String> {
     fetch_cover_with_client(&client, query, DEFAULT_SEARCH_ENDPOINT)
 }
 
-/// Validates and writes cover bytes into `folder` as `cover.<ext>`.
+/// Validates and writes cover bytes into `folder`. Uses `cover.<ext>` when no
+/// cover-priority image exists yet; if `cover.*` or a generated `cover-*` file
+/// already exists, preserves it and saves as `cover-YYYY-MM-DD-N.<ext>` with
+/// today's local date and the next free number N.
 pub fn save_cover_bytes(folder: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
     if bytes.is_empty() || bytes.len() > MAX_COVER_BYTES {
         return Err("커버 이미지 크기가 올바르지 않습니다".to_string());
@@ -385,7 +485,37 @@ pub fn save_cover_bytes(folder: &Path, bytes: &[u8]) -> Result<PathBuf, String> 
     })?;
     fs::create_dir_all(folder)
         .map_err(|error| format!("커버를 저장할 폴더를 만들지 못했습니다: {error}"))?;
-    let path = folder.join(format!("cover.{extension}"));
+    let entries: Vec<PathBuf> = fs::read_dir(folder)
+        .map_err(|error| format!("커버 저장 폴더를 읽지 못했습니다: {error}"))?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .collect();
+    let stems: Vec<String> = entries.iter().map(|path| file_stem_lower(path)).collect();
+    let plain_stem = "cover".to_string();
+    let plain_path = folder.join(format!("cover.{extension}"));
+    let has_cover_conflict = entries.iter().any(|path| path.is_file())
+        && (stems
+            .iter()
+            .any(|stem| stem == &plain_stem || dated_cover_key(stem).is_some())
+            || plain_path.exists());
+    let path = if !has_cover_conflict {
+        plain_path
+    } else {
+        let (year, month, day) = today_local_date();
+        let mut number = 1u32;
+        loop {
+            let stem = format!("cover-{year:04}-{month:02}-{day:02}-{number}");
+            let taken = stems
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(&stem));
+            if !taken {
+                break folder.join(format!("{stem}.{extension}"));
+            }
+            number = number
+                .checked_add(1)
+                .ok_or_else(|| "커버 파일 번호를 더 이상 늘릴 수 없습니다".to_string())?;
+        }
+    };
     fs::write(&path, bytes)
         .map_err(|error| format!("커버 파일을 저장하지 못했습니다 ({}): {error}", path.display()))?;
     Ok(path)
@@ -532,5 +662,61 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         stop.store(true, Ordering::Relaxed);
         let _ = server.join();
+    }
+
+    #[test]
+    fn existing_cover_names_are_preserved_with_date_and_number() {
+        assert_eq!(dated_cover_key("cover-2026-12-19-3"), Some((20261219, 3)));
+        assert_eq!(dated_cover_key("COVER-2026-01-05-12"), Some((20260105, 12)));
+        assert_eq!(dated_cover_key("cover-2026-12-19-"), None);
+        assert_eq!(dated_cover_key("cover-2026-12-19-0"), None);
+        assert_eq!(dated_cover_key("cover"), None);
+
+        let dir = std::env::temp_dir().join(format!(
+            "momsory-cover-conflict-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        fs::create_dir_all(&dir).expect("create dir");
+        let jpeg = [0xFFu8, 0xD8, 0xFF, 0xE0, 0x55, 0x66];
+        fs::write(dir.join("cover.jpg"), b"existing-cover").expect("write existing cover");
+        let (year, month, day) = today_local_date();
+        let expected1 = format!("cover-{year:04}-{month:02}-{day:02}-1.jpg");
+        let expected2 = format!("cover-{year:04}-{month:02}-{day:02}-2.jpg");
+
+        let first = save_cover_bytes(&dir, &jpeg).expect("first numbered save");
+        assert_eq!(
+            first.file_name().and_then(|name| name.to_str()),
+            Some(expected1.as_str())
+        );
+        assert_eq!(
+            fs::read(dir.join("cover.jpg")).expect("old cover kept"),
+            b"existing-cover"
+        );
+        let second = save_cover_bytes(&dir, &jpeg).expect("second numbered save");
+        assert_eq!(
+            second.file_name().and_then(|name| name.to_str()),
+            Some(expected2.as_str())
+        );
+
+        // A different extension with the same stem (`cover.png`) also counts as
+        // a same-name conflict, so the old file is not shadowed or overwritten.
+        let png_dir = dir.join("png");
+        fs::create_dir_all(&png_dir).expect("create png dir");
+        fs::write(png_dir.join("cover.png"), b"old-png").expect("write existing png");
+        let png_bytes = [0x89u8, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x01];
+        let png_saved = save_cover_bytes(&png_dir, &png_bytes).expect("png numbered save");
+        assert_eq!(
+            png_saved.file_name().and_then(|name| name.to_str()),
+            Some(expected1.replace(".jpg", ".png").as_str())
+        );
+        assert_eq!(
+            fs::read(png_dir.join("cover.png")).expect("old png kept"),
+            b"old-png"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }
