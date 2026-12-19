@@ -76,6 +76,7 @@ pub fn validate(skin: &Skin, base_dir: Option<&Path>) -> Vec<Diagnostic> {
     check_size(&skin.size, &mut diagnostics);
     validate_theme(skin, &mut diagnostics);
     validate_resources(skin, base_dir, &mut diagnostics);
+    validate_shape(skin, &mut diagnostics);
 
     if skin.elements.is_empty() {
         diagnostics.push(Diagnostic::new(
@@ -429,6 +430,66 @@ fn validate_resources(skin: &Skin, base_dir: Option<&Path>, diagnostics: &mut Ve
                     format!("Create the file at '{src}' inside the skin folder."),
                 ));
             }
+        }
+    }
+}
+
+fn validate_shape(skin: &Skin, diagnostics: &mut Vec<Diagnostic>) {
+    let Some(shape) = &skin.shape else {
+        return;
+    };
+    match shape {
+        SkinShape::Ellipse => {}
+        SkinShape::RoundedRect { radius } => {
+            if !radius.is_finite() || *radius < 0.0 {
+                diagnostics.push(Diagnostic::with_hint(
+                    "INVALID_SHAPE_RADIUS",
+                    "$.shape.radius",
+                    "shape radius must be a finite number >= 0",
+                    "Use pixels, e.g. 24.",
+                ));
+            }
+        }
+        SkinShape::Polygon { points } => {
+            if !(3..=256).contains(&points.len()) {
+                diagnostics.push(Diagnostic::with_hint(
+                    "INVALID_SHAPE_POLYGON",
+                    "$.shape.points",
+                    format!("polygon needs 3..=256 points (got {})", points.len()),
+                    "Provide normalized [x, y] pairs in 0..=1, e.g. [[0.5,0],[1,1],[0,1]].",
+                ));
+            } else if let Some((index, point)) = points
+                .iter()
+                .enumerate()
+                .find(|(_, [x, y])| {
+                    !x.is_finite() || !y.is_finite() || *x < 0.0 || *x > 1.0 || *y < 0.0 || *y > 1.0
+                })
+            {
+                diagnostics.push(Diagnostic::with_hint(
+                    "INVALID_SHAPE_POLYGON",
+                    format!("$.shape.points[{index}]"),
+                    format!("polygon point {point:?} must be normalized within 0..=1"),
+                    "Scale window-relative coordinates to 0..=1.",
+                ));
+            } else {
+                let mut area = 0.0f32;
+                for index in 0..points.len() {
+                    let [x1, y1] = points[index];
+                    let [x2, y2] = points[(index + 1) % points.len()];
+                    area += x1 * y2 - x2 * y1;
+                }
+                if !area.is_finite() || area.abs() < 1e-6 {
+                    diagnostics.push(Diagnostic::with_hint(
+                        "INVALID_SHAPE_POLYGON",
+                        "$.shape.points",
+                        "polygon area is zero",
+                        "Use at least three non-collinear points.",
+                    ));
+                }
+            }
+        }
+        SkinShape::Mask { resource } => {
+            check_resource_ref(skin, resource, "$.shape.resource", diagnostics);
         }
     }
 }

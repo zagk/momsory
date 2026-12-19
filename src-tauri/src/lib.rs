@@ -14,6 +14,7 @@ use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_window_state::{AppHandleExt, StateFlags as WindowStateFlags};
 
 mod smtc;
+mod shape;
 mod updater;
 mod watcher;
 
@@ -718,6 +719,7 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
+            app.manage(shape::WindowShapeState::default());
             // Portable storage: when settings.json exists next to the executable
             // it wins over the Windows app-data folder (which keeps user
             // skins/plugins either way).
@@ -966,6 +968,14 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() == "main"
+                && matches!(
+                    event,
+                    tauri::WindowEvent::Resized(_) | tauri::WindowEvent::ScaleFactorChanged { .. }
+                )
+            {
+                shape::reapply_for_window(window);
+            }
             // Closing the main window keeps the player alive in the system tray
             // when the "종료 시 트레이" option is on; when off it exits
             // completely. Other windows (e.g. the Skin Maker) close normally.
@@ -1042,6 +1052,7 @@ pub fn run() {
             set_plugin_param,
             get_visualizer_script,
             find_cover_for_track,
+            shape::set_window_shape,
             set_replay_gain_mode,
             quit_app,
             set_watch_folders,
