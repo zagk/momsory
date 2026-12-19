@@ -16,6 +16,7 @@ import {
   type ReplayGainMode,
   type SortKey,
   type Track,
+  type VuMeterSkinsResponse,
 } from "./ipc/types";
 import type { SkinBundle } from "./skin/types";
 import { invalidateCover } from "./covers";
@@ -200,6 +201,8 @@ class PlayerStore {
   confirmDialog = $state<ConfirmDialogState | null>(null);
   /** JS source of the active visualizer plugin (null = built-in spectrum bars). */
   visualizerScript = $state<{ id: string; source: string } | null>(null);
+  /** Analog VU meter skins/bundle when the built-in `vumeter` plugin is active. */
+  vumeter = $state<VuMeterSkinsResponse | null>(null);
   /** OS login autostart registration (fetched from Rust; not part of PlayerState). */
   autostart = $state(false);
 
@@ -354,10 +357,27 @@ class PlayerStore {
   private async loadVisualizer(id: string | null) {
     this.loadedVisualizerId = id;
     const request = ++this.visualizerRequest;
+    this.visualizerScript = null;
     if (!id) {
-      this.visualizerScript = null;
+      this.vumeter = null;
       return;
     }
+    // Analog VU meter skins are rendered natively by VisualizerHost (not a JS Worker).
+    const plugin = this.state.plugins.find((item) => item.id === id);
+    if (plugin?.kind === "vumeter") {
+      this.vumeter = null;
+      try {
+        const skins = await api.getVuMeterSkins(id);
+        if (request !== this.visualizerRequest) return;
+        this.vumeter = skins;
+      } catch (error) {
+        if (request !== this.visualizerRequest) return;
+        this.vumeter = null;
+        this.reportError(error);
+      }
+      return;
+    }
+    this.vumeter = null;
     try {
       const source = await api.getVisualizerScript(id);
       if (request !== this.visualizerRequest) return;
@@ -365,6 +385,39 @@ class PlayerStore {
     } catch (error) {
       if (request !== this.visualizerRequest) return;
       this.visualizerScript = null;
+      this.reportError(error);
+    }
+  }
+
+  /** Re-reads the analog VU skin list/bundle from disk (e.g. when opening the meter menu). */
+  async refreshVuMeterSkins() {
+    const id = this.vumeter?.skins ? this.loadedVisualizerId : null;
+    if (!id) return;
+    const plugin = this.state.plugins.find((item) => item.id === id);
+    if (plugin?.kind !== "vumeter") return;
+    const request = this.visualizerRequest;
+    try {
+      const skins = await api.getVuMeterSkins(id);
+      if (request !== this.visualizerRequest) return;
+      this.vumeter = skins;
+    } catch (error) {
+      if (request !== this.visualizerRequest) return;
+      this.reportError(error);
+    }
+  }
+
+  /** Switches the analog VU meter skin and keeps the selection persisted in Rust. */
+  async setVuMeterSkin(skinId: string) {
+    const plugin = this.state.plugins.find((item) => item.id === this.loadedVisualizerId);
+    if (plugin?.kind !== "vumeter") return;
+    if (this.vumeter?.activeSkin === skinId) return;
+    try {
+      const bundle = await api.setVuMeterSkin(plugin.id, skinId);
+      if (this.loadedVisualizerId !== plugin.id) return;
+      this.vumeter = this.vumeter
+        ? { ...this.vumeter, activeSkin: bundle.id, bundle }
+        : { skins: [{ id: bundle.id, name: bundle.name, builtIn: false }], activeSkin: bundle.id, bundle };
+    } catch (error) {
       this.reportError(error);
     }
   }

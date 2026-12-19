@@ -2,6 +2,7 @@
   import { player } from "../lib/player.svelte";
   import Spectrum from "./Spectrum.svelte";
   import VisualizerCanvas from "./VisualizerCanvas.svelte";
+  import VuMeterAnalog from "./VuMeterAnalog.svelte";
 
   let failed = $state(false);
 
@@ -13,8 +14,10 @@
   });
 </script>
 
-<div class="viz-host">
-  {#if player.visualizerScript && !failed}
+<div class="viz-host" class:analog={player.vumeter !== null}>
+  {#if player.vumeter}
+    <VuMeterAnalog />
+  {:else if player.visualizerScript && !failed}
     {#key player.visualizerScript.id}
       <VisualizerCanvas
         source={player.visualizerScript.source}
@@ -33,5 +36,10 @@
     display: flex;
     align-items: center;
     justify-content: center;
+  }
+
+  .viz-host.analog {
+    width: auto;
+    height: auto;
   }
 </style>

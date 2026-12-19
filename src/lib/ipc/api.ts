@@ -16,6 +16,8 @@ import type {
   UpdateProgress,
   CustomTemplate,
   CoverFinderResult,
+  VuMeterSkinBundle,
+  VuMeterSkinsResponse,
 } from "./types";
 import type { WindowShapePayload } from "../skin/shape";
 import type { SkinBundle, SkinInfo } from "../skin/types";
@@ -93,6 +95,10 @@ export const api = {
   setPluginParam: (pluginId: string, paramId: string, value: number) =>
     invoke<void>("set_plugin_param", { pluginId, paramId, value }),
   getVisualizerScript: (id: string) => invoke<string>("get_visualizer_script", { id }),
+  getVuMeterSkins: (pluginId: string) =>
+    invoke<VuMeterSkinsResponse>("get_vumeter_skins", { pluginId }),
+  setVuMeterSkin: (pluginId: string, skinId: string) =>
+    invoke<VuMeterSkinBundle>("set_vumeter_skin", { pluginId, skinId }),
   findCoverForTrack: (trackId: string) =>
     invoke<CoverFinderResult>("find_cover_for_track", { trackId }),
   setReplayGainMode: (mode: ReplayGainMode) =>

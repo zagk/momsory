@@ -185,9 +185,16 @@ impl PluginManifest {
                     ));
                 }
             }
+            "vumeter" => {
+                if !self.params.is_empty() {
+                    return Err(PluginError(
+                        "파라미터는 DSP 플러그인에서만 사용할 수 있습니다".to_string(),
+                    ));
+                }
+            }
             other => {
                 return Err(PluginError(format!(
-                    "지원하지 않는 플러그인 종류 '{other}' (지원: dsp, visualizer, action)"
+                    "지원하지 않는 플러그인 종류 '{other}' (지원: dsp, visualizer, action, vumeter)"
                 )));
             }
         }

@@ -157,6 +157,51 @@ export interface PluginInfo {
   params: PluginParamInfo[];
 }
 
+/** AIMP analog VU panel parameters from skin.ini ([VU] / [VU_L] / [VU_R]). */
+export interface VuPanelConfig {
+  minAngle: number;
+  minLevel: number;
+  zeroAngle: number;
+  zeroLevel: number;
+  maxAngle: number;
+  maxLevel: number;
+  pivotPointX: number;
+  pivotPointY: number;
+  mobilityNegative: number;
+  mobilityPositive: number;
+}
+
+/** One analog VU panel: face/needle/glass PNG data URLs plus pivot config. */
+export interface VuPanelBundle {
+  face: string;
+  needle: string;
+  glass: string | null;
+  width: number;
+  height: number;
+  config: VuPanelConfig;
+}
+
+export interface VuMeterSkinInfo {
+  id: string;
+  name: string;
+  builtIn: boolean;
+}
+
+export interface VuMeterSkinBundle {
+  id: string;
+  name: string;
+  background: string | null;
+  left: VuPanelBundle;
+  right: VuPanelBundle | null;
+  single: boolean;
+}
+
+export interface VuMeterSkinsResponse {
+  skins: VuMeterSkinInfo[];
+  activeSkin: string;
+  bundle: VuMeterSkinBundle;
+}
+
 /** Result returned by the `find_cover_for_track` plugin command. */
 export interface CoverFinderResult {
   trackId: string;

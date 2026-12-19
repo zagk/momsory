@@ -31,6 +31,8 @@ mod plugins;
 pub use plugins::PluginInfo;
 pub mod cover_finder;
 pub use cover_finder::{CoverQuery, CoverResult, DownloadedCover};
+mod vumeter;
+pub use vumeter::{VuMeterSkinBundle, VuMeterSkinInfo, VuMeterSkinsResponse};
 mod skins;
 pub use skins::{SkinBundle, SkinInfo};
 
@@ -637,6 +639,8 @@ struct Settings {
     active_visualizer: Option<String>,
     /// Enabled declarative "action" plugins (e.g. album-cover-finder).
     action_plugins_enabled: Vec<String>,
+    /// Last selected AIMP analog VU meter skin id (for the vumeter plugin).
+    vumeter_skin: Option<String>,
     /// Stored DSP parameter values: plugin id -> param id -> value.
     plugin_params: BTreeMap<String, BTreeMap<String, f32>>,
     /// ReplayGain mode: off | track | album.
@@ -684,6 +688,7 @@ impl Default for Settings {
             plugins_enabled: Vec::new(),
             active_visualizer: None,
             action_plugins_enabled: Vec::new(),
+            vumeter_skin: None,
             plugin_params: BTreeMap::new(),
             replay_gain: ReplayGainMode::Off,
             watch_folders: true,
@@ -1007,7 +1012,9 @@ impl AppCore {
             .collect();
         let visualizer_ids: HashSet<&str> = discovered
             .iter()
-            .filter(|plugin| plugin.manifest.kind == "visualizer")
+            .filter(|plugin| {
+                plugin.manifest.kind == "visualizer" || plugin.manifest.kind == "vumeter"
+            })
             .map(|plugin| plugin.manifest.id.as_str())
             .collect();
         let action_ids: HashSet<&str> = discovered
@@ -1115,7 +1122,7 @@ impl AppCore {
                         .plugins_enabled
                         .iter()
                         .any(|id| id == &plugin.manifest.id),
-                    "visualizer" => {
+                    "visualizer" | "vumeter" => {
                         self.settings.active_visualizer.as_deref()
                             == Some(plugin.manifest.id.as_str())
                     }
@@ -1178,7 +1185,7 @@ impl AppCore {
             return Err(format!("플러그인을 찾을 수 없습니다: {id}"));
         };
 
-        if plugin.manifest.kind == "visualizer" {
+        if plugin.manifest.kind == "visualizer" || plugin.manifest.kind == "vumeter" {
             if enabled {
                 self.settings.active_visualizer = Some(id.to_string());
             } else if self.settings.active_visualizer.as_deref() == Some(id) {
@@ -1406,9 +1413,79 @@ impl AppCore {
         })
     }
 
+    fn ensure_vumeter_plugin(&self, plugin_id: &str) -> Result<(), String> {
+        let found = plugins::discover_plugins(self.plugins_dir().as_deref())
+            .into_iter()
+            .any(|plugin| plugin.manifest.id == plugin_id && plugin.manifest.kind == "vumeter");
+        if found {
+            Ok(())
+        } else {
+            Err(format!("VU 미터 플러그인을 찾을 수 없습니다: {plugin_id}"))
+        }
+    }
+
+    /// Lists analog VU meter skins (built-in meter1/meter2 plus `.zip`/folder
+    /// skins in `<plugins>/vumeter/`) and returns the saved/first skin bundle.
+    pub fn get_vumeter_skins(&self, plugin_id: &str) -> Result<VuMeterSkinsResponse, String> {
+        self.ensure_vumeter_plugin(plugin_id)?;
+        let plugins_dir = self.plugins_dir();
+        let skins = vumeter::list_skins(plugins_dir.as_deref());
+        if skins.is_empty() {
+            return Err(
+                "VU 미터 스킨이 없습니다. plugins/vumeter 폴더에 AIMP VU 스킨(.zip 또는 폴더)을 넣으세요."
+                    .to_string(),
+            );
+        }
+        let saved = self.settings.vumeter_skin.as_deref();
+        let mut candidates: Vec<&VuMeterSkinInfo> = skins.iter().collect();
+        if let Some(saved) = saved {
+            let saved_lower = saved.to_ascii_lowercase();
+            if let Some(index) = candidates
+                .iter()
+                .position(|info| info.id.eq_ignore_ascii_case(&saved_lower))
+            {
+                let chosen = candidates.remove(index);
+                candidates.insert(0, chosen);
+            }
+        }
+        let mut last_error: Option<String> = None;
+        for info in candidates {
+            match vumeter::load_skin(plugins_dir.as_deref(), &info.id) {
+                Ok(bundle) => {
+                    return Ok(VuMeterSkinsResponse {
+                        active_skin: bundle.id.clone(),
+                        bundle,
+                        skins,
+                    });
+                }
+                Err(error) => last_error = Some(error),
+            }
+        }
+        Err(last_error.unwrap_or_else(|| "VU 미터 스킨을 불러오지 못했습니다.".to_string()))
+    }
+
+    /// Validates and selects an analog VU meter skin, persists the choice, and
+    /// returns its image/config bundle.
+    pub fn set_vumeter_skin(
+        &mut self,
+        plugin_id: &str,
+        skin_id: &str,
+    ) -> Result<VuMeterSkinBundle, String> {
+        self.ensure_vumeter_plugin(plugin_id)?;
+        let plugins_dir = self.plugins_dir();
+        let wanted = skin_id.to_ascii_lowercase();
+        let skins = vumeter::list_skins(plugins_dir.as_deref());
+        if !skins.iter().any(|info| info.id == wanted) {
+            return Err(format!("VU 미터 스킨을 찾을 수 없습니다: {skin_id}"));
+        }
+        let bundle = vumeter::load_skin(plugins_dir.as_deref(), &wanted)?;
+        self.settings.vumeter_skin = Some(bundle.id.clone());
+        self.save_settings();
+        Ok(bundle)
+    }
+
     /// Validates the skin (existence, schema, assets) and activates it.
-    pub fn set_skin(&mut self, id: &str) -> Result<(), String> {
-        if id != skins::DEFAULT_SKIN_ID {
+    pub fn set_skin(&mut self, id: &str) -> Result<(), String> {        if id != skins::DEFAULT_SKIN_ID {
             skins::load_bundle(self.skins_dir().as_deref(), id)?;
         }
         self.active_skin = id.to_string();

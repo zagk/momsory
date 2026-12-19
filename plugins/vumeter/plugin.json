@@ -1,0 +1,9 @@
+{
+  "abiVersion": 1,
+  "id": "vumeter",
+  "name": "아날로그 VU 미터",
+  "version": "0.1.0",
+  "author": "momsory",
+  "description": "AIMP 아날로그 VU 미터 스킨을 재생 영역에 표시합니다. vumeter 폴더의 meter1.zip, meter2.zip … 또는 압축을 풀지 않은 채 읽을 수 있는 .zip/폴더 스킨을 사용하며, 미터를 우클릭해 스킨을 바꿀 수 있습니다. (내장 VU 플러그인)",
+  "kind": "vumeter"
+}

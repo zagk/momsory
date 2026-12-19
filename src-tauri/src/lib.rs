@@ -623,6 +623,23 @@ async fn find_cover_for_track(
 }
 
 #[tauri::command]
+fn get_vumeter_skins(
+    state: State<'_, CoreState>,
+    plugin_id: String,
+) -> Result<app_core::VuMeterSkinsResponse, String> {
+    lock_core(&state)?.get_vumeter_skins(&plugin_id)
+}
+
+#[tauri::command]
+fn set_vumeter_skin(
+    state: State<'_, CoreState>,
+    plugin_id: String,
+    skin_id: String,
+) -> Result<app_core::VuMeterSkinBundle, String> {
+    lock_core(&state)?.set_vumeter_skin(&plugin_id, &skin_id)
+}
+
+#[tauri::command]
 fn set_replay_gain_mode(
     state: State<'_, CoreState>,
     mode: ReplayGainMode,
@@ -1053,6 +1070,8 @@ pub fn run() {
             get_visualizer_script,
             find_cover_for_track,
             shape::set_window_shape,
+            get_vumeter_skins,
+            set_vumeter_skin,
             set_replay_gain_mode,
             quit_app,
             set_watch_folders,

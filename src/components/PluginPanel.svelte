@@ -34,7 +34,7 @@
   <div class="plugin-card" role="dialog" aria-modal="true" aria-label="플러그인 관리">
     <header class="card-head">
       <div class="card-title">
-        <span class="head-badge">WASM · WORKER · ACTION</span>
+        <span class="head-badge">WASM · WORKER · ACTION · VU</span>
         <strong>플러그인</strong>
         <span class="count">{enabledCount} / {player.state.plugins.length} 사용 중</span>
       </div>
@@ -57,7 +57,7 @@
                   {:else}
                     <span class="badge user">사용자</span>
                   {/if}
-                  <span class="badge kind">{plugin.kind === "visualizer" ? "VIS" : plugin.kind === "action" ? "ACTION" : "DSP"}</span>
+                  <span class="badge kind">{plugin.kind === "visualizer" ? "VIS" : plugin.kind === "action" ? "ACTION" : plugin.kind === "vumeter" ? "VU" : "DSP"}</span>
                 </div>
                 <div class="plugin-desc">{plugin.description ?? "설명이 없습니다."}</div>
                 <div class="plugin-meta">
@@ -76,7 +76,11 @@
                   ? plugin.enabled
                     ? "기본 스펙트럼으로 되돌리기"
                     : "이 시각화 사용"
-                  : plugin.kind === "action"
+                  : plugin.kind === "vumeter"
+                    ? plugin.enabled
+                      ? "기본 스펙트럼으로 되돌리기"
+                      : "아날로그 VU 미터 표시 (표시된 미터 우클릭: 스킨 변경)"
+                    : plugin.kind === "action"
                     ? plugin.enabled
                       ? "우클릭 메뉴에서 이 작업 숨기기"
                       : "우클릭 메뉴에 이 작업 추가"
@@ -124,11 +128,13 @@
       <div>
         사용자 플러그인:
         <code>%APPDATA%\com.momsory.desktop\plugins\&lt;id&gt;\plugin.json</code> +
-        <code>.wasm</code>(DSP) · <code>.js</code>(시각화) · <code>action</code>(우클릭 작업)
+        <code>.wasm</code>(DSP) · <code>.js</code>(시각화) · <code>action</code>(우클릭 작업) ·
+        <code>vumeter/*.zip</code>(아날로그 VU 스킨)
       </div>
       <div>
         DSP: wasmtime 샌드박스(가져오기 없음 · 연료 제한 · 실패 시 자동 우회) / 시각화: Web Worker(문서·Tauri
-        API 접근 불가, Canvas 명령만 반환) / ACTION: 선언형 우클릭 메뉴 + 내장 기능(앨범 커버 찾기 등)
+        API 접근 불가, Canvas 명령만 반환) / ACTION: 선언형 우클릭 메뉴 + 내장 기능(앨범 커버 찾기 등) /
+        VU: AIMP 아날로그 VU 스킨(<code>plugins\vumeter</code>의 zip·폴더, 압축 해제 없이 읽기, 미터 우클릭으로 스킨 변경)
       </div>
     </footer>
   </div>

@@ -1,11 +1,12 @@
 //! Plugin discovery for the player.
 //!
 //! Built-in plugins are embedded (one DSP example WASM + one visualizer JS
-//! example + one declarative action plugin). User plugins live in
+//! example + one declarative action plugin + one analog VU meter plugin). User plugins live in
 //! `<app config>/plugins/<id>/plugin.json`:
 //! - kind "dsp": a WASM module (`wasm` path) loaded into wasmtime
 //! - kind "visualizer": a JS file (`entry` path) run in a Web Worker sandbox
 //! - kind "action": declarative right-click action (`action`, `menuLabel`)
+//! - kind "vumeter": AIMP analog VU meter skins read from `vumeter/` folder
 //! Invalid user plugins are skipped silently.
 
 use std::collections::BTreeMap;
@@ -23,6 +24,8 @@ pub const BUILTIN_VISUALIZER_JS: &str =
     include_str!("../../../plugins/example-visualizer/visualizer.js");
 pub const BUILTIN_COVER_FINDER_MANIFEST: &str =
     include_str!("../../../plugins/album-cover-finder/plugin.json");
+pub const BUILTIN_VUMETER_MANIFEST: &str =
+    include_str!("../../../plugins/vumeter/plugin.json");
 pub const ACTION_COVER_FINDER: &str = "cover-finder";
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -116,6 +119,13 @@ pub fn discover_plugins(plugins_dir: Option<&Path>) -> Vec<DiscoveredPlugin> {
             source: Source::Declarative,
         });
     }
+    if let Ok(manifest) = PluginManifest::parse(BUILTIN_VUMETER_MANIFEST) {
+        plugins.push(DiscoveredPlugin {
+            manifest,
+            built_in: true,
+            source: Source::Declarative,
+        });
+    }
 
     if let Some(dir) = plugins_dir {
         if let Ok(entries) = fs::read_dir(dir) {
@@ -158,7 +168,7 @@ pub fn discover_plugins(plugins_dir: Option<&Path>) -> Vec<DiscoveredPlugin> {
                         }
                         Source::JsFile(entry_path)
                     }
-                    "action" => Source::Declarative,
+                    "action" | "vumeter" => Source::Declarative,
                     _ => continue,
                 };
                 user_plugins.push(DiscoveredPlugin {

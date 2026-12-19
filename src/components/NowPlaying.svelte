@@ -6,6 +6,11 @@
   import VisualizerHost from "./VisualizerHost.svelte";
 
   const track = $derived(player.state.currentTrack);
+  const vuActive = $derived(
+    player.state.plugins.some(
+      (plugin) => plugin.id === player.state.activeVisualizer && plugin.kind === "vumeter",
+    ),
+  );
 
   const statusLabel = $derived(
     player.state.status === "playing"
@@ -119,7 +124,7 @@
     {/if}
   </div>
 
-  <div class="np-spectrum" data-tauri-drag-region="true">
+  <div class="np-spectrum" class:analog={vuActive}>
     <VisualizerHost />
   </div>
 </section>
@@ -392,8 +397,14 @@
   }
 
   @media (max-width: 1080px) {
-    .np-spectrum {
+    .np-spectrum:not(.analog) {
       display: none;
+    }
+  }
+
+  @media (max-width: 760px) {
+    .np-spectrum.analog :global(.vu-analog) {
+      width: 170px;
     }
   }
 
