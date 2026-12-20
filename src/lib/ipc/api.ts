@@ -32,6 +32,8 @@ export const api = {
     invoke<number>("add_library_paths_to_playlist", { paths }),
   playLibraryPath: (path: string) => invoke<void>("play_library_path", { path }),
   readCover: (path: string) => invoke<ArrayBuffer | number[]>("read_cover", { path }),
+  readCoverThumb: (path: string, maxSide?: number) =>
+    invoke<ArrayBuffer | number[]>("read_cover_thumb", { path, maxSide }),
   playIndex: (index: number) => invoke<void>("play_index", { index }),
   togglePause: () => invoke<void>("toggle_pause"),
   nextTrack: () => invoke<void>("next_track"),

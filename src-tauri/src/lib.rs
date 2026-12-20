@@ -3,7 +3,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use app_core::{
-    read_cover_bytes, AppCore, AppearanceScope, AppearanceSettings, CustomTemplate, LayoutConfig,
+    read_cover_bytes, read_cover_thumb_bytes, AppCore, AppearanceScope, AppearanceSettings,
+    CustomTemplate, LayoutConfig, COVER_THUMB_MAX_SIDE,
     LibraryView, PlayerState, PlaylistView, RepeatMode, ReplayGainMode, SkinBundle, SortKey,
     TickResult, Track,
 };
@@ -281,6 +282,18 @@ fn spawn_add_paths(app: tauri::AppHandle, paths: Vec<String>, target: &str) -> R
 #[tauri::command]
 fn read_cover(path: String) -> Result<tauri::ipc::Response, String> {
     read_cover_bytes(&path).map(tauri::ipc::Response::new)
+}
+
+/// Downscaled cover thumbnail for the UI (keeps renderer memory bounded).
+/// Runs on the blocking pool so image decoding never stalls the window.
+#[tauri::command]
+async fn read_cover_thumb(path: String, max_side: Option<u32>) -> Result<tauri::ipc::Response, String> {
+    let max_side = max_side.unwrap_or(COVER_THUMB_MAX_SIDE);
+    tauri::async_runtime::spawn_blocking(move || {
+        read_cover_thumb_bytes(&path, max_side).map(tauri::ipc::Response::new)
+    })
+    .await
+    .map_err(|error| format!("커버 썸네일 작업 실패: {error}"))?
 }
 
 #[tauri::command]
@@ -1078,6 +1091,7 @@ pub fn run() {
             add_library_paths_to_playlist,
             play_library_path,
             read_cover,
+            read_cover_thumb,
             play_index,
             toggle_pause,
             next_track,

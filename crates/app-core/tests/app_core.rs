@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use app_core::{
-    read_cover_bytes, run_add_paths_scan, AppCore, AppearanceScope, AppearanceSettings,
+    read_cover_bytes, read_cover_thumb_bytes, run_add_paths_scan, AppCore, AppearanceScope, AppearanceSettings,
     LayoutConfig, LayoutDirection, LayoutNode, LayoutSize, LibraryView, PanelId, PlaybackStatus,
     PlaylistView, RepeatMode, ReplayGainMode, ScanProgress, SmartPlaylist, SortKey,
     DEFAULT_THUMBNAIL_SCALE, DEFAULT_TITLE_COLOR, DEFAULT_TITLE_SIZE, DEFAULT_TRACK_COLOR,
@@ -4089,6 +4089,52 @@ fn set_layout_validates_presets_and_persists() {
     assert!(restored.layout.panel_hidden(PanelId::Playlist));
     assert_eq!(restored.library_width, 220.0);
     assert!(restored.library_hidden && restored.playlist_hidden);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn cover_thumbnails_downscale_large_raster_and_preserve_small_or_invalid_images() {
+    let root = unique_root("cover-thumb-test");
+    fs::create_dir_all(&root).expect("root");
+
+    let large = root.join("large.png");
+    let pixels = image::RgbImage::from_fn(1600, 800, |x, y| {
+        image::Rgb([(x % 256) as u8, (y % 256) as u8, ((x * 7 + y * 13) % 256) as u8])
+    });
+    image::DynamicImage::ImageRgb8(pixels)
+        .save(&large)
+        .expect("save large png");
+    let thumb = read_cover_thumb_bytes(large.to_str().unwrap(), 512).expect("large thumb");
+    assert!(thumb.starts_with(&[0xff, 0xd8]), "large raster becomes JPEG");
+    let decoded = image::load_from_memory(&thumb).expect("decode thumb");
+    assert_eq!((decoded.width(), decoded.height()), (512, 256));
+    let large_bytes = fs::metadata(&large).expect("large metadata").len();
+    assert!(thumb.len() < large_bytes as usize);
+
+    let small = root.join("small.png");
+    let pixels = image::RgbImage::from_pixel(64, 48, image::Rgb([10, 20, 30]));
+    image::DynamicImage::ImageRgb8(pixels)
+        .save(&small)
+        .expect("save small png");
+    let original = fs::read(&small).expect("read small");
+    assert_eq!(
+        read_cover_thumb_bytes(small.to_str().unwrap(), 640).expect("small thumb"),
+        original,
+        "images within the limit are returned untouched"
+    );
+
+    let broken = root.join("broken.png");
+    fs::write(&broken, b"\x89PNG\r\n\x1a\nfake-cover").expect("write broken");
+    assert_eq!(
+        read_cover_thumb_bytes(broken.to_str().unwrap(), 64).expect("broken thumb"),
+        b"\x89PNG\r\n\x1a\nfake-cover",
+        "undecodable files fall back to raw bytes"
+    );
+
+    let not_image = root.join("notes.txt");
+    fs::write(&not_image, "hi").expect("write notes");
+    assert!(read_cover_thumb_bytes(not_image.to_str().unwrap(), 640).is_err());
 
     let _ = fs::remove_dir_all(&root);
 }

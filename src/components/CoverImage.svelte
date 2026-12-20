@@ -1,5 +1,10 @@
 <script lang="ts">
-  import { getCachedCover, loadCover } from "../lib/covers";
+  import {
+    getCachedCover,
+    loadCover,
+    releaseCover,
+    retainCover,
+  } from "../lib/covers";
   import { player } from "../lib/player.svelte";
 
   let {
@@ -19,12 +24,34 @@
     frameRadius?: number;
   } = $props();
   let url = $state<string | null>(null);
+  let host: HTMLDivElement | undefined = $state();
+  let visible = $state(false);
+
+  // Only load/keep artwork while the cover is near the viewport so long
+  // library grids do not keep every album bitmap decoded at once.
+  $effect(() => {
+    if (!host) return;
+    if (typeof IntersectionObserver === "undefined") {
+      visible = true;
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[entries.length - 1];
+        if (entry) visible = entry.isIntersecting;
+      },
+      { rootMargin: "250px" },
+    );
+    observer.observe(host);
+    return () => observer.disconnect();
+  });
 
   $effect(() => {
     // Re-run after the cover-finder plugin rewrites an existing cover file.
     void player.coverRevision;
-    const current = path;
+    const current = visible ? path : null;
     let cancelled = false;
+    if (current) retainCover(current);
     const cached = current ? getCachedCover(current) : null;
     url = cached ?? null;
     if (current && cached === undefined) {
@@ -34,6 +61,7 @@
     }
     return () => {
       cancelled = true;
+      if (current) releaseCover(current);
     };
   });
 
@@ -41,6 +69,7 @@
 </script>
 
 <div
+  bind:this={host}
   class="cover"
   class:has-image={url !== null}
   class:vinyl

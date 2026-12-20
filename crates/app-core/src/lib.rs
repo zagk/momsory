@@ -8,8 +8,10 @@ use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
+use std::io::Cursor;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use audio_core::{
@@ -39,6 +41,39 @@ pub use skins::{SkinBundle, SkinInfo};
 const AUDIO_EXTENSIONS: &[&str] = &["mp3", "flac", "wav", "ogg", "oga", "m4a", "aac"];
 const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp", "bmp", "gif"];
 const MAX_COVER_BYTES: u64 = 12 * 1024 * 1024;
+/// Longest edge (px) of cover thumbnails sent to the WebView.
+pub const COVER_THUMB_MAX_SIDE: u32 = 512;
+const COVER_THUMB_QUALITY: u8 = 82;
+/// At most this many thumbnails are read/decoded at once so a fast scroll
+/// through cover-heavy folders cannot spike memory with parallel decodes.
+const COVER_THUMB_CONCURRENCY: usize = 2;
+static COVER_THUMB_SLOTS: OnceLock<(Mutex<usize>, Condvar)> = OnceLock::new();
+
+struct CoverThumbSlot;
+
+impl CoverThumbSlot {
+    fn acquire() -> Self {
+        let (lock, ready) = COVER_THUMB_SLOTS.get_or_init(|| (Mutex::new(0), Condvar::new()));
+        let mut active = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        while *active >= COVER_THUMB_CONCURRENCY {
+            active = ready
+                .wait(active)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+        *active += 1;
+        CoverThumbSlot
+    }
+}
+
+impl Drop for CoverThumbSlot {
+    fn drop(&mut self) {
+        if let Some((lock, ready)) = COVER_THUMB_SLOTS.get() {
+            let mut active = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            *active = active.saturating_sub(1);
+            ready.notify_one();
+        }
+    }
+}
 /// Left library pane width limits (px); the pane is resizable by dragging its edge.
 pub const MIN_LIBRARY_WIDTH: f32 = 220.0;
 pub const MAX_LIBRARY_WIDTH: f32 = 560.0;
@@ -4716,6 +4751,45 @@ pub fn read_cover_bytes(path: &str) -> Result<Vec<u8>, String> {
         return Err("커버 이미지가 너무 큽니다".into());
     }
     fs::read(path).map_err(|e| format!("커버 이미지를 읽을 수 없습니다: {e}"))
+}
+
+/// Reads a cover for display, shrinking large raster artwork to a JPEG
+/// thumbnail no larger than `max_side` pixels on its longest edge. Small
+/// images, SVGs and undecodable files are returned as-is so the UI can sniff
+/// the format and render them directly.
+pub fn read_cover_thumb_bytes(path: &str, max_side: u32) -> Result<Vec<u8>, String> {
+    let _slot = CoverThumbSlot::acquire();
+    let raw = read_cover_bytes(path)?;
+    let max_side = max_side.clamp(64, 2048);
+    let Ok(reader) = image::ImageReader::new(Cursor::new(&raw)).with_guessed_format() else {
+        return Ok(raw);
+    };
+    let Ok((width, height)) = reader.into_dimensions() else {
+        return Ok(raw);
+    };
+    if width == 0 || height == 0 || width.max(height) <= max_side {
+        return Ok(raw);
+    }
+    let Ok(image) = image::load_from_memory(&raw) else {
+        return Ok(raw);
+    };
+    let scale = max_side as f64 / width.max(height) as f64;
+    let target_width = ((width as f64 * scale).round() as u32).max(1);
+    let target_height = ((height as f64 * scale).round() as u32).max(1);
+    let resized = image
+        .resize(
+            target_width,
+            target_height,
+            image::imageops::FilterType::Lanczos3,
+        )
+        .to_rgb8();
+    let mut encoded = Vec::new();
+    let mut encoder =
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, COVER_THUMB_QUALITY);
+    if encoder.encode_image(&resized).is_err() {
+        return Ok(raw);
+    }
+    Ok(encoded)
 }
 
 fn sanitize_line(value: &str) -> String {

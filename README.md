@@ -26,7 +26,7 @@
 - 재생 상태, 대기열, 현재 인덱스, 볼륨, 오류
 - **폴더/파일 추가**: 재귀 스캔, 중복 제거, 여러 소스 누적. 트랙·폴더 라벨·커버 경로 포함
 - **폴더 커버 자동 인식**: 폴더 내 이미지(jpg/jpeg/png/webp/bmp/gif)에서 `cover` → `folder` → `front` → `album` → `artwork` → `thumb` → 이름순 우선 선택. 하위 폴더에 이미지가 없으면 상위(소스 루트까지) 커버 상속
-- 커버 바이트 제공(`read_cover_bytes`): 이미지 확장자 검증 + 12MB 제한
+- 커버 바이트 제공(`read_cover_bytes`): 이미지 확장자 검증 + 12MB 제한. 표시용 `read_cover_thumb_bytes`는 512px 이하 JPEG 썸네일로 축소(원본이 작거나 디코드 불가면 원본 유지, 동시 2개로 제한)해 WebView 메모리 증가를 막음
 - **재생 모드**: 반복(off/all/one), 셔플(Fisher-Yates, 현재 곡 기준 순서)
 - **ReplayGain 모드**: `off`/`track`/`album` (설정 저장). 태그에서 `ReplayGainTrackGain/Peak`, `ReplayGainAlbumGain/Peak` 파싱(`"-7.13 dB"` 등), 앨범 모드는 앨범 태그가 없으면 트랙 태그로 폴백. 재생 시작·모드 변경·갭리스 다음 곡 예약 시 각 트랙의 선형 게인을 계산해 엔진에 전달
 - **갭리스 예약/핸드오프**: 현재 곡 재생 시 다음 곡(반복/셔플 규칙 반영: 한 곡 반복은 같은 곡, 전체 반복은 순환)의 경로·게인·serial을 미리 예약. `TrackAdvanced` 이벤트로 받은 경계 프레임에 재생이 도달하면 UI의 현재 곡/셔플 위치를 전환하고 그 다음 곡을 이어서 예약. 시크·큐 변경·반복/셔플 변경 시 예약을 갱신
@@ -116,8 +116,8 @@
 
 ### Tauri — `src-tauri` (얇은 어댑터)
 - 호스트 루프 ~30Hz: `tick()` 호출 → `player:state`(변경 시), `player:position`(~10Hz 앵커), `player:spectrum`(재생 중 32밴드)
-- 커맨드 72개:
-  `get_state`, `add_paths`, `add_library_paths`, `add_playlist_paths`, `add_library_paths_to_playlist`, `play_library_path`, `read_cover`, `play_index`, `toggle_pause`, `next_track`, `prev_track`,
+- 커맨드 73개:
+  `get_state`, `add_paths`, `add_library_paths`, `add_playlist_paths`, `add_library_paths_to_playlist`, `play_library_path`, `read_cover`, `read_cover_thumb`, `play_index`, `toggle_pause`, `next_track`, `prev_track`,
   `stop`, `seek`, `set_volume`, `set_repeat_mode`, `set_shuffle`, `set_eq_enabled`, `set_eq_gains`,
   `set_playlist_view`, `set_library_view`, `set_layout`, `open_skin_editor_window`, `set_library_width`, `set_library_hidden`, `set_playlist_hidden`, `set_library_folder_order`, `set_appearance`, `set_close_to_tray`,
   `set_track_color`, `set_confirm_delete`, `set_delete_to_trash`, `set_portable_storage`, `delete_track`, `delete_folder`, `delete_library_track`, `delete_library_folder`, `remove_source`, `remove_all_sources`, `set_spectrum_active`, `clear_error`, `move_track`, `move_folder`, `reveal_in_explorer`, `sort_queue`, `search_tracks`, `save_smart_playlist`, `delete_smart_playlist`,
@@ -125,7 +125,7 @@
   `set_plugin_enabled`, `set_plugin_param`, `get_visualizer_script`, `find_cover_for_track`, `get_vumeter_skins`, `set_vumeter_skin`, `set_replay_gain_mode`,
   `quit_app`, `set_watch_folders`, `get_autostart`, `set_autostart`,
   `app_version`, `check_update`, `install_update`, `cancel_scan`, `save_custom_template`, `delete_custom_template`
-- `read_cover`은 `tauri::ipc::Response`로 원시 이미지 바이트를 반환 → JS에서 `ArrayBuffer`/Blob URL
+- `read_cover`은 `tauri::ipc::Response`로 원시 이미지 바이트를 반환 → JS에서 `ArrayBuffer`/Blob URL. `read_cover_thumb(path, maxSide?)`는 블로킹 풀에서 512px 이하 JPEG 썸네일을 만들어 반환하고, `CoverImage`는 뷰포트 근처에 보일 때만 로드하고 벗어나면 해제하며 Blob URL LRU 캐시(최대 24개/8MB, `revokeObjectURL`)를 유지
 - `get_skin_bundle`은 활성 스킨의 매니페스트와 에셋(data URL)을 돌려줌 → WebView는 파일시스템 접근 없음
 - **테두리 없는 투명 창(타이틀 바 제거, `decorations: false`, `transparent: true`, `shadow: false`)**: Windows 기본 상단 타이틀 바와 창 외곽 프레임/배경 사각 박스를 제거하고(`html`/`body`/`#app` 배경 투명, 둥근 패널만 페인트), 패널 사이 여백·창 바깥 패딩으로 데스크톱이 그대로 비칩니다(스킨/모던 모두). 사이드바 브랜드 헤더에 **드래그 영역**(`data-tauri-drag-region` — 브랜드/텍스트)과 **최소화(`─`)·닫기(`✕`)** 커스텀 버튼을 둠. `@tauri-apps/api/window`의 `minimize()`/`close()`/`startDragging()`/`isMaximized()`/`toggleMaximize()`를 사용하며 `capabilities/default.json`에 `core:window:allow-close`/`allow-minimize`/`allow-start-dragging`/`allow-start-resize-dragging`/`allow-toggle-maximize`/`allow-is-maximized` 권한 추가. 닫기 버튼은 네이티브 close 핸들러를 타서 `종료 시 트레이` 설정을 그대로 따름(켜짐 → 숨김, 끄짐 → 완전 종료). 투명 창에서도 `WS_THICKFRAME` 리사이즈 프레임은 유지되어 실제 마우스로 오른쪽 경계 -80px·아래 경계 +50px 리사이즈 확인. 추가로 우측 아래 모서리에 대각선 그립(`.window-resize-grip`, 22×22, `nwse-resize` 커서, `aria-label="창 크기 조절 (오른쪽 아래)"`)을 두어 `getCurrentWindow().startResizeDragging("SouthEast")`로 항상 모서리 크기 조절이 가능(실제 마우스 드래그 +70,+40으로 창 확대 확인, Odyssey 크롬에서도 테마 색 적용)
 - **시스템 트레이** (`tray-icon`, `종료 시 트레이` 설정 연동): **켜짐**이면 트레이 아이콘을 만들고 아이콘 좌클릭 → 창 복원·포커스, 메뉴(열기 / 재생·일시정지 / 다음 곡 / 이전 곡 / 종료), 창 닫기(Alt+F4 포함)는 종료하지 않고 **트레이로 숨김** — 종료는 트레이 "종료" 메뉴 또는 `Ctrl+Q`(창 상태 저장 후 종료). **끄짐**이면 트레이 아이콘을 제거(`remove_tray_by_id`)하고 창 닫기 요청 시 `exit_app`으로 완전 종료. `set_close_to_tray` 커맨드가 즉시 트레이 생성/제거를 동기화하고 상태 스냅샷을 보냄(`[tray] 트레이 아이콘 표시/제거` 로그)
@@ -443,12 +443,12 @@ cargo test -p momsory --lib
 target\debug\skin.exe validate skins\modern
 ```
 
-> 현재 자동 테스트 **108개 통과**: `app-core` 65(단위 16 + 통합 49), `audio-core` 12, `skin-core` 22, `plugin-host` 6, `momsory` 라이브러리 3(SMTC). `npm run check` 0 errors / 0 warnings.
+> 현재 자동 테스트 **109개 통과**: `app-core` 66(단위 16 + 통합 50), `audio-core` 12, `skin-core` 22, `plugin-host` 6, `momsory` 라이브러리 3(SMTC). `npm run check` 0 errors / 0 warnings.
 - `audio-core` 테스트는 실제 출력 장치가 필요하며, 볼륨 0으로 생성한 WAV를 재생해
   디코딩→리샘플→EQ→스펙트럼→출력→종료→일시정지→시크를 검증합니다.
 - `audio-core`의 ReplayGain 단위 테스트(감쇠 변환·피크 리미팅·부스트 무시), 갭리스 E2E(예약한 다음 WAV가 같은 ring에서 이어지고 `TrackAdvanced` 경계가 맞으며 첫 스트림에 `TrackEnded`가 오지 않음, 경계 후 위치 리셋), 플러그인 체인 E2E를 포함합니다.
 - `app-core` 테스트는 임시 폴더에 WAV/이미지를 만들어 다중 폴더 추가, 커버 인식(하위 폴더 상속 포함),
-  중복 제거, 자동 다음 곡, 순서 변경, 곡/폴더 제거 후 재시작 복원, M3U 저장, 상대경로 M3U 불러오기, M3U 저장·열기 경로 기억·재시작 복원·사라진 파일 정리(`m3u_history_remembers_saved_and_opened_files_and_prunes_missing`), M3U 가져오기의 재생목록 전용 추가·재스캔/재시작 유지(`m3u_import_adds_playlist_only_tracks_that_survive_rescan_and_restart`),
+  중복 제거, 자동 다음 곡, 순서 변경, 곡/폴더 제거 후 재시작 복원, M3U 저장, 상대경로 M3U 불러오기, M3U 저장·열기 경로 기억·재시작 복원·사라진 파일 정리(`m3u_history_remembers_saved_and_opened_files_and_prunes_missing`), M3U 가져오기의 재생목록 전용 추가·재스캔/재시작 유지(`m3u_import_adds_playlist_only_tracks_that_survive_rescan_and_restart`), 큰 커버 축소·작은/손상 이미지 원본 유지(`cover_thumbnails_downscale_large_raster_and_preserve_small_or_invalid_images`),
   모드/EQ/뷰 설정 저장, ReplayGain 모드 선택·저장·재시작 복원, 갭리스 자동 진행(경계 전환 후 최종 종료), 스킨 로딩(내장/사용자/폴백), 스킨 메이커 저장(검증·에셋 기록·예약 id 거부·덮어쓰기)을 검증합니다.
 - `skin-core` 테스트는 내장 스킨 검증, 포맷 왕복/멱등성, 오류 진단 코드·경로·힌트, Animator/disabledResource 검증, **Image 9-slice 인셋 검증·프리뷰 렌더**(너무 큰 인셋/음수/리소스 없음 오류), 에셋 누락 검사, 카탈로그를 검증합니다. 컨테이너/앵커 관련으로는 **중첩 Container·anchor 검증**(자식 경계 초과 경로, 트리 전체 id 중복, 중복 앵커 엣지, 음수 radius, 잘못된 엣지/누락 children 파싱 오류, 기본 앵커 생략·포맷 왕복/멱등성), **중첩 깊이 제한**(`CONTAINER_TOO_DEEP`), **앵커 레이아웃 재계산**(늘이기·우하단 고정·가운데·기본 고정·최소 1px, `resize_skin` 시 중첩 컨테이너 자식까지 재귀, 재계산 후 검증 통과), **중첩 컨테이너 프리뷰 렌더**(기본 400×240 및 `resize_skin` 후 520×300 PNG 치수·변화 확인), **프리뷰 상태/프레임 픽스처**(`preview_state_and_animator_frame_fixtures`: playing/paused/stopped와 frame 0/2/5%4에 따른 Animator 프레임 색 픽셀, playing일 때 alternate 아이콘 픽셀, 상태별 PNG 차이, `PreviewState::parse`)를 포함합니다.
 - `app-core`의 액션 플러그인 테스트는 `album-cover-finder` 내장 메타데이터(kind `action`, action `cover-finder`, menuLabel `커버 찾기`), `actionPluginsEnabled` 저장·재시작 복원, DSP 체인과 독립적인 활성화, 플러그인 비활성 시 `cover_query_for_track`/`apply_downloaded_cover` 거부, 다운로드 커버의 `cover.jpg` 저장·같은 폴더 곡 전체 `cover_path` 갱신·상태 dirty 표시를 검증합니다. `cover_finder` 단위 테스트는 앨범/곡 검색 폴백, 유사도 기반 결과 선택, 100→600 아트워크 URL 승격, 이미지 매직 검증, 로컬 HTTP 서버를 통한 검색·다운로드·저장을 검증합니다.
@@ -673,6 +673,10 @@ target\debug\skin.exe validate skins\modern
     - 목록의 `open.m3u` 클릭 → 메뉴 닫힘·큐 `["b1.wav","a1.wav"]` 복원·재생 시작 없음(정지 유지), `M3U 파일` 목록은 파일명+폴더 순으로 표시(각 항목 `role=menuitem`, `aria-label="… M3U 파일 열기"`)
     - 실행 중 `save-b.m3u` 삭제 후 메뉴 열기 → `sync_m3u_paths`가 목록·상태·설정에서 제거(`open.m3u`,`save-a.m3u`만 남음). `late.m3u` 열기 → `["late.m3u","open.m3u","save-a.m3u"]` 등록·큐 `["b1.wav","a1.wav","a2.wav"]` 유지(폴더 재스캔으로 사라지지 않음), 빈/없는 M3U 실패는 미등록
     - 재시작(포트 9334): `portable=true`, 시작 시 사라진 `save-a.m3u` 자동 정리로 `["late.m3u","open.m3u"]` 복원, 메뉴 `M3U 파일` 목록 2개·큐/라이브러리 유지, 제목 메뉴 팝오버가 뷰포트 안에 표시. 3개 페이즈 모든 체크 통과·실패 0
+  - 37차(커버 썸네일·LRU·지연 로드 메모리 절감 A/B): 디버그 앱 포터블 픽스처 48앨범(각 1600×1600·2.2MB `cover.jpg` + WAV, 총 ~107MB) + CDP + 구/신 exe 비교(창 상태 백업/복구, 사용자 `settings.json` SHA-256 유지 확인):
+    - 구 exe(원본 커버): 기준선(빈 라이브러리) 389.3MB WS/249.9MB private → 48앨범 그리드 스크롤 후 586.0MB/439.8MB, 커버 증가분 **+196.7MB WS/+189.9MB private**(렌더러 +67MB, 브라우저 +108MB, `.lib-tile img` 48개)
+    - 신 exe(`read_cover_thumb` 512px JPEG·동시 2개 제한·`CoverImage` IntersectionObserver 지연 로드·LRU 24개/8MB): 기준선 386.2MB/251.4MB → 464.1MB/323.4MB, 커버 증가분 **+77.9MB WS/+72.0MB private**(-60%, 화면 밖 타일 `img` 해제·상단 복귀 후 10개만 유지). 두 실행 모두 `portable=true`·48곡 스캔·설치 설정 무변경
+    - `read_cover_thumb` 단일 1600×1600 2.2MB JPEG 호출(디버그 exe): 230ms, 결과 159KB(원본 대비 ~14배), 1600×800 PNG 512px 썸네일 치수·JPEG 매직 단위 테스트 통과
 
 - **옵션 패널 · 보기 방식 · 음악 폴더 관리**:
   - 사이드바 하단의 플러그인·자동 시작·폴더 감시·스킨·업데이트를 모두 **옵션** 모달(`OptionsPanel.svelte`)로 이동(풋터에는 옵션 버튼만, `Space` 힌트 텍스트 제거). 옵션에서 플러그인 관리자·스킨 메이커·업데이트 모달을 열면 옵션은 자동으로 닫힘
@@ -694,7 +698,8 @@ target\debug\skin.exe validate skins\modern
 | 방향 | 이름 | 내용 |
 |---|---|---|
 | UI → Rust | `invoke("add_paths")` | 폴더/오디오 파일 경로 배열을 백그라운드 추가 스캔으로 시작(즉시 반환, 진행률은 `player:state`의 `scanning`/`scanProgress`) |
-| UI → Rust | `invoke("read_cover")` | 이미지 경로 → ArrayBuffer |
+| UI → Rust | `invoke("read_cover")` | 이미지 경로 → 원본 이미지 ArrayBuffer (스킨 리소스 가져오기 등) |
+| UI → Rust | `invoke("read_cover_thumb", { path, maxSide? })` | 이미지 경로 → 512px 이하 JPEG 썸네일 ArrayBuffer (작은 이미지·디코드 불가는 원본) |
 | UI → Rust | `invoke("play_index" / "toggle_pause" / "next_track" / "prev_track" / "stop" / "seek(positionMs)" / "set_volume(volume)")` | 재생 제어 |
 | UI → Rust | `invoke("set_repeat_mode" / "set_shuffle" / "set_eq_enabled" / "set_eq_gains" / "set_playlist_view" / "set_spectrum_active" / "clear_error")` | 모드·EQ·뷰·시각화·오류 |
 | UI → Rust | `invoke("move_track(from, to)")` | 재생목록 순서 변경 |
