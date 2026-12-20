@@ -382,7 +382,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-release.ps1
 #   target\release\bundle\nsis\momsory_0.1.2_x64-setup.exe.sig (업데이터 서명, 약 436바이트)
 ```
 
-- **포터블 릴리스**(`scripts\package-portable.ps1`): `momsory.exe` 옆에 빈 `settings.json`을 두면 앱이 자동으로 실행 파일 폴더 저장 모드로 시작합니다(`settings.json`·`library-index.sqlite3`·`skins/`가 실행 파일과 같은 폴더에 저장, 사용자 플러그인만 `%APPDATA%\com.momsory.desktop\plugins` 유지). `build-release.ps1`은 릴리스 빌드 후 `target\release\momsory_<버전>_portable_x64.zip`도 자동 생성하며, GitHub Actions 릴리스에도 같은 zip을 첨부합니다.
+- **포터블 릴리스**(`scripts\package-portable.ps1`): `momsory.exe` 옆에 빈 `settings.json`을 두면 앱이 자동으로 실행 파일 폴더 저장 모드로 시작합니다(`settings.json`·`library-index.sqlite3`·`skins/`가 실행 파일과 같은 폴더에 저장, 일반 사용자 플러그인만 `%APPDATA%\com.momsory.desktop\plugins` 유지). 포터블 zip에는 `settings.json`·`README.txt`와 함께 사용자 스킨/보조 리소스용 `skins\`·`plugins\` 폴더(각 `README.txt` 포함)가 들어가며, `plugins\vumeter\*.zip`에 추가 VU 미터 스킨을 둘 수 있습니다. `build-release.ps1`은 릴리스 빌드 후 `target\release\momsory_<버전>_portable_x64.zip`도 자동 생성하며, GitHub Actions 릴리스에도 같은 zip을 첨부합니다.
 
 > 기본값(`종료 시 트레이` 켜짐)에서는 트레이 상주 앱이라 창을 닫아도 프로세스가 남습니다. 완전히 종료하려면 트레이 아이콘 우클릭 → **종료** 또는 `Ctrl+Q`. 옵션에서 `종료 시 트레이`를 끄면 트레이 아이콘이 사라지고 창 닫기 시 바로 종료됩니다.
 

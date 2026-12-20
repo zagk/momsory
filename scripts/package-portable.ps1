@@ -30,6 +30,43 @@ try {
     "{`n}`n",
     (New-Object System.Text.UTF8Encoding($false))
   )
+  New-Item -ItemType Directory -Force -Path (Join-Path $staging "skins") | Out-Null
+  New-Item -ItemType Directory -Force -Path (Join-Path $staging "plugins") | Out-Null
+  $skinsReadme = @"
+momsory $Version portable - user skins
+======================================
+
+Built-in Modern and Odyssey Synth skins are embedded in momsory.exe.
+To add a user skin, create a subfolder named after the skin id here:
+
+  .\skins\<skin-id>\skin.json
+  .\skins\<skin-id>\assets\...
+
+The Skin Maker in the app saves new skins into this folder automatically.
+"@
+  [System.IO.File]::WriteAllText(
+    (Join-Path $staging "skins\README.txt"),
+    $skinsReadme,
+    (New-Object System.Text.UTF8Encoding($true))
+  )
+  $pluginsReadme = @"
+momsory $Version portable - optional resources
+==============================================
+
+Built-in plugins (example DSP, example visualizer, album cover finder, analog
+VU meter) are embedded in momsory.exe.
+
+General user plugins are loaded from:
+  %APPDATA%\com.momsory.desktop\plugins\<plugin-id>\plugin.json
+
+This folder next to momsory.exe is scanned for extra VU meter ZIP skins:
+  .\plugins\vumeter\*.zip
+"@
+  [System.IO.File]::WriteAllText(
+    (Join-Path $staging "plugins\README.txt"),
+    $pluginsReadme,
+    (New-Object System.Text.UTF8Encoding($true))
+  )
   $readme = @"
 momsory $Version portable (Windows x64)
 =====================================
@@ -39,8 +76,10 @@ Run momsory.exe from this folder.
 Portable data:
 - settings.json and library-index.sqlite3 are stored in this folder.
 - User skins are stored in .\skins\ (built-in Modern and Odyssey
-  Synth skins are embedded in the executable).
-- User plugins remain in %APPDATA%\com.momsory.desktop\plugins.
+  Synth skins are embedded in the executable). See .\skins\README.txt.
+- The .\plugins\ folder is included for optional resources such as extra
+  VU meter ZIP skins in .\plugins\vumeter\. See .\plugins\README.txt.
+- General user plugins remain in %APPDATA%\com.momsory.desktop\plugins.
 
 Updates:
 - The built-in updater downloads the signed NSIS installer; it installs the
