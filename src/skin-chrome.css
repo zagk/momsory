@@ -243,18 +243,6 @@
   color: color-mix(in srgb, var(--c-text) 10%, var(--c-on-control)) !important;
 }
 
-.app:is([data-chrome="odyssey"], [data-chrome="custom"]) .sidebar .lib-thumb-toggle {
-  background: color-mix(in srgb, var(--c-control) 88%, transparent) !important;
-  border-color: color-mix(in srgb, var(--c-on-control) 24%, transparent) !important;
-  color: var(--od-cream) !important;
-}
-
-.app:is([data-chrome="odyssey"], [data-chrome="custom"]) .sidebar .lib-thumb-toggle:hover {
-  border-color: var(--od-orange) !important;
-  background: color-mix(in srgb, var(--c-control) 94%, transparent) !important;
-  color: var(--od-amber) !important;
-}
-
 .app:is([data-chrome="odyssey"], [data-chrome="custom"]) .sidebar .lib-thumb-tracks {
   background: color-mix(in srgb, var(--c-panel-alt) 82%, var(--c-panel)) !important;
   border-color: color-mix(in srgb, var(--c-border) 24%, transparent) !important;

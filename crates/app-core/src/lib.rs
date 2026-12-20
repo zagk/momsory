@@ -131,9 +131,9 @@ pub enum LibraryView {
     List,
     /// Square folder cover tiles.
     Grid,
-    /// Wide folder rows with the cover as the row background.
-    Thumbnail,
-    /// Wide folder thumbnail rows with a collapsible track list below each one.
+    /// Wide folder thumbnail cards with a collapsible track list below each one.
+    /// Legacy settings saved as `"thumbnail"` are migrated to this view.
+    #[serde(alias = "thumbnail")]
     ThumbnailTracks,
 }
 
@@ -327,7 +327,7 @@ pub struct PlayerState {
     pub eq_enabled: bool,
     pub eq_gains: [f32; EQ_BANDS],
     pub playlist_view: PlaylistView,
-    /// Left library pane presentation: list | grid | thumbnail.
+    /// Left library pane presentation: list | grid | thumbnailTracks.
     pub library_view: LibraryView,
     /// Left library pane width in CSS pixels (resizable by dragging the pane edge).
     pub library_width: f32,
@@ -646,7 +646,7 @@ struct Settings {
     eq_enabled: bool,
     eq_gains: [f32; EQ_BANDS],
     playlist_view: PlaylistView,
-    /// Left library pane presentation: list | grid | thumbnail.
+    /// Left library pane presentation: list | grid | thumbnailTracks.
     library_view: LibraryView,
     /// Left library pane width in CSS pixels (MIN_LIBRARY_WIDTH..=MAX_LIBRARY_WIDTH).
     library_width: f32,

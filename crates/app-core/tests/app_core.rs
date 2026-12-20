@@ -1998,22 +1998,36 @@ fn library_and_playlist_views_persist() {
     let mut reopened = AppCore::new(Some(config.clone())).expect("reopen core");
     assert_eq!(reopened.state().library_view, LibraryView::Grid);
     assert_eq!(reopened.state().playlist_view, PlaylistView::Thumbnail);
-    reopened.set_library_view(LibraryView::Thumbnail).expect("thumbnail library");
+    reopened.set_library_view(LibraryView::ThumbnailTracks).expect("thumbnail tracks library");
     reopened.set_playlist_view(PlaylistView::Masonry).expect("masonry playlist");
     let saved: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&config).expect("read settings")).expect("settings json");
-    assert_eq!(saved["libraryView"], "thumbnail");
+    assert_eq!(saved["libraryView"], "thumbnailTracks");
     assert_eq!(saved["playlistView"], "masonry");
     reopened.set_playlist_view(PlaylistView::Gallery).expect("gallery playlist");
     let saved: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&config).expect("read settings")).expect("settings json");
-    assert_eq!(saved["libraryView"], "thumbnail");
+    assert_eq!(saved["libraryView"], "thumbnailTracks");
     assert_eq!(saved["playlistView"], "gallery");
     let reopened = AppCore::new(Some(config.clone())).expect("reopen again");
-    assert_eq!(reopened.state().library_view, LibraryView::Thumbnail);
+    assert_eq!(reopened.state().library_view, LibraryView::ThumbnailTracks);
     assert_eq!(reopened.state().playlist_view, PlaylistView::Gallery);
 
-    // Settings without the new keys (older files) fall back to the list views.
+    // Legacy settings that still contain the removed `"thumbnail"` library
+    // view load as `thumbnailTracks` and normalize on the next save.
+    fs::write(
+        &config,
+        r#"{"volume":0.5,"skin":"default","libraryView":"thumbnail"}"#,
+    )
+    .expect("legacy thumbnail settings");
+    let mut legacy_thumb = AppCore::new(Some(config.clone())).expect("legacy thumbnail core");
+    assert_eq!(legacy_thumb.state().library_view, LibraryView::ThumbnailTracks);
+    legacy_thumb.set_volume(0.6).expect("save legacy thumbnail core");
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("read settings")).expect("settings json");
+    assert_eq!(saved["libraryView"], "thumbnailTracks");
+
+    // Settings without the view keys (older files) fall back to the list views.
     fs::write(&config, r#"{"volume":0.5,"skin":"default"}"#).expect("legacy settings");
     let legacy = AppCore::new(Some(config)).expect("legacy core");
     assert_eq!(legacy.state().library_view, LibraryView::List);
@@ -3560,6 +3574,25 @@ fn library_thumbnail_tracks_view_persists() {
     assert_eq!(saved["libraryView"], serde_json::json!("thumbnailTracks"));
     let reopened = AppCore::new(Some(config)).expect("reopen");
     assert_eq!(reopened.state().library_view, LibraryView::ThumbnailTracks);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn legacy_library_thumbnail_view_loads_as_thumbnail_tracks() {
+    let root = unique_root("library-legacy-thumbnail-view-test");
+    let config = root.join("config").join("settings.json");
+    fs::create_dir_all(config.parent().expect("config parent")).expect("create config dir");
+    fs::write(
+        &config,
+        r#"{"volume":0.5,"skin":"default","libraryView":"thumbnail"}"#,
+    )
+    .expect("write legacy thumbnail setting");
+    let mut core = AppCore::new(Some(config.clone())).expect("audio device is required");
+    assert_eq!(core.state().library_view, LibraryView::ThumbnailTracks);
+    core.set_library_view(LibraryView::Grid).expect("set grid");
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("read settings")).expect("json");
+    assert_eq!(saved["libraryView"], "grid");
     let _ = fs::remove_dir_all(&root);
 }
 
