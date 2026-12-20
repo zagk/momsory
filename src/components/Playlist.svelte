@@ -753,7 +753,7 @@
         class="g-remove"
         onclick={() => void player.promptDeleteFolder({ key: group.key, title: group.title, count: group.items.length })}
         aria-label={`${group.title} 폴더 삭제`}
-        title="이 폴더의 곡을 휴지통으로 이동"
+        title="삭제"
       >✕</button>
     </div>
 
@@ -790,7 +790,17 @@
   </article>
 {/snippet}
 
-<section class="playlist panel" style={playlistStyle}>
+<section
+  class="playlist panel"
+  class:library-drop-target={player.libraryDragActive}
+  style={playlistStyle}
+>
+  {#if player.libraryDragActive}
+    <div class="library-drop-hint" aria-hidden="true">
+      <span class="library-drop-icon">＋</span>
+      여기에 놓아 재생목록에 추가
+    </div>
+  {/if}
   <header class="playlist-head">
     <button
       type="button"
@@ -1220,7 +1230,7 @@
                   class="tl-remove"
                   onclick={() => void player.promptDeleteTrack(row.item.track, row.item.index)}
                   aria-label={`${row.item.track.title} 삭제`}
-                  title="곡을 휴지통으로 이동"
+                  title="삭제"
                 >✕</button>
               </div>
             {/each}
@@ -1324,7 +1334,7 @@
               class="row-remove"
               onclick={() => void player.promptDeleteTrack(row.track, row.index)}
               aria-label={`${row.track.title} 삭제`}
-              title="곡을 휴지통으로 이동"
+              title="삭제"
             >✕</button>
           </div>
         {/if}
@@ -1339,6 +1349,7 @@
 
 <style>
   .panel {
+    position: relative;
     flex: 1;
     min-height: 0;
     display: flex;
@@ -1347,6 +1358,37 @@
     border: 1px solid var(--border);
     border-radius: var(--radius);
     overflow: hidden;
+  }
+
+  .library-drop-hint {
+    position: absolute;
+    inset: 0;
+    z-index: 90;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    border-radius: var(--radius);
+    border: 2px dashed rgba(255, 164, 43, 0.9);
+    background: rgba(8, 12, 17, 0.78);
+    color: #ffe2b8;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    pointer-events: none;
+    backdrop-filter: blur(2px);
+  }
+
+  .library-drop-icon {
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 8px;
+    background: linear-gradient(135deg, #ffb43a, #ff6a00);
+    color: #1a1208;
+    font-size: 15px;
+    font-weight: 700;
   }
 
   .playlist-head {

@@ -207,6 +207,16 @@ fn add_playlist_paths(app: tauri::AppHandle, paths: Vec<String>) -> Result<(), S
     spawn_add_paths(app, paths, "playlist")
 }
 
+/// Library -> playlist drag: append library tracks (by path) to the playlist
+/// queue only, leaving the library catalog and sources untouched.
+#[tauri::command]
+fn add_library_paths_to_playlist(
+    state: State<'_, CoreState>,
+    paths: Vec<String>,
+) -> Result<usize, String> {
+    lock_core(&state)?.add_library_paths_to_playlist(&paths)
+}
+
 fn spawn_add_paths(app: tauri::AppHandle, paths: Vec<String>, target: &str) -> Result<(), String> {
     let request = {
         let state = app.state::<CoreState>();
@@ -497,6 +507,28 @@ fn delete_folder(
     to_trash: bool,
 ) -> Result<usize, String> {
     lock_core(&state)?.delete_folder_with_mode(&folder_key, to_trash)
+}
+
+/// Deletes one library track: list-only hides it from the library (playlist is
+/// preserved); with `to_trash` the audio file is moved to the Recycle Bin.
+#[tauri::command]
+fn delete_library_track(
+    state: State<'_, CoreState>,
+    path: String,
+    to_trash: bool,
+) -> Result<(), String> {
+    lock_core(&state)?.delete_library_track_with_mode(&path, to_trash)
+}
+
+/// Deletes one library folder group; with `to_trash` its library audio files
+/// are moved to the Recycle Bin first.
+#[tauri::command]
+fn delete_library_folder(
+    state: State<'_, CoreState>,
+    folder_key: String,
+    to_trash: bool,
+) -> Result<usize, String> {
+    lock_core(&state)?.delete_library_folder_with_mode(&folder_key, to_trash)
 }
 
 #[tauri::command]
@@ -1038,6 +1070,7 @@ pub fn run() {
             add_paths,
             add_library_paths,
             add_playlist_paths,
+            add_library_paths_to_playlist,
             play_library_path,
             read_cover,
             play_index,
@@ -1067,6 +1100,8 @@ pub fn run() {
             set_portable_storage,
             delete_track,
             delete_folder,
+            delete_library_track,
+            delete_library_folder,
             remove_source,
             remove_all_sources,
             set_spectrum_active,

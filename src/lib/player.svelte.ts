@@ -183,6 +183,8 @@ class PlayerStore {
   dragActive = $state(false);
   /** Which pane the OS file drag is currently hovering: library / playlist. */
   dragTarget = $state<"library" | "playlist" | null>(null);
+  /** True while dragging a library folder/track over the playlist panel (internal drag). */
+  libraryDragActive = $state(false);
   eqOpen = $state(false);
   /** Transient success notice (e.g. "M3U 저장 완료"). */
   notice = $state<string | null>(null);
@@ -197,7 +199,21 @@ class PlayerStore {
   /** Options (settings) dialog visibility. */
   optionsOpen = $state(false);
   /** Color-change / delete popup opened by right-clicking a song row. */
-  trackMenu = $state<{ track: Track; index: number; x: number; y: number } | null>(null);
+  trackMenu = $state<{
+    track: Track;
+    index: number;
+    x: number;
+    y: number;
+    source: "playlist" | "library";
+  } | null>(null);
+  /** Folder menu opened by right-clicking a library folder/thumbnail. */
+  libraryFolderMenu = $state<{
+    key: string;
+    title: string;
+    count: number;
+    x: number;
+    y: number;
+  } | null>(null);
   /** Global layout preset popover request (opened by bar, overlay or skin button). */
   layoutMenuRequest = $state<{ x: number; y: number; seq: number } | null>(null);
   private layoutMenuSeq = 0;
@@ -1070,7 +1086,12 @@ class PlayerStore {
   }
 
   /** Opens the song color/delete menu at the pointer (clamped inside the viewport). */
-  openTrackMenu(event: MouseEvent, track: Track, index?: number) {
+  openTrackMenu(
+    event: MouseEvent,
+    track: Track,
+    index?: number,
+    source: "playlist" | "library" = "playlist",
+  ) {
     event.preventDefault();
     event.stopPropagation();
     const width = 236;
@@ -1081,11 +1102,31 @@ class PlayerStore {
       index !== undefined && index >= 0 && index < this.state.queue.length
         ? index
         : this.state.queue.findIndex((item) => item.id === track.id);
-    this.trackMenu = { track, index: resolved, x, y };
+    this.libraryFolderMenu = null;
+    this.trackMenu = { track, index: resolved, x, y, source };
   }
 
   closeTrackMenu() {
     this.trackMenu = null;
+  }
+
+  /** Opens the library folder context menu at the pointer (clamped inside the viewport). */
+  openLibraryFolderMenu(
+    event: MouseEvent,
+    group: { key: string; title: string; count: number },
+  ) {
+    event.preventDefault();
+    event.stopPropagation();
+    const width = 228;
+    const height = 148;
+    const x = Math.max(8, Math.min(event.clientX, window.innerWidth - width - 8));
+    const y = Math.max(8, Math.min(event.clientY, window.innerHeight - height - 8));
+    this.trackMenu = null;
+    this.libraryFolderMenu = { ...group, x, y };
+  }
+
+  closeLibraryFolderMenu() {
+    this.libraryFolderMenu = null;
   }
 
   /**
@@ -1337,6 +1378,105 @@ class PlayerStore {
           toTrash
             ? `휴지통으로 이동: ${title} (${removed}곡)`
             : `재생목록에서 삭제: ${title} (${removed}곡)`,
+        );
+      }
+    } catch (error) {
+      this.reportError(error);
+      await this.refreshState();
+    }
+  }
+
+  /** Library -> playlist drag: appends library folder/track to the playlist only. */
+  async addLibraryToPlaylist(paths: string[], label?: string) {
+    if (paths.length === 0) return;
+    try {
+      const added = await api.addLibraryPathsToPlaylist(paths);
+      await this.refreshState();
+      if (added > 0) {
+        const suffix = added > 1 ? ` (${added}곡)` : "";
+        this.showNotice(`재생목록에 추가: ${label ?? "라이브러리"}${suffix}`);
+      } else {
+        this.showNotice(
+          label ? `이미 재생목록에 있습니다: ${label}` : "이미 재생목록에 있는 곡입니다",
+        );
+      }
+    } catch (error) {
+      this.reportError(error);
+      await this.refreshState();
+    }
+  }
+
+  /** Deletes a library track: list-only hides it from the library; trash removes the file. */
+  async promptDeleteLibraryTrack(track: Track | null | undefined) {
+    if (!track) return;
+    const toTrash = this.state.deleteToTrash;
+    if (this.state.confirmDelete) {
+      const ok = await this.askConfirm({
+        title: "곡 삭제",
+        message: toTrash
+          ? `“${track.title}” 곡 파일을 삭제할까요?`
+          : `“${track.title}” 곡을 라이브러리에서 삭제할까요?`,
+        detail: track.relativePath,
+        note: toTrash
+          ? "Windows 휴지통으로 이동하며, 휴지통에서 복원할 수 있습니다."
+          : "파일은 삭제되지 않고 라이브러리에서만 제외됩니다. 재생목록은 유지됩니다.",
+        confirmLabel: "삭제",
+        cancelLabel: "취소",
+        tone: "danger",
+      });
+      if (!ok) return;
+    }
+    await this.deleteLibraryTrack(track);
+  }
+
+  async deleteLibraryTrack(track: Track) {
+    const toTrash = this.state.deleteToTrash;
+    try {
+      await api.deleteLibraryTrack(track.path, toTrash);
+      await this.refreshState();
+      this.showNotice(
+        toTrash
+          ? `휴지통으로 이동: ${track.title}`
+          : `라이브러리에서 삭제: ${track.title}`,
+      );
+    } catch (error) {
+      this.reportError(error);
+      await this.refreshState();
+    }
+  }
+
+  /** Deletes a library folder group (list-only hides from library; trash moves files). */
+  async promptDeleteLibraryFolder(group: { key: string; title: string; count: number }) {
+    const toTrash = this.state.deleteToTrash;
+    if (this.state.confirmDelete) {
+      const ok = await this.askConfirm({
+        title: "폴더 삭제",
+        message: toTrash
+          ? `“${group.title}” 폴더의 ${group.count}곡 파일을 삭제할까요?`
+          : `“${group.title}” 폴더의 ${group.count}곡을 라이브러리에서 삭제할까요?`,
+        detail: plainPath(group.key),
+        note: toTrash
+          ? "Windows 휴지통으로 이동하며, 휴지통에서 복원할 수 있습니다. 재생목록의 해당 곡도 함께 제거됩니다."
+          : "파일은 삭제되지 않고 라이브러리에서만 제외됩니다. 재생목록은 유지됩니다.",
+        confirmLabel: "삭제",
+        cancelLabel: "취소",
+        tone: "danger",
+      });
+      if (!ok) return;
+    }
+    await this.deleteLibraryFolder(group.key, group.title);
+  }
+
+  async deleteLibraryFolder(folderKey: string, title: string) {
+    const toTrash = this.state.deleteToTrash;
+    try {
+      const removed = await api.deleteLibraryFolder(folderKey, toTrash);
+      await this.refreshState();
+      if (removed > 0) {
+        this.showNotice(
+          toTrash
+            ? `휴지통으로 이동: ${title} (${removed}곡)`
+            : `라이브러리에서 삭제: ${title} (${removed}곡)`,
         );
       }
     } catch (error) {

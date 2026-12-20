@@ -133,6 +133,8 @@ pub enum LibraryView {
     Grid,
     /// Wide folder rows with the cover as the row background.
     Thumbnail,
+    /// Wide folder thumbnail rows with a collapsible track list below each one.
+    ThumbnailTracks,
 }
 
 /// A named search query saved as a reusable "smart playlist".
@@ -627,6 +629,14 @@ struct Settings {
     /// library-only sources); persisted separately from library sources.
     #[serde(default)]
     playlist_extras: Vec<String>,
+    /// Lower-cased library track paths removed from the library sidebar via
+    /// list-only deletion (files stay on disk, playlist is unaffected).
+    #[serde(default)]
+    excluded_library_tracks: Vec<String>,
+    /// Lower-cased library folder keys removed from the library sidebar via
+    /// list-only folder deletion (files stay on disk, playlist is unaffected).
+    #[serde(default)]
+    excluded_library_folders: Vec<String>,
     /// Lower-cased track paths removed from the playlist; skipped on restore.
     excluded_tracks: Vec<String>,
     /// Saved queue order (absolute paths) so manual reordering survives restarts.
@@ -687,6 +697,8 @@ impl Default for Settings {
             sources: Vec::new(),
             library_only_sources: Vec::new(),
             playlist_extras: Vec::new(),
+            excluded_library_tracks: Vec::new(),
+            excluded_library_folders: Vec::new(),
             excluded_tracks: Vec::new(),
             track_order: Vec::new(),
             repeat_mode: RepeatMode::Off,
@@ -1009,10 +1021,12 @@ impl AppCore {
                 ctx.retain(&keep);
                 tracks
             };
+            let library = core.filter_library_exclusions(library);
             core.queue = build_queue_tracks(
                 &library,
                 &core.settings.library_only_sources,
                 &core.settings.playlist_extras,
+                &core.settings.sources,
                 &excluded,
                 &core.settings.track_order,
                 core.index.as_mut(),
@@ -1125,6 +1139,44 @@ impl AppCore {
             layout: self.layout.clone(),
             library_folder_order: self.effective_library_folder_order(),
         }
+    }
+
+    /// True when `track` is hidden from the library by a persisted list-only
+    /// library deletion (exact track path or its folder group key).
+    fn library_track_excluded(
+        &self,
+        track: &Track,
+        excluded_tracks: &HashSet<String>,
+        excluded_folders: &HashSet<String>,
+    ) -> bool {
+        track_in_library_exclusions(track, excluded_tracks, excluded_folders)
+    }
+
+    /// Removes tracks hidden by persisted list-only library deletions.
+    fn filter_library_exclusions(&self, tracks: Vec<Track>) -> Vec<Track> {
+        if self.settings.excluded_library_tracks.is_empty()
+            && self.settings.excluded_library_folders.is_empty()
+        {
+            return tracks;
+        }
+        let excluded_tracks: HashSet<String> = self
+            .settings
+            .excluded_library_tracks
+            .iter()
+            .map(|path| comparable_path(path))
+            .collect();
+        let excluded_folders: HashSet<String> = self
+            .settings
+            .excluded_library_folders
+            .iter()
+            .map(|path| comparable_path(path))
+            .collect();
+        tracks
+            .into_iter()
+            .filter(|track| {
+                !self.library_track_excluded(track, &excluded_tracks, &excluded_folders)
+            })
+            .collect()
     }
 
     fn skins_dir(&self) -> Option<PathBuf> {
@@ -1734,6 +1786,17 @@ impl AppCore {
                         !(lower == canonical_lower || (is_dir && lower.starts_with(&prefix)))
                     });
                     exclusions_changed |= self.settings.excluded_tracks.len() != before;
+                    let target_path = comparable_path(&canonical.to_string_lossy());
+                    let before_tracks = self.settings.excluded_library_tracks.len();
+                    self.settings.excluded_library_tracks.retain(|entry| {
+                        !is_within(&comparable_path(entry), &target_path)
+                    });
+                    let before_folders = self.settings.excluded_library_folders.len();
+                    self.settings.excluded_library_folders.retain(|entry| {
+                        !is_within(&comparable_path(entry), &target_path)
+                    });
+                    exclusions_changed |= self.settings.excluded_library_tracks.len() != before_tracks
+                        || self.settings.excluded_library_folders.len() != before_folders;
                 }
 
                 let candidates: Vec<Track> = if is_dir {
@@ -1887,6 +1950,76 @@ impl AppCore {
         }
         let index = self.queue.len() - 1;
         self.play_index(index)
+    }
+
+    /// Appends library tracks (resolved by path) to the playlist queue only.
+    /// Library catalog/sources are untouched; selected tracks are persisted as
+    /// explicit playlist extras so playlist membership survives restart, library
+    /// rescans and later library-side deletion. Removed-playlist exclusions for
+    /// them are cleared. Returns how many tracks were newly appended.
+    pub fn add_library_paths_to_playlist(&mut self, paths: &[String]) -> Result<usize, String> {
+        if paths.is_empty() {
+            return Ok(0);
+        }
+        let mut selected: Vec<Track> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        for raw in paths {
+            if let Some(track) = self
+                .library
+                .iter()
+                .find(|track| track.path.eq_ignore_ascii_case(raw))
+            {
+                if seen.insert(track.path.to_lowercase()) {
+                    selected.push(track.clone());
+                }
+            }
+        }
+        if selected.is_empty() {
+            return Err("라이브러리에서 곡을 찾을 수 없습니다.".to_string());
+        }
+        let mut added = 0usize;
+        let mut changed = false;
+        for track in selected {
+            let lower = track.path.to_lowercase();
+            let before = self.settings.excluded_tracks.len();
+            self.settings
+                .excluded_tracks
+                .retain(|entry| !entry.eq_ignore_ascii_case(&lower));
+            changed |= self.settings.excluded_tracks.len() != before;
+            if !self
+                .settings
+                .playlist_extras
+                .iter()
+                .any(|extra| extra.eq_ignore_ascii_case(&track.path))
+            {
+                self.settings.playlist_extras.push(track.path.clone());
+                changed = true;
+            }
+            if !self
+                .queue
+                .iter()
+                .any(|item| item.path.eq_ignore_ascii_case(&track.path))
+            {
+                self.queue.push(track);
+                added += 1;
+                changed = true;
+            }
+        }
+        if changed {
+            self.error = None;
+            if self.shuffle {
+                let len = self.queue.len();
+                self.shuffle_order = shuffled_order(len, self.current_index);
+                self.shuffle_pos = 0;
+            }
+            if self.status != PlaybackStatus::Stopped {
+                self.schedule_gapless();
+            }
+            self.persist_order();
+            self.state_dirty = true;
+            self.save_settings();
+        }
+        Ok(added)
     }
 
     pub fn play_index(&mut self, index: usize) -> Result<(), String> {
@@ -2669,6 +2802,205 @@ impl AppCore {
         Ok(count)
     }
 
+    /// Deletes one library track. With `to_trash` true the audio file is moved
+    /// to the Recycle Bin and removed from both library and playlist; with
+    /// `to_trash` false only the library entry is hidden (persisted in
+    /// `excludedLibraryTracks`), the file stays on disk and any playlist entry
+    /// is preserved independently.
+    pub fn delete_library_track_with_mode(
+        &mut self,
+        path: &str,
+        to_trash: bool,
+    ) -> Result<(), String> {
+        let track = self
+            .library
+            .iter()
+            .find(|track| track.path.eq_ignore_ascii_case(path))
+            .cloned()
+            .ok_or_else(|| "라이브러리에서 곡을 찾을 수 없습니다.".to_string())?;
+        let track_key = comparable_path(&track.path);
+        if to_trash {
+            if let Some(index) = self
+                .queue
+                .iter()
+                .position(|item| item.path.eq_ignore_ascii_case(&track.path))
+            {
+                // Existing helper stops playback, recycles the file, drops a
+                // matching single-file source and removes queue/library entries.
+                return self.delete_track_to_trash(index);
+            }
+            self.settings
+                .sources
+                .retain(|source| comparable_path(source) != track_key);
+            self.settings
+                .library_only_sources
+                .retain(|source| comparable_path(source) != track_key);
+            self.settings
+                .playlist_extras
+                .retain(|extra| !extra.eq_ignore_ascii_case(&track.path));
+            self.settings
+                .excluded_library_tracks
+                .retain(|entry| comparable_path(entry) != track_key);
+            let file = PathBuf::from(&track.path);
+            if file.is_file() {
+                recycle::move_to_recycle_bin(&[file])?;
+            }
+            self.library
+                .retain(|item| !item.path.eq_ignore_ascii_case(&track.path));
+            let _ = self.track_colors.remove(&track.id);
+            let _ = self.settings.track_colors.remove(&track.id);
+            self.persist_order();
+            self.state_dirty = true;
+            self.save_settings();
+            return Ok(());
+        }
+        if !self
+            .settings
+            .excluded_library_tracks
+            .iter()
+            .any(|entry| comparable_path(entry) == track_key)
+        {
+            self.settings
+                .excluded_library_tracks
+                .push(track.path.to_lowercase());
+        }
+        self.library
+            .retain(|item| !item.path.eq_ignore_ascii_case(&track.path));
+        // Keep an already-queued playlist entry across rescans/restarts even
+        // though the track is no longer derived from the library catalog.
+        if self
+            .queue
+            .iter()
+            .any(|item| item.path.eq_ignore_ascii_case(&track.path))
+            && !self
+                .settings
+                .playlist_extras
+                .iter()
+                .any(|extra| extra.eq_ignore_ascii_case(&track.path))
+        {
+            self.settings.playlist_extras.push(track.path.clone());
+        }
+        self.persist_order();
+        self.state_dirty = true;
+        self.save_settings();
+        Ok(())
+    }
+
+    /// Deletes a library folder group (all library tracks whose `folder_key`
+    /// matches). With `to_trash` true the folder's library audio files are moved
+    /// to the Recycle Bin and matching playlist entries are removed; with
+    /// `to_trash` false the folder is hidden from the library only (persisted in
+    /// `excludedLibraryFolders`) while files and playlist membership stay intact.
+    pub fn delete_library_folder_with_mode(
+        &mut self,
+        folder_key: &str,
+        to_trash: bool,
+    ) -> Result<usize, String> {
+        let folder_cmp = comparable_path(folder_key);
+        let matches_folder = |track: &Track| {
+            track.folder_key.eq_ignore_ascii_case(folder_key)
+                || comparable_path(&track.folder_key) == folder_cmp
+        };
+        let tracks: Vec<Track> = self
+            .library
+            .iter()
+            .filter(|track| matches_folder(track))
+            .cloned()
+            .collect();
+        let count = tracks.len();
+        if count == 0 {
+            return Ok(0);
+        }
+        if to_trash {
+            let path_keys: HashSet<String> = tracks
+                .iter()
+                .map(|track| comparable_path(&track.path))
+                .collect();
+            let queue_indices: Vec<usize> = self
+                .queue
+                .iter()
+                .enumerate()
+                .filter(|(_, track)| path_keys.contains(&comparable_path(&track.path)))
+                .map(|(index, _)| index)
+                .collect();
+            let ids: Vec<String> = tracks.iter().map(|track| track.id.clone()).collect();
+            if !queue_indices.is_empty() {
+                self.prepare_paths_for_trash(&queue_indices);
+            }
+            let mut files: Vec<PathBuf> = Vec::new();
+            let mut seen: HashSet<String> = HashSet::new();
+            for track in &tracks {
+                let path = PathBuf::from(&track.path);
+                let key = path.to_string_lossy().to_lowercase();
+                if path.is_file() && seen.insert(key) {
+                    files.push(path);
+                }
+            }
+            if !files.is_empty() {
+                recycle::move_to_recycle_bin(&files)?;
+            }
+            self.settings
+                .sources
+                .retain(|source| !path_keys.contains(&comparable_path(source)));
+            self.settings
+                .library_only_sources
+                .retain(|source| !path_keys.contains(&comparable_path(source)));
+            self.settings
+                .playlist_extras
+                .retain(|path| !path_keys.contains(&comparable_path(path)));
+            self.settings
+                .excluded_library_tracks
+                .retain(|path| !path_keys.contains(&comparable_path(path)));
+            self.settings
+                .excluded_library_folders
+                .retain(|path| comparable_path(path) != folder_cmp);
+            self.library
+                .retain(|track| !path_keys.contains(&comparable_path(&track.path)));
+            if !queue_indices.is_empty() {
+                self.remove_indices(&queue_indices, false);
+            }
+            for id in ids {
+                let _ = self.track_colors.remove(&id);
+                let _ = self.settings.track_colors.remove(&id);
+            }
+            self.persist_order();
+            self.state_dirty = true;
+            self.save_settings();
+            return Ok(count);
+        }
+        if !self
+            .settings
+            .excluded_library_folders
+            .iter()
+            .any(|entry| comparable_path(entry) == folder_cmp)
+        {
+            self.settings
+                .excluded_library_folders
+                .push(folder_key.to_lowercase());
+        }
+        self.library.retain(|track| !matches_folder(track));
+        let extras: Vec<String> = self
+            .queue
+            .iter()
+            .filter(|track| matches_folder(track))
+            .map(|track| track.path.clone())
+            .collect();
+        for path in extras {
+            if !self
+                .settings
+                .playlist_extras
+                .iter()
+                .any(|extra| extra.eq_ignore_ascii_case(&path))
+            {
+                self.settings.playlist_extras.push(path);
+            }
+        }
+        self.persist_order();
+        self.state_dirty = true;
+        self.save_settings();
+        Ok(count)
+    }
+
     /// Releases audio handles on files that are about to be moved to the
     /// Recycle Bin (stops playback if the current track is affected).
     fn prepare_paths_for_trash(&mut self, indices: &[usize]) {
@@ -2853,10 +3185,12 @@ impl AppCore {
             ctx.retain(&keep);
             tracks
         };
+        let library = self.filter_library_exclusions(library);
         let new_queue = build_queue_tracks(
             &library,
             &self.settings.library_only_sources,
             &self.settings.playlist_extras,
+            &self.settings.sources,
             &excluded,
             &self.settings.track_order,
             self.index.as_mut(),
@@ -2954,6 +3288,18 @@ impl AppCore {
                                 || (is_dir && lower.starts_with(&prefix)))
                         });
                     }
+                    // Explicitly adding paths to the library (or legacy combined
+                    // add) revives tracks/folders previously removed from the
+                    // library sidebar. Playlist-only drops never change library.
+                    if target != AddScanTarget::Playlist {
+                        let target_path = comparable_path(&canonical.to_string_lossy());
+                        self.settings.excluded_library_tracks.retain(|entry| {
+                            !is_within(&comparable_path(entry), &target_path)
+                        });
+                        self.settings.excluded_library_folders.retain(|entry| {
+                            !is_within(&comparable_path(entry), &target_path)
+                        });
+                    }
                     let source_string = canonical.to_string_lossy().to_string();
                     if !canonical_paths
                         .iter()
@@ -3043,6 +3389,7 @@ impl AppCore {
             }
             AddScanTarget::Library | AddScanTarget::Both => {
                 // Library (and legacy Both): register sources in the library.
+                let scanned_tracks = self.filter_library_exclusions(scanned_tracks);
                 let register_sources = !scanned_tracks.is_empty() || request.errors.is_empty();
                 if register_sources {
                     for source in &request.paths {
@@ -3120,9 +3467,7 @@ impl AppCore {
         self.scanning = false;
         self.scan_progress = None;
         self.state_dirty = true;
-        if request.target == AddScanTarget::Both || request.target == AddScanTarget::Playlist {
-            self.persist_order();
-        }
+        self.persist_order();
         self.save_settings();
         added_count
     }
@@ -3172,12 +3517,14 @@ impl AppCore {
         let summary = if config_changed && !cancelled {
             self.rescan_sources()
         } else {
+            let tracks = self.filter_library_exclusions(tracks);
             let library_changed = self.library != tracks;
             self.library = tracks;
             let new_queue = build_queue_tracks(
                 &self.library,
                 &self.settings.library_only_sources,
                 &self.settings.playlist_extras,
+                &self.settings.sources,
                 &current_excluded,
                 &request.saved_order,
                 self.index.as_mut(),
@@ -3469,6 +3816,18 @@ impl AppCore {
             .filter(|track| !excluded.contains(&track.path.to_lowercase()))
             .collect();
         added_tracks.sort_by(|a, b| a.path.to_lowercase().cmp(&b.path.to_lowercase()));
+        let library_excluded_tracks: HashSet<String> = self
+            .settings
+            .excluded_library_tracks
+            .iter()
+            .map(|path| comparable_path(path))
+            .collect();
+        let library_excluded_folders: HashSet<String> = self
+            .settings
+            .excluded_library_folders
+            .iter()
+            .map(|path| comparable_path(path))
+            .collect();
         // New files under library-only sources or removed from the playlist stay
         // in the library and are not auto-added to the playlist. Normal sources
         // keep the legacy auto-playlist behavior.
@@ -3478,6 +3837,11 @@ impl AppCore {
                 let lower = track.path.to_lowercase();
                 !excluded.contains(&lower)
                     && !path_in_sources(&track.path, &self.settings.library_only_sources)
+                    && !track_in_library_exclusions(
+                        track,
+                        &library_excluded_tracks,
+                        &library_excluded_folders,
+                    )
             })
             .cloned()
             .collect();
@@ -3490,6 +3854,14 @@ impl AppCore {
         let mut new_library: Vec<Track> = Vec::with_capacity(old_library.len() + added_tracks.len());
         for track in old_library {
             let lower = track.path.to_lowercase();
+            if track_in_library_exclusions(
+                &track,
+                &library_excluded_tracks,
+                &library_excluded_folders,
+            ) {
+                library_changed = true;
+                continue;
+            }
             let removed_file = remove_files.contains(&lower)
                 || remove_prefixes
                     .iter()
@@ -3509,6 +3881,13 @@ impl AppCore {
             }
         }
         for track in added_tracks {
+            if track_in_library_exclusions(
+                &track,
+                &library_excluded_tracks,
+                &library_excluded_folders,
+            ) {
+                continue;
+            }
             if !new_library
                 .iter()
                 .any(|existing| existing.path.eq_ignore_ascii_case(&track.path))
@@ -3641,6 +4020,12 @@ impl AppCore {
         self.settings
             .playlist_extras
             .retain(|path| !is_within(&comparable_path(path), &target));
+        self.settings
+            .excluded_library_tracks
+            .retain(|path| !is_within(&comparable_path(path), &target));
+        self.settings
+            .excluded_library_folders
+            .retain(|path| !is_within(&comparable_path(path), &target));
         self.library
             .retain(|track| !is_within(&comparable_path(&track.path), &target));
         let indices: Vec<usize> = self
@@ -3675,6 +4060,8 @@ impl AppCore {
         self.settings.sources.clear();
         self.settings.library_only_sources.clear();
         self.settings.playlist_extras.clear();
+        self.settings.excluded_library_tracks.clear();
+        self.settings.excluded_library_folders.clear();
         self.library.clear();
         self.state_dirty = true;
         self.persist_order();
@@ -4307,6 +4694,18 @@ fn shuffled_order(len: usize, first: Option<usize>) -> Vec<usize> {
     order
 }
 
+/// True when `track` matches a persisted list-only library deletion (exact
+/// track path or its folder group key, both compared verbatim-prefix agnostic).
+fn track_in_library_exclusions(
+    track: &Track,
+    excluded_tracks: &HashSet<String>,
+    excluded_folders: &HashSet<String>,
+) -> bool {
+    (!excluded_tracks.is_empty() && excluded_tracks.contains(&comparable_path(&track.path)))
+        || (!excluded_folders.is_empty()
+            && excluded_folders.contains(&comparable_path(&track.folder_key)))
+}
+
 /// True when `path` is one of the configured library-only sources or lies under one.
 fn path_in_sources(path: &str, sources: &[String]) -> bool {
     let target = comparable_path(path);
@@ -4325,6 +4724,7 @@ fn build_queue_tracks(
     library: &[Track],
     library_only_sources: &[String],
     playlist_extras: &[String],
+    sources: &[String],
     excluded: &HashSet<String>,
     saved_order: &[String],
     index: Option<&mut LibraryIndex>,
@@ -4356,12 +4756,46 @@ fn build_queue_tracks(
         }
         let path = Path::new(raw);
         if path.is_file() && is_audio_file(path) {
-            tracks.push(scan_single_file(path, &mut ctx));
+            tracks.push(scan_playlist_extra_file(path, sources, &mut ctx));
         }
     }
     ctx.flush();
     apply_saved_order(&mut tracks, saved_order);
     tracks
+}
+
+/// Scans one playlist-extra file that is not in the library catalog. Uses the
+/// owning configured source as its scan root when available so relative paths,
+/// folder labels and inherited covers match the original library track.
+fn scan_playlist_extra_file(
+    path: &Path,
+    sources: &[String],
+    ctx: &mut ScanContext,
+) -> Track {
+    let Ok(canonical) = fs::canonicalize(path) else {
+        return scan_single_file(path, ctx);
+    };
+    let canonical_lower = clean_lower(&canonical);
+    for source in sources {
+        let Ok(root) = fs::canonicalize(source) else {
+            continue;
+        };
+        if root.is_file() {
+            if root == canonical {
+                return scan_single_file(&canonical, ctx);
+            }
+            continue;
+        }
+        if root.is_dir() && is_within(&canonical_lower, &clean_lower(&root)) {
+            let parent = canonical
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| root.clone());
+            let cover = resolve_cover(&root, &parent);
+            return build_track_cached(&root, &canonical, &parent, cover, ctx);
+        }
+    }
+    scan_single_file(&canonical, ctx)
 }
 
 /// Scans every configured source for the library catalog. Library data is

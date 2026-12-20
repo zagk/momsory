@@ -49,6 +49,14 @@
       player.closeTrackMenu();
     }
   }
+
+  function deleteTrack() {
+    const menu = player.trackMenu;
+    if (!menu) return;
+    player.closeTrackMenu();
+    if (menu.source === "library") void player.promptDeleteLibraryTrack(menu.track);
+    else void player.promptDeleteTrack(menu.track, menu.index);
+  }
 </script>
 
 <svelte:window onpointerdown={onWindowPointerDown} onkeydown={onWindowKeydown} />
@@ -150,12 +158,7 @@
     <button
       type="button"
       class="tm-delete"
-      onclick={() => {
-        const track = menu.track;
-        const index = menu.index;
-        player.closeTrackMenu();
-        void player.promptDeleteTrack(track, index);
-      }}
+      onclick={deleteTrack}
       aria-label="곡 삭제"
       title="곡 삭제 (삭제 시 확인·휴지통 설정을 따릅니다)"
     >

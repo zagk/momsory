@@ -28,6 +28,8 @@ export const api = {
   addPaths: (paths: string[]) => invoke<void>("add_paths", { paths }),
   addLibraryPaths: (paths: string[]) => invoke<void>("add_library_paths", { paths }),
   addPlaylistPaths: (paths: string[]) => invoke<void>("add_playlist_paths", { paths }),
+  addLibraryPathsToPlaylist: (paths: string[]) =>
+    invoke<number>("add_library_paths_to_playlist", { paths }),
   playLibraryPath: (path: string) => invoke<void>("play_library_path", { path }),
   readCover: (path: string) => invoke<ArrayBuffer | number[]>("read_cover", { path }),
   playIndex: (index: number) => invoke<void>("play_index", { index }),
@@ -66,6 +68,10 @@ export const api = {
     invoke<void>("delete_track", { index, toTrash }),
   deleteFolder: (folderKey: string, toTrash: boolean) =>
     invoke<number>("delete_folder", { folderKey, toTrash }),
+  deleteLibraryTrack: (path: string, toTrash: boolean) =>
+    invoke<void>("delete_library_track", { path, toTrash }),
+  deleteLibraryFolder: (folderKey: string, toTrash: boolean) =>
+    invoke<number>("delete_library_folder", { folderKey, toTrash }),
   removeSource: (path: string) => invoke<boolean>("remove_source", { path }),
   removeAllSources: () => invoke<number>("remove_all_sources"),
   setSpectrumActive: (active: boolean) => invoke<void>("set_spectrum_active", { active }),

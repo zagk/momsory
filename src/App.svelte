@@ -30,6 +30,7 @@
   import UpdateDialog from "./components/UpdateDialog.svelte";
   import OptionsPanel from "./components/OptionsPanel.svelte";
   import TrackColorMenu from "./components/TrackColorMenu.svelte";
+  import LibraryFolderMenu from "./components/LibraryFolderMenu.svelte";
   import ConfirmDialog from "./components/ConfirmDialog.svelte";
   import PanelToggles from "./components/PanelToggles.svelte";
   import LayoutMenu from "./components/LayoutMenu.svelte";
@@ -367,6 +368,7 @@
 
   <LayoutMenu />
   <TrackColorMenu />
+  <LibraryFolderMenu />
   <ConfirmDialog />
 
   <button

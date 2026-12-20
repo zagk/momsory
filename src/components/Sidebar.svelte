@@ -6,7 +6,7 @@
   import type { Track } from "../lib/ipc/types";
   import CoverImage from "./CoverImage.svelte";
 
-  type LibraryViewId = "list" | "grid" | "thumbnail";
+  type LibraryViewId = "list" | "grid" | "thumbnail" | "thumbnailTracks";
 
   type FolderGroup = {
     key: string;
@@ -23,6 +23,11 @@
       id: "thumbnail",
       label: "섬네일 리스트형",
       title: "섬네일 리스트형 – 가로로 길게 제목 바탕에 섬네일",
+    },
+    {
+      id: "thumbnailTracks",
+      label: "섬네일 리스트형 (트랙)",
+      title: "섬네일 리스트형 (트랙) – 섬네일 아래에 트랙 목록 표시 (접기 가능)",
     },
   ];
 
@@ -94,10 +99,13 @@
   const allCollapsed = $derived(
     groups.length > 0 && groups.every((group) => Boolean(collapsed[group.key])),
   );
+  const supportsFolderCollapse = $derived(
+    libraryView === "list" || libraryView === "thumbnailTracks",
+  );
 
-  /** Toggle every library folder: collapse all → expand all → collapse all (list view only). */
+  /** Toggle every library folder: collapse all → expand all → collapse all. */
   function toggleAllFolders() {
-    if (libraryView !== "list" || groups.length === 0) return;
+    if (!supportsFolderCollapse || groups.length === 0) return;
     if (allCollapsed) {
       collapsed = {};
       return;
@@ -119,11 +127,14 @@
     return Boolean(current && current.path.toLowerCase() === track.path.toLowerCase());
   }
 
-  // ---- Folder-level drag reorder (by title; library has no track dragging) ----
+  // ---- Folder/track dragging: reorder inside library OR drop onto playlist ----
   let draggingFolder = $state<string | null>(null);
   let folderDragTarget = $state<{ key: string; after: boolean } | null>(null);
   let pendingFolderDrag: { key: string; x: number; y: number } | null = null;
   let folderDragFrom: string | null = null;
+  let folderDropOnPlaylist = false;
+  let draggingTrack = $state<Track | null>(null);
+  let pendingTrackDrag: { track: Track; x: number; y: number } | null = null;
   let suppressClick = false;
 
   const canReorderFolders = $derived(groups.length > 1);
@@ -153,17 +164,37 @@
     playFolder(group);
   }
 
-  /** Drag a folder title to reorder folders (whole queue folder order). */
+  function handleTrackClick(event: MouseEvent, track: Track) {
+    if (consumeClickSuppression(event)) return;
+    void player.playLibraryTrack(track);
+  }
+
+  function handleTrackMenu(event: MouseEvent, track: Track) {
+    player.openTrackMenu(event, track, undefined, "library");
+  }
+
+  function handleFolderMenu(event: MouseEvent, group: FolderGroup) {
+    player.openLibraryFolderMenu(event, {
+      key: group.key,
+      title: group.label,
+      count: group.items.length,
+    });
+  }
+
+  function playlistUnderPoint(x: number, y: number): boolean {
+    const el = document.elementFromPoint(x, y);
+    return el instanceof Element && Boolean(el.closest(".playlist"));
+  }
+
+  function setPlaylistDropHighlight(active: boolean) {
+    if (player.libraryDragActive !== active) player.libraryDragActive = active;
+  }
+
+  /** Drag a folder header/card: reorder folders or drop onto the playlist. */
   function startFolderDrag(event: PointerEvent, key: string) {
-    if (!canReorderFolders || event.button !== 0) return;
-    const target = event.target;
-    if (
-      !(target instanceof Element) ||
-      !target.closest(".dir-name, .lib-title, .lib-thumb-title")
-    ) {
-      return;
-    }
+    if (event.button !== 0) return;
     pendingFolderDrag = { key, x: event.clientX, y: event.clientY };
+    folderDropOnPlaylist = false;
     window.addEventListener("pointermove", onFolderDragMove);
     window.addEventListener("pointerup", onFolderDragEnd);
     window.addEventListener("pointercancel", onFolderDragEnd);
@@ -177,8 +208,16 @@
       folderDragFrom = pending.key;
       draggingFolder = pending.key;
       folderDragTarget = null;
+      folderDropOnPlaylist = false;
     }
     event.preventDefault();
+    const overPlaylist = playlistUnderPoint(event.clientX, event.clientY);
+    folderDropOnPlaylist = overPlaylist;
+    setPlaylistDropHighlight(overPlaylist);
+    if (overPlaylist) {
+      folderDragTarget = null;
+      return;
+    }
     const el = document.elementFromPoint(event.clientX, event.clientY);
     const targetEl = el instanceof Element ? el.closest<HTMLElement>("[data-folder]") : null;
     const targetKey = targetEl?.dataset.folder ?? null;
@@ -195,26 +234,88 @@
     folderDragTarget = { key: targetKey, after: targetIndex > sourceIndex };
   }
 
-  async function onFolderDragEnd() {
+  async function onFolderDragEnd(event?: PointerEvent) {
     window.removeEventListener("pointermove", onFolderDragMove);
     window.removeEventListener("pointerup", onFolderDragEnd);
     window.removeEventListener("pointercancel", onFolderDragEnd);
     const moved = draggingFolder !== null;
     const from = folderDragFrom;
     const target = folderDragTarget;
+    const overPlaylist =
+      moved &&
+      event?.type !== "pointercancel" &&
+      (event ? playlistUnderPoint(event.clientX, event.clientY) : folderDropOnPlaylist);
     pendingFolderDrag = null;
     folderDragFrom = null;
     draggingFolder = null;
     folderDragTarget = null;
-    if (!moved || !from || !target || target.key === from) return;
+    folderDropOnPlaylist = false;
+    setPlaylistDropHighlight(false);
+    if (!moved || !from) return;
     suppressNextClick();
+    if (overPlaylist) {
+      const group = groups.find((entry) => entry.key === from);
+      if (group) {
+        void player.addLibraryToPlaylist(
+          group.items.map((item) => item.track.path),
+          group.label,
+        );
+      }
+      return;
+    }
+    if (!target || target.key === from) return;
     await player.moveLibraryFolder(from, target.key, target.after);
+  }
+
+  /** Drag one library track row onto the playlist panel to append it there. */
+  function startTrackDrag(event: PointerEvent, track: Track) {
+    if (event.button !== 0) return;
+    pendingTrackDrag = { track, x: event.clientX, y: event.clientY };
+    window.addEventListener("pointermove", onTrackDragMove);
+    window.addEventListener("pointerup", onTrackDragEnd);
+    window.addEventListener("pointercancel", onTrackDragEnd);
+  }
+
+  function onTrackDragMove(event: PointerEvent) {
+    const pending = pendingTrackDrag;
+    if (!pending) return;
+    if (draggingTrack === null) {
+      if (Math.hypot(event.clientX - pending.x, event.clientY - pending.y) < 5) return;
+      draggingTrack = pending.track;
+    }
+    event.preventDefault();
+    const overPlaylist = playlistUnderPoint(event.clientX, event.clientY);
+    setPlaylistDropHighlight(overPlaylist);
+  }
+
+  function onTrackDragEnd(event: PointerEvent) {
+    window.removeEventListener("pointermove", onTrackDragMove);
+    window.removeEventListener("pointerup", onTrackDragEnd);
+    window.removeEventListener("pointercancel", onTrackDragEnd);
+    const moved = draggingTrack !== null;
+    const track = draggingTrack;
+    const overPlaylist =
+      moved &&
+      event.type !== "pointercancel" &&
+      playlistUnderPoint(event.clientX, event.clientY);
+    pendingTrackDrag = null;
+    draggingTrack = null;
+    setPlaylistDropHighlight(false);
+    if (!moved || !track) return;
+    suppressNextClick();
+    if (overPlaylist) {
+      void player.addLibraryToPlaylist([track.path], track.title);
+    }
   }
 
   onDestroy(() => {
     window.removeEventListener("pointermove", onFolderDragMove);
     window.removeEventListener("pointerup", onFolderDragEnd);
     window.removeEventListener("pointercancel", onFolderDragEnd);
+    window.removeEventListener("pointermove", onTrackDragMove);
+    window.removeEventListener("pointerup", onTrackDragEnd);
+    window.removeEventListener("pointercancel", onTrackDragEnd);
+    setPlaylistDropHighlight(false);
   });
 
   function groupHasCurrent(group: FolderGroup): boolean {
@@ -243,7 +344,7 @@
       <rect x="3" y="14" width="7" height="7" rx="1.6" />
       <rect x="14" y="14" width="7" height="7" rx="1.6" />
     </svg>
-  {:else}
+  {:else if id === "thumbnail"}
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
       <rect x="2.5" y="5" width="19" height="6" rx="2" />
       <rect x="2.5" y="13" width="19" height="6" rx="2" />
@@ -251,7 +352,42 @@
       <circle cx="6.3" cy="16" r="1.5" fill="currentColor" stroke="none" />
       <path d="M10 8h8M10 16h8" stroke-width="1.6" />
     </svg>
+  {:else}
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
+      <rect x="2.5" y="2.5" width="19" height="9" rx="2" />
+      <rect x="5.5" y="5" width="4.5" height="4.5" rx="1" fill="currentColor" stroke="none" />
+      <path d="M12 5.8h7M12 8.2h5" stroke-width="1.6" />
+      <path d="M5 15h14M5 18.3h14M5 21.3h9" stroke-width="1.6" />
+    </svg>
   {/if}
+{/snippet}
+
+{#snippet libraryTrackItem(item: { track: Track })}
+  {@const bg = player.state.trackColors[item.track.id]}
+  {@const active = isCurrentTrack(item.track)}
+  <li>
+    <button
+      class="track-btn"
+      class:active
+      class:custom-color={Boolean(bg)}
+      class:dragging={draggingTrack?.path === item.track.path}
+      style={bg ? `--track-bg:${bg};` : undefined}
+      onclick={(event) => handleTrackClick(event, item.track)}
+      onpointerdown={(event) => startTrackDrag(event, item.track)}
+      oncontextmenu={(event) => handleTrackMenu(event, item.track)}
+      title={`${item.track.title}\n${item.track.fileName}\n재생목록으로 끌어 추가`}
+    >
+      {#if active}
+        <span class="playing-dot" class:paused={player.state.status !== "playing"}></span>
+      {:else}
+        <span class="dot"></span>
+      {/if}
+      <span class="track-title">{item.track.title}</span>
+      <span class="track-time">
+        {item.track.durationMs > 0 ? formatTime(item.track.durationMs) : "--:--"}
+      </span>
+    </button>
+  </li>
 {/snippet}
 
 <aside class="sidebar" style={sidebarStyle}>
@@ -315,13 +451,13 @@
         type="button"
         class="lib-collapse-btn"
         onclick={toggleAllFolders}
-        disabled={libraryView !== "list" || groups.length === 0}
+        disabled={!supportsFolderCollapse || groups.length === 0}
         aria-label={allCollapsed ? "모든 폴더 펼치기" : "모든 폴더 접기"}
-        title={libraryView === "list"
+        title={supportsFolderCollapse
           ? allCollapsed
-            ? "모든 폴더 펼치기 (리스트형)"
-            : "모든 폴더 접기 (리스트형)"
-          : "폴더 접기/펼치기는 라이브러리 리스트형에서만 사용할 수 있습니다"}
+            ? "모든 폴더 펼치기"
+            : "모든 폴더 접기"
+          : "폴더 접기/펼치기는 리스트형과 섬네일 리스트형 (트랙)에서 사용할 수 있습니다"}
       >
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
@@ -372,8 +508,9 @@
                 class="dir-head"
                 onclick={(event) => handleCollapseClick(event, group.key)}
                 onpointerdown={(event) => startFolderDrag(event, group.key)}
+                oncontextmenu={(event) => handleFolderMenu(event, group)}
                 aria-expanded={!collapsed[group.key]}
-                title={`${group.key}${canReorderFolders ? " · 제목을 끌어 폴더 순서 변경" : ""}`}
+                title={`${group.key} · 끌어서 재생목록에 추가${canReorderFolders ? " · 끌어 폴더 순서 변경" : ""} · 우클릭 메뉴`}
               >
                 <span class="chevron" class:collapsed={collapsed[group.key]}>▾</span>
                 <span class="folder-icon" aria-hidden="true">
@@ -396,32 +533,7 @@
               {#if !collapsed[group.key]}
                 <ul class="tracks">
                   {#each group.items as item (item.track.id)}
-                    {@const bg = player.state.trackColors[item.track.id]}
-                    {@const active = isCurrentTrack(item.track)}
-                    <li>
-                      <button
-                        class="track-btn"
-                        class:active
-                        class:custom-color={Boolean(bg)}
-                        style={bg ? `--track-bg:${bg};` : undefined}
-                        onclick={() => void player.playLibraryTrack(item.track)}
-                        oncontextmenu={(event) => player.openTrackMenu(event, item.track)}
-                        title={`${item.track.title}\n${item.track.fileName}`}
-                      >
-                        {#if active}
-                          <span
-                            class="playing-dot"
-                            class:paused={player.state.status !== "playing"}
-                          ></span>
-                        {:else}
-                          <span class="dot"></span>
-                        {/if}
-                        <span class="track-title">{item.track.title}</span>
-                        <span class="track-time">
-                          {item.track.durationMs > 0 ? formatTime(item.track.durationMs) : "--:--"}
-                        </span>
-                      </button>
-                    </li>
+                    {@render libraryTrackItem(item)}
                   {/each}
                 </ul>
               {/if}
@@ -441,8 +553,9 @@
               class:drop-after={folderDragTarget?.key === group.key && folderDragTarget.after}
               onclick={(event) => handleFolderPlayClick(event, group)}
               onpointerdown={(event) => startFolderDrag(event, group.key)}
+              oncontextmenu={(event) => handleFolderMenu(event, group)}
               aria-label={`${group.label} 첫 곡 재생`}
-              title={`${group.key} · 첫 곡 재생 (${group.items.length}곡)${canReorderFolders ? " · 제목을 끌어 폴더 순서 변경" : ""}`}
+              title={`${group.key} · 첫 곡 재생 (${group.items.length}곡) · 끌어서 재생목록에 추가${canReorderFolders ? " · 끌어 폴더 순서 변경" : ""} · 우클릭 메뉴`}
             >
               <span class="lib-cover">
                 <CoverImage path={group.coverPath} alt={`${group.label} 커버`} />
@@ -462,7 +575,7 @@
             </button>
           {/each}
         </div>
-      {:else}
+      {:else if libraryView === "thumbnail"}
         <div class="lib-thumbs" role="group" aria-label="음악 폴더 섬네일 리스트">
           {#each groups as group (group.key)}
             <button
@@ -475,8 +588,9 @@
               class:drop-after={folderDragTarget?.key === group.key && folderDragTarget.after}
               onclick={(event) => handleFolderPlayClick(event, group)}
               onpointerdown={(event) => startFolderDrag(event, group.key)}
+              oncontextmenu={(event) => handleFolderMenu(event, group)}
               aria-label={`${group.label} 첫 곡 재생`}
-              title={`${group.key} · 첫 곡 재생 (${group.items.length}곡)${canReorderFolders ? " · 제목을 끌어 폴더 순서 변경" : ""}`}
+              title={`${group.key} · 첫 곡 재생 (${group.items.length}곡) · 끌어서 재생목록에 추가${canReorderFolders ? " · 끌어 폴더 순서 변경" : ""} · 우클릭 메뉴`}
             >
               <span class="lib-thumb-bg" aria-hidden="true">
                 <CoverImage path={group.coverPath} alt="" />
@@ -489,6 +603,80 @@
                 </span>
               </span>
             </button>
+          {/each}
+        </div>
+      {:else}
+        <div
+          class="lib-thumbs lib-thumbs-tracks"
+          role="group"
+          aria-label="음악 폴더 섬네일 리스트 (트랙)"
+        >
+          {#each groups as group (group.key)}
+            <div
+              class="lib-thumb-item"
+              data-folder={group.key}
+              class:dragging={draggingFolder === group.key}
+              class:drop-before={folderDragTarget?.key === group.key && !folderDragTarget.after}
+              class:drop-after={folderDragTarget?.key === group.key && folderDragTarget.after}
+            >
+              <div class="lib-thumb-card">
+                <button
+                  type="button"
+                  class="lib-thumb"
+                  class:has-current={groupHasCurrent(group)}
+                  onclick={(event) => handleFolderPlayClick(event, group)}
+                  onpointerdown={(event) => startFolderDrag(event, group.key)}
+                  oncontextmenu={(event) => handleFolderMenu(event, group)}
+                  aria-label={`${group.label} 첫 곡 재생`}
+                  title={`${group.key} · 첫 곡 재생 (${group.items.length}곡) · 끌어서 재생목록에 추가${canReorderFolders ? " · 끌어 폴더 순서 변경" : ""} · 우클릭 메뉴`}
+                >
+                  <span class="lib-thumb-bg" aria-hidden="true">
+                    <CoverImage path={group.coverPath} alt="" />
+                  </span>
+                  <span class="lib-thumb-shade" aria-hidden="true"></span>
+                  <span class="lib-thumb-fore">
+                    <span class="lib-thumb-title">{group.label}</span>
+                    <span class="lib-thumb-sub">
+                      {group.items.length}곡{group.totalMs > 0 ? ` · ${formatTime(group.totalMs)}` : ""}
+                    </span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class="lib-thumb-toggle"
+                  aria-expanded={!collapsed[group.key]}
+                  aria-label={`${group.label} 트랙 목록 ${collapsed[group.key] ? "펼치기" : "접기"}`}
+                  title={collapsed[group.key] ? "트랙 목록 펼치기" : "트랙 목록 접기"}
+                  onclick={(event) => {
+                    event.stopPropagation();
+                    toggle(group.key);
+                  }}
+                >
+                  <svg
+                    width="11"
+                    height="11"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2.4"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    class:collapsed={collapsed[group.key]}
+                    aria-hidden="true"
+                  >
+                    <path d="m6 9 6 6 6-6" />
+                  </svg>
+                  {collapsed[group.key] ? "트랙 펼치기" : "트랙 접기"}
+                </button>
+              </div>
+              {#if !collapsed[group.key]}
+                <ul class="tracks lib-thumb-tracks">
+                  {#each group.items as item (item.track.id)}
+                    {@render libraryTrackItem(item)}
+                  {/each}
+                </ul>
+              {/if}
+            </div>
           {/each}
         </div>
       {/if}
@@ -725,10 +913,12 @@
     margin-top: 2px;
   }
 
-  /* ---- Folder drag reorder (by title) ---- */
+  /* ---- Folder/track drag: reorder inside library or drop onto playlist ---- */
   .dir.dragging,
   .lib-tile.dragging,
-  .lib-thumb.dragging {
+  .lib-thumb.dragging,
+  .lib-thumb-item.dragging .lib-thumb,
+  .track-btn.dragging {
     opacity: 0.4;
   }
 
@@ -737,7 +927,9 @@
   .lib-tile.drop-before::before,
   .lib-tile.drop-after::after,
   .lib-thumb.drop-before::before,
-  .lib-thumb.drop-after::after {
+  .lib-thumb.drop-after::after,
+  .lib-thumb-item.drop-before::before,
+  .lib-thumb-item.drop-after::after {
     content: "";
     position: absolute;
     left: 6px;
@@ -752,26 +944,34 @@
 
   .dir.drop-before::before,
   .lib-tile.drop-before::before,
-  .lib-thumb.drop-before::before {
+  .lib-thumb.drop-before::before,
+  .lib-thumb-item.drop-before::before {
     top: -1px;
   }
 
   .dir.drop-after::after,
   .lib-tile.drop-after::after,
-  .lib-thumb.drop-after::after {
+  .lib-thumb.drop-after::after,
+  .lib-thumb-item.drop-after::after {
     bottom: -1px;
   }
 
-  .dir-name,
-  .lib-title,
-  .lib-thumb-title {
+  .dir-head,
+  .lib-tile,
+  .lib-thumb,
+  .lib-thumb-title,
+  .track-btn {
     cursor: grab;
     touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
   }
 
-  .dir.dragging .dir-name,
-  .lib-tile.dragging .lib-title,
-  .lib-thumb.dragging .lib-thumb-title {
+  .dir.dragging .dir-head,
+  .lib-tile.dragging,
+  .lib-thumb.dragging,
+  .lib-thumb-item.dragging .lib-thumb,
+  .track-btn.dragging {
     cursor: grabbing;
   }
 
@@ -1106,6 +1306,67 @@
     font-family: var(--mono);
     font-size: 9.5px;
     color: #b7c5d6;
+  }
+
+  .lib-thumb-item {
+    position: relative;
+    flex: none;
+    min-width: 0;
+  }
+
+  .lib-thumb-card {
+    position: relative;
+  }
+
+  .lib-thumb-card .lib-thumb-fore {
+    padding-right: 92px;
+  }
+
+  .lib-thumb-toggle {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    z-index: 2;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 24px;
+    padding: 0 8px;
+    border-radius: 999px;
+    background: rgba(8, 12, 17, 0.84);
+    border: 1px solid #314255;
+    color: #dbe7f5;
+    font-size: 10px;
+    font-weight: 600;
+    white-space: nowrap;
+    transition: color 0.12s, border-color 0.12s, background 0.12s;
+  }
+
+  .lib-thumb-toggle:hover {
+    border-color: rgba(255, 164, 43, 0.65);
+    background: rgba(20, 28, 38, 0.96);
+    color: #ffd08a;
+  }
+
+  .lib-thumb-toggle svg {
+    transition: transform 0.15s;
+  }
+
+  .lib-thumb-toggle svg.collapsed {
+    transform: rotate(-90deg);
+  }
+
+  .lib-thumb-tracks {
+    margin: 4px 0 2px;
+    padding: 4px 4px 4px 8px;
+    border-radius: 9px;
+    background: #0d131a;
+    border: 1px solid #1c2733;
+  }
+
+  .lib-thumb-tracks .track-btn {
+    padding-top: 5px;
+    padding-bottom: 5px;
   }
 
   .empty {

@@ -243,6 +243,23 @@
   color: color-mix(in srgb, var(--c-text) 10%, var(--c-on-control)) !important;
 }
 
+.app:is([data-chrome="odyssey"], [data-chrome="custom"]) .sidebar .lib-thumb-toggle {
+  background: color-mix(in srgb, var(--c-control) 88%, transparent) !important;
+  border-color: color-mix(in srgb, var(--c-on-control) 24%, transparent) !important;
+  color: var(--od-cream) !important;
+}
+
+.app:is([data-chrome="odyssey"], [data-chrome="custom"]) .sidebar .lib-thumb-toggle:hover {
+  border-color: var(--od-orange) !important;
+  background: color-mix(in srgb, var(--c-control) 94%, transparent) !important;
+  color: var(--od-amber) !important;
+}
+
+.app:is([data-chrome="odyssey"], [data-chrome="custom"]) .sidebar .lib-thumb-tracks {
+  background: color-mix(in srgb, var(--c-panel-alt) 82%, var(--c-panel)) !important;
+  border-color: color-mix(in srgb, var(--c-border) 24%, transparent) !important;
+}
+
 .app:is([data-chrome="odyssey"], [data-chrome="custom"]) .sidebar .empty,
 .app:is([data-chrome="odyssey"], [data-chrome="custom"]) .sidebar .scan-detail {
   color: var(--od-muted) !important;
@@ -1029,6 +1046,52 @@
 }
 
 .app:is([data-chrome="odyssey"], [data-chrome="custom"]) .tm-delete:hover {
+  background: color-mix(in srgb, var(--c-accent-alt) 18%, transparent) !important;
+  border-color: color-mix(in srgb, var(--c-accent-alt) 55%, transparent) !important;
+  color: color-mix(in srgb, var(--c-control) 40%, var(--c-accent-alt)) !important;
+}
+
+/* ---------------- Library folder right-click menu ---------------- */
+.app:is([data-chrome="odyssey"], [data-chrome="custom"]) .folder-menu {
+  background: color-mix(in srgb, var(--c-panel) 45%, var(--c-panel-alt)) !important;
+  border-color: var(--od-line) !important;
+  color: var(--od-ink) !important;
+  box-shadow: 0 16px 40px color-mix(in srgb, #000 45%, transparent) !important;
+}
+
+.app:is([data-chrome="odyssey"], [data-chrome="custom"]) .fm-title {
+  color: color-mix(in srgb, var(--c-border) 25%, var(--c-accent-alt)) !important;
+}
+
+.app:is([data-chrome="odyssey"], [data-chrome="custom"]) .fm-name {
+  color: var(--od-ink) !important;
+}
+
+.app:is([data-chrome="odyssey"], [data-chrome="custom"]) .fm-sub,
+.app:is([data-chrome="odyssey"], [data-chrome="custom"]) .fm-hint {
+  color: var(--od-muted) !important;
+}
+
+.app:is([data-chrome="odyssey"], [data-chrome="custom"]) .fm-close {
+  color: var(--od-muted) !important;
+}
+
+.app:is([data-chrome="odyssey"], [data-chrome="custom"]) .fm-close:hover {
+  background: color-mix(in srgb, var(--c-text) 15%, var(--c-on-control)) !important;
+  color: var(--od-ink) !important;
+}
+
+.app:is([data-chrome="odyssey"], [data-chrome="custom"]) .fm-divider {
+  background: color-mix(in srgb, var(--c-text) 20%, var(--c-on-control)) !important;
+}
+
+.app:is([data-chrome="odyssey"], [data-chrome="custom"]) .fm-delete {
+  background: color-mix(in srgb, var(--c-accent-alt) 10%, transparent) !important;
+  border-color: color-mix(in srgb, var(--c-accent-alt) 34%, transparent) !important;
+  color: color-mix(in srgb, var(--c-text) 20%, var(--c-accent-alt)) !important;
+}
+
+.app:is([data-chrome="odyssey"], [data-chrome="custom"]) .fm-delete:hover {
   background: color-mix(in srgb, var(--c-accent-alt) 18%, transparent) !important;
   border-color: color-mix(in srgb, var(--c-accent-alt) 55%, transparent) !important;
   color: color-mix(in srgb, var(--c-control) 40%, var(--c-accent-alt)) !important;

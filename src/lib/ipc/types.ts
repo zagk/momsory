@@ -7,7 +7,7 @@ import type { LayoutConfig } from "../layout";
 export type PlaybackStatus = "stopped" | "playing" | "paused";
 export type RepeatMode = "off" | "all" | "one";
 export type PlaylistView = "list" | "gallery" | "thumbnail" | "masonry";
-export type LibraryView = "list" | "grid" | "thumbnail";
+export type LibraryView = "list" | "grid" | "thumbnail" | "thumbnailTracks";
 export type ReplayGainMode = "off" | "track" | "album";
 export type AppearanceScope = "library" | "playlist";
 
