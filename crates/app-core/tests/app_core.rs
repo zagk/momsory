@@ -1654,6 +1654,154 @@ fn smart_playlists_save_overwrite_delete_and_persist() {
     let _ = fs::remove_dir_all(&root);
 }
 
+#[test]
+fn m3u_history_remembers_saved_and_opened_files_and_prunes_missing() {
+    fn m3u_names(core: &AppCore) -> Vec<String> {
+        core.state()
+            .m3u_paths
+            .iter()
+            .filter_map(|path| {
+                Path::new(path)
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .map(str::to_string)
+            })
+            .collect()
+    }
+
+    let root = unique_root("m3u-history-test");
+    let music = root.join("music");
+    write_wav(&music.join("one.wav"), 44_100, 300, 440.0);
+    write_wav(&music.join("two.wav"), 44_100, 300, 550.0);
+    let config = root.join("config").join("settings.json");
+    fs::create_dir_all(config.parent().expect("config parent")).expect("create config dir");
+    fs::create_dir_all(root.join("imports")).expect("create imports dir");
+    let mut core = AppCore::new(Some(config.clone())).expect("audio device is required");
+    assert!(core.state().m3u_paths.is_empty());
+    core.add_paths(&[music.to_string_lossy().to_string()])
+        .expect("add music");
+
+    // Saving remembers the file path; saving another prepends it; overwriting
+    // the same path dedupes and moves it back to the front.
+    let save_a = root.join("lists").join("save-a.m3u");
+    let save_b = root.join("other").join("save-b.m3u");
+    core.export_m3u(save_a.to_str().unwrap())
+        .expect("export save-a");
+    assert_eq!(m3u_names(&core), vec!["save-a.m3u"]);
+    assert!(
+        Path::new(&core.state().m3u_paths[0]).is_file(),
+        "remembered path should be an absolute existing file"
+    );
+    assert!(
+        !core.state().m3u_paths[0].starts_with(r"\\?\"),
+        "verbatim prefix should be stripped: {:?}",
+        core.state().m3u_paths
+    );
+
+    core.export_m3u(save_b.to_str().unwrap())
+        .expect("export save-b");
+    assert_eq!(m3u_names(&core), vec!["save-b.m3u", "save-a.m3u"]);
+    core.export_m3u(save_a.to_str().unwrap())
+        .expect("overwrite save-a");
+    assert_eq!(m3u_names(&core), vec!["save-a.m3u", "save-b.m3u"]);
+
+    // Opening an M3U file also registers it at the front.
+    let open_path = root.join("imports").join("open.m3u");
+    fs::write(
+        &open_path,
+        format!(
+            "#EXTM3U\n#EXTINF:1,One\n{}\n",
+            music.join("one.wav").to_string_lossy()
+        ),
+    )
+    .expect("write open m3u");
+    core.import_m3u(open_path.to_str().unwrap())
+        .expect("import open m3u");
+    assert_eq!(
+        m3u_names(&core),
+        vec!["open.m3u", "save-a.m3u", "save-b.m3u"]
+    );
+
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("read settings"))
+            .expect("settings json");
+    let saved_paths = saved["m3uPaths"].as_array().expect("m3uPaths array");
+    assert_eq!(saved_paths.len(), 3);
+    assert_eq!(saved_paths[0].as_str().unwrap(), core.state().m3u_paths[0]);
+    assert_eq!(saved_paths[2].as_str().unwrap(), core.state().m3u_paths[2]);
+
+    // Restart keeps the remembered list in order.
+    drop(core);
+    let mut reopened = AppCore::new(Some(config.clone())).expect("reopen core");
+    assert_eq!(
+        m3u_names(&reopened),
+        vec!["open.m3u", "save-a.m3u", "save-b.m3u"]
+    );
+
+    // A file removed while the app is running is dropped on the next menu sync
+    // and the pruned list is persisted immediately.
+    fs::remove_file(&save_b).expect("remove save-b");
+    let synced = reopened.sync_m3u_paths();
+    assert_eq!(
+        synced,
+        reopened.state().m3u_paths,
+        "sync returns the surviving list"
+    );
+    assert_eq!(m3u_names(&reopened), vec!["open.m3u", "save-a.m3u"]);
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("read pruned settings"))
+            .expect("settings json");
+    assert_eq!(
+        saved["m3uPaths"].as_array().expect("pruned array").len(),
+        2
+    );
+    let saved_text = saved.to_string();
+    assert!(!saved_text.contains("save-b.m3u"), "{saved_text}");
+    // Repeating the sync is a no-op.
+    assert_eq!(reopened.sync_m3u_paths(), synced);
+
+    // Failed opens (empty / missing files) do not register anything.
+    let empty_path = root.join("imports").join("empty.m3u");
+    fs::write(&empty_path, "#EXTM3U\n").expect("write empty m3u");
+    assert!(reopened.import_m3u(empty_path.to_str().unwrap()).is_err());
+    assert!(reopened
+        .import_m3u(root.join("imports").join("missing.m3u").to_str().unwrap())
+        .is_err());
+    assert_eq!(m3u_names(&reopened), vec!["open.m3u", "save-a.m3u"]);
+
+    // Missing files are also pruned on startup (including after a crash before
+    // the menu could be opened).
+    let save_c = root.join("lists").join("save-c.m3u");
+    reopened
+        .export_m3u(save_c.to_str().unwrap())
+        .expect("export save-c");
+    assert_eq!(
+        m3u_names(&reopened),
+        vec!["save-c.m3u", "open.m3u", "save-a.m3u"]
+    );
+    fs::remove_file(&save_c).expect("remove save-c");
+    drop(reopened);
+    let mut reopened = AppCore::new(Some(config.clone())).expect("reopen after prune");
+    assert_eq!(m3u_names(&reopened), vec!["open.m3u", "save-a.m3u"]);
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("read startup-pruned"))
+            .expect("settings json");
+    assert_eq!(saved["m3uPaths"].as_array().expect("array").len(), 2);
+    assert!(!saved.to_string().contains("save-c.m3u"));
+
+    // Removing every remembered file leaves an empty list in state and settings.
+    fs::remove_file(&open_path).expect("remove open");
+    fs::remove_file(&save_a).expect("remove save-a");
+    assert!(reopened.sync_m3u_paths().is_empty());
+    assert!(reopened.state().m3u_paths.is_empty());
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("read empty settings"))
+            .expect("settings json");
+    assert!(saved["m3uPaths"].as_array().expect("array").is_empty());
+
+    let _ = fs::remove_dir_all(&root);
+}
+
 fn unique_root(label: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!(
         "momsory-{label}-{}-{}",
@@ -3153,6 +3301,119 @@ fn library_and_playlist_drops_are_managed_separately() {
     assert_eq!(names(&reopened), vec!["pl1.wav", "pl2.wav", "lib1.wav"]);
     assert_eq!(library_names(&reopened), vec!["lib1.wav", "lib2.wav"]);
     assert_eq!(reopened.state().sources.len(), 1);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn m3u_import_adds_playlist_only_tracks_that_survive_rescan_and_restart() {
+    use std::sync::atomic::AtomicBool;
+    let root = unique_root("m3u-import-playlist-only-test");
+    let music = root.join("music");
+    let extras = root.join("extras");
+    write_wav(&music.join("m1.wav"), 22_050, 400, 440.0);
+    write_wav(&music.join("m2.wav"), 22_050, 400, 550.0);
+    write_wav(&extras.join("x1.wav"), 22_050, 400, 660.0);
+    let config = root.join("config").join("settings.json");
+    let mut core = AppCore::new(Some(config.clone())).expect("audio device is required");
+    core.set_volume(0.0).expect("mute");
+    let run_add = |core: &mut AppCore, request: app_core::AddScanRequest| -> usize {
+        let cancel = AtomicBool::new(false);
+        let outcome = run_add_paths_scan(request.clone(), &cancel, &mut |_, _| {});
+        core.finish_add_paths_scan(&request, outcome)
+    };
+    let names = |core: &AppCore| -> Vec<String> {
+        core.state().queue.iter().map(|track| track.file_name.clone()).collect()
+    };
+    let library_names = |core: &AppCore| -> Vec<String> {
+        core.state()
+            .library_tracks
+            .iter()
+            .map(|track| track.file_name.clone())
+            .collect()
+    };
+
+    // Library-only drop: the music folder is not part of the playlist.
+    let request = core
+        .begin_library_scan(&[music.to_string_lossy().to_string()])
+        .expect("begin library scan");
+    assert_eq!(run_add(&mut core, request), 2);
+    assert!(names(&core).is_empty());
+    assert_eq!(library_names(&core), vec!["m1.wav", "m2.wav"]);
+    let sources_before = core.state().sources.clone();
+    assert_eq!(sources_before.len(), 1);
+
+    // M3U with one library-only track (absolute) and one outside file (relative).
+    let lists = root.join("lists");
+    fs::create_dir_all(&lists).expect("create lists dir");
+    let m3u = lists.join("mix.m3u");
+    fs::write(
+        &m3u,
+        format!(
+            "#EXTM3U\n#EXTINF:1,M2\n{}\n..\\extras\\x1.wav\n",
+            music.join("m2.wav").to_str().unwrap()
+        ),
+    )
+    .expect("write mix m3u");
+    let added = core.import_m3u(m3u.to_str().unwrap()).expect("import mix m3u");
+    assert_eq!(
+        added.iter().map(|track| track.file_name.as_str()).collect::<Vec<_>>(),
+        vec!["m2.wav", "x1.wav"]
+    );
+    assert_eq!(names(&core), vec!["m2.wav", "x1.wav"]);
+    assert_eq!(library_names(&core), vec!["m1.wav", "m2.wav"]);
+    assert_eq!(
+        core.state().sources,
+        sources_before,
+        "M3U import must not register sources"
+    );
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("read settings")).expect("json");
+    assert_eq!(saved["sources"].as_array().map(Vec::len), Some(1));
+    assert_eq!(saved["playlistExtras"].as_array().map(Vec::len), Some(2));
+    assert_eq!(saved["m3uPaths"].as_array().map(Vec::len), Some(1));
+
+    // The folder watcher's full rescan (triggered by unrelated source changes)
+    // and a restart both keep the imported tracks in the playlist.
+    let summary = core.rescan_sources();
+    assert!(!summary.changed, "rescan must reproduce the same queue");
+    assert_eq!(names(&core), vec!["m2.wav", "x1.wav"]);
+    assert_eq!(library_names(&core), vec!["m1.wav", "m2.wav"]);
+    drop(core);
+    let mut reopened = AppCore::new(Some(config.clone())).expect("reopen after m3u import");
+    reopened.set_volume(0.0).expect("mute");
+    assert_eq!(names(&reopened), vec!["m2.wav", "x1.wav"]);
+    assert_eq!(library_names(&reopened), vec!["m1.wav", "m2.wav"]);
+    assert_eq!(reopened.state().sources, sources_before);
+
+    // Reopening the same M3U adds no duplicates and still succeeds.
+    let again = reopened
+        .import_m3u(m3u.to_str().unwrap())
+        .expect("reimport mix m3u");
+    assert!(again.is_empty());
+    assert_eq!(names(&reopened), vec!["m2.wav", "x1.wav"]);
+
+    // Removing an imported track and opening the M3U again restores it at the end.
+    reopened.remove_track(0).expect("remove imported track");
+    assert_eq!(names(&reopened), vec!["x1.wav"]);
+    let restored = reopened
+        .import_m3u(m3u.to_str().unwrap())
+        .expect("restore from mix m3u");
+    assert_eq!(
+        restored.iter().map(|track| track.file_name.as_str()).collect::<Vec<_>>(),
+        vec!["m2.wav"]
+    );
+    assert_eq!(names(&reopened), vec!["x1.wav", "m2.wav"]);
+    let summary = reopened.rescan_sources();
+    assert!(!summary.changed, "restored track survives the next rescan");
+    assert_eq!(names(&reopened), vec!["x1.wav", "m2.wav"]);
+
+    // An M3U with no playable files fails and is not remembered.
+    let bad = lists.join("bad.m3u");
+    fs::write(&bad, "#EXTM3U\nC:\\definitely-missing\\nope.wav\n").expect("write bad m3u");
+    assert!(reopened.import_m3u(bad.to_str().unwrap()).is_err());
+    assert_eq!(reopened.state().m3u_paths.len(), 1);
+    assert!(reopened.state().m3u_paths[0].ends_with("mix.m3u"));
 
     let _ = fs::remove_dir_all(&root);
 }

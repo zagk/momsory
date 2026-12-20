@@ -321,6 +321,10 @@
   color: var(--od-muted) !important;
 }
 
+.app:is([data-chrome="odyssey"], [data-chrome="custom"]) .pl-menu-sep {
+  background: var(--od-line) !important;
+}
+
 .app:is([data-chrome="odyssey"], [data-chrome="custom"]) .pl-menu-item:hover:not(:disabled) {
   background: color-mix(in srgb, var(--c-panel) 95%, var(--c-muted)) !important;
 }

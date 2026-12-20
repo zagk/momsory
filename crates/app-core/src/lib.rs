@@ -333,6 +333,9 @@ pub struct PlayerState {
     pub library_width: f32,
     /// Saved smart playlists (named search queries); not active until applied in the UI.
     pub smart_playlists: Vec<SmartPlaylist>,
+    /// Remembered M3U playlist files (most recent first; saved/opened files are
+    /// registered, missing files are removed when the list is refreshed).
+    pub m3u_paths: Vec<String>,
     /// User-defined container templates ("symbols") saved from the skin maker.
     pub custom_templates: Vec<CustomTemplate>,
     /// Active skin id: "default" (Modern UI) or a skin id such as "odyssey".
@@ -652,6 +655,9 @@ struct Settings {
     library_width: f32,
     /// Reusable named search queries ("smart playlists").
     smart_playlists: Vec<SmartPlaylist>,
+    /// Remembered M3U playlist files (most recent first; missing files pruned).
+    #[serde(default)]
+    m3u_paths: Vec<String>,
     /// User-defined container templates saved from the skin maker.
     custom_templates: Vec<CustomTemplate>,
     skin: String,
@@ -709,6 +715,7 @@ impl Default for Settings {
             library_view: LibraryView::List,
             library_width: DEFAULT_LIBRARY_WIDTH,
             smart_playlists: Vec::new(),
+            m3u_paths: Vec::new(),
             custom_templates: Vec::new(),
             skin: skins::DEFAULT_SKIN_ID.to_string(),
             plugins_enabled: Vec::new(),
@@ -999,6 +1006,11 @@ impl AppCore {
         core.settings.eq_gains = eq_gains;
         core.settings.skin = core.active_skin.clone();
 
+        // Forget remembered M3U files that no longer exist on disk.
+        let existing_m3u = core.existing_m3u_paths();
+        let m3u_pruned = existing_m3u != core.settings.m3u_paths;
+        core.settings.m3u_paths = existing_m3u;
+
         // Restore previously added folders / files, honoring removed tracks and
         // the saved manual queue order. (No settings writes during restore.)
         // Deferred cores leave the queue empty; the host fills it via
@@ -1084,8 +1096,8 @@ impl AppCore {
                 core.save_settings();
             }
         }
-        if layout_migrated {
-            // Persist the migrated/normalized versioned layout right away.
+        if layout_migrated || m3u_pruned {
+            // Persist migrated/normalized settings (layout, pruned M3U list) right away.
             core.save_settings();
         }
         core.state_dirty = true;
@@ -1116,6 +1128,7 @@ impl AppCore {
             library_view: self.library_view,
             library_width: self.library_width,
             smart_playlists: self.settings.smart_playlists.clone(),
+            m3u_paths: self.settings.m3u_paths.clone(),
             custom_templates: self.settings.custom_templates.clone(),
             active_skin: self.active_skin.clone(),
             skins: skins::list_skins(self.skins_dir().as_deref()),
@@ -4232,8 +4245,49 @@ impl AppCore {
         Ok(())
     }
 
-    /// Writes the queue as an extended M3U playlist (UTF-8, absolute paths).
-    pub fn export_m3u(&self, path: &str) -> Result<usize, String> {
+    /// Drops remembered M3U files that no longer exist, persists the change and
+    /// returns the remaining paths (most recent first).
+    pub fn sync_m3u_paths(&mut self) -> Vec<String> {
+        let existing = self.existing_m3u_paths();
+        if existing != self.settings.m3u_paths {
+            self.settings.m3u_paths = existing.clone();
+            self.state_dirty = true;
+            self.save_settings();
+        }
+        existing
+    }
+
+    fn existing_m3u_paths(&self) -> Vec<String> {
+        let mut seen = HashSet::new();
+        let mut paths = Vec::new();
+        for raw in &self.settings.m3u_paths {
+            let Some(path) = normalize_existing_m3u_path(raw) else {
+                continue;
+            };
+            if seen.insert(comparable_path(&path)) {
+                paths.push(path);
+            }
+        }
+        paths
+    }
+
+    /// Moves an existing M3U file to the front of the remembered list.
+    fn remember_m3u_path(&mut self, raw: &str) -> bool {
+        let Some(path) = normalize_existing_m3u_path(raw) else {
+            return false;
+        };
+        let key = comparable_path(&path);
+        let mut paths = self.existing_m3u_paths();
+        paths.retain(|entry| comparable_path(entry) != key);
+        paths.insert(0, path);
+        let changed = paths != self.settings.m3u_paths;
+        self.settings.m3u_paths = paths;
+        changed
+    }
+
+    /// Writes the queue as an extended M3U playlist (UTF-8, absolute paths) and
+    /// remembers the saved file location (most recent first).
+    pub fn export_m3u(&mut self, path: &str) -> Result<usize, String> {
         let mut out = String::from("#EXTM3U\n");
         for track in &self.queue {
             let title = sanitize_line(&track.title);
@@ -4259,11 +4313,17 @@ impl AppCore {
             }
         }
         fs::write(path, out).map_err(|error| format!("M3U 저장 실패: {error}"))?;
+        self.remember_m3u_path(path);
+        self.state_dirty = true;
+        self.save_settings();
         Ok(self.queue.len())
     }
 
     /// Imports paths from an M3U/M3U8 file (absolute, file:// URLs, or paths
-    /// relative to the playlist file) and appends the playable ones to the queue.
+    /// relative to the playlist file), appends the playable ones to the queue as
+    /// playlist-only tracks (persisted as playlist extras, never registering
+    /// library sources), and remembers the opened file location (most recent
+    /// first).
     pub fn import_m3u(&mut self, path: &str) -> Result<Vec<Track>, String> {
         let playlist_path =
             fs::canonicalize(path).map_err(|error| format!("M3U 열기 실패: {error}"))?;
@@ -4284,7 +4344,99 @@ impl AppCore {
         if entries.is_empty() {
             return Err("M3U에서 재생 가능한 파일을 찾지 못했습니다".to_string());
         }
-        self.add_paths_inner(&entries, true)
+
+        // M3U entries are playlist-only additions: reuse library metadata when
+        // available and scan other files like playlist drops, so a later folder
+        // rescan keeps them in the queue instead of filtering them out.
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut files: Vec<PathBuf> = Vec::new();
+        for raw in &entries {
+            let Ok(canonical) = fs::canonicalize(raw) else {
+                continue;
+            };
+            if !canonical.is_file() || !is_audio_file(&canonical) {
+                continue;
+            }
+            if seen.insert(comparable_path(&canonical.to_string_lossy())) {
+                files.push(canonical);
+            }
+        }
+        if files.is_empty() {
+            return Err("M3U에서 재생 가능한 파일을 찾지 못했습니다".to_string());
+        }
+
+        let mut candidates: Vec<Track> = Vec::new();
+        let mut ctx = ScanContext::new(self.index.as_mut());
+        for file in &files {
+            let key = comparable_path(&file.to_string_lossy());
+            let library_track = self
+                .library
+                .iter()
+                .find(|track| comparable_path(&track.path) == key)
+                .cloned();
+            if let Some(track) = library_track {
+                candidates.push(track);
+            } else {
+                candidates.push(scan_playlist_extra_file(
+                    file,
+                    &self.settings.sources,
+                    &mut ctx,
+                ));
+            }
+        }
+        ctx.flush();
+
+        let mut existing: HashSet<String> = self
+            .queue
+            .iter()
+            .map(|track| comparable_path(&track.path))
+            .collect();
+        let mut added: Vec<Track> = Vec::new();
+        let mut changed = false;
+        for track in candidates {
+            let key = comparable_path(&track.path);
+            // Explicitly opening an M3U clears earlier playlist removals for its
+            // tracks, like dropping them onto the playlist.
+            let before = self.settings.excluded_tracks.len();
+            self.settings
+                .excluded_tracks
+                .retain(|entry| comparable_path(entry) != key);
+            changed |= self.settings.excluded_tracks.len() != before;
+            if !self
+                .settings
+                .playlist_extras
+                .iter()
+                .any(|extra| comparable_path(extra) == key)
+            {
+                self.settings.playlist_extras.push(track.path.clone());
+                changed = true;
+            }
+            if existing.insert(key) {
+                added.push(track);
+                changed = true;
+            }
+        }
+        if !added.is_empty() {
+            self.queue.extend(added.iter().cloned());
+            self.error = None;
+            if self.shuffle {
+                let len = self.queue.len();
+                self.shuffle_order = shuffled_order(len, self.current_index);
+                self.shuffle_pos = 0;
+            }
+            if self.status != PlaybackStatus::Stopped {
+                self.schedule_gapless();
+            }
+        } else if changed {
+            self.error = None;
+        }
+        if changed {
+            self.persist_order();
+        }
+        self.remember_m3u_path(path);
+        self.state_dirty = true;
+        self.save_settings();
+        Ok(added)
     }
 
     fn remove_indices(&mut self, indices: &[usize], remember_excluded: bool) {
@@ -5061,6 +5213,40 @@ fn comparable_path(raw: &str) -> String {
     } else {
         cleaned
     }
+}
+
+/// Removes a Windows verbatim prefix (`\\?\` / `\\?\UNC\`) for display and
+/// persistence, leaving other platforms' paths untouched.
+fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| text.strip_prefix(r"\\?\unc\"))
+    {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        return PathBuf::from(rest);
+    }
+    path.to_path_buf()
+}
+
+/// Canonicalizes an existing M3U file path for the remembered list; missing
+/// files and directories return None.
+fn normalize_existing_m3u_path(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let canonical = fs::canonicalize(trimmed).ok()?;
+    if !canonical.is_file() {
+        return None;
+    }
+    Some(
+        strip_verbatim_prefix(&canonical)
+            .to_string_lossy()
+            .to_string(),
+    )
 }
 
 /// `path_lower` is `dir_lower` itself or anywhere underneath it.

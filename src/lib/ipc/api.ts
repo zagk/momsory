@@ -89,6 +89,7 @@ export const api = {
     invoke<CustomTemplate[]>("delete_custom_template", { name }),
   exportM3u: (path: string) => invoke<number>("export_m3u", { path }),
   importM3u: (path: string) => invoke<Track[]>("import_m3u", { path }),
+  syncM3uPaths: () => invoke<string[]>("sync_m3u_paths"),
   getSkinBundle: () => invoke<SkinBundle | null>("get_skin_bundle"),
   openSkinEditorWindow: () => invoke<void>("open_skin_editor_window"),
   setSkin: (id: string) => invoke<void>("set_skin", { id }),

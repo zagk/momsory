@@ -606,6 +606,11 @@ fn import_m3u(state: State<'_, CoreState>, path: String) -> Result<Vec<Track>, S
 }
 
 #[tauri::command]
+fn sync_m3u_paths(state: State<'_, CoreState>) -> Result<Vec<String>, String> {
+    Ok(lock_core(&state)?.sync_m3u_paths())
+}
+
+#[tauri::command]
 fn get_skin_bundle(state: State<'_, CoreState>) -> Result<Option<SkinBundle>, String> {
     lock_core(&state)?.get_skin_bundle()
 }
@@ -1115,6 +1120,7 @@ pub fn run() {
             delete_smart_playlist,
             export_m3u,
             import_m3u,
+            sync_m3u_paths,
             get_skin_bundle,
             set_skin,
             get_skin_bundle_for,

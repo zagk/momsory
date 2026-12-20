@@ -99,6 +99,8 @@ export interface PlayerState {
   /** Left library pane width in CSS pixels (resizable 220..560, persisted). */
   libraryWidth: number;
   smartPlaylists: SmartPlaylist[];
+  /** Remembered M3U playlist files (most recent first; missing files removed). */
+  m3uPaths: string[];
   /** User-defined container templates ("symbols"). */
   customTemplates: CustomTemplate[];
   activeSkin: string;

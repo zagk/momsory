@@ -67,6 +67,20 @@
   let titleMenuStyle = $state("");
   const TITLE_MENU_WIDTH = 244;
 
+  const m3uFiles = $derived.by(() =>
+    player.state.m3uPaths.map((path) => {
+      const parts = path.split(/[\\/]/);
+      const name = parts.pop() || path;
+      return { path, name, dir: parts.join("\\") || path };
+    }),
+  );
+
+  async function refreshM3uFiles() {
+    await player.syncM3uPaths();
+    await tick();
+    if (titleMenuOpen) positionTitleMenu();
+  }
+
   function positionTitleMenu() {
     if (!titleBtnEl) return;
     const rect = titleBtnEl.getBoundingClientRect();
@@ -93,6 +107,7 @@
     el.showPopover();
     titleMenuOpen = true;
     positionTitleMenu();
+    void refreshM3uFiles();
   }
 
   function closeTitleMenu() {
@@ -810,8 +825,8 @@
       onclick={toggleTitleMenu}
       aria-haspopup="menu"
       aria-expanded={titleMenuOpen}
-      aria-label="재생목록 메뉴 (M3U 저장 / M3U 열기)"
-      title="재생목록 메뉴 · M3U 저장 / M3U 열기"
+      aria-label="재생목록 메뉴 (M3U 저장 / M3U 열기 / M3U 파일 목록)"
+      title="재생목록 메뉴 · M3U 저장 / M3U 열기 / 저장한 M3U 파일"
     >
       <span class="pl-icon" aria-hidden="true">≡</span>
       재생목록
@@ -886,6 +901,39 @@
           <span class="pl-menu-item-desc">M3U 파일을 재생목록에 추가</span>
         </span>
       </button>
+      {#if m3uFiles.length > 0}
+        <div class="pl-menu-sep" role="separator"></div>
+        <div class="pl-menu-title">M3U 파일</div>
+        <div class="pl-m3u-list" role="group" aria-label="저장한 M3U 파일 목록">
+          {#each m3uFiles as item (item.path)}
+            <button
+              type="button"
+              class="pl-menu-item pl-m3u-item"
+              role="menuitem"
+              onclick={() => {
+                void player.openM3uPath(item.path);
+                closeTitleMenu();
+              }}
+              aria-label={`${item.name} M3U 파일 열기`}
+              title={`${item.path} · 클릭하여 재생목록에 추가`}
+            >
+              <span class="pl-menu-item-icon" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" />
+                  <path d="M14 3v6h6" />
+                  <path d="M9.5 17.5v-5l5-1v4.5" />
+                  <circle cx="8" cy="17.5" r="1.5" fill="currentColor" stroke="none" />
+                  <circle cx="13" cy="16" r="1.5" fill="currentColor" stroke="none" />
+                </svg>
+              </span>
+              <span class="pl-menu-item-text">
+                <span class="pl-menu-item-name">{item.name}</span>
+                <span class="pl-menu-item-desc pl-m3u-path">{item.dir}</span>
+              </span>
+            </button>
+          {/each}
+        </div>
+      {/if}
     </div>
 
     <div class="head-tools">
@@ -1473,6 +1521,33 @@
     letter-spacing: 0.08em;
     text-transform: uppercase;
     color: var(--muted);
+  }
+
+  .pl-menu-sep {
+    height: 1px;
+    margin: 6px 4px;
+    background: #223040;
+  }
+
+  .pl-m3u-list {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    max-height: 228px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .pl-m3u-item .pl-menu-item-text {
+    flex: 1;
+  }
+
+  .pl-m3u-item .pl-menu-item-name,
+  .pl-m3u-item .pl-menu-item-desc {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .pl-menu-item {

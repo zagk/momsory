@@ -133,6 +133,7 @@ function emptyState(): PlayerState {
     libraryView: "list",
     libraryWidth: 310,
     smartPlaylists: [],
+    m3uPaths: [],
     customTemplates: [],
     activeSkin: "default",
     skins: [
@@ -1734,6 +1735,16 @@ class PlayerStore {
     }
   }
 
+  /** Re-checks remembered M3U files, dropping ones that disappeared on disk. */
+  async syncM3uPaths() {
+    try {
+      await api.syncM3uPaths();
+      await this.refreshState();
+    } catch (error) {
+      this.reportError(error);
+    }
+  }
+
   async saveM3u() {
     if (this.state.queue.length === 0) {
       this.showNotice("저장할 곡이 없습니다");
@@ -1747,10 +1758,21 @@ class PlayerStore {
       });
       if (!path) return;
       const count = await api.exportM3u(path);
+      await this.refreshState();
       this.showNotice(`M3U 저장 완료 · ${count}곡`);
     } catch (error) {
       this.reportError(error);
     }
+  }
+
+  private async loadM3u(path: string) {
+    const added = await api.importM3u(path);
+    await this.refreshState();
+    this.showNotice(
+      added.length > 0
+        ? `M3U에서 ${added.length}곡 추가`
+        : "추가할 곡이 없습니다 (이미 재생목록에 있거나 파일을 찾을 수 없음)",
+    );
   }
 
   async importM3u() {
@@ -1761,14 +1783,18 @@ class PlayerStore {
         filters: [{ name: "M3U 재생목록", extensions: ["m3u", "m3u8"] }],
       });
       if (typeof path !== "string" || path.length === 0) return;
-      const added = await api.importM3u(path);
-      await this.refreshState();
-      this.showNotice(
-        added.length > 0
-          ? `M3U에서 ${added.length}곡 추가`
-          : "추가할 곡이 없습니다 (이미 재생목록에 있거나 파일을 찾을 수 없음)",
-      );
+      await this.loadM3u(path);
     } catch (error) {
+      this.reportError(error);
+    }
+  }
+
+  /** Opens one entry from the playlist menu's remembered M3U file list. */
+  async openM3uPath(path: string) {
+    try {
+      await this.loadM3u(path);
+    } catch (error) {
+      await this.syncM3uPaths();
       this.reportError(error);
     }
   }
