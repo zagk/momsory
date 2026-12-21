@@ -48,6 +48,7 @@ export const BUTTON_ACTIONS = [
   "ui.toggleLibrary",
   "ui.togglePlaylist",
   "ui.openLayout",
+  "ui.openOptions",
   "window.minimize",
   "window.close",
 ] as const;

@@ -96,6 +96,9 @@
     "topbar-layout": {
       "src": "assets/topbar-layout.svg"
     },
+    "topbar-options": {
+      "src": "assets/topbar-options.svg"
+    },
     "topbar-library": {
       "src": "assets/topbar-library.svg"
     },
@@ -599,9 +602,9 @@
       "type": "Container",
       "id": "stage-controls",
       "rect": [
-        632.0,
+        607.0,
         4.0,
-        129.0,
+        154.0,
         24.0
       ],
       "anchor": [
@@ -653,9 +656,22 @@
         },
         {
           "type": "Button",
+          "id": "btn-options",
+          "rect": [
+            75.0,
+            0.0,
+            24.0,
+            24.0
+          ],
+          "resource": "topbar-options",
+          "action": "ui.openOptions",
+          "tooltip": "옵션"
+        },
+        {
+          "type": "Button",
           "id": "btn-minimize",
           "rect": [
-            80.0,
+            105.0,
             0.0,
             24.0,
             24.0
@@ -668,7 +684,7 @@
           "type": "Button",
           "id": "btn-close",
           "rect": [
-            105.0,
+            130.0,
             0.0,
             24.0,
             24.0

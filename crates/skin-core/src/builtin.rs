@@ -81,6 +81,10 @@ pub fn modern_template_assets() -> Vec<(&'static str, &'static str)> {
             include_str!("../../../skins/modern/assets/topbar-layout.svg"),
         ),
         (
+            "assets/topbar-options.svg",
+            include_str!("../../../skins/modern/assets/topbar-options.svg"),
+        ),
+        (
             "assets/topbar-minimize.svg",
             include_str!("../../../skins/modern/assets/topbar-minimize.svg"),
         ),

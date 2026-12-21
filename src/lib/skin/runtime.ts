@@ -193,6 +193,9 @@ export function runAction(name: string, value?: number, point?: { x: number; y: 
         point ? point.y : 44,
       );
       break;
+    case "ui.openOptions":
+      player.openOptions();
+      break;
     case "window.minimize":
       void player.minimizeWindow();
       break;

@@ -66,6 +66,7 @@ pub mod bindings {
         BindingSpec { name: "ui.toggleLibrary", kind: "button", description: "Show or hide the library pane." },
         BindingSpec { name: "ui.togglePlaylist", kind: "button", description: "Show or hide the playlist pane." },
         BindingSpec { name: "ui.openLayout", kind: "button", description: "Open the screen layout preset menu." },
+        BindingSpec { name: "ui.openOptions", kind: "button", description: "Open the Options dialog." },
         BindingSpec { name: "window.minimize", kind: "button", description: "Minimize the main window." },
         BindingSpec { name: "window.close", kind: "button", description: "Close the main window (hides to tray or exits according to the closeToTray setting)." },
         BindingSpec { name: "player.seek", kind: "slider", description: "Slider value action: seek to the value in milliseconds." },
@@ -308,7 +309,7 @@ mod tests {
         assert_eq!(top_level_rect(&wide, "cover"), [25.0, 37.0, 112.0, 112.0]);
         assert_eq!(top_level_rect(&wide, "spectrum"), [799.0, 54.0, 200.0, 78.0]);
         assert_eq!(top_level_rect(&wide, "right-controls"), [627.0, 224.0, 374.0, 34.0]);
-        assert_eq!(top_level_rect(&wide, "stage-controls"), [888.0, 4.0, 129.0, 24.0]);
+        assert_eq!(top_level_rect(&wide, "stage-controls"), [863.0, 4.0, 154.0, 24.0]);
         // Tall (player dock dragged down): Now Playing stays vertically centered
         // while transport controls stay pinned to the bottom, matching Modern.
         let mut tall = skin.clone();
@@ -321,7 +322,7 @@ mod tests {
         assert_eq!(top_level_rect(&tall, "seek"), [79.0, 337.0, 610.0, 18.0]);
         assert_eq!(top_level_rect(&tall, "play"), [69.0, 365.0, 50.0, 50.0]);
         assert_eq!(top_level_rect(&tall, "right-controls"), [371.0, 373.0, 374.0, 34.0]);
-        assert_eq!(top_level_rect(&tall, "stage-controls"), [632.0, 4.0, 129.0, 24.0]);
+        assert_eq!(top_level_rect(&tall, "stage-controls"), [607.0, 4.0, 154.0, 24.0]);
         let formatted = format_skin(&skin);
         let reparsed = parse_skin(&formatted).expect("formatted skin must parse");
         assert_eq!(skin, reparsed, "fmt -> parse must be lossless");
@@ -370,7 +371,7 @@ mod tests {
         let templates: Vec<&str> = builtin::builtin_templates().iter().map(|(id, _)| *id).collect();
         assert_eq!(templates, vec!["modern"]);
         assert_eq!(builtin::builtin_assets("odyssey").len(), 16);
-        assert_eq!(builtin::builtin_assets("modern").len(), 21);
+        assert_eq!(builtin::builtin_assets("modern").len(), 22);
         assert_eq!(builtin::builtin_assets("classic-demo").len(), 0);
     }
 
@@ -704,6 +705,7 @@ mod tests {
         assert!(text.iter().any(|item| item["name"] == "track.title"));
         let actions = value["actions"].as_array().expect("array");
         assert!(actions.iter().any(|item| item["name"] == "player.seek" && item["kind"] == "slider"));
+        assert!(actions.iter().any(|item| item["name"] == "ui.openOptions" && item["kind"] == "button"));
         assert!(value["conventions"]["anchor"].is_string(), "anchor conventions documented");
         let required = value["widgets"]["Container"]["required"].as_array().expect("array");
         assert!(required.iter().any(|item| item == "children"));

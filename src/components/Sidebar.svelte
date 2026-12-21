@@ -27,6 +27,7 @@
   ];
 
   let collapsed = $state<Record<string, boolean>>({});
+  let libraryQuery = $state("");
   const libraryView = $derived(player.state.libraryView);
   const libAppearance = $derived(player.state.appearance.library);
   // Themed surrounding UI (auto/custom/Odyssey palette): default light
@@ -54,9 +55,36 @@
     return parts.length > 0 ? parts[parts.length - 1] : path;
   }
 
+  const libraryQueryTerms = $derived(
+    libraryQuery
+      .trim()
+      .toLowerCase()
+      .split(/\s+/)
+      .filter((term) => term.length > 0),
+  );
+  const librarySearchActive = $derived(libraryQuery.trim().length > 0);
+
+  function libraryTrackMatchesQuery(track: Track, terms: string[]): boolean {
+    if (terms.length === 0) return true;
+    const haystack = [
+      track.title,
+      track.artist ?? "",
+      track.album ?? "",
+      track.fileName,
+      track.relativePath,
+      track.folderLabel,
+      track.folderKey,
+    ]
+      .join("\n")
+      .toLowerCase();
+    return terms.every((term) => haystack.includes(term));
+  }
+
   const groups: FolderGroup[] = $derived.by(() => {
     const map = new Map<string, FolderGroup>();
+    const terms = libraryQueryTerms;
     for (const track of player.state.libraryTracks) {
+      if (!libraryTrackMatchesQuery(track, terms)) continue;
       let group = map.get(track.folderKey);
       if (!group) {
         const label =
@@ -91,11 +119,19 @@
     collapsed = { ...collapsed, [key]: !collapsed[key] };
   }
 
+  const libraryResultCount = $derived(
+    groups.reduce((total, group) => total + group.items.length, 0),
+  );
+
+  function isFolderCollapsed(key: string): boolean {
+    return !librarySearchActive && Boolean(collapsed[key]);
+  }
+
   const allCollapsed = $derived(
     groups.length > 0 && groups.every((group) => Boolean(collapsed[group.key])),
   );
   const supportsFolderCollapse = $derived(
-    libraryView === "list" || libraryView === "thumbnailTracks",
+    !librarySearchActive && (libraryView === "list" || libraryView === "thumbnailTracks"),
   );
 
   /** Toggle every library folder: collapse all → expand all → collapse all. */
@@ -431,6 +467,8 @@
           <span class="scan-label">
             {scanPercent !== null ? `불러오는 중… ${scanPercent}%` : "불러오는 중…"}
           </span>
+        {:else if librarySearchActive}
+          {libraryResultCount}/{player.state.libraryTracks.length}곡
         {:else}
           {player.state.libraryTracks.length}곡
         {/if}
@@ -482,7 +520,12 @@
         <span class="root-icon" aria-hidden="true">▸</span>{sourceSummary}
       </div>
 
-      {#if libraryView === "list"}
+      {#if librarySearchActive && groups.length === 0}
+        <div class="empty library-search-empty" role="status">
+          “{libraryQuery.trim()}” 검색 결과가 없습니다.<br />
+          다른 검색어를 입력하거나 검색어를 지워 보세요.
+        </div>
+      {:else if libraryView === "list"}
         <div class="tree">
           {#each groups as group (group.key)}
             <div
@@ -497,10 +540,10 @@
                 onclick={(event) => handleCollapseClick(event, group.key)}
                 onpointerdown={(event) => startFolderDrag(event, group.key)}
                 oncontextmenu={(event) => handleFolderMenu(event, group)}
-                aria-expanded={!collapsed[group.key]}
+                aria-expanded={!isFolderCollapsed(group.key)}
                 title={`${group.key} · 끌어서 재생목록에 추가${canReorderFolders ? " · 끌어 폴더 순서 변경" : ""} · 우클릭 메뉴`}
               >
-                <span class="chevron" class:collapsed={collapsed[group.key]}>▾</span>
+                <span class="chevron" class:collapsed={isFolderCollapsed(group.key)}>▾</span>
                 <span class="folder-icon" aria-hidden="true">
                   <svg
                     width="13"
@@ -518,7 +561,7 @@
                 <span class="dir-count">{group.items.length}</span>
               </button>
 
-              {#if !collapsed[group.key]}
+              {#if !isFolderCollapsed(group.key)}
                 <ul class="tracks">
                   {#each group.items as item (item.track.id)}
                     {@render libraryTrackItem(item)}
@@ -584,9 +627,9 @@
                 onclick={(event) => handleCollapseClick(event, group.key)}
                 onpointerdown={(event) => startFolderDrag(event, group.key)}
                 oncontextmenu={(event) => handleFolderMenu(event, group)}
-                aria-expanded={!collapsed[group.key]}
-                aria-label={`${group.label} 트랙 목록 ${collapsed[group.key] ? "펼치기" : "접기"}`}
-                title={`${group.key} · 클릭하여 트랙 목록 ${collapsed[group.key] ? "펼치기" : "접기"} (${group.items.length}곡) · 끌어서 재생목록에 추가${canReorderFolders ? " · 끌어 폴더 순서 변경" : ""} · 우클릭 메뉴`}
+                aria-expanded={!isFolderCollapsed(group.key)}
+                aria-label={`${group.label} 트랙 목록 ${isFolderCollapsed(group.key) ? "펼치기" : "접기"}`}
+                title={`${group.key} · 클릭하여 트랙 목록 ${isFolderCollapsed(group.key) ? "펼치기" : "접기"} (${group.items.length}곡) · 끌어서 재생목록에 추가${canReorderFolders ? " · 끌어 폴더 순서 변경" : ""} · 우클릭 메뉴`}
               >
                 <span class="lib-thumb-bg" aria-hidden="true">
                   <CoverImage path={group.coverPath} alt="" />
@@ -599,7 +642,7 @@
                   </span>
                 </span>
               </button>
-              {#if !collapsed[group.key]}
+              {#if !isFolderCollapsed(group.key)}
                 <ul class="tracks lib-thumb-tracks">
                   {#each group.items as item (item.track.id)}
                     {@render libraryTrackItem(item)}
@@ -614,6 +657,36 @@
   </div>
 
   <footer class="sidebar-foot">
+    <div class="library-search" role="search">
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+        <circle cx="11" cy="11" r="7" />
+        <path d="m20 20-3.5-3.5" />
+      </svg>
+      <input
+        type="search"
+        bind:value={libraryQuery}
+        placeholder="라이브러리 검색"
+        aria-label="라이브러리 검색"
+        title="제목·아티스트·앨범·파일명·폴더명으로 라이브러리 검색 (Esc: 지우기)"
+        spellcheck="false"
+        autocomplete="off"
+        onkeydown={(event) => {
+          if (event.key === "Escape") {
+            libraryQuery = "";
+            (event.currentTarget as HTMLInputElement).blur();
+          }
+        }}
+      />
+      {#if libraryQuery}
+        <button
+          type="button"
+          class="search-clear"
+          onclick={() => (libraryQuery = "")}
+          aria-label="라이브러리 검색어 지우기"
+          title="검색어 지우기"
+        >✕</button>
+      {/if}
+    </div>
     <button
       class="options-open"
       onclick={() => player.openOptions()}
@@ -1289,12 +1362,74 @@
     flex: none;
     display: flex;
     align-items: center;
-    justify-content: flex-end;
-    gap: 8px;
-    padding: 10px 14px;
+    gap: 6px;
+    padding: 9px 10px 10px;
     border-top: 1px solid var(--border-soft);
     color: var(--dim);
     font-size: 11px;
+  }
+
+  .library-search {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+  }
+
+  .library-search > svg {
+    position: absolute;
+    left: 7px;
+    color: #6f8196;
+    pointer-events: none;
+  }
+
+  .library-search input {
+    width: 100%;
+    min-width: 0;
+    height: 24px;
+    padding: 0 22px 0 24px;
+    border-radius: 7px;
+    background: #0a0f14;
+    border: 1px solid #1e2833;
+    color: #d8e2ee;
+    font-size: 11px;
+    outline: none;
+    transition: border-color 0.12s;
+  }
+
+  .library-search input::placeholder {
+    color: #5f6e80;
+  }
+
+  .library-search input:focus {
+    border-color: rgba(255, 164, 43, 0.55);
+  }
+
+  .library-search input::-webkit-search-cancel-button {
+    display: none;
+  }
+
+  .search-clear {
+    position: absolute;
+    right: 3px;
+    width: 18px;
+    height: 18px;
+    display: grid;
+    place-items: center;
+    border-radius: 4px;
+    color: #7f90a4;
+    font-size: 9px;
+    line-height: 1;
+  }
+
+  .search-clear:hover {
+    color: #ffd08a;
+    background: rgba(255, 164, 43, 0.1);
+  }
+
+  .library-search-empty {
+    margin-top: 8px;
   }
 
   .options-open {
