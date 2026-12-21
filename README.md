@@ -379,9 +379,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-release.ps1
 #   npm.cmd run tauri build
 # 결과물:
 #   target\release\momsory.exe                              (포터블 실행 파일, 약 31 MB)
-#   target\release\momsory_0.1.2_portable_x64.zip           (포터블 릴리스: exe + 휴대용 settings.json + README.txt)
-#   target\release\bundle\nsis\momsory_0.1.2_x64-setup.exe   (설치 프로그램, 약 7.9 MiB)
-#   target\release\bundle\nsis\momsory_0.1.2_x64-setup.exe.sig (업데이터 서명, 약 436바이트)
+#   target\release\momsory_0.1.3_portable_x64.zip           (포터블 릴리스: exe + 휴대용 settings.json + README.txt + skins/·plugins/ 안내)
+#   target\release\bundle\nsis\momsory_0.1.3_x64-setup.exe   (설치 프로그램, 약 12.5 MiB)
+#   target\release\bundle\nsis\momsory_0.1.3_x64-setup.exe.sig (업데이터 서명, 약 436바이트)
 ```
 
 - **포터블 릴리스**(`scripts\package-portable.ps1`): `momsory.exe` 옆에 빈 `settings.json`을 두면 앱이 자동으로 실행 파일 폴더 저장 모드로 시작합니다(`settings.json`·`library-index.sqlite3`·`skins/`가 실행 파일과 같은 폴더에 저장, 일반 사용자 플러그인만 `%APPDATA%\com.momsory.desktop\plugins` 유지). 포터블 zip에는 `settings.json`·`README.txt`와 함께 사용자 스킨/보조 리소스용 `skins\`·`plugins\` 폴더(각 `README.txt` 포함)가 들어가며, `plugins\vumeter\*.zip`에 추가 VU 미터 스킨을 둘 수 있습니다. `build-release.ps1`은 릴리스 빌드 후 `target\release\momsory_<버전>_portable_x64.zip`도 자동 생성하며, GitHub Actions 릴리스에도 같은 zip을 첨부합니다.
@@ -391,19 +391,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-release.ps1
 ### 자동 업데이터 배포
 
 - **서명 키**: `keys\momsory.key`(비밀, `.gitignore` 처리) + `keys\momsory.key.pub`. 공개 키는 `src-tauri/tauri.conf.json`의 `plugins.updater.pubkey`에 이미 들어 있습니다. 키를 잃으면 새 버전을 서명할 수 없고(기존 설치본은 새 키를 신뢰하지 않음), 키가 유출되면 누구나 업데이트를 서명할 수 있으니 배포 시 키 파일은 안전한 곳에 보관하세요. 키를 교체하려면 `npm.cmd run tauri -- signer generate --ci -w <새 키>` 후 `.key.pub` 내용을 `pubkey`에 넣고 앱을 다시 배포해야 합니다(기존 설치본은 자동 업데이트 불가 → 재설치).
-- **버전 올리기**: `src-tauri/tauri.conf.json`의 `version`(앱 버전·비교 기준)과 `Cargo.toml` 워크스페이스 버전을 함께 올립니다(예: `0.1.2`).
+- **버전 올리기**: `src-tauri/tauri.conf.json`의 `version`(앱 버전·비교 기준)과 `Cargo.toml` 워크스페이스 버전을 함께 올립니다(예: `0.1.3`).
 - **빌드**: `scripts\build-release.ps1` → `target\release\bundle\nsis\` 아래 `momsory_<버전>_x64-setup.exe` 와 서명 `momsory_<버전>_x64-setup.exe.sig` 생성. (Tauri 2.14 NSIS 업데이터는 설치 `.exe`를 직접 서명·배포합니다 — zip 불필요, 업데이터가 raw PE `.exe`도 설치기로 인식)
 - **매니페스트**(`latest.json`) 예:
 
 ```json
 {
-  "version": "0.1.2",
+  "version": "0.1.3",
   "notes": "버그 수정\n- 폴더 감시 안정화",
-  "pub_date": "2026-12-19T09:00:00Z",
+  "pub_date": "2026-12-21T04:28:45Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "<momsory_0.1.2_x64-setup.exe.sig 파일의 내용 전체>",
-      "url": "https://github.com/zagk/momsory/releases/download/v0.1.2/momsory_0.1.2_x64-setup.exe"
+      "signature": "<momsory_0.1.3_x64-setup.exe.sig 파일의 내용 전체>",
+      "url": "https://github.com/zagk/momsory/releases/download/v0.1.3/momsory_0.1.3_x64-setup.exe"
     }
   }
 }
@@ -421,8 +421,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-release.ps1
   5. `scripts/package-portable.ps1`로 포터블 zip(`momsory_<버전>_portable_x64.zip`) 생성,
   6. `gh release create`로 설치 exe·`.exe.sig`·`latest.json`·포터블 zip을 정식 릴리스로 게시(→ `latest` 대상).
   - 저장소 Settings → Secrets and variables → Actions에 `TAURI_SIGNING_PRIVATE_KEY`(키 파일 내용)와 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`를 등록해야 합니다. (이 저장소에는 `TAURI_SIGNING_PRIVATE_KEY` 등록 완료, 비밀 키 파일 `keys/`는 저장소에 커밋되지 않음)
-  - **공개 릴리스 현황**: <https://github.com/zagk/momsory> 공개 저장소, `v0.1.2` 태그 푸시로 GitHub Actions가 서명 빌드·릴리스 게시 완료 — 자산 `latest.json`(2,211B)·`momsory_0.1.2_x64-setup.exe`(12,653,128B ≈ 12.07MiB)·`momsory_0.1.2_x64-setup.exe.sig`(436B)·`momsory_0.1.2_portable_x64.zip`(16,300,637B ≈ 15.55MiB, `momsory.exe`(37,985,792B)+빈 `settings.json`+`README.txt`). `latest.json`의 `signature`가 게시된 `.exe.sig` 내용과 일치하고 `version`은 `0.1.2`입니다. 포터블 zip은 exe 옆에 빈 `settings.json`이 있어 실행 시 자동으로 포터블 저장소(`portable=true`, exe 폴더의 `settings.json`·`library-index.sqlite3`)를 사용합니다. `https://github.com/zagk/momsory/releases/latest/download/latest.json`이 HTTPS로 제공되며, 이 엔드포인트를 내장한 릴리스 실행 파일에서 **업데이트 확인 → `최신 버전을 사용 중입니다` · `현재 버전 v0.1.2`** 응답을 확인할 수 있습니다. 새 버전 배포는 `version`을 올리고 `v<버전>` 태그를 푸시하면 됩니다.
-  - 수동 배포(로컬): `powershell -File scripts\build-release.ps1` → `powershell -File scripts\make-latest-json.ps1 -Version 0.1.2 -Repo <owner>/<repo> -ArtifactPath target\release\bundle\nsis\momsory_0.1.2_x64-setup.exe -NotesFile notes.md` → `gh release create v0.1.2 <exe> <exe.sig> <latest.json> target\release\momsory_0.1.2_portable_x64.zip --title "momsory 0.1.2" --notes-file notes.md`
+  - **공개 릴리스 현황**: <https://github.com/zagk/momsory> 공개 저장소, `v0.1.3` 태그 푸시로 GitHub Actions가 서명 빌드·릴리스 게시 완료 — 자산 `latest.json`(1,193B)·`momsory_0.1.3_x64-setup.exe`(13,121,036B ≈ 12.51MiB)·`momsory_0.1.3_x64-setup.exe.sig`(436B)·`momsory_0.1.3_portable_x64.zip`(16,960,583B ≈ 16.17MiB, `momsory.exe`(39,486,464B ≈ 37.66MiB)+빈 `settings.json`+`README.txt`+`skins\README.txt`+`plugins\README.txt`). `latest.json`의 `signature`가 게시된 `.exe.sig` 내용과 일치하고 `version`은 `0.1.3`입니다. 포터블 zip을 내려받아 풀어 실행하면 자동으로 포터블 저장소(`portable=true`, `storageDir`=압축을 푼 폴더의 `settings.json`·`library-index.sqlite3`)로 시작하고 `app_version`은 `0.1.3`, 업데이트 확인은 최신(`null`)으로 응답합니다. `https://github.com/zagk/momsory/releases/latest/download/latest.json`이 HTTPS로 `version: 0.1.3`을 제공하며, 이 엔드포인트를 내장한 릴리스 실행 파일에서 **업데이트 확인 → `최신 버전을 사용 중입니다` · `현재 버전 v0.1.3`** 응답을 확인할 수 있습니다. 새 버전 배포는 `version`을 올리고 `v<버전>` 태그를 푸시하면 됩니다.
+  - 수동 배포(로컬): `powershell -File scripts\build-release.ps1` → `powershell -File scripts\make-latest-json.ps1 -Version 0.1.3 -Repo <owner>/<repo> -ArtifactPath target\release\bundle\nsis\momsory_0.1.3_x64-setup.exe -NotesFile notes.md` → `gh release create v0.1.3 <exe> <exe.sig> <latest.json> target\release\momsory_0.1.3_portable_x64.zip --title "momsory 0.1.3" --notes-file notes.md`
   - `make-latest-json.ps1`는 `-BaseUrl <HTTPS 정적 호스트 기준 URL>`도 지원합니다(`<BaseUrl>/<tag>/<파일명>`).
 
 프론트엔드를 내장한 독립 실행용 디버그 빌드(개발 서버 없이 실행):
