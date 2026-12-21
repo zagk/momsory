@@ -3,6 +3,7 @@
   import { api } from "../lib/ipc/api";
   import { player } from "../lib/player.svelte";
   import type { AppearanceScope } from "../lib/ipc/types";
+  import { showRangeTooltip, sliderTooltip } from "../lib/slider-tooltip.svelte";
 
   const APPEARANCE_SCOPES: { id: AppearanceScope; label: string }[] = [
     { id: "library", label: "라이브러리" },
@@ -354,7 +355,13 @@
                   max="160"
                   step="5"
                   value={a.thumbnailScale}
-                  oninput={(event) => player.setAppearance(item.id, { thumbnailScale: Number((event.currentTarget as HTMLInputElement).value) })}
+                  oninput={(event) => {
+                    const input = event.currentTarget as HTMLInputElement;
+                    const value = Number(input.value);
+                    player.setAppearance(item.id, { thumbnailScale: value });
+                    showRangeTooltip(input, `${Math.round(value)}%`);
+                  }}
+                  onchange={() => sliderTooltip.hide(220)}
                   ondblclick={(event) => {
                     event.preventDefault();
                     player.resetAppearanceField(item.id, "thumbnailScale");
@@ -372,7 +379,13 @@
                   max="24"
                   step="0.5"
                   value={a.titleSize}
-                  oninput={(event) => player.setAppearance(item.id, { titleSize: Number((event.currentTarget as HTMLInputElement).value) })}
+                  oninput={(event) => {
+                    const input = event.currentTarget as HTMLInputElement;
+                    const value = Number(input.value);
+                    player.setAppearance(item.id, { titleSize: value });
+                    showRangeTooltip(input, `${formatNumber(value)}px`);
+                  }}
+                  onchange={() => sliderTooltip.hide(220)}
                   ondblclick={(event) => {
                     event.preventDefault();
                     player.resetAppearanceField(item.id, "titleSize");
@@ -398,7 +411,13 @@
                   max="22"
                   step="0.5"
                   value={a.trackSize}
-                  oninput={(event) => player.setAppearance(item.id, { trackSize: Number((event.currentTarget as HTMLInputElement).value) })}
+                  oninput={(event) => {
+                    const input = event.currentTarget as HTMLInputElement;
+                    const value = Number(input.value);
+                    player.setAppearance(item.id, { trackSize: value });
+                    showRangeTooltip(input, `${formatNumber(value)}px`);
+                  }}
+                  onchange={() => sliderTooltip.hide(220)}
                   ondblclick={(event) => {
                     event.preventDefault();
                     player.resetAppearanceField(item.id, "trackSize");

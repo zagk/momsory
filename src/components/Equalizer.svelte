@@ -1,6 +1,7 @@
 <script lang="ts">
   import { player } from "../lib/player.svelte";
   import { EQ_FREQ_LABELS, EQ_PRESETS } from "../lib/eq-presets";
+  import { showRangeTooltip, sliderTooltip } from "../lib/slider-tooltip.svelte";
 
   let selectedPreset = $state("custom");
 
@@ -18,9 +19,11 @@
   }
 
   function onBandInput(index: number, event: Event) {
-    const value = Number((event.currentTarget as HTMLInputElement).value);
+    const input = event.currentTarget as HTMLInputElement;
+    const value = Number(input.value);
     selectedPreset = "custom";
     player.setEqBand(index, value);
+    showRangeTooltip(input, `${formatGain(value)} dB`);
   }
 
   function resetEq() {
@@ -71,6 +74,7 @@
             step="0.5"
             value={gain}
             oninput={(event) => onBandInput(index, event)}
+            onchange={() => sliderTooltip.hide(220)}
             aria-label={`${label}Hz 밴드`}
             style={`--fill:${((gain + 12) / 24) * 100}%`}
           />

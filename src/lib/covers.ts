@@ -5,10 +5,10 @@ import { api } from "./ipc/api";
 
 export const COVER_THUMB_MAX_SIDE = 512;
 /** Maximum cached cover URLs (decoded bitmaps are ~512×512×4 bytes each). */
-const MAX_CACHED_COVERS = 24;
-const MAX_CACHED_BYTES = 8 * 1024 * 1024;
+const MAX_CACHED_COVERS = 256;
+const MAX_CACHED_BYTES = 32 * 1024 * 1024;
 /** Cached "no artwork" misses; tiny, but still bounded. */
-const MAX_CACHED_MISSES = 128;
+const MAX_CACHED_MISSES = 512;
 
 interface CoverEntry {
   /** blob: URL, or null when the cover is missing / failed to load. */

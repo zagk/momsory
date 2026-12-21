@@ -84,6 +84,7 @@
       src={url}
       {alt}
       draggable="false"
+      decoding="async"
       data-tauri-drag-region={dragRegion ? "true" : undefined}
     />
   {:else if vinyl}

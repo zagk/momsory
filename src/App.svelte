@@ -34,6 +34,7 @@
   import ConfirmDialog from "./components/ConfirmDialog.svelte";
   import PanelToggles from "./components/PanelToggles.svelte";
   import LayoutMenu from "./components/LayoutMenu.svelte";
+  import SliderTooltip from "./components/SliderTooltip.svelte";
   import type { SkinElement } from "./lib/skin/types";
 
   const NATIVE_STAGE_ACTIONS = [
@@ -370,6 +371,7 @@
   <TrackColorMenu />
   <LibraryFolderMenu />
   <ConfirmDialog />
+  <SliderTooltip />
 
   <button
     type="button"

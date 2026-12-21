@@ -8,6 +8,12 @@
     runAction,
   } from "../../lib/skin/runtime";
   import type { SkinBundle, SliderElement } from "../../lib/skin/types";
+  import {
+    formatControlTooltip,
+    showPointerTooltip,
+    showThumbTooltip,
+    sliderTooltip,
+  } from "../../lib/slider-tooltip.svelte";
 
   let { element, bundle }: { element: SliderElement; bundle: SkinBundle } = $props();
 
@@ -49,13 +55,26 @@
   }
 
   function apply(event: PointerEvent) {
-    if (inactive) return;
+    if (inactive) return currentValue;
     const value = valueAt(event);
     if (isSeek) {
       dragValue = value;
     } else {
       // Volume updates are debounced in the store, so live updates are cheap.
       runAction(element.action, value);
+    }
+    return value;
+  }
+
+  function showValueTooltip(value: number, pointer?: { clientX: number; clientY: number }) {
+    const text = formatControlTooltip(isSeek, value, maxValue);
+    if (pointer) {
+      showPointerTooltip(text, pointer.clientX, pointer.clientY);
+      return;
+    }
+    if (barEl) {
+      const ratioNow = maxValue > 0 ? value / maxValue : 0;
+      showThumbTooltip(barEl.getBoundingClientRect(), ratioNow, text);
     }
   }
 
@@ -69,17 +88,18 @@
       // Pointer capture is best-effort.
     }
     dragging = true;
-    apply(event);
+    showValueTooltip(apply(event), event);
   }
 
   function onPointerMove(event: PointerEvent) {
     if (!dragging) return;
-    apply(event);
+    showValueTooltip(apply(event), event);
   }
 
   function finishDrag(event?: PointerEvent) {
     if (!dragging) return;
     dragging = false;
+    sliderTooltip.hide(220);
     try {
       if (event) barEl?.releasePointerCapture(event.pointerId);
     } catch {
@@ -102,6 +122,8 @@
     const next = Math.min(maxValue, Math.max(0, currentValue + delta));
     if (isSeek) void player.seek(next);
     else runAction(element.action, next);
+    showValueTooltip(next);
+    sliderTooltip.hide(850);
   }
 
   // Mouse wheel over a volume slider: one notch (100 delta) = 1% volume.
@@ -118,7 +140,11 @@
       1,
       Math.max(0, Math.round((currentValue - steps * 0.01) * 100) / 100),
     );
-    if (Math.abs(next - currentValue) > 1e-6) runAction(element.action, next);
+    if (Math.abs(next - currentValue) > 1e-6) {
+      runAction(element.action, next);
+      showValueTooltip(next);
+      sliderTooltip.hide(900);
+    }
   }
 </script>
 
@@ -138,6 +164,7 @@
   onpointermove={onPointerMove}
   onpointerup={finishDrag}
   onpointercancel={finishDrag}
+  onblur={() => sliderTooltip.hide(0)}
   onkeydown={onKeydown}
   onwheel={onWheel}
 >

@@ -255,9 +255,9 @@
       galleryGroups.every((group) => Boolean(collapsedGroups[group.key])),
   );
 
-  /** Toggle every folder group: collapse all → expand all → collapse all (list view only). */
+  /** Toggle every folder group: collapse all → expand all → collapse all (list & thumbnail list views). */
   function toggleAllGroups() {
-    if (!isList || galleryGroups.length === 0) return;
+    if ((!isList && !isThumbList) || galleryGroups.length === 0) return;
     if (allGroupsCollapsed) {
       collapsedGroups = {};
       return;
@@ -419,14 +419,16 @@
   const thumbLayout = $derived.by(() => {
     let top = TL_PAD_TOP;
     const albums = galleryGroups.map((group) => {
-      const height =
-        thumbHeaderHeight + group.items.length * thumbRowHeight + TL_ALBUM_BOTTOM;
+      const collapsed = isGroupCollapsed(group.key);
+      const rowCount = collapsed ? 0 : group.items.length;
+      const height = thumbHeaderHeight + rowCount * thumbRowHeight + TL_ALBUM_BOTTOM;
       const album = {
         group,
         top,
         height,
         headerHeight: thumbHeaderHeight,
         rowHeight: thumbRowHeight,
+        collapsed,
       };
       top += height + TL_GAP;
       return album;
@@ -449,13 +451,14 @@
       height: number;
       headerHeight: number;
       rowHeight: number;
+      collapsed: boolean;
       rows: { item: { track: Track; index: number }; y: number; height: number }[];
     }[] = [];
     for (const album of albums) {
       if (thumbVirtual && (album.top + album.height < startY || album.top > endY)) {
         continue;
       }
-      const count = album.group.items.length;
+      const count = album.collapsed ? 0 : album.group.items.length;
       let first = 0;
       let last = count;
       if (thumbVirtual) {
@@ -1119,13 +1122,13 @@
         type="button"
         class="collapse-all-btn"
         onclick={toggleAllGroups}
-        disabled={!isList || galleryGroups.length === 0}
+        disabled={!(isList || isThumbList) || galleryGroups.length === 0}
         aria-label={allGroupsCollapsed ? "모든 폴더 펼치기" : "모든 폴더 접기"}
-        title={isList
+        title={(isList || isThumbList)
           ? allGroupsCollapsed
-            ? "모든 폴더 펼치기 (리스트형)"
-            : "모든 폴더 접기 (리스트형)"
-          : "모든 폴더 접기/펼치기는 리스트형에서만 사용할 수 있습니다"}
+            ? "모든 폴더 펼치기 (리스트형·섬네일 리스트형)"
+            : "모든 폴더 접기 (리스트형·섬네일 리스트형)"
+          : "모든 폴더 접기/펼치기는 리스트형과 섬네일 리스트형에서 사용할 수 있습니다"}
       >
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
@@ -1213,6 +1216,7 @@
         {#each thumbVisibleAlbums as album (album.group.key)}
           <section
             class="tl-album"
+            class:collapsed={album.collapsed}
             class:has-current={album.group.items.some(
               (item) => item.index === player.state.currentIndex,
             )}
@@ -1223,7 +1227,14 @@
               <CoverImage path={album.group.coverPath} alt="" />
             </span>
             <span class="tl-album-shade" aria-hidden="true"></span>
-            <header class="tl-album-head">
+            <button
+              type="button"
+              class="tl-album-head"
+              onclick={() => toggleGroup(album.group.key)}
+              aria-expanded={!album.collapsed}
+              title={`${album.group.title} · ${album.collapsed ? "펼치기" : "접기"} (${album.group.items.length}곡)`}
+            >
+              <span class="pl-chevron tl-chevron" class:collapsed={album.collapsed} aria-hidden="true">▾</span>
               <span class="tl-album-icon" aria-hidden="true">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
                   <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
@@ -1235,7 +1246,7 @@
                   ? ` · ${formatTime(album.group.totalMs)}`
                   : ""}
               </span>
-            </header>
+            </button>
             {#each album.rows as row (row.item.track.id)}
               {@const bg = player.state.trackColors[row.item.track.id]}
               <div
@@ -2107,15 +2118,41 @@
     left: 0;
     right: 0;
     top: 0;
+    width: 100%;
     height: var(--tl-head-h, 34px);
     z-index: 1;
     display: flex;
     align-items: center;
     gap: 8px;
     padding: 0 14px;
+    border: 0;
     border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 0;
     background: linear-gradient(180deg, rgba(8, 12, 17, 0.42), rgba(8, 12, 17, 0.08));
-    pointer-events: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: background 0.12s;
+  }
+
+  .tl-album-head:hover {
+    background: linear-gradient(180deg, rgba(22, 32, 44, 0.72), rgba(8, 12, 17, 0.2));
+  }
+
+  .tl-album-head:focus-visible {
+    outline: 1px solid rgba(255, 164, 43, 0.75);
+    outline-offset: -2px;
+  }
+
+  .tl-chevron {
+    color: var(--pl-track-color);
+    opacity: 0.8;
+    font-size: 12px;
+  }
+
+  .tl-album.collapsed .tl-album-bg {
+    opacity: 0.5;
   }
 
   .tl-album-icon {

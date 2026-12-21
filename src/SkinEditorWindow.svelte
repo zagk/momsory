@@ -4,6 +4,7 @@
   import { emitTo } from "@tauri-apps/api/event";
   import { player } from "./lib/player.svelte";
   import SkinEditor from "./components/skin/SkinEditor.svelte";
+  import SliderTooltip from "./components/SliderTooltip.svelte";
 
   let ready = $state(false);
   let error = $state<string | null>(null);
@@ -47,6 +48,7 @@
 
 {#if ready}
   <SkinEditor standalone onsaved={() => (saved = true)} />
+  <SliderTooltip />
 {:else if error}
   <div class="editor-boot-error" role="alert">스킨 메이커를 열지 못했습니다: {error}</div>
 {:else}

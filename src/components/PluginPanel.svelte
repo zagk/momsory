@@ -1,6 +1,7 @@
 <script lang="ts">
   import { player } from "../lib/player.svelte";
   import type { PluginParamInfo } from "../lib/ipc/types";
+  import { showRangeTooltip, sliderTooltip } from "../lib/slider-tooltip.svelte";
 
   const enabledCount = $derived(player.state.plugins.filter((plugin) => plugin.enabled).length);
 
@@ -106,12 +107,13 @@
                       step={param.step}
                       value={param.value}
                       style={`--fill:${paramFill(param, param.value)};`}
-                      oninput={(event) =>
-                        player.setPluginParam(
-                          plugin.id,
-                          param.id,
-                          Number((event.currentTarget as HTMLInputElement).value),
-                        )}
+                      oninput={(event) => {
+                        const input = event.currentTarget as HTMLInputElement;
+                        const value = Number(input.value);
+                        player.setPluginParam(plugin.id, param.id, value);
+                        showRangeTooltip(input, formatValue(param, value));
+                      }}
+                      onchange={() => sliderTooltip.hide(220)}
                       aria-label={`${plugin.name} ${param.name}`}
                     />
                     <span class="param-value">{formatValue(param, param.value)}</span>

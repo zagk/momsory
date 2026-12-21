@@ -413,6 +413,7 @@
   <div class="library">
     <div class="section-head">
       <span class="section-label">Library</span>
+      <span class="folder-count" title={`라이브러리 폴더 ${groups.length}개`}>{groups.length}폴더</span>
       <div class="lib-views" role="group" aria-label="라이브러리 보기 방식">
         {#each LIBRARY_VIEWS as view (view.id)}
           <button
@@ -741,6 +742,17 @@
 
   .section-label {
     flex: none;
+  }
+
+  .folder-count {
+    flex: none;
+    font-family: var(--mono);
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0;
+    text-transform: none;
+    color: var(--dim);
+    white-space: nowrap;
   }
 
   .lib-views {

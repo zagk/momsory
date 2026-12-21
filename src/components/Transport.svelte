@@ -1,9 +1,11 @@
 <script lang="ts">
   import { player } from "../lib/player.svelte";
   import { formatTime } from "../lib/format";
+  import { showRangeTooltip, sliderTooltip } from "../lib/slider-tooltip.svelte";
 
   let dragging = $state(false);
   let dragValue = $state(0);
+  let volumeInputEl: HTMLInputElement | undefined = $state();
 
   const queueLength = $derived(player.state.queue.length);
   const hasTrack = $derived(player.state.currentTrack !== null);
@@ -43,17 +45,22 @@
     const input = event.currentTarget as HTMLInputElement;
     dragging = true;
     dragValue = Number(input.value);
+    showRangeTooltip(input, formatTime(dragValue));
   }
 
   async function onSeekChange(event: Event) {
     const input = event.currentTarget as HTMLInputElement;
     const value = Number(input.value);
     dragging = false;
+    sliderTooltip.hide(180);
     await player.seek(value);
   }
 
   function onVolumeInput(event: Event) {
-    player.setVolume(Number((event.currentTarget as HTMLInputElement).value));
+    const input = event.currentTarget as HTMLInputElement;
+    const volume = Number(input.value);
+    player.setVolume(volume);
+    showRangeTooltip(input, String(Math.round(volume * 100)));
   }
 
   // Mouse wheel over the volume slider: one notch (100 delta) = 1% volume.
@@ -71,10 +78,14 @@
       Math.max(0, Math.round((player.state.volume - steps * 0.01) * 100) / 100),
     );
     player.setVolume(next);
+    showRangeTooltip(volumeInputEl, String(Math.round(next * 100)));
+    sliderTooltip.hide(900);
   }
 
   function toggleMute() {
     player.toggleMute();
+    showRangeTooltip(volumeInputEl, String(Math.round(player.state.volume * 100)));
+    sliderTooltip.hide(850);
   }
 </script>
 
@@ -230,12 +241,15 @@
         </button>
         <input
           class="volume-slider"
+          bind:this={volumeInputEl}
           type="range"
           min="0"
           max="1"
           step="0.01"
           value={player.state.volume}
           oninput={onVolumeInput}
+          onchange={() => sliderTooltip.hide(180)}
+          onblur={() => sliderTooltip.hide(0)}
           onwheel={onVolumeWheel}
           aria-label="볼륨"
           title="볼륨 (마우스 휠로도 조절)"
