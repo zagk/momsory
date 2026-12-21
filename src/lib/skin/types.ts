@@ -102,6 +102,9 @@ export type TextAlign = "left" | "center" | "right";
 
 export interface TextStyle {
   font?: string;
+  /** Per-element font size in px (overrides the font token size). */
+  fontSize?: number;
+  /** Theme color token, or a literal CSS color (#rgb/#rrggbb/rgb()/rgba()). */
   color?: string;
   align?: TextAlign;
   letterSpacing?: string;

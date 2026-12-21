@@ -536,7 +536,27 @@ fn validate_text(skin: &Skin, item: &TextElement, base: &str, diagnostics: &mut 
             check_font_token(skin, font, &format!("{base}.style.font"), diagnostics);
         }
         if let Some(color) = &style.color {
-            check_color_token(skin, color, &format!("{base}.style.color"), diagnostics);
+            if !is_plausible_css_color(color) && !skin.theme.colors.contains_key(color) {
+                diagnostics.push(Diagnostic::with_hint(
+                    "UNKNOWN_COLOR_TOKEN",
+                    format!("{base}.style.color"),
+                    format!("unknown color token '{color}'"),
+                    format!(
+                        "Use a theme color token ({}) or a literal CSS color such as #ffcc00 / rgb(255, 204, 0).",
+                        keys_hint(skin.theme.colors.keys())
+                    ),
+                ));
+            }
+        }
+        if let Some(size) = style.font_size {
+            if !size.is_finite() || !(4.0..=200.0).contains(&size) {
+                diagnostics.push(Diagnostic::with_hint(
+                    "INVALID_FONT_SIZE",
+                    format!("{base}.style.fontSize"),
+                    format!("fontSize {size} is out of range"),
+                    "fontSize must be between 4 and 200 (px).",
+                ));
+            }
         }
         if let Some(opacity) = style.opacity {
             if !(0.0..=1.0).contains(&opacity) {

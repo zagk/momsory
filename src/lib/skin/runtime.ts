@@ -11,7 +11,22 @@ export function resolveColor(
   fallback = "#ffffff",
 ): string {
   if (!token) return fallback;
-  return bundle.skin.theme.colors[token] ?? fallback;
+  return (
+    bundle.skin.theme.colors[token] ??
+    (isCssColorLiteral(token) ? token.trim() : fallback)
+  );
+}
+
+function isCssColorLiteral(value: string): boolean {
+  const trimmed = value.trim();
+  if (trimmed.startsWith("#")) {
+    const hex = trimmed.slice(1);
+    return [3, 4, 6, 8].includes(hex.length) && /^[0-9a-f]+$/i.test(hex);
+  }
+  return (
+    (trimmed.startsWith("rgb(") || trimmed.startsWith("rgba(")) &&
+    trimmed.endsWith(")")
+  );
 }
 
 export function resolveFont(bundle: SkinBundle, token: string | undefined): string | undefined {

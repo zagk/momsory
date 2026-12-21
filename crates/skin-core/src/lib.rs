@@ -154,7 +154,7 @@ pub fn catalog() -> serde_json::Value {
             "anchor": "Every element accepts optional anchor: an array of edges from [\"left\", \"top\", \"right\", \"bottom\"] (default [\"left\", \"top\"]). When the parent (skin root or container) is resized: a single edge pins the element to that edge (size unchanged); left+right (or top+bottom) stretches the element along that axis; neither edge centers it on that axis ([] centers on both axes). rect values are authored for the parent's current size; `skin preview --size WxH` re-flows anchors for another root size.",
             "responsive": "Optional skin-level boolean `responsive` (default true; `true` is omitted from canonical JSON, set false for a fixed-size skin). When true the app stretches the skin root width to the available stage width (never below size.width) and re-flows top-level elements with the anchor rules before drawing; nested containers then re-flow their own children. The root height stays size.height so the playlist keeps the rest of the stage. Preview any target size with `skin preview --size WxH`.",
             "chrome": "Optional surrounding-UI theming. Omit `chrome` and `chromePalette` to auto-derive the chrome palette from theme.colors when the skin is applied. `chrome` can be \"default\" (plain dark Modern chrome) or \"odyssey\" (cream synth-paper preset). `chromePalette` adds explicit colors for the UI around the player panel (library sidebar, playlist, options dialog, confirm dialog, right-click menu, toast): { panel, panelAlt, text, muted, border, control, onControl, accent, accentAlt } as CSS colors; it overrides `chrome` and auto-derivation. Does not change the skin's own elements.",
-            "theme": "Every color/font field takes a token name from theme.colors / theme.fonts, never a raw CSS value.",
+            "theme": "Every color/font field takes a token name from theme.colors / theme.fonts, never a raw CSS value. Exception: Text style.color also accepts literal CSS colors (#rgb, #rrggbb, #rrggbbaa, rgb(), rgba()), and Text style.fontSize is a px number (4-200) overriding the font token size.",
             "resources": "resources maps kebab-case keys to { src } paths relative to the skin folder (svg, png, jpg, jpeg, webp, gif, bmp). No absolute paths or '..'.",
             "skins": "User skins live in <app config>/skins/<id>/skin.json and assets; folder name must equal the skin id.",
         },
@@ -169,8 +169,8 @@ pub fn catalog() -> serde_json::Value {
                 "purpose": "Single-line text with ellipsis, either bound to live data or static.",
                 "required": ["id", "rect"],
                 "optional": ["bind", "text", "fallback", "style", "anchor"],
-                "styleFields": ["font", "color", "align", "letterSpacing", "uppercase", "opacity"],
-                "notes": "bind is a text binding; fallback is shown when the bound value is empty. align: left|center|right."
+                "styleFields": ["font", "fontSize", "color", "align", "letterSpacing", "uppercase", "opacity"],
+                "notes": "bind is a text binding; fallback is shown when the bound value is empty. align: left|center|right. fontSize overrides the font token size in px (4-200). color is a theme color token or a literal CSS color like #ffcc00 / rgb(255, 204, 0) applied to this element only."
             },
             "Button": {
                 "purpose": "Clickable image button with optional resource swaps and binding-driven states.",
@@ -709,6 +709,80 @@ mod tests {
         assert!(required.iter().any(|item| item == "children"));
         let text_optional = value["widgets"]["Text"]["optional"].as_array().expect("array");
         assert!(text_optional.iter().any(|item| item == "anchor"));
+        let text_style = value["widgets"]["Text"]["styleFields"]
+            .as_array()
+            .expect("styleFields");
+        assert!(text_style.iter().any(|item| item == "fontSize"));
+    }
+
+    #[test]
+    fn text_font_size_and_literal_color_validate_and_render() {
+        let source = r##"{
+          "formatVersion": 1, "id": "text-style-skin", "name": "Text Style",
+          "size": { "width": 220, "height": 60 },
+          "theme": { "colors": { "bg": "#000000", "ink": "#ffffff" }, "fonts": { "body": "500 13px sans-serif" } },
+          "resources": {},
+          "elements": [
+            { "type": "Image", "id": "bg", "rect": [0, 0, 220, 60], "color": "bg" },
+            { "type": "Text", "id": "big", "rect": [8, 8, 200, 44], "text": "MMMM",
+              "style": { "font": "body", "fontSize": 32, "color": "#00ff00" } },
+            { "type": "Text", "id": "token", "rect": [8, 48, 60, 10], "text": ".", "style": { "color": "ink" } }
+          ]
+        }"##;
+        let skin = validate_skin(source, None).expect("text style skin should validate");
+        let big = skin
+            .elements
+            .iter()
+            .find(|element| element.id() == "big")
+            .expect("big text element");
+        let Element::Text(big_element) = big else {
+            panic!("expected a Text element");
+        };
+        let style = big_element.style.as_ref().expect("text style");
+        assert_eq!(style.font_size, Some(32.0));
+        assert_eq!(style.color.as_deref(), Some("#00ff00"));
+
+        let green_pixels = |skin: &Skin| -> usize {
+            let png = crate::preview::render_preview(skin, &std::collections::BTreeMap::new(), 1.0)
+                .expect("render text style preview");
+            let pixmap = resvg::tiny_skia::Pixmap::decode_png(&png).expect("decode preview PNG");
+            pixmap
+                .data()
+                .chunks_exact(4)
+                .filter(|pixel| pixel[1] > 150 && pixel[0] < 80 && pixel[2] < 80)
+                .count()
+        };
+        let big_green = green_pixels(&skin);
+        assert!(
+            big_green > 150,
+            "expected visible green text, got {big_green} pixels"
+        );
+
+        let mut default_size = skin.clone();
+        let Element::Text(item) = default_size
+            .elements
+            .iter_mut()
+            .find(|element| element.id() == "big")
+            .expect("big text element")
+        else {
+            panic!("expected a Text element");
+        };
+        item.style.as_mut().expect("text style").font_size = None;
+        let small_green = green_pixels(&default_size);
+        assert!(
+            big_green > small_green * 2,
+            "fontSize override should enlarge rendered text ({big_green} vs {small_green})"
+        );
+
+        let bad = source.replace("\"fontSize\": 32", "\"fontSize\": 500");
+        let diagnostics = validate_skin(&bad, None).expect_err("fontSize 500 must be rejected");
+        assert!(
+            diagnostics.iter().any(|diagnostic| {
+                diagnostic.code == "INVALID_FONT_SIZE"
+                    && diagnostic.path.ends_with(".style.fontSize")
+            }),
+            "unexpected diagnostics: {diagnostics:?}"
+        );
     }
 
     const NESTED_SKIN: &str = r##"{

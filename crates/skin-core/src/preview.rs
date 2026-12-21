@@ -222,14 +222,24 @@ fn xml_escape(input: &str) -> String {
 
 fn css_color(skin: &Skin, token: Option<&str>, fallback: &str) -> String {
     match token {
-        Some(token) => skin
-            .theme
-            .colors
-            .get(token)
-            .cloned()
-            .unwrap_or_else(|| fallback.to_string()),
+        Some(token) => skin.theme.colors.get(token).cloned().unwrap_or_else(|| {
+            if is_literal_css_color(token) {
+                token.trim().to_string()
+            } else {
+                fallback.to_string()
+            }
+        }),
         None => fallback.to_string(),
     }
+}
+
+fn is_literal_css_color(value: &str) -> bool {
+    let trimmed = value.trim();
+    if let Some(hex) = trimmed.strip_prefix('#') {
+        return matches!(hex.len(), 3 | 4 | 6 | 8)
+            && hex.chars().all(|c| c.is_ascii_hexdigit());
+    }
+    (trimmed.starts_with("rgb(") || trimmed.starts_with("rgba(")) && trimmed.ends_with(')')
 }
 
 fn asset_for<'a>(
@@ -578,13 +588,18 @@ fn render_element(
                 if style.uppercase.unwrap_or(false) {
                     text = text.to_uppercase();
                 }
-                let font = parse_font(
+                let mut font = parse_font(
                     style
                         .font
                         .as_deref()
                         .and_then(|token| skin.theme.fonts.get(token))
                         .map(String::as_str),
                 );
+                if let Some(size) = style.font_size {
+                    if size.is_finite() && size > 0.0 {
+                        font.size = size;
+                    }
+                }
                 let fill = css_color(skin, style.color.as_deref(), "#e9eef5");
                 let (x, anchor) = match style.align.unwrap_or(TextAlign::Left) {
                     TextAlign::Left => (item.rect[0], "start"),

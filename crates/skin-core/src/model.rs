@@ -334,7 +334,10 @@ pub struct TextStyle {
     /// Theme font token.
     #[serde(default, skip_serializing_if = "is_none")]
     pub font: Option<String>,
-    /// Theme color token.
+    /// Per-element font size in px (overrides the size in the font token).
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub font_size: Option<f32>,
+    /// Theme color token, or a literal CSS color (#rgb/#rrggbb/rgb()/rgba()).
     #[serde(default, skip_serializing_if = "is_none")]
     pub color: Option<String>,
     #[serde(default, skip_serializing_if = "is_none")]

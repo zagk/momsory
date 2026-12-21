@@ -100,6 +100,7 @@
       "text-overflow:ellipsis",
       "pointer-events:none",
     ];
+    if (style?.fontSize !== undefined) parts.push(`font-size:${style.fontSize}px`);
     if (style?.letterSpacing) parts.push(`letter-spacing:${style.letterSpacing}`);
     if (style?.uppercase) parts.push("text-transform:uppercase");
     if (style?.opacity !== undefined) parts.push(`opacity:${style.opacity}`);

@@ -971,6 +971,66 @@
     else delete record[key];
   }
 
+  function isDirectTextColor(value: string | undefined): boolean {
+    if (!value) return false;
+    const trimmed = value.trim();
+    if (trimmed.startsWith("#")) {
+      const hex = trimmed.slice(1);
+      return [3, 4, 6, 8].includes(hex.length) && /^[0-9a-f]+$/i.test(hex);
+    }
+    return (
+      (trimmed.startsWith("rgb(") || trimmed.startsWith("rgba(")) &&
+      trimmed.endsWith(")")
+    );
+  }
+
+  function resolveDraftTextColor(value: string | undefined, fallback = "#e9eef5"): string {
+    if (!value) return fallback;
+    const token = draft?.theme.colors[value];
+    if (token !== undefined) return token;
+    return isDirectTextColor(value) ? value.trim() : fallback;
+  }
+
+  function textColorSelectValue(element: TextElement): string {
+    const value = element.style?.color;
+    if (!value) return "";
+    if (isDirectTextColor(value)) return "__direct";
+    return draft?.theme.colors[value] !== undefined ? value : "";
+  }
+
+  function setTextColorToken(element: TextElement, value: string) {
+    if (value === "__direct") {
+      setTextStyle(element, "color", toColorInput(resolveDraftTextColor(element.style?.color)));
+      return;
+    }
+    setTextStyle(element, "color", value);
+  }
+
+  function setTextFontSize(element: TextElement, raw: string) {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      if (element.style?.fontSize === undefined) return;
+      recordHistory();
+      const style = (element.style ??= {});
+      delete style.fontSize;
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) return;
+    const next = Math.round(Math.min(200, Math.max(4, parsed)) * 10) / 10;
+    if (element.style?.fontSize === next) return;
+    recordHistory();
+    const style = (element.style ??= {});
+    style.fontSize = next;
+  }
+
+  function fontTokenSizeLabel(element: TextElement): string {
+    const token = element.style?.font;
+    const raw = token && draft ? draft.theme.fonts[token] : undefined;
+    const match = raw?.match(/(\d+(?:\.\d+)?)px/);
+    return match ? match[1] : "기본";
+  }
+
   function setTextUppercase(element: TextElement, value: boolean) {
     if ((element.style?.uppercase ?? false) === value) return;
     recordHistory();
@@ -2101,12 +2161,36 @@
                     {#each fontTokens as token (token)}<option value={token}>{token}</option>{/each}
                   </select>
                 </label>
+                <label class="field" title="비우면 폰트 토큰의 크기를 사용합니다 (4~200px). 크게 키우면 박스 높이(H)도 함께 조정하세요.">
+                  <span>글자 크기(px)</span>
+                  <input
+                    type="number"
+                    min="4"
+                    max="200"
+                    step="0.5"
+                    placeholder={fontTokenSizeLabel(el)}
+                    value={el.style?.fontSize ?? ""}
+                    onchange={(event) => setTextFontSize(el, (event.currentTarget as HTMLInputElement).value)}
+                  />
+                </label>
+              </div>
+              <div class="field-grid">
                 <label class="field">
                   <span>색상 토큰</span>
-                  <select value={el.style?.color ?? ""} onchange={(event) => setTextStyle(el, "color", (event.currentTarget as HTMLSelectElement).value)}>
+                  <select value={textColorSelectValue(el)} onchange={(event) => setTextColorToken(el, (event.currentTarget as HTMLSelectElement).value)}>
                     <option value="">(기본)</option>
                     {#each colorTokens as token (token)}<option value={token}>{token}</option>{/each}
+                    <option value="__direct">직접 지정 ({toColorInput(resolveDraftTextColor(el.style?.color))})</option>
                   </select>
+                </label>
+                <label class="field" title="색을 고르면 토큰 대신 이 요소에만 직접 적용됩니다">
+                  <span>색상 직접 지정</span>
+                  <input
+                    type="color"
+                    value={toColorInput(resolveDraftTextColor(el.style?.color))}
+                    oninput={(event) => setTextStyle(el, "color", (event.currentTarget as HTMLInputElement).value)}
+                    aria-label="글자 색상 직접 지정"
+                  />
                 </label>
               </div>
               <div class="field-grid-3">
@@ -3226,6 +3310,11 @@
   .field input:disabled {
     color: var(--dim);
     opacity: 0.75;
+  }
+
+  .field input[type="color"] {
+    padding: 2px 3px;
+    cursor: pointer;
   }
 
   .field-grid {
