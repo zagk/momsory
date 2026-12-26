@@ -11,7 +11,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use app_core::{AppCore, PlaybackStatus, PlayerState, PluginInfo, Track, read_cover_thumb_bytes};
+use app_core::{
+    AppCore, PlaybackStatus, PlayerState, PluginInfo, RepeatMode, ReplayGainMode, Track,
+    read_cover_thumb_bytes,
+};
 use gpui_kit::assets::{AllAssets, IconName};
 use gpui_kit::component::button::*;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -21,6 +24,11 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::palette::{Palette, apply_to_gpui_kit, color as c, load_themes};
+use crate::skin_render::{
+    LoadedSkin, eval_bool_binding, eval_text_binding, lerp_color, load_skin, parse_font,
+    resolve_color, text_align_of,
+};
+use skin_core::{CoverPlaceholder, Element, Skin as SkinModel};
 
 const TICK_MS: u64 = 33;
 
@@ -40,6 +48,9 @@ enum MarketView {
 pub struct MomsoryApp {
     core: AppCore,
     state: PlayerState,
+    skin: Option<LoadedSkin>,
+    library_hidden: bool,
+    playlist_hidden: bool,
     themes: Vec<Palette>,
     theme_idx: usize,
     saved_theme_idx: usize,
@@ -164,6 +175,9 @@ impl MomsoryApp {
         let mut app = Self {
             core,
             state,
+            skin: None,
+            library_hidden: false,
+            playlist_hidden: false,
             themes,
             theme_idx,
             saved_theme_idx,
@@ -186,6 +200,7 @@ impl MomsoryApp {
             notice: None,
             _subscriptions: subscriptions,
         };
+        app.reload_skin(cx);
         app.sync_from_state(window, cx);
         app.ensure_cover(cx);
 
@@ -503,6 +518,486 @@ impl MomsoryApp {
         cx.notify();
     }
 
+    fn reload_skin(&mut self, cx: &mut Context<Self>) {
+        match load_skin(&self.core) {
+            Ok(skin) => self.skin = Some(skin),
+            Err(error) => {
+                self.skin = None;
+                self.notice = Some(format!("스킨 로드 실패: {error}"));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Cycles through `AppCore`'s skin list: Modern template, Odyssey, user skins.
+    fn cycle_skin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let skins = self.state.skins.clone();
+        if skins.is_empty() {
+            return;
+        }
+        let current = skins
+            .iter()
+            .position(|skin| skin.id == self.state.active_skin)
+            .unwrap_or(0);
+        let next = skins[(current + 1) % skins.len()].clone();
+        match self.core.set_skin(&next.id) {
+            Ok(()) => {
+                self.notice = Some(format!("스킨: {} ({})", next.name, next.id));
+                self.reload_skin(cx);
+                self.sync_from_state(window, cx);
+            }
+            Err(error) => self.notice = Some(format!("스킨 변경 실패: {error}")),
+        }
+        cx.notify();
+    }
+
+    fn after_core_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_from_state(window, cx);
+        self.ensure_cover(cx);
+        cx.notify();
+    }
+
+    /// Runs a declarative skin button action against the real `AppCore`.
+    fn handle_skin_action(&mut self, action: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            "player.togglePlay" => self.toggle_play(window, cx),
+            "player.play" => {
+                if self.state.status != PlaybackStatus::Playing {
+                    self.toggle_play(window, cx);
+                }
+            }
+            "player.pause" => {
+                if self.state.status == PlaybackStatus::Playing {
+                    self.toggle_play(window, cx);
+                }
+            }
+            "player.next" => self.step_track(true, window, cx),
+            "player.previous" => self.step_track(false, window, cx),
+            "player.stop" => self.stop(window, cx),
+            "player.toggleShuffle" => {
+                let next = !self.state.shuffle;
+                if let Err(error) = self.core.set_shuffle(next) {
+                    self.notice = Some(error);
+                }
+                self.after_core_change(window, cx);
+            }
+            "player.cycleRepeat" => {
+                let next = match self.state.repeat_mode {
+                    RepeatMode::Off => RepeatMode::All,
+                    RepeatMode::All => RepeatMode::One,
+                    RepeatMode::One => RepeatMode::Off,
+                };
+                if let Err(error) = self.core.set_repeat_mode(next) {
+                    self.notice = Some(error);
+                }
+                self.after_core_change(window, cx);
+            }
+            "player.toggleEq" => {
+                let next = !self.state.eq_enabled;
+                if let Err(error) = self.core.set_eq_enabled(next) {
+                    self.notice = Some(error);
+                }
+                self.after_core_change(window, cx);
+            }
+            "player.cycleReplayGain" => {
+                let next = match self.state.replay_gain {
+                    ReplayGainMode::Off => ReplayGainMode::Track,
+                    ReplayGainMode::Track => ReplayGainMode::Album,
+                    ReplayGainMode::Album => ReplayGainMode::Off,
+                };
+                if let Err(error) = self.core.set_replay_gain_mode(next) {
+                    self.notice = Some(error);
+                }
+                self.after_core_change(window, cx);
+            }
+            "player.toggleMute" => self.toggle_mute(window, cx),
+            "ui.toggleLibrary" => {
+                self.library_hidden = !self.library_hidden;
+                cx.notify();
+            }
+            "ui.togglePlaylist" => {
+                self.playlist_hidden = !self.playlist_hidden;
+                cx.notify();
+            }
+            "ui.openOptions" => {
+                self.notice = Some("옵션 패널은 다음 단계입니다".to_string());
+                cx.notify();
+            }
+            "ui.openLayout" => {
+                self.notice = Some("화면 레이아웃 메뉴는 다음 단계입니다".to_string());
+                cx.notify();
+            }
+            "window.minimize" => window.minimize_window(),
+            "window.close" => cx.quit(),
+            _ => {}
+        }
+    }
+
+    fn skin_elements(
+        &self,
+        elements: &[Element],
+        skin: &SkinModel,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        elements
+            .iter()
+            .filter_map(|element| self.skin_element(element, skin, cx))
+            .collect()
+    }
+
+    /// Paints one declarative skin element (`skins/<id>/skin.json`) with GPUI.
+    fn skin_element(
+        &self,
+        element: &Element,
+        skin: &SkinModel,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let p = *self.palette();
+        let duration = self.duration_ms;
+        let position = self.position_ms;
+        match element {
+            Element::Image(item) => {
+                let visible = item
+                    .visible_when
+                    .as_deref()
+                    .map(|binding| {
+                        eval_bool_binding(
+                            binding,
+                            &self.state,
+                            self.library_hidden,
+                            self.playlist_hidden,
+                        )
+                    })
+                    .unwrap_or(true);
+                if !visible {
+                    return None;
+                }
+                let rect = item.rect;
+                let mut node = div()
+                    .absolute()
+                    .left(px(rect[0]))
+                    .top(px(rect[1]))
+                    .w(px(rect[2]))
+                    .h(px(rect[3]));
+                if let Some(opacity) = item.opacity {
+                    node = node.opacity(opacity);
+                }
+                if let Some(radius) = item.radius {
+                    node = node.rounded(px(radius)).overflow_hidden();
+                }
+                if let Some(resource) = &item.resource {
+                    let loaded = self.skin.as_ref()?;
+                    let image = if let Some(inset) = item.inset {
+                        loaded.nine_slice_image(resource, inset, rect[2], rect[3])
+                    } else {
+                        loaded.images.get(resource).cloned()
+                    }?;
+                    return Some(
+                        node.child(img(image).size_full().object_fit(ObjectFit::Fill))
+                            .into_any_element(),
+                    );
+                }
+                let token = match self.state.status {
+                    PlaybackStatus::Playing => {
+                        item.color_playing.as_deref().or(item.color.as_deref())
+                    }
+                    PlaybackStatus::Paused => {
+                        item.color_paused.as_deref().or(item.color.as_deref())
+                    }
+                    PlaybackStatus::Stopped => item.color.as_deref(),
+                };
+                let color = resolve_color(skin, token, c(p.dim));
+                Some(node.bg(color).into_any_element())
+            }
+            Element::Text(item) => {
+                let raw = item
+                    .bind
+                    .as_deref()
+                    .map(|binding| eval_text_binding(binding, &self.state, position, duration))
+                    .unwrap_or_default();
+                let mut text = if raw.is_empty() {
+                    item.fallback
+                        .clone()
+                        .or_else(|| item.text.clone())
+                        .unwrap_or_default()
+                } else {
+                    raw
+                };
+                let style = item.style.as_ref();
+                if style.and_then(|style| style.uppercase).unwrap_or(false) {
+                    text = text.to_uppercase();
+                }
+                let font_token = style
+                    .and_then(|style| style.font.as_deref())
+                    .and_then(|token| skin.theme.fonts.get(token))
+                    .map(String::as_str);
+                let mut font = parse_font(font_token);
+                if let Some(size) = style.and_then(|style| style.font_size) {
+                    font.size = size.clamp(4.0, 400.0);
+                }
+                let color = resolve_color(
+                    skin,
+                    style.and_then(|style| style.color.as_deref()),
+                    c(p.text),
+                );
+                let align = text_align_of(style.and_then(|style| style.align));
+                let rect = item.rect;
+                let mut node = div()
+                    .absolute()
+                    .left(px(rect[0]))
+                    .top(px(rect[1]))
+                    .w(px(rect[2]))
+                    .h(px(rect[3]))
+                    .flex()
+                    .items_center()
+                    .overflow_hidden();
+                if let Some(opacity) = style.and_then(|style| style.opacity) {
+                    node = node.opacity(opacity);
+                }
+                let label = div()
+                    .w_full()
+                    .truncate()
+                    .text_align(align)
+                    .font_family(SharedString::from(font.family))
+                    .font_weight(FontWeight(font.weight))
+                    .text_size(px(font.size))
+                    .text_color(color)
+                    .child(text);
+                Some(node.child(label).into_any_element())
+            }
+            Element::Button(item) => {
+                let disabled = item
+                    .disabled_when
+                    .as_deref()
+                    .map(|binding| {
+                        eval_bool_binding(
+                            binding,
+                            &self.state,
+                            self.library_hidden,
+                            self.playlist_hidden,
+                        )
+                    })
+                    .unwrap_or(false);
+                let active = item
+                    .active_when
+                    .as_deref()
+                    .map(|binding| {
+                        eval_bool_binding(
+                            binding,
+                            &self.state,
+                            self.library_hidden,
+                            self.playlist_hidden,
+                        )
+                    })
+                    .unwrap_or(false);
+                let mut key = item.resource.as_str();
+                if disabled {
+                    if let Some(resource) = item.disabled_resource.as_deref() {
+                        key = resource;
+                    }
+                } else if let Some(alternate) = &item.alternate {
+                    if eval_bool_binding(
+                        &alternate.when,
+                        &self.state,
+                        self.library_hidden,
+                        self.playlist_hidden,
+                    ) {
+                        key = alternate.resource.as_str();
+                    }
+                }
+                let image = self
+                    .skin
+                    .as_ref()
+                    .and_then(|loaded| loaded.images.get(key).cloned());
+                let action = item.action.clone();
+                let rect = item.rect;
+                let click_enabled = !disabled;
+                let mut node = div()
+                    .id(SharedString::from(format!("skin-button-{}", item.id)))
+                    .absolute()
+                    .left(px(rect[0]))
+                    .top(px(rect[1]))
+                    .w(px(rect[2]))
+                    .h(px(rect[3]))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(7.))
+                    .cursor_pointer()
+                    .when(active, |el| el.bg(c(p.accent).opacity(0.22)))
+                    .when(disabled, |el| el.opacity(0.32))
+                    .when(!disabled, |el| el.hover(|style| style.opacity(0.82)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        if click_enabled {
+                            this.handle_skin_action(&action, window, cx);
+                        }
+                    }));
+                if let Some(image) = image {
+                    node = node.child(img(image).size_full().object_fit(ObjectFit::Fill));
+                }
+                Some(node.into_any_element())
+            }
+            Element::Slider(item) | Element::SeekBar(item) => {
+                let is_seek = item.action == "player.seek" || item.bind == "player.positionMs";
+                let entity = if is_seek { &self.seek } else { &self.volume };
+                let disabled = is_seek
+                    && (self.duration_ms == 0 || self.state.status == PlaybackStatus::Stopped);
+                let rect = item.rect;
+                let slider = Slider::new(entity).disabled(disabled).w_full().h_full();
+                Some(
+                    div()
+                        .absolute()
+                        .left(px(rect[0]))
+                        .top(px(rect[1]))
+                        .w(px(rect[2]))
+                        .h(px(rect[3]))
+                        .child(slider)
+                        .into_any_element(),
+                )
+            }
+            Element::CoverArt(item) => {
+                let rect = item.rect;
+                let radius = item.radius.unwrap_or(0.0);
+                let mut node = div()
+                    .absolute()
+                    .left(px(rect[0]))
+                    .top(px(rect[1]))
+                    .w(px(rect[2]))
+                    .h(px(rect[3]))
+                    .rounded(px(radius))
+                    .overflow_hidden();
+                if let Some(image) = self.cover.clone() {
+                    node = node.child(img(image).size_full().object_fit(ObjectFit::Cover));
+                } else {
+                    let placeholder = match item.placeholder.unwrap_or(CoverPlaceholder::Note) {
+                        CoverPlaceholder::Vinyl => {
+                            let disc = (rect[2].min(rect[3]) * 0.62).max(18.0);
+                            div()
+                                .size_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bg(c(p.cover_bg))
+                                .child(
+                                    div()
+                                        .size(px(disc))
+                                        .rounded_full()
+                                        .bg(c(p.bg))
+                                        .border_1()
+                                        .border_color(c(p.border))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            div()
+                                                .size(px((disc * 0.3).max(6.0)))
+                                                .rounded_full()
+                                                .bg(c(p.accent)),
+                                        ),
+                                )
+                                .into_any_element()
+                        }
+                        CoverPlaceholder::Note => div()
+                            .size_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(c(p.cover_bg))
+                            .child(
+                                Icon::new(IconName::Music2)
+                                    .size(px((rect[2].min(rect[3]) * 0.3).max(14.0)))
+                                    .text_color(c(p.dim)),
+                            )
+                            .into_any_element(),
+                    };
+                    node = node.child(placeholder);
+                }
+                Some(node.into_any_element())
+            }
+            Element::Spectrum(item) => {
+                let rect = item.rect;
+                let bars = item.bars.unwrap_or(24).clamp(8, 64) as usize;
+                let gap = item
+                    .style
+                    .as_ref()
+                    .and_then(|style| style.gap)
+                    .unwrap_or(2.0);
+                let low = resolve_color(
+                    skin,
+                    item.style
+                        .as_ref()
+                        .and_then(|style| style.low_color.as_deref()),
+                    c(p.accent_alt),
+                );
+                let high = resolve_color(
+                    skin,
+                    item.style
+                        .as_ref()
+                        .and_then(|style| style.high_color.as_deref()),
+                    c(p.accent),
+                );
+                let spectrum = self.spectrum;
+                let mut nodes = Vec::with_capacity(bars);
+                for index in 0..bars {
+                    let source = index * spectrum.len() / bars;
+                    let value = spectrum
+                        .get(source.min(spectrum.len().saturating_sub(1)))
+                        .copied()
+                        .unwrap_or(0.0)
+                        .clamp(0.0, 1.0);
+                    let height = (2.0 + value * (rect[3] - 2.0)).max(2.0);
+                    let amount = if bars > 1 {
+                        index as f32 / (bars - 1) as f32
+                    } else {
+                        0.0
+                    };
+                    nodes.push(
+                        div()
+                            .flex_1()
+                            .h(px(height))
+                            .rounded(px(1.5))
+                            .bg(lerp_color(low, high, amount))
+                            .into_any_element(),
+                    );
+                }
+                Some(
+                    div()
+                        .absolute()
+                        .left(px(rect[0]))
+                        .top(px(rect[1]))
+                        .w(px(rect[2]))
+                        .h(px(rect[3]))
+                        .flex()
+                        .items_end()
+                        .gap(px(gap))
+                        .children(nodes)
+                        .into_any_element(),
+                )
+            }
+            Element::Container(item) => {
+                let children = self.skin_elements(&item.children, skin, cx);
+                let rect = item.rect;
+                let clip = item.clip.unwrap_or(true);
+                let radius = item.radius.unwrap_or(0.0);
+                let mut node = div()
+                    .absolute()
+                    .left(px(rect[0]))
+                    .top(px(rect[1]))
+                    .w(px(rect[2]))
+                    .h(px(rect[3]))
+                    .relative();
+                if clip {
+                    node = node.overflow_hidden();
+                    if radius > 0.0 {
+                        node = node.rounded(px(radius));
+                    }
+                }
+                Some(node.children(children).into_any_element())
+            }
+            Element::Knob(_) | Element::VuMeter(_) | Element::Animator(_) => None,
+        }
+    }
+
     fn toggle_plugin(&mut self, id: &str, enabled: bool, cx: &mut Context<Self>) {
         match self.core.set_plugin_enabled(id, enabled) {
             Ok(()) => {
@@ -571,12 +1066,17 @@ impl MomsoryApp {
 }
 
 impl Render for MomsoryApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *self.palette();
         let content = match self.view {
-            MarketView::Player => self.render_player(cx).into_any_element(),
+            MarketView::Player => self.render_player(window, cx).into_any_element(),
             MarketView::Themes => self.render_themes(cx).into_any_element(),
             MarketView::Plugins => self.render_plugins(cx).into_any_element(),
+        };
+        let sidebar = if self.library_hidden {
+            None
+        } else {
+            Some(self.render_sidebar(cx).into_any_element())
         };
         v_flex()
             .size_full()
@@ -620,7 +1120,7 @@ impl Render for MomsoryApp {
                     .flex_1()
                     .min_h(px(0.))
                     .items_start()
-                    .child(self.render_sidebar(cx))
+                    .when_some(sidebar, |el, sidebar| el.child(sidebar))
                     .child(
                         v_flex()
                             .flex_1()
@@ -670,6 +1170,13 @@ impl MomsoryApp {
             .current_track
             .as_ref()
             .map(|track| track.path.to_lowercase());
+        let skin_name = self
+            .state
+            .skins
+            .iter()
+            .find(|skin| skin.id == self.state.active_skin)
+            .map(|skin| format!("{} · {}", skin.name, skin.id))
+            .unwrap_or_else(|| self.state.active_skin.clone());
 
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut row_id = 0usize;
@@ -917,6 +1424,58 @@ impl MomsoryApp {
                     .p(px(8.))
                     .border_t_1()
                     .border_color(c(p.border_soft))
+                    .child(
+                        div()
+                            .id("skin-cycle")
+                            .px(px(10.))
+                            .py(px(7.))
+                            .mb(px(4.))
+                            .rounded(px(8.))
+                            .bg(c(p.cover_bg))
+                            .border_1()
+                            .border_color(c(p.border_soft))
+                            .cursor_pointer()
+                            .hover(|style| style.border_color(c(p.accent)))
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.cycle_skin(window, cx);
+                            }))
+                            .child(
+                                h_flex()
+                                    .gap(px(8.))
+                                    .items_center()
+                                    .child(
+                                        Icon::new(IconName::Palette)
+                                            .size(px(14.))
+                                            .text_color(c(p.accent)),
+                                    )
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .gap(px(1.))
+                                            .child(
+                                                div()
+                                                    .text_size(px(9.))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(c(p.dim))
+                                                    .child("SKIN · 클릭하여 변경"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .text_size(px(11.5))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(c(p.text))
+                                                    .child(skin_name),
+                                            ),
+                                    )
+                                    .child(
+                                        Icon::new(IconName::RefreshCw)
+                                            .size(px(12.))
+                                            .text_color(c(p.dim)),
+                                    ),
+                            ),
+                    )
                     .child(self.nav_item(MarketView::Player, IconName::Music, "Player", cx))
                     .child(self.nav_item(
                         MarketView::Themes,
@@ -975,7 +1534,14 @@ impl MomsoryApp {
             })
     }
 
-    fn render_player(&self, cx: &mut Context<Self>) -> impl IntoElement + 'static {
+    fn render_player(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + 'static {
+        if self.skin.is_some() {
+            return self.render_skin_player(window, cx).into_any_element();
+        }
         v_flex()
             .flex_1()
             .min_w(px(0.))
@@ -983,7 +1549,45 @@ impl MomsoryApp {
             .gap(px(12.))
             .p(px(14.))
             .child(self.player_card(cx))
-            .child(self.queue_panel(cx))
+            .when(!self.playlist_hidden, |el| el.child(self.queue_panel(cx)))
+            .into_any_element()
+    }
+
+    /// Renders the active declarative skin (`Modern` template, `Odyssey`, or a
+    /// user skin) through `SkinRenderer`-equivalent GPUI painting, resized to
+    /// the available player stage width with the skin's anchor layout.
+    fn render_skin_player(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + 'static {
+        let Some(loaded) = self.skin.as_ref() else {
+            return div().into_any_element();
+        };
+        let mut skin = loaded.bundle.skin.clone();
+        let viewport_width = window.viewport_size().width.as_f32();
+        let sidebar_width = if self.library_hidden { 0.0 } else { 286.0 };
+        let stage_width = (viewport_width - sidebar_width - 28.0).max(560.0);
+        let skin_height = skin.size.height;
+        skin_core::layout::resize_skin(&mut skin, stage_width, skin_height);
+        let elements = self.skin_elements(&skin.elements, &skin, cx);
+        v_flex()
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .gap(px(12.))
+            .p(px(14.))
+            .child(
+                div()
+                    .relative()
+                    .w(px(stage_width))
+                    .h(px(skin_height))
+                    .flex_none()
+                    .overflow_hidden()
+                    .children(elements),
+            )
+            .when(!self.playlist_hidden, |el| el.child(self.queue_panel(cx)))
+            .into_any_element()
     }
 
     fn player_card(&self, cx: &mut Context<Self>) -> impl IntoElement + 'static {

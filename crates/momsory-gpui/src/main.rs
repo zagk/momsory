@@ -9,6 +9,7 @@
 //! so it never touches the real Tauri app's `%APPDATA%\com.momsory.desktop` data.
 
 mod palette;
+mod skin_render;
 mod ui;
 
 use std::env;

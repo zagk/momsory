@@ -5499,6 +5499,7 @@ dependencies = [
  "app-core",
  "audio-core",
  "gpui-kit",
+ "resvg 0.51.0",
  "serde",
  "serde_json",
  "skin-core",

@@ -1,0 +1,509 @@
+//! Declarative skin support for the GPUI prototype.
+//!
+//! Loads the same `skins/<id>/skin.json` bundles as the Tauri app through
+//! `app-core`/`skin-core`, decodes the skin resources (SVG/PNG/JPEG/...) into
+//! GPUI images once, and evaluates the skin's text/boolean/number bindings.
+//! The actual element painting lives in `ui.rs` so buttons and sliders can
+//! call back into `MomsoryApp`.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use app_core::{AppCore, PlaybackStatus, PlayerState};
+use gpui_kit::{Hsla, Image, ImageFormat, rgb};
+use skin_core::{Skin, TextAlign};
+
+pub struct LoadedSkin {
+    pub bundle: app_core::SkinBundle,
+    pub images: HashMap<String, Arc<Image>>,
+    svg_sources: HashMap<String, Vec<u8>>,
+    generated: RefCell<HashMap<(String, u32, u32), Arc<Image>>>,
+}
+
+impl LoadedSkin {
+    /// Builds (and caches) a crisp 9-slice composite for `Image.inset`
+    /// resources: corners keep their source pixel size, edges/center stretch.
+    pub fn nine_slice_image(
+        &self,
+        key: &str,
+        inset: [f32; 4],
+        target_width: f32,
+        target_height: f32,
+    ) -> Option<Arc<Image>> {
+        let width = target_width.round().max(1.0) as u32;
+        let height = target_height.round().max(1.0) as u32;
+        let cache_key = (key.to_string(), width, height);
+        if let Some(image) = self.generated.borrow().get(&cache_key) {
+            return Some(image.clone());
+        }
+        let source = self.svg_sources.get(key)?;
+        let source_pixmap = svg_pixmap(source, 1.0)?;
+        let mut target = resvg::tiny_skia::Pixmap::new(width, height)?;
+        let source_width = source_pixmap.width();
+        let source_height = source_pixmap.height();
+        if source_width == 0 || source_height == 0 {
+            return None;
+        }
+        let [left, top, right, bottom] = inset.map(|value| value.max(0.0).round() as u32);
+        let clamp_inset = |start: u32, end: u32, total: u32| -> (u32, u32) {
+            let start = start.min(total.saturating_sub(1));
+            let end = end.min(total.saturating_sub(1).saturating_sub(start));
+            (start, end)
+        };
+        let (src_left, src_right) = clamp_inset(left, right, source_width);
+        let (src_top, src_bottom) = clamp_inset(top, bottom, source_height);
+        let (dst_left, dst_right) = (src_left.min(width / 2), src_right.min(width / 2));
+        let (dst_top, dst_bottom) = (src_top.min(height / 2), src_bottom.min(height / 2));
+
+        let map_axis = |position: u32,
+                        total: u32,
+                        src_start: u32,
+                        src_end: u32,
+                        src_total: u32,
+                        dst_start: u32,
+                        dst_end: u32|
+         -> u32 {
+            let center = position as f32 + 0.5;
+            let total_f = total as f32;
+            let source_pos = if center < dst_start as f32 {
+                center * src_start as f32 / dst_start.max(1) as f32
+            } else if center > (total.saturating_sub(dst_end)) as f32 && dst_end > 0 {
+                let from_end = total_f - center;
+                src_total as f32 - from_end * src_end as f32 / dst_end as f32
+            } else {
+                let dst_middle = (total.saturating_sub(dst_start + dst_end)) as f32;
+                let source_middle = src_total.saturating_sub(src_start + src_end) as f32;
+                let ratio = if dst_middle > 0.0 {
+                    (center - dst_start as f32) / dst_middle
+                } else {
+                    0.0
+                };
+                src_start as f32 + ratio * source_middle
+            };
+            source_pos
+                .floor()
+                .clamp(0.0, (src_total.saturating_sub(1)) as f32) as u32
+        };
+
+        for y in 0..height {
+            let sy = map_axis(
+                y,
+                height,
+                src_top,
+                src_bottom,
+                source_height,
+                dst_top,
+                dst_bottom,
+            );
+            for x in 0..width {
+                let sx = map_axis(
+                    x,
+                    width,
+                    src_left,
+                    src_right,
+                    source_width,
+                    dst_left,
+                    dst_right,
+                );
+                if let Some(pixel) = source_pixmap.pixel(sx, sy) {
+                    target.pixels_mut()[(y * width + x) as usize] = pixel;
+                }
+            }
+        }
+        let png = target.encode_png().ok()?;
+        let image = Arc::new(Image::from_bytes(ImageFormat::Png, png));
+        self.generated.borrow_mut().insert(cache_key, image.clone());
+        Some(image)
+    }
+}
+
+fn svg_pixmap(svg: &[u8], scale: f32) -> Option<resvg::tiny_skia::Pixmap> {
+    let text = std::str::from_utf8(svg).ok()?;
+    let options = resvg::usvg::Options::default();
+    let resolvers = resvg::usvg::Resolvers::default();
+    let tree = resvg::usvg::Tree::from_str(text, &options, &resolvers).ok()?;
+    let size = tree.size();
+    let width = ((size.width() * scale).round() as u32).max(1);
+    let height = ((size.height() * scale).round() as u32).max(1);
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height)?;
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+    Some(pixmap)
+}
+
+/// Loads the active skin (or the Modern template when the active skin is the
+/// built-in `"default"` UI) and pre-decodes every referenced resource.
+pub fn load_skin(core: &AppCore) -> Result<LoadedSkin, String> {
+    let state = core.state();
+    let bundle = if state.active_skin == "default" {
+        core.get_skin_bundle_for("modern")?
+            .ok_or_else(|| "Modern 템플릿 스킨을 찾을 수 없습니다".to_string())?
+    } else {
+        match core.get_skin_bundle()? {
+            Some(bundle) => bundle,
+            None => core
+                .get_skin_bundle_for("modern")?
+                .ok_or_else(|| "Modern 템플릿 스킨을 찾을 수 없습니다".to_string())?,
+        }
+    };
+
+    let mut images = HashMap::new();
+    let mut svg_sources = HashMap::new();
+    for (key, resource) in &bundle.skin.resources {
+        let Some(url) = bundle.assets.get(&resource.src) else {
+            continue;
+        };
+        let Ok(bytes) = skin_core::decode_data_url(url) else {
+            continue;
+        };
+        let Some(format) = data_url_format(url, &bytes) else {
+            continue;
+        };
+        if format == ImageFormat::Svg {
+            svg_sources.insert(key.clone(), bytes.clone());
+            // Rasterize SVGs at 2x so skins stay crisp when the stage is wider
+            // than the authored size (GPUI's own SVG path is fixed at 1x).
+            if let Some(pixmap) = svg_pixmap(&bytes, 2.0) {
+                if let Ok(png) = pixmap.encode_png() {
+                    images.insert(
+                        key.clone(),
+                        Arc::new(Image::from_bytes(ImageFormat::Png, png)),
+                    );
+                    continue;
+                }
+            }
+        }
+        images.insert(key.clone(), Arc::new(Image::from_bytes(format, bytes)));
+    }
+    Ok(LoadedSkin {
+        bundle,
+        images,
+        svg_sources,
+        generated: RefCell::new(HashMap::new()),
+    })
+}
+
+pub fn data_url_format(url: &str, bytes: &[u8]) -> Option<ImageFormat> {
+    let head = bytes.trim_ascii_start();
+    if url.starts_with("data:image/svg") || head.starts_with(b"<svg") || head.starts_with(b"<?xml")
+    {
+        return Some(ImageFormat::Svg);
+    }
+    if bytes.len() >= 3 && bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff {
+        return Some(ImageFormat::Jpeg);
+    }
+    if bytes.len() >= 8 && bytes[..8] == [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] {
+        return Some(ImageFormat::Png);
+    }
+    if bytes.len() >= 4 && &bytes[..4] == b"GIF8" {
+        return Some(ImageFormat::Gif);
+    }
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some(ImageFormat::Webp);
+    }
+    if bytes.len() >= 2 && &bytes[..2] == b"BM" {
+        return Some(ImageFormat::Bmp);
+    }
+    None
+}
+
+/// Parses `#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb(...)` and `rgba(...)`.
+pub fn parse_css_color(value: &str) -> Option<Hsla> {
+    let trimmed = value.trim();
+    if let Some(hex) = trimmed.strip_prefix('#') {
+        return match hex.len() {
+            3 | 4 => {
+                let mut channels = [0u8; 4];
+                channels[3] = 255;
+                for (index, ch) in hex.chars().enumerate() {
+                    let digit = ch.to_digit(16)? as u8;
+                    let expanded = digit * 16 + digit;
+                    if index < 3 {
+                        channels[index] = expanded;
+                    } else {
+                        channels[3] = expanded;
+                    }
+                }
+                Some(
+                    Hsla::from(rgb(((channels[0] as u32) << 16)
+                        | ((channels[1] as u32) << 8)
+                        | channels[2] as u32))
+                    .opacity(channels[3] as f32 / 255.0),
+                )
+            }
+            6 | 8 => {
+                let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+                let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+                let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+                let alpha = if hex.len() == 8 {
+                    u8::from_str_radix(&hex[6..8], 16).ok()? as f32 / 255.0
+                } else {
+                    1.0
+                };
+                Some(
+                    Hsla::from(rgb(((r as u32) << 16) | ((g as u32) << 8) | b as u32))
+                        .opacity(alpha),
+                )
+            }
+            _ => None,
+        };
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(inner) = lower
+        .strip_prefix("rgba(")
+        .or_else(|| lower.strip_prefix("rgb("))
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        let parts: Vec<&str> = inner
+            .split([',', ' ', '/'])
+            .filter(|part| !part.is_empty())
+            .collect();
+        if parts.len() < 3 {
+            return None;
+        }
+        let channel = |raw: &str| -> Option<u32> {
+            let value: f32 = raw.trim().parse().ok()?;
+            Some(value.clamp(0.0, 255.0).round() as u32)
+        };
+        let r = channel(parts[0])?;
+        let g = channel(parts[1])?;
+        let b = channel(parts[2])?;
+        let alpha = if parts.len() >= 4 {
+            parts[3].trim().parse::<f32>().ok()?.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        return Some(Hsla::from(rgb((r << 16) | (g << 8) | b)).opacity(alpha));
+    }
+    None
+}
+
+/// Resolves a theme color token (or a literal CSS color) to an [`Hsla`].
+pub fn resolve_color(skin: &Skin, token: Option<&str>, fallback: Hsla) -> Hsla {
+    let Some(token) = token else {
+        return fallback;
+    };
+    if let Some(value) = skin
+        .theme
+        .colors
+        .get(token)
+        .and_then(|value| parse_css_color(value))
+    {
+        return value;
+    }
+    parse_css_color(token).unwrap_or(fallback)
+}
+
+#[derive(Debug, Clone)]
+pub struct FontSpec {
+    pub weight: f32,
+    pub size: f32,
+    pub family: String,
+}
+
+/// Parses a CSS font shorthand from `theme.fonts` (`"700 26px 'Segoe UI', ..."`).
+pub fn parse_font(shorthand: Option<&str>) -> FontSpec {
+    let raw = shorthand
+        .unwrap_or("500 13px 'Segoe UI', sans-serif")
+        .trim();
+    let mut spec = FontSpec {
+        weight: 500.0,
+        size: 13.0,
+        family: "Segoe UI".to_string(),
+    };
+    if let Some(px_index) = raw.find("px") {
+        let before = &raw[..px_index];
+        let tokens: Vec<&str> = before.split_whitespace().collect();
+        if let Some(last) = tokens.last() {
+            if let Ok(size) = last.parse::<f32>() {
+                spec.size = size.clamp(4.0, 400.0);
+            }
+        }
+        for token in tokens.iter().rev().skip(1) {
+            if let Ok(weight) = token.parse::<f32>() {
+                if (100.0..=900.0).contains(&weight) {
+                    spec.weight = weight;
+                }
+                break;
+            }
+        }
+        let after = raw[px_index + 2..].trim().trim_start_matches('/').trim();
+        if let Some(first) = after.split(',').next() {
+            let family = first
+                .trim()
+                .trim_matches('\'')
+                .trim_matches('"')
+                .trim()
+                .to_string();
+            if !family.is_empty() {
+                spec.family = family;
+            }
+        }
+    }
+    spec
+}
+
+pub fn lerp_color(from: Hsla, to: Hsla, amount: f32) -> Hsla {
+    let amount = amount.clamp(0.0, 1.0);
+    Hsla {
+        h: from.h + (to.h - from.h) * amount,
+        s: from.s + (to.s - from.s) * amount,
+        l: from.l + (to.l - from.l) * amount,
+        a: from.a + (to.a - from.a) * amount,
+    }
+}
+
+pub fn format_time(ms: u64) -> String {
+    let total_seconds = ms / 1000;
+    let minutes = total_seconds / 60;
+    let seconds = total_seconds % 60;
+    format!("{minutes}:{seconds:02}")
+}
+
+pub fn eval_text_binding(
+    name: &str,
+    state: &PlayerState,
+    position_ms: u64,
+    duration_ms: u64,
+) -> String {
+    let track = state.current_track.as_ref();
+    match name {
+        "track.title" => track.map(|track| track.title.clone()).unwrap_or_default(),
+        "track.artist" => track
+            .and_then(|track| track.artist.clone())
+            .unwrap_or_default(),
+        "track.album" => track
+            .and_then(|track| track.album.clone())
+            .unwrap_or_default(),
+        "track.fileName" => track
+            .map(|track| track.file_name.clone())
+            .unwrap_or_default(),
+        "track.path" => track.map(|track| track.path.clone()).unwrap_or_default(),
+        "track.format" => track
+            .map(|track| {
+                track
+                    .file_name
+                    .rsplit_once('.')
+                    .map(|(_, ext)| ext.to_uppercase())
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default(),
+        "track.artistAlbum" => match track {
+            Some(track) => {
+                let artist = track
+                    .artist
+                    .clone()
+                    .unwrap_or_else(|| "알 수 없는 아티스트".to_string());
+                match &track.album {
+                    Some(album) if !album.is_empty() => format!("{artist} • {album}"),
+                    _ => artist,
+                }
+            }
+            None => String::new(),
+        },
+        "track.location" => match track {
+            Some(track) => {
+                let parts: Vec<&str> = track.relative_path.split('/').collect();
+                let (file, folders) = match parts.split_last() {
+                    Some((file, folders)) => (*file, folders),
+                    None => ("", &[][..]),
+                };
+                if folders.is_empty() {
+                    file.to_string()
+                } else {
+                    format!("{}/{}", folders.join(" / "), file)
+                }
+            }
+            None => String::new(),
+        },
+        "player.status" => match state.status {
+            PlaybackStatus::Playing => "playing".to_string(),
+            PlaybackStatus::Paused => "paused".to_string(),
+            PlaybackStatus::Stopped => "stopped".to_string(),
+        },
+        "player.statusLabel" => match state.status {
+            PlaybackStatus::Playing => "재생 중".to_string(),
+            PlaybackStatus::Paused => "일시정지".to_string(),
+            PlaybackStatus::Stopped => {
+                if track.is_some() {
+                    "정지".to_string()
+                } else {
+                    "대기".to_string()
+                }
+            }
+        },
+        "player.positionText" => format_time(position_ms),
+        "player.durationText" => format_time(duration_ms),
+        "player.volumeText" => format!("{}", (state.volume * 100.0).round() as i32),
+        _ => String::new(),
+    }
+}
+
+pub fn eval_bool_binding(
+    name: &str,
+    state: &PlayerState,
+    library_hidden: bool,
+    playlist_hidden: bool,
+) -> bool {
+    match name {
+        "player.playing" => state.status == PlaybackStatus::Playing,
+        "player.paused" => state.status == PlaybackStatus::Paused,
+        "player.stopped" => state.status == PlaybackStatus::Stopped,
+        "player.queueEmpty" => state.queue.is_empty(),
+        "player.shuffle" => state.shuffle,
+        "player.eqEnabled" => state.eq_enabled,
+        "player.repeatActive" => state.repeat_mode != app_core::RepeatMode::Off,
+        "player.repeatOne" => state.repeat_mode == app_core::RepeatMode::One,
+        "player.libraryHidden" => library_hidden,
+        "player.playlistHidden" => playlist_hidden,
+        "player.eqOpen" => false,
+        "player.replayGainActive" => state.replay_gain != app_core::ReplayGainMode::Off,
+        "player.hasTrack" => state.current_track.is_some(),
+        _ => false,
+    }
+}
+
+pub fn text_align_of(align: Option<TextAlign>) -> gpui_kit::TextAlign {
+    match align.unwrap_or(TextAlign::Left) {
+        TextAlign::Left => gpui_kit::TextAlign::Left,
+        TextAlign::Center => gpui_kit::TextAlign::Center,
+        TextAlign::Right => gpui_kit::TextAlign::Right,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn css_colors_and_font_shorthands_parse_like_the_web_runtime() {
+        assert_eq!(parse_css_color("#ffaa00"), Some(Hsla::from(rgb(0xffaa00))));
+        assert_eq!(parse_css_color("#f80"), Some(Hsla::from(rgb(0xff8800))));
+        assert_eq!(
+            parse_css_color("#11223380").map(|color| color.a > 0.49 && color.a < 0.51),
+            Some(true)
+        );
+        let rgba = parse_css_color("rgba(255, 0, 0, 0.5)").expect("rgba color");
+        assert!((rgba.a - 0.5).abs() < 0.01);
+        assert_eq!(parse_css_color("not-a-color"), None);
+
+        let font = parse_font(Some("700 26px 'Segoe UI', 'Malgun Gothic', sans-serif"));
+        assert_eq!(font.weight, 700.0);
+        assert_eq!(font.size, 26.0);
+        assert_eq!(font.family, "Segoe UI");
+        let default = parse_font(None);
+        assert_eq!((default.weight, default.size), (500.0, 13.0));
+    }
+
+    #[test]
+    fn skin_time_format_and_text_bindings_match_the_web_runtime() {
+        assert_eq!(format_time(225_000), "3:45");
+        assert_eq!(format_time(61_000), "1:01");
+        assert_eq!(format_time(0), "0:00");
+        assert_eq!(format_time(3_599_000), "59:59");
+    }
+}

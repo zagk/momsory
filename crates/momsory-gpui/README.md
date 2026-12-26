@@ -29,8 +29,32 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
 - Live 32-band spectrum from `TickResult`, cover thumbnails via
   `read_cover_thumb_bytes` + `gpui::Image`
 - Library sidebar with `Input` search (ASCII and Korean paste verified),
-  folder grouping and counts
+  folder grouping and counts, plus a `SKIN` row that cycles `default`
+  (Modern template) → `odyssey` → user skins via `AppCore::set_skin` (persisted)
 - Queue panel with click-to-play
+- **Declarative `SkinRenderer` in GPUI** (`src/skin_render.rs` + `skin_element`
+  in `src/ui.rs`): loads the active `SkinBundle` through `app-core`/`skin-core`
+  (Modern template when `active_skin == "default"`, built-in Odyssey, user
+  skins) and paints it at the available stage width with
+  `skin_core::layout::resize_skin` (anchors/stretch). Supported elements:
+  - `Image`: resource or flat color token, `colorPlaying`/`colorPaused`,
+    `visibleWhen`, opacity, radius, and `inset` 9-slice (SVG composited and
+    cached per target size)
+  - `Text`: all text bindings (track/player), fallbacks, font tokens +
+    `fontSize`, token/literal colors, align, uppercase, opacity, ellipsis
+  - `Button`: `alternate` (play→pause), `disabledWhen`/`disabledResource`,
+    `activeWhen` highlight; actions wired to `AppCore` (togglePlay, play, pause,
+    next, previous, stop, shuffle, repeat cycle, EQ enable, ReplayGain cycle,
+    mute, `ui.toggleLibrary`/`ui.togglePlaylist`, `ui.openOptions`,
+    `ui.openLayout`, `window.minimize`, `window.close`)
+  - `Slider`/`SeekBar`: bound to the shared seek/volume `SliderState`s
+  - `CoverArt`: cover thumbnail, vinyl/note placeholders
+  - `Spectrum`: bars, gap, low→high color gradient from `TickResult`
+  - `Container`: nested absolute children, clip, radius
+  - SVG resources are rasterized at 2× with `resvg` into PNG so stretched
+    backgrounds/modules/icons stay crisp (GPUI's built-in SVG path is 1×)
+  - The skin's own `stage-controls` buttons work: hiding the library resizes
+    the skin stage live; hiding the playlist collapses the queue panel
 - Glint-style market surfaces:
   - **Theme Gallery**: `themes/*.json` files (5 embedded built-ins, embedded with
     `include_str!`) plus user themes dropped into `<config dir>/themes/*.json`
@@ -57,10 +81,12 @@ cover-heavy libraries.
 
 ## Not ported yet
 
-- `SkinRenderer` (the declarative player skins) and the Skin Maker
+- Skin Maker in GPUI; `Knob`, `VuMeter` and `Animator` skin elements; text
+  `letterSpacing`; bitmap 9-slice (the built-in Modern/Odyssey skins use none
+  of these except their 9-sliced `module.svg`, which works)
 - Library views beyond the simple list (grid, thumbnail tracks, drag reorder)
 - Playlist views (gallery, thumbnail list, masonry, drag reorder, M3U menu)
-- Options dialog, equalizer, VU meters, visualizer plugin host
+- Options dialog, equalizer UI, analog VU meter rendering, visualizer plugin host
 - Tray, single instance, autostart, native dialogs, auto-updater, SMTC
 - GitHub Pages remote theme gallery, theme mix-and-match, VS Code/terminal
   palette import (local theme JSON files already work)
@@ -170,9 +196,10 @@ permissions and screenshots before install.
 
 ## Next milestones
 
-1. Port `SkinRenderer` to GPUI custom painting (Image/Text/Button/Slider/Knob/
-   CoverArt/Spectrum/Animator/Container, anchors, skin JSON from `skin-core`).
+1. Port Skin Maker + remaining skin elements (`Knob`, `VuMeter`, `Animator`,
+   letter spacing) and real VU meter skins.
 2. Port library views + playlist views + drag reorder.
-3. Port Skin Maker, options, EQ, plugin host and tray/updater integrations.
-4. Theme JSON schema + gallery (try on / keep / import / share).
+3. Port options, equalizer UI, visualizer plugin host and tray/updater
+   integrations.
+4. Theme JSON GitHub Pages gallery + mix/import/share.
 5. Plugin market (index, install, update, permissions).
