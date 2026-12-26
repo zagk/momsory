@@ -321,6 +321,7 @@ momsory/
 │  │  └─ src/bin/skin.rs       # `skin` CLI (inspect/validate/fmt/preview/init)
 │  └─ plugin-host/             # wasmtime 기반 WASM DSP 호스트 (ABI v1, 샌드박스)
 │     └─ src/lib.rs
+├─ momsory-gpui/               # GPUI 네이티브 프로토타입 (Tauri/Svelte 대체 검증용 별도 바이너리, `cargo run -p momsory-gpui -- <음악폴더>`; 자세한 내용은 `crates/momsory-gpui/README.md`)
 ├─ plugins/
 │  ├─ example-dsp/             # 내장 예제 DSP (plugin.json + 컴파일된 plugin.wasm)
 │  ├─ example-visualizer/      # 내장 예제 시각화 (plugin.json + visualizer.js)

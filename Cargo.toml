@@ -5,6 +5,7 @@ members = [
     "crates/app-core",
     "crates/skin-core",
     "crates/plugin-host",
+    "crates/momsory-gpui",
     "src-tauri",
 ]
 
