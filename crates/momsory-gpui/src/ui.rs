@@ -6,6 +6,8 @@
 //! controls, seek/volume sliders, live spectrum, cover thumbnails, and a
 //! Glint-style theme / plugin market surface.
 
+use std::fs;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,9 +20,15 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::palette::{Palette, THEMES, apply_to_gpui_kit, color as c, default_theme};
+use crate::palette::{Palette, apply_to_gpui_kit, color as c, load_themes};
 
 const TICK_MS: u64 = 33;
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct PrototypeState {
+    active_theme: String,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MarketView {
@@ -32,7 +40,13 @@ enum MarketView {
 pub struct MomsoryApp {
     core: AppCore,
     state: PlayerState,
+    themes: Vec<Palette>,
     theme_idx: usize,
+    saved_theme_idx: usize,
+    saved_theme_id: String,
+    themes_dir: PathBuf,
+    state_path: PathBuf,
+    theme_warnings: Vec<String>,
     view: MarketView,
     search: Entity<InputState>,
     search_query: String,
@@ -50,11 +64,36 @@ pub struct MomsoryApp {
 }
 
 impl MomsoryApp {
-    pub fn new(mut core: AppCore, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        mut core: AppCore,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        themes_dir: PathBuf,
+        state_path: PathBuf,
+    ) -> Self {
         let state = core.state();
         core.set_spectrum_active(true);
-        let palette = default_theme();
-        apply_to_gpui_kit(cx, palette);
+        let _ = fs::create_dir_all(&themes_dir);
+        let crate::palette::ThemeLibrary {
+            themes,
+            warnings: theme_warnings,
+        } = load_themes(Some(&themes_dir));
+        let saved = fs::read_to_string(&state_path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<PrototypeState>(&text).ok())
+            .unwrap_or_default();
+        let saved_theme_idx = themes
+            .iter()
+            .position(|theme| theme.id == saved.active_theme)
+            .unwrap_or(0);
+        let saved_theme_id = themes
+            .get(saved_theme_idx)
+            .map(|theme| theme.id.to_string())
+            .unwrap_or_default();
+        let theme_idx = saved_theme_idx;
+        if let Some(palette) = themes.get(theme_idx) {
+            apply_to_gpui_kit(cx, palette);
+        }
 
         let volume_value = (state.volume * 100.0).round();
         let volume = cx.new(|_| {
@@ -125,7 +164,13 @@ impl MomsoryApp {
         let mut app = Self {
             core,
             state,
-            theme_idx: 0,
+            themes,
+            theme_idx,
+            saved_theme_idx,
+            saved_theme_id,
+            themes_dir,
+            state_path,
+            theme_warnings,
             view: MarketView::Player,
             search,
             search_query: String::new(),
@@ -164,10 +209,11 @@ impl MomsoryApp {
         app
     }
 
-    pub fn palette(&self) -> &'static Palette {
-        THEMES
+    pub fn palette(&self) -> &Palette {
+        self.themes
             .get(self.theme_idx)
-            .unwrap_or_else(|| default_theme())
+            .or_else(|| self.themes.first())
+            .expect("at least one built-in theme")
     }
 
     fn sync_from_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -361,13 +407,100 @@ impl MomsoryApp {
         cx.notify();
     }
 
-    fn set_theme(&mut self, index: usize, cx: &mut Context<Self>) {
-        if let Some(theme) = THEMES.get(index) {
+    fn apply_theme_index(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(theme) = self.themes.get(index).copied() {
             self.theme_idx = index;
-            apply_to_gpui_kit(cx, theme);
-            self.notice = Some(format!("테마 적용: {} (Try on)", theme.name));
-            cx.notify();
+            apply_to_gpui_kit(cx, &theme);
         }
+    }
+
+    /// Glint-style "Try it on": applies the theme live without saving it.
+    fn preview_theme(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index >= self.themes.len() {
+            return;
+        }
+        self.apply_theme_index(index, cx);
+        let theme = *self.palette();
+        self.notice = Some(if self.theme_idx == self.saved_theme_idx {
+            format!("저장된 테마: {}", theme.name)
+        } else {
+            format!(
+                "Try on: {} — Keep it으로 유지, Take it off로 되돌리기",
+                theme.name
+            )
+        });
+        cx.notify();
+    }
+
+    /// Glint-style "Keep it": saves the previewed theme for the next launch.
+    fn keep_theme(&mut self, cx: &mut Context<Self>) {
+        let theme = *self.palette();
+        self.saved_theme_idx = self.theme_idx;
+        self.saved_theme_id = theme.id.to_string();
+        let state = PrototypeState {
+            active_theme: self.saved_theme_id.clone(),
+        };
+        let path = self.state_path.clone();
+        let result = serde_json::to_string_pretty(&state)
+            .map_err(|error| error.to_string())
+            .and_then(|json| fs::write(&path, json).map_err(|error| error.to_string()));
+        self.notice = Some(match result {
+            Ok(()) => format!(
+                "테마 유지(Keep it): {} · 다음 실행에도 유지됩니다",
+                theme.name
+            ),
+            Err(error) => format!("테마 저장 실패: {error}"),
+        });
+        cx.notify();
+    }
+
+    /// Glint-style "Take it off": restores the last kept theme.
+    fn take_off_theme(&mut self, cx: &mut Context<Self>) {
+        let saved = self
+            .saved_theme_idx
+            .min(self.themes.len().saturating_sub(1));
+        self.apply_theme_index(saved, cx);
+        let theme = *self.palette();
+        self.notice = Some(format!("Try on 취소 — 저장된 테마: {}", theme.name));
+        cx.notify();
+    }
+
+    /// Reloads built-in themes plus `<config>/themes/*.json` (drop-in user themes).
+    fn reload_themes(&mut self, cx: &mut Context<Self>) {
+        let current_id = self.palette().id.to_string();
+        let mut library = load_themes(Some(&self.themes_dir));
+        let warnings = std::mem::take(&mut library.warnings);
+        if library.themes.is_empty() {
+            self.notice = Some("테마를 불러오지 못했습니다".to_string());
+            cx.notify();
+            return;
+        }
+        self.themes = library.themes;
+        self.saved_theme_idx = self
+            .themes
+            .iter()
+            .position(|theme| theme.id == self.saved_theme_id)
+            .unwrap_or(0);
+        self.saved_theme_id = self.themes[self.saved_theme_idx].id.to_string();
+        self.theme_idx = self
+            .themes
+            .iter()
+            .position(|theme| theme.id == current_id)
+            .unwrap_or(self.saved_theme_idx);
+        let active = *self.palette();
+        apply_to_gpui_kit(cx, &active);
+        self.theme_warnings = warnings;
+        self.notice = Some(if self.theme_warnings.is_empty() {
+            format!("테마 {}개 불러옴", self.themes.len())
+        } else {
+            format!(
+                "테마 {}개 불러옴 · 경고 {}개 ({})",
+                self.themes.len(),
+                self.theme_warnings.len(),
+                self.theme_warnings.first().cloned().unwrap_or_default()
+            )
+        });
+        cx.notify();
     }
 
     fn toggle_plugin(&mut self, id: &str, enabled: bool, cx: &mut Context<Self>) {
@@ -1306,11 +1439,34 @@ impl MomsoryApp {
     fn render_themes(&self, cx: &mut Context<Self>) -> impl IntoElement + 'static {
         let p = *self.palette();
         let active = self.theme_idx;
-        let cards = THEMES
+        let saved = self.saved_theme_idx;
+        let previewing = active != saved;
+        let active_theme = *self.palette();
+        let saved_theme = self.themes.get(saved).copied().unwrap_or(p);
+        let cards = self
+            .themes
             .iter()
             .enumerate()
-            .map(|(index, theme)| self.theme_card(index, theme, active, cx).into_any_element())
+            .map(|(index, theme)| {
+                self.theme_card(index, theme, active, saved, cx)
+                    .into_any_element()
+            })
             .collect::<Vec<_>>();
+        let theme_count = self.themes.len();
+        let user_count = theme_count.saturating_sub(5);
+        let themes_dir = self.themes_dir.display().to_string();
+        let footer = if self.theme_warnings.is_empty() {
+            format!(
+                "내장 5종 + 사용자 {user_count}종 · 내 테마 폴더의 *.json을 새로고침으로 불러옵니다. GitHub Pages 갤러리 연동은 다음 단계입니다."
+            )
+        } else {
+            format!(
+                "테마 {theme_count}개 · 경고 {}개: {}",
+                self.theme_warnings.len(),
+                self.theme_warnings.join(" / ")
+            )
+        };
+
         v_flex()
             .flex_1()
             .min_w(px(0.))
@@ -1337,27 +1493,115 @@ impl MomsoryApp {
                                     .text_size(px(12.))
                                     .text_color(c(p.muted))
                                     .child(
-                                        "Glint 스타일: 코드 없는 테마 JSON을 미리 보고, 입어보고(Try on), 유지(Keep)합니다. 지금은 내장 5종으로 라이브 전환을 검증합니다.",
+                                        "Glint 스타일: 코드 없는 테마 JSON · Try on으로 미리 입어보고 Keep it으로 유지, Take it off로 되돌립니다.",
                                     ),
                             ),
                     )
                     .child(
-                        Button::new("theme-reset")
+                        Button::new("theme-reload")
                             .secondary()
                             .icon(IconName::RefreshCw)
-                            .label("기본으로")
+                            .label("테마 새로고침")
+                            .tooltip(format!(
+                                "{themes_dir} 의 *.json 테마를 다시 불러옵니다"
+                            ))
                             .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                this.set_theme(0, cx);
+                                this.reload_themes(cx);
                             })),
                     ),
             )
+            .when(previewing, |el| {
+                el.child(
+                    h_flex()
+                        .flex_none()
+                        .gap(px(10.))
+                        .items_center()
+                        .px(px(12.))
+                        .py(px(9.))
+                        .rounded(px(10.))
+                        .bg(c(active_theme.panel))
+                        .border_1()
+                        .border_color(c(active_theme.accent))
+                        .child(
+                            Icon::new(IconName::Palette)
+                                .size(px(16.))
+                                .text_color(c(active_theme.accent)),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(c(active_theme.text))
+                                        .child(format!("Try on 중: {}", active_theme.name)),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(c(active_theme.muted))
+                                        .child("아직 저장되지 않았습니다. Keep it을 누르면 다음 실행에도 유지됩니다."),
+                                ),
+                        )
+                        .child(
+                            Button::new("theme-keep")
+                                .primary()
+                                .icon(IconName::Check)
+                                .label("Keep it")
+                                .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                    this.keep_theme(cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("theme-take-off")
+                                .secondary()
+                                .icon(IconName::X)
+                                .label("Take it off")
+                                .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                    this.take_off_theme(cx);
+                                })),
+                        ),
+                )
+            })
+            .when(!previewing, |el| {
+                el.child(
+                    h_flex()
+                        .flex_none()
+                        .gap(px(8.))
+                        .items_center()
+                        .px(px(4.))
+                        .child(
+                            Icon::new(IconName::Check)
+                                .size(px(13.))
+                                .text_color(c(p.accent)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(c(p.muted))
+                                .child(format!(
+                                    "저장된 테마: {} ({}) — 다른 테마를 눌러 Try on 해보세요.",
+                                    saved_theme.name, saved_theme.id
+                                )),
+                        ),
+                )
+            })
             .child(
                 div()
                     .id("theme-gallery-scroll")
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_y_scroll()
-                    .child(h_flex().flex_wrap().gap(px(14.)).items_start().children(cards)),
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap(px(14.))
+                            .items_start()
+                            .children(cards),
+                    ),
             )
             .child(
                 h_flex()
@@ -1372,11 +1616,16 @@ impl MomsoryApp {
                     )
                     .child(
                         div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
                             .text_size(px(11.))
-                            .text_color(c(p.dim))
-                            .child(
-                                "다음 단계: GitHub Pages 갤러리에서 테마 JSON 목록을 받아오고, 로컬 Import/Export와 커뮤니티 PR로 공유합니다.",
-                            ),
+                            .text_color(if self.theme_warnings.is_empty() {
+                                c(p.dim)
+                            } else {
+                                c(p.accent_alt)
+                            })
+                            .child(footer),
                     ),
             )
     }
@@ -1384,11 +1633,13 @@ impl MomsoryApp {
     fn theme_card(
         &self,
         index: usize,
-        theme: &'static Palette,
+        theme: &Palette,
         active_index: usize,
+        saved_index: usize,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + 'static {
         let active = index == active_index;
+        let saved = index == saved_index;
         let tp = *theme;
         let preview = theme_preview(&tp);
         let button_id = SharedString::from(format!("theme-apply-{index}"));
@@ -1417,17 +1668,22 @@ impl MomsoryApp {
                                     .text_color(c(tp.text))
                                     .child(theme.name),
                             )
-                            .when(active, |el| {
+                            .when(saved || active, |el| {
+                                let (badge, badge_color) = if saved {
+                                    ("SAVED", tp.accent)
+                                } else {
+                                    ("TRY ON", tp.accent_alt)
+                                };
                                 el.child(
                                     div()
                                         .px(px(7.))
                                         .py(px(2.))
                                         .rounded(px(999.))
-                                        .bg(c(tp.accent))
+                                        .bg(c(badge_color))
                                         .text_size(px(9.))
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(c(tp.cover_bg))
-                                        .child("USING"),
+                                        .child(badge),
                                 )
                             }),
                     )
@@ -1435,7 +1691,7 @@ impl MomsoryApp {
                         div()
                             .text_size(px(11.))
                             .text_color(c(tp.muted))
-                            .child(format!("by {}", theme.author)),
+                            .child(format!("by {} · {}", theme.author, theme.mode)),
                     )
                     .child(
                         div()
@@ -1470,19 +1726,26 @@ impl MomsoryApp {
                                 Button::new(button_id)
                                     .when(active, |button| button.primary())
                                     .when(!active, |button| button.secondary())
-                                    .icon(if active {
+                                    .icon(if saved && active {
                                         IconName::Check
                                     } else {
                                         IconName::Palette
                                     })
-                                    .label(if active {
-                                        "사용 중"
+                                    .label(if saved && active {
+                                        "유지됨"
+                                    } else if active {
+                                        "미리보기 중"
                                     } else {
-                                        "Try on · 적용"
+                                        "Try on"
+                                    })
+                                    .tooltip(if active {
+                                        "미리보기 중인 테마입니다"
+                                    } else {
+                                        "저장하지 않고 이 테마를 입어봅니다"
                                     })
                                     .on_click(cx.listener(
                                         move |this, _: &ClickEvent, _window, cx| {
-                                            this.set_theme(index, cx);
+                                            this.preview_theme(index, cx);
                                         },
                                     )),
                             )
@@ -1912,7 +2175,9 @@ fn image_format_for(bytes: &[u8]) -> Option<ImageFormat> {
     None
 }
 
-pub fn run(core: AppCore) {
+pub fn run(core: AppCore, settings_root: PathBuf) {
+    let themes_dir = settings_root.join("themes");
+    let state_path = settings_root.join("gpui-state.json");
     let app = gpui_kit::application().with_assets(AllAssets);
     app.run(move |cx| {
         gpui_kit::init(cx);
@@ -1922,6 +2187,8 @@ pub fn run(core: AppCore) {
             ..TitleBar::window_options()
         };
         let core_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(core)));
+        let themes_dir = themes_dir.clone();
+        let state_path = state_path.clone();
         gpui_kit::open_window(window_options, cx, move |window, cx| {
             window.set_window_title("momsory");
             Theme::change(ThemeMode::Dark, Some(window), cx);
@@ -1930,7 +2197,7 @@ pub fn run(core: AppCore) {
                 .expect("core slot")
                 .take()
                 .expect("core is created once");
-            cx.new(|cx| MomsoryApp::new(core, window, cx))
+            cx.new(|cx| MomsoryApp::new(core, window, cx, themes_dir, state_path))
         })
         .detach_and_log_err(cx);
     });

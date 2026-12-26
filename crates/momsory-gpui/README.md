@@ -32,8 +32,15 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
   folder grouping and counts
 - Queue panel with click-to-play
 - Glint-style market surfaces:
-  - **Theme Gallery**: 5 embedded palettes, live Try on / active state,
-    recolors both the custom UI and `gpui-kit` semantic colors
+  - **Theme Gallery**: `themes/*.json` files (5 embedded built-ins, embedded with
+    `include_str!`) plus user themes dropped into `<config dir>/themes/*.json`
+    and reloaded from the gallery ("테마 새로고침"). Live **Try on** /
+    **Keep it** / **Take it off** flow; kept theme persists in
+    `<config dir>/gpui-state.json` (`activeTheme`) and is restored on restart.
+    Applying a theme recolors both the custom UI and `gpui-kit` semantic
+    colors. A theme needs only `bg`, `panel`, `text`, `accent` — the remaining
+    10 colors (panelAlt, border, muted, accentAlt, control, …) are derived and
+    mixed automatically (`ember-slate.json` exercises this).
   - **Plugin Market**: real local plugin catalog from `AppCore` with working
     enable/disable toggles, plus mock community-market cards
 
@@ -55,7 +62,8 @@ cover-heavy libraries.
 - Playlist views (gallery, thumbnail list, masonry, drag reorder, M3U menu)
 - Options dialog, equalizer, VU meters, visualizer plugin host
 - Tray, single instance, autostart, native dialogs, auto-updater, SMTC
-- Real theme JSON loading / GitHub Pages gallery; only embedded palettes exist
+- GitHub Pages remote theme gallery, theme mix-and-match, VS Code/terminal
+  palette import (local theme JSON files already work)
 - Real remote plugin installation; only local catalog + toggles exist
 
 ## Marketplace design (Glint-style)
@@ -64,37 +72,62 @@ cover-heavy libraries.
 
 Themes are small, code-free JSON files (no scripts). They change the whole
 window: app chrome, player card, fonts, corners, backgrounds and optional
-motion. A palette is enough to start; missing colors are derived and text
-contrast is corrected automatically.
+motion. A theme only needs `bg`, `panel`, `text` and `accent`; missing colors
+are derived by mixing (like Glint's theme files).
+
+Built-ins live in `crates/momsory-gpui/themes/*.json`; user themes go in
+`<config dir>/themes/<id>.json` (the file name is the theme id). The full
+built-in example (`themes/midnight-studio.json`):
 
 ```json
 {
   "momsory": "theme",
   "version": 1,
-  "name": "Neon Harbor",
-  "author": "someone",
-  "about": "Midnight harbor with pink and cyan neon.",
-  "tags": ["dark", "neon", "synth"],
+  "name": "Midnight Studio",
+  "author": "momsory",
+  "about": "차분한 네이비 패널과 앰버 하이라이트.",
+  "tags": ["dark", "modern", "amber"],
   "mode": "dark",
   "colors": {
-    "bg": "#0d0819",
-    "panel": "#191030",
-    "panelAlt": "#221645",
-    "border": "#39276a",
-    "text": "#f3e9ff",
-    "muted": "#b69fe0",
-    "accent": "#ff6ad5",
-    "accentAlt": "#36f9f6",
-    "control": "#23184a",
-    "onControl": "#f6ecff"
-  },
-  "player": { "skin": "aurora" }
+    "bg": "#0c1117",
+    "panel": "#121820",
+    "panelAlt": "#17202a",
+    "border": "#222d3a",
+    "borderSoft": "#1a222c",
+    "text": "#e9eef5",
+    "muted": "#8795a7",
+    "dim": "#5c6a7b",
+    "accent": "#ffa42b",
+    "accentAlt": "#ff6a00",
+    "control": "#17202a",
+    "onControl": "#e9eef5",
+    "coverBg": "#16202b",
+    "glow": "#ff7a18"
+  }
 }
 ```
 
-- **Try on / Take it off** — preview live without saving; closing or taking it
-  off restores the previous look.
-- **Keep it** — saves the active theme and optional per-part choices.
+Minimal user theme (`<config dir>/themes/sunrise-clay.json` — works as-is):
+
+```json
+{
+  "momsory": "theme",
+  "version": 1,
+  "name": "Sunrise Clay",
+  "mode": "dark",
+  "colors": {
+    "bg": "#1b1410",
+    "panel": "#2a1f18",
+    "text": "#fff1e0",
+    "accent": "#ff8a3d"
+  }
+}
+```
+
+- **Try on / Take it off** — preview live without saving; taking it off
+  restores the last kept theme. Nothing is written until **Keep it**.
+- **Keep it** — saves `activeTheme` to `<config dir>/gpui-state.json`; the
+  kept theme is applied on the next launch.
 - **Mix parts** — colors from one theme, background from another, fonts from a
   third.
 - **Import / Export** — single JSON file; also import VS Code / Windows Terminal

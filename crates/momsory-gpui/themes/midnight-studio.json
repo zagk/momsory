@@ -1,0 +1,25 @@
+{
+  "momsory": "theme",
+  "version": 1,
+  "name": "Midnight Studio",
+  "author": "momsory",
+  "about": "기본 Modern 다크 — 차분한 네이비 패널과 앰버 하이라이트.",
+  "tags": ["dark", "modern", "amber"],
+  "mode": "dark",
+  "colors": {
+    "bg": "#0c1117",
+    "panel": "#121820",
+    "panelAlt": "#17202a",
+    "border": "#222d3a",
+    "borderSoft": "#1a222c",
+    "text": "#e9eef5",
+    "muted": "#8795a7",
+    "dim": "#5c6a7b",
+    "accent": "#ffa42b",
+    "accentAlt": "#ff6a00",
+    "control": "#17202a",
+    "onControl": "#e9eef5",
+    "coverBg": "#16202b",
+    "glow": "#ff7a18"
+  }
+}

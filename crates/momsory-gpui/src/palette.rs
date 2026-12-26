@@ -1,12 +1,17 @@
-//! Prototype theme market: the same idea as Glint's theme files (one small
-//! declarative description, applied live, easy to try on and take off).
+//! Glint-style theme library.
 //!
-//! In the final app these palettes will come from JSON files fetched from a
-//! GitHub Pages gallery (`momsory-themes`) and cached locally; here they are
-//! embedded so the native GPUI prototype can prove live theme switching.
+//! Themes are small code-free JSON files. Built-in themes are embedded from
+//! `themes/*.json`; users can drop more `.json` files into
+//! `<config dir>/themes/` and reload them from the Theme Gallery. A theme only
+//! needs a few colors (`bg`, `panel`, `text`, `accent`): the rest are derived
+//! and mixed automatically, like Glint's theme files.
+
+use std::fs;
+use std::path::Path;
 
 use gpui_kit::component::Theme;
 use gpui_kit::{App, Hsla, rgb};
+use serde::Deserialize;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
@@ -15,6 +20,7 @@ pub struct Palette {
     pub author: &'static str,
     pub about: &'static str,
     pub tags: &'static [&'static str],
+    pub mode: &'static str,
     pub bg: u32,
     pub panel: u32,
     pub panel_alt: u32,
@@ -31,120 +37,265 @@ pub struct Palette {
     pub glow: u32,
 }
 
-pub const THEMES: &[Palette] = &[
-    Palette {
-        id: "midnight-studio",
-        name: "Midnight Studio",
-        author: "momsory",
-        about: "기본 Modern 다크 — 차분한 네이비 패널과 앰버 하이라이트.",
-        tags: &["dark", "modern", "amber"],
-        bg: 0x0c1117,
-        panel: 0x121820,
-        panel_alt: 0x17202a,
-        border: 0x222d3a,
-        border_soft: 0x1a222c,
-        text: 0xe9eef5,
-        muted: 0x8795a7,
-        dim: 0x5c6a7b,
-        accent: 0xffa42b,
-        accent_alt: 0xff6a00,
-        control: 0x17202a,
-        on_control: 0xe9eef5,
-        cover_bg: 0x16202b,
-        glow: 0xff7a18,
-    },
-    Palette {
-        id: "odyssey-paper",
-        name: "Odyssey Paper",
-        author: "momsory",
-        about: "1970s 신시사이저 카탈로그 — 크림빛 종이와 번트 오렌지.",
-        tags: &["light", "cream", "retro"],
-        bg: 0x1f1a17,
-        panel: 0xece6da,
-        panel_alt: 0xf6f1e6,
-        border: 0x3d342e,
-        border_soft: 0xcfc5b4,
-        text: 0x2b2523,
-        muted: 0x7d6f5f,
-        dim: 0x8f8272,
-        accent: 0xd8692c,
-        accent_alt: 0xc8392b,
-        control: 0x2c2521,
-        on_control: 0xfff4dc,
-        cover_bg: 0x2b2523,
-        glow: 0xd8692c,
-    },
-    Palette {
-        id: "matcha-grove",
-        name: "Matcha Grove",
-        author: "community draft",
-        about: "Everforest 계열 — 이끼 낀 숲의 초록과 따뜻한 황토.",
-        tags: &["dark", "forest", "calm"],
-        bg: 0x161d18,
-        panel: 0x222b24,
-        panel_alt: 0x2a352c,
-        border: 0x3a493d,
-        border_soft: 0x2c372f,
-        text: 0xe5ead7,
-        muted: 0xa7b69a,
-        dim: 0x7b8a76,
-        accent: 0xa7c080,
-        accent_alt: 0xd8a657,
-        control: 0x2b372e,
-        on_control: 0xe5ead7,
-        cover_bg: 0x1c261f,
-        glow: 0x83c092,
-    },
-    Palette {
-        id: "neon-harbor",
-        name: "Neon Harbor",
-        author: "community draft",
-        about: "자정의 항구 — 보랏빛 패널 위로 핑크와 시안 네온.",
-        tags: &["dark", "neon", "synth"],
-        bg: 0x0d0819,
-        panel: 0x191030,
-        panel_alt: 0x221645,
-        border: 0x39276a,
-        border_soft: 0x2a1c54,
-        text: 0xf3e9ff,
-        muted: 0xb69fe0,
-        dim: 0x7e6aa8,
-        accent: 0xff6ad5,
-        accent_alt: 0x36f9f6,
-        control: 0x23184a,
-        on_control: 0xf6ecff,
-        cover_bg: 0x1a1136,
-        glow: 0x7b5cff,
-    },
-    Palette {
-        id: "ember-slate",
-        name: "Ember Slate",
-        author: "community draft",
-        about: "Dracula 계열 — 잿빛 슬레이트와 라일락 포인트.",
-        tags: &["dark", "purple", "editor"],
-        bg: 0x15161d,
-        panel: 0x21222c,
-        panel_alt: 0x2a2b38,
-        border: 0x3b3d52,
-        border_soft: 0x2d2f3d,
-        text: 0xf8f8f2,
-        muted: 0xb0b2c4,
-        dim: 0x72748c,
-        accent: 0xff79c6,
-        accent_alt: 0xbd93f9,
-        control: 0x282a36,
-        on_control: 0xf8f8f2,
-        cover_bg: 0x1c1d27,
-        glow: 0xbd93f9,
-    },
+const BUILTIN_THEMES: &[(&str, &str)] = &[
+    (
+        "midnight-studio",
+        include_str!("../themes/midnight-studio.json"),
+    ),
+    (
+        "odyssey-paper",
+        include_str!("../themes/odyssey-paper.json"),
+    ),
+    ("matcha-grove", include_str!("../themes/matcha-grove.json")),
+    ("neon-harbor", include_str!("../themes/neon-harbor.json")),
+    ("ember-slate", include_str!("../themes/ember-slate.json")),
 ];
+
+pub struct ThemeLibrary {
+    pub themes: Vec<Palette>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThemeFile {
+    #[serde(default)]
+    momsory: String,
+    #[serde(default)]
+    version: Option<u32>,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    author: String,
+    #[serde(default)]
+    about: String,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    colors: ThemeColorsFile,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ThemeColorsFile {
+    bg: Option<String>,
+    panel: Option<String>,
+    panel_alt: Option<String>,
+    border: Option<String>,
+    border_soft: Option<String>,
+    text: Option<String>,
+    muted: Option<String>,
+    dim: Option<String>,
+    accent: Option<String>,
+    accent_alt: Option<String>,
+    control: Option<String>,
+    on_control: Option<String>,
+    cover_bg: Option<String>,
+    glow: Option<String>,
+}
+
+fn parse_hex(value: &str) -> Option<u32> {
+    let trimmed = value.trim();
+    let hex = trimmed.strip_prefix('#')?;
+    if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(hex, 16).ok()
+}
+
+fn channel(value: u32, shift: u32) -> f32 {
+    ((value >> shift) & 0xff) as f32
+}
+
+/// Mixes `amount` of `other` into `base` for each RGB channel.
+fn mix(base: u32, other: u32, amount: f32) -> u32 {
+    let amount = amount.clamp(0.0, 1.0);
+    let blend = |shift: u32| -> u32 {
+        let mixed = channel(base, shift) + (channel(other, shift) - channel(base, shift)) * amount;
+        (mixed.round().clamp(0.0, 255.0) as u32) << shift
+    };
+    blend(16) | blend(8) | blend(0)
+}
+
+fn leak(value: String) -> &'static str {
+    Box::leak(value.into_boxed_str())
+}
+
+fn is_kebab_id(id: &str) -> bool {
+    (2..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        && !id.starts_with('-')
+        && !id.ends_with('-')
+        && !id.contains("--")
+}
+
+fn parse_theme(source: &str, id_hint: &str) -> Result<Palette, String> {
+    let file: ThemeFile = serde_json::from_str(source).map_err(|error| error.to_string())?;
+    if file.momsory != "theme" {
+        return Err("`momsory` must be \"theme\"".to_string());
+    }
+    if file.version != Some(1) {
+        return Err("`version` must be 1".to_string());
+    }
+    if !is_kebab_id(id_hint) {
+        return Err(format!(
+            "invalid theme id '{id_hint}' (file name must be lowercase letters, digits and single hyphens)"
+        ));
+    }
+    let name = file.name.trim();
+    if name.is_empty() || name.chars().count() > 40 {
+        return Err("`name` is required (up to 40 characters)".to_string());
+    }
+    if file.author.chars().count() > 40 {
+        return Err("`author` must be at most 40 characters".to_string());
+    }
+    if file.about.chars().count() > 160 {
+        return Err("`about` must be at most 160 characters".to_string());
+    }
+    if file.tags.len() > 5 {
+        return Err("at most 5 `tags` are allowed".to_string());
+    }
+    for tag in &file.tags {
+        if tag.is_empty() || tag.chars().count() > 16 || tag.starts_with("http") {
+            return Err(format!("invalid tag '{tag}' (1-16 characters, no links)"));
+        }
+    }
+    let mode = match file.mode.as_deref().unwrap_or("dark") {
+        "dark" => "dark",
+        "light" => "light",
+        "system" => "system",
+        other => {
+            return Err(format!(
+                "`mode` must be dark, light or system (got '{other}')"
+            ));
+        }
+    };
+
+    let colors = &file.colors;
+    let required = |value: &Option<String>, name: &str| -> Result<u32, String> {
+        let raw = value
+            .as_deref()
+            .ok_or_else(|| format!("`colors.{name}` is required"))?;
+        parse_hex(raw).ok_or_else(|| format!("`colors.{name}` must be #rrggbb (got '{raw}')"))
+    };
+    let optional = |value: &Option<String>, name: &str| -> Result<Option<u32>, String> {
+        match value.as_deref() {
+            Some(raw) => parse_hex(raw)
+                .map(Some)
+                .ok_or_else(|| format!("`colors.{name}` must be #rrggbb (got '{raw}')")),
+            None => Ok(None),
+        }
+    };
+    let bg = required(&colors.bg, "bg")?;
+    let panel = required(&colors.panel, "panel")?;
+    let text = required(&colors.text, "text")?;
+    let accent = required(&colors.accent, "accent")?;
+    let panel_alt =
+        optional(&colors.panel_alt, "panelAlt")?.unwrap_or_else(|| mix(panel, text, 0.07));
+    let border = optional(&colors.border, "border")?.unwrap_or_else(|| mix(panel, text, 0.16));
+    let border_soft =
+        optional(&colors.border_soft, "borderSoft")?.unwrap_or_else(|| mix(panel, text, 0.09));
+    let muted = optional(&colors.muted, "muted")?.unwrap_or_else(|| mix(text, panel, 0.36));
+    let dim = optional(&colors.dim, "dim")?.unwrap_or_else(|| mix(text, panel, 0.56));
+    let accent_alt =
+        optional(&colors.accent_alt, "accentAlt")?.unwrap_or_else(|| mix(accent, panel, 0.10));
+    let control = optional(&colors.control, "control")?.unwrap_or(panel_alt);
+    let on_control = optional(&colors.on_control, "onControl")?.unwrap_or(text);
+    let cover_bg = optional(&colors.cover_bg, "coverBg")?.unwrap_or_else(|| mix(panel, bg, 0.5));
+    let glow = optional(&colors.glow, "glow")?.unwrap_or(accent);
+
+    let tags: Vec<&'static str> = file.tags.iter().map(|tag| leak(tag.clone())).collect();
+    Ok(Palette {
+        id: leak(id_hint.to_string()),
+        name: leak(name.to_string()),
+        author: leak(file.author.trim().to_string()),
+        about: leak(file.about.trim().to_string()),
+        tags: Box::leak(tags.into_boxed_slice()),
+        mode,
+        bg,
+        panel,
+        panel_alt,
+        border,
+        border_soft,
+        text,
+        muted,
+        dim,
+        accent,
+        accent_alt,
+        control,
+        on_control,
+        cover_bg,
+        glow,
+    })
+}
+
+/// Loads the embedded themes followed by `<user_dir>/*.json` (sorted, invalid
+/// files reported as warnings and skipped). The first theme is the default.
+pub fn load_themes(user_dir: Option<&Path>) -> ThemeLibrary {
+    let mut library = ThemeLibrary {
+        themes: Vec::new(),
+        warnings: Vec::new(),
+    };
+    for (id, source) in BUILTIN_THEMES {
+        match parse_theme(source, id) {
+            Ok(theme) => library.themes.push(theme),
+            Err(error) => library.warnings.push(format!("{id}.json: {error}")),
+        }
+    }
+    if let Some(dir) = user_dir {
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(_) => return library,
+        };
+        let mut paths: Vec<_> = entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.is_file()
+                    && path
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+            })
+            .collect();
+        paths.sort();
+        for path in paths {
+            let label = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("theme.json")
+                .to_string();
+            let stem = path
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .unwrap_or("")
+                .to_string();
+            if library.themes.iter().any(|theme| theme.id == stem) {
+                library.warnings.push(format!(
+                    "{label}: 테마 id '{stem}'가 이미 있습니다 — 건너뜀"
+                ));
+                continue;
+            }
+            match fs::read_to_string(&path) {
+                Ok(source) => match parse_theme(&source, &stem) {
+                    Ok(theme) => library.themes.push(theme),
+                    Err(error) => library.warnings.push(format!("{label}: {error}")),
+                },
+                Err(error) => library
+                    .warnings
+                    .push(format!("{label}: 파일을 읽을 수 없습니다 ({error})")),
+            }
+        }
+    }
+    library
+}
 
 pub fn color(value: u32) -> Hsla {
     rgb(value).into()
-}
-
-pub fn default_theme() -> &'static Palette {
-    &THEMES[0]
 }
 
 /// Pushes the theme into gpui-kit's own semantic colors so its buttons, inputs
@@ -155,10 +306,9 @@ pub fn apply_to_gpui_kit(cx: &mut App, palette: &Palette) {
         colors.background = color(palette.bg);
         colors.foreground = color(palette.text);
         colors.border = color(palette.border);
-        colors.input = color(palette.control);
+        colors.input = color(palette.panel_alt);
         colors.muted = color(palette.panel_alt);
         colors.muted_foreground = color(palette.muted);
-        colors.input = color(palette.panel_alt);
         colors.primary = color(palette.accent);
         colors.primary_hover = color(palette.accent);
         colors.primary_active = color(palette.accent_alt);
@@ -196,4 +346,34 @@ pub fn apply_to_gpui_kit(cx: &mut App, palette: &Palette) {
         colors.popover_foreground = color(palette.text);
         colors.selection = color(palette.accent).opacity(0.35);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtin_themes_load_and_minimal_theme_derives_missing_colors() {
+        let library = load_themes(None);
+        assert!(library.warnings.is_empty(), "{:?}", library.warnings);
+        assert_eq!(library.themes.len(), 5);
+        let ember = library
+            .themes
+            .iter()
+            .find(|theme| theme.id == "ember-slate")
+            .expect("ember-slate");
+        assert_ne!(ember.panel_alt, ember.panel);
+        assert_ne!(ember.muted, ember.text);
+        assert_eq!(ember.glow, ember.accent);
+        assert_eq!(ember.control, ember.panel_alt);
+    }
+
+    #[test]
+    fn invalid_theme_reports_actionable_error() {
+        let bad = r##"{ "momsory": "theme", "version": 1, "name": "Bad", "colors": { "bg": "#000000", "panel": "nope", "text": "#ffffff", "accent": "#ffaa00" } }"##;
+        let error = parse_theme(bad, "bad-theme").expect_err("must fail");
+        assert!(error.contains("colors.panel"), "{error}");
+        let missing = r##"{ "momsory": "nope", "version": 1, "name": "Bad" }"##;
+        assert!(parse_theme(missing, "bad-theme").is_err());
+    }
 }

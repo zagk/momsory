@@ -1,0 +1,25 @@
+{
+  "momsory": "theme",
+  "version": 1,
+  "name": "Odyssey Paper",
+  "author": "momsory",
+  "about": "1970s 신시사이저 카탈로그 — 크림빛 종이와 번트 오렌지.",
+  "tags": ["light", "cream", "retro"],
+  "mode": "light",
+  "colors": {
+    "bg": "#1f1a17",
+    "panel": "#ece6da",
+    "panelAlt": "#f6f1e6",
+    "border": "#3d342e",
+    "borderSoft": "#cfc5b4",
+    "text": "#2b2523",
+    "muted": "#7d6f5f",
+    "dim": "#8f8272",
+    "accent": "#d8692c",
+    "accentAlt": "#c8392b",
+    "control": "#2c2521",
+    "onControl": "#fff4dc",
+    "coverBg": "#2b2523",
+    "glow": "#d8692c"
+  }
+}

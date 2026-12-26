@@ -1,0 +1,25 @@
+{
+  "momsory": "theme",
+  "version": 1,
+  "name": "Matcha Grove",
+  "author": "community draft",
+  "about": "Everforest 계열 — 이끼 낀 숲의 초록과 따뜻한 황토.",
+  "tags": ["dark", "forest", "calm"],
+  "mode": "dark",
+  "colors": {
+    "bg": "#161d18",
+    "panel": "#222b24",
+    "panelAlt": "#2a352c",
+    "border": "#3a493d",
+    "borderSoft": "#2c372f",
+    "text": "#e5ead7",
+    "muted": "#a7b69a",
+    "dim": "#7b8a76",
+    "accent": "#a7c080",
+    "accentAlt": "#d8a657",
+    "control": "#2b372e",
+    "onControl": "#e5ead7",
+    "coverBg": "#1c261f",
+    "glow": "#83c092"
+  }
+}

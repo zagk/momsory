@@ -1,0 +1,16 @@
+{
+  "momsory": "theme",
+  "version": 1,
+  "name": "Ember Slate",
+  "author": "community draft",
+  "about": "Dracula 계열 — 잿빛 슬레이트와 라일락 포인트. 색 4개만 지정하고 나머지는 자동 유도합니다.",
+  "tags": ["dark", "purple", "editor"],
+  "mode": "dark",
+  "colors": {
+    "bg": "#15161d",
+    "panel": "#21222c",
+    "text": "#f8f8f2",
+    "accent": "#ff79c6",
+    "accentAlt": "#bd93f9"
+  }
+}

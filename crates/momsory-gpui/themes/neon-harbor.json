@@ -1,0 +1,25 @@
+{
+  "momsory": "theme",
+  "version": 1,
+  "name": "Neon Harbor",
+  "author": "community draft",
+  "about": "자정의 항구 — 보랏빛 패널 위로 핑크와 시안 네온.",
+  "tags": ["dark", "neon", "synth"],
+  "mode": "dark",
+  "colors": {
+    "bg": "#0d0819",
+    "panel": "#191030",
+    "panelAlt": "#221645",
+    "border": "#39276a",
+    "borderSoft": "#2a1c54",
+    "text": "#f3e9ff",
+    "muted": "#b69fe0",
+    "dim": "#7e6aa8",
+    "accent": "#ff6ad5",
+    "accentAlt": "#36f9f6",
+    "control": "#23184a",
+    "onControl": "#f6ecff",
+    "coverBg": "#1a1136",
+    "glow": "#7b5cff"
+  }
+}
