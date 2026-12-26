@@ -38,8 +38,31 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     its track list below (current track highlighted)
   - `SKIN` row cycles `default` (Modern template) → `odyssey` → user skins via
     `AppCore::set_skin` (persisted)
-- Queue panel grouped by folder with collapsible headers, per-folder
-  count/duration and click-to-play
+- Playlist panel (queue) grouped by folder with the same 4 views as the Tauri
+  app (`AppCore::set_playlist_view`, persisted and restored on restart):
+  - **list**: collapsible folder headers + rows (index, title, artist, time)
+  - **gallery**: responsive square cover cards (folder cover, play badge, count,
+    meta + full track list)
+  - **thumbnail list**: wide album headers with the cover as background and
+    track rows underneath
+  - **masonry**: the same folder cards packed into the shortest column
+    (`3열` at the default 1180px window, more when the library is hidden)
+  - header shows per-view counts and view-switch buttons; folder headers/cards
+    collapse; `✕` removes a track or a folder from the queue
+  - **drag to reorder**: drag a track row onto another row of the same folder
+    (`AppCore::move_track`; non-contiguous groups swap their queue slots so the
+    folder keeps its place) and drag a folder header / card onto another folder
+    (`AppCore::move_folder`); accent highlight marks valid targets; order is
+    persisted (`trackOrder`)
+  - **drag from the library**: drag a library track, folder header, grid tile or
+    thumbnail card onto the playlist to append it
+    (`add_library_paths_to_playlist`, duplicate-safe, with a drag chip preview)
+  - **M3U menu** (`…` button): editable path input (defaults to
+    `<config dir>/playlists/momsory.m3u`) with `M3U 저장` / `M3U 열기`
+    (`AppCore::export_m3u` / `import_m3u`), Enter opens, plus the remembered
+    `m3u_paths` list (click a row to import; missing files are dropped by
+    `sync_m3u_paths`). Export writes 8 tracks; importing adds only missing
+    tracks (`N곡 추가됨`) and the view/m3u state persists across restart
 - **Declarative `SkinRenderer` in GPUI** (`src/skin_render.rs` + `skin_element`
   in `src/ui.rs`): loads the active `SkinBundle` through `app-core`/`skin-core`
   (Modern template when `active_skin == "default"`, built-in Odyssey, user
@@ -109,9 +132,10 @@ cover-heavy libraries.
 - `Knob`, `VuMeter` and `Animator` skin elements; text `letterSpacing`; bitmap
   9-slice (the built-in Modern/Odyssey skins use none of these except their
   9-sliced `module.svg`, which works)
-- Library folder/track drag reorder and drag-to-playlist
-- Playlist extra views (gallery, thumbnail list, masonry), drag reorder and the
-  M3U title menu
+- Library folder/track drag reorder (drag-to-playlist is done) and folder
+  reorder in the library sidebar
+- Playlist search, sort presets and smart playlists; M3U pick/save through a
+  native file dialog (the M3U menu uses an editable path input today)
 - Options dialog, equalizer UI, analog VU meter rendering, visualizer plugin host
 - Tray, single instance, autostart, native dialogs, auto-updater, SMTC
 - GitHub Pages remote theme gallery, theme mix-and-match, VS Code/terminal
@@ -225,8 +249,7 @@ permissions and screenshots before install.
 1. Port remaining skin elements (`Knob`, `VuMeter`, `Animator`, letter spacing)
    and real VU meter skins; expand Skin Maker editing (text inputs, overlay add/
    delete/reorder, drag on canvas).
-2. Playlist extra views + drag reorder/drag-to-playlist + M3U menu; library
-   drag reorder.
+2. Playlist search / sort presets / smart playlists and library drag reorder.
 3. Port options, equalizer UI, visualizer plugin host and tray/updater
    integrations.
 4. Theme JSON GitHub Pages gallery + mix/import/share.

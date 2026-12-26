@@ -13,8 +13,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use app_core::{
-    AppCore, LibraryView, PlaybackStatus, PlayerState, PluginInfo, RepeatMode, ReplayGainMode,
-    Track, read_cover_thumb_bytes,
+    AppCore, LibraryView, PlaybackStatus, PlayerState, PlaylistView, PluginInfo, RepeatMode,
+    ReplayGainMode, Track, read_cover_thumb_bytes,
 };
 use gpui_kit::assets::{AllAssets, IconName};
 use gpui_kit::component::button::*;
@@ -56,6 +56,66 @@ struct SkinEditorState {
     error: Option<String>,
 }
 
+#[derive(Clone)]
+struct QueueTrackDrag {
+    index: usize,
+    folder_key: String,
+    label: String,
+}
+
+#[derive(Clone)]
+struct QueueFolderDrag {
+    key: String,
+    label: String,
+}
+
+#[derive(Clone)]
+struct LibraryDrag {
+    paths: Vec<String>,
+    label: String,
+}
+
+struct DragPreview {
+    label: SharedString,
+    bg: Hsla,
+    accent: Hsla,
+    text: Hsla,
+}
+
+impl DragPreview {
+    fn new(label: impl Into<SharedString>, bg: Hsla, accent: Hsla, text: Hsla) -> Self {
+        Self {
+            label: label.into(),
+            bg,
+            accent,
+            text,
+        }
+    }
+}
+
+impl Render for DragPreview {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .px(px(10.))
+            .py(px(5.))
+            .gap(px(6.))
+            .items_center()
+            .rounded(px(8.))
+            .bg(self.bg.opacity(0.96))
+            .border_1()
+            .border_color(self.accent)
+            .text_size(px(11.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(self.text)
+            .child(
+                Icon::new(IconName::GripVertical)
+                    .size(px(12.))
+                    .text_color(self.accent),
+            )
+            .child(self.label.clone())
+    }
+}
+
 pub struct MomsoryApp {
     core: AppCore,
     state: PlayerState,
@@ -63,6 +123,8 @@ pub struct MomsoryApp {
     editor: Option<SkinEditorState>,
     library_hidden: bool,
     playlist_hidden: bool,
+    queue_menu_open: bool,
+    m3u_input: Entity<InputState>,
     library_covers: HashMap<String, Option<Arc<Image>>>,
     collapsed_library: BTreeSet<String>,
     collapsed_queue: BTreeSet<String>,
@@ -187,6 +249,25 @@ impl MomsoryApp {
             },
         ));
 
+        let default_m3u_path = state_path
+            .parent()
+            .map(|dir| dir.join("playlists").join("momsory.m3u"))
+            .unwrap_or_else(|| PathBuf::from("momsory.m3u"));
+        let m3u_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("M3U 파일 경로…")
+                .default_value(default_m3u_path.to_string_lossy().to_string())
+        });
+        subscriptions.push(cx.subscribe_in(
+            &m3u_input,
+            window,
+            |this: &mut Self, _input, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.import_queue_m3u(window, cx);
+                }
+            },
+        ));
+
         let mut app = Self {
             core,
             state,
@@ -194,6 +275,8 @@ impl MomsoryApp {
             editor: None,
             library_hidden: false,
             playlist_hidden: false,
+            queue_menu_open: false,
+            m3u_input,
             library_covers: HashMap::new(),
             collapsed_library: BTreeSet::new(),
             collapsed_queue: BTreeSet::new(),
@@ -298,6 +381,7 @@ impl MomsoryApp {
             .state
             .library_tracks
             .iter()
+            .chain(self.state.queue.iter())
             .filter_map(|track| track.cover_path.clone())
             .collect();
         if let Some(path) = self
@@ -2577,6 +2661,8 @@ impl MomsoryApp {
     ) -> AnyElement {
         let p = *self.palette();
         let path = track.path.clone();
+        let drag_path = track.path.clone();
+        let drag_label = track.title.clone();
         let time = format_time(track.duration_ms);
         h_flex()
             .id(SharedString::from(format!("lib-track-{row_id}")))
@@ -2592,6 +2678,22 @@ impl MomsoryApp {
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.play_library_path(&path, window, cx);
             }))
+            .on_drag(
+                LibraryDrag {
+                    paths: vec![drag_path],
+                    label: drag_label,
+                },
+                move |drag, _position, _window, cx| {
+                    cx.new(|_| {
+                        DragPreview::new(
+                            format!("+ {}", drag.label),
+                            c(p.panel_alt),
+                            c(p.accent),
+                            c(p.text),
+                        )
+                    })
+                },
+            )
             .child(
                 div()
                     .w(px(15.))
@@ -2652,6 +2754,8 @@ impl MomsoryApp {
             let collapsed = !searching && self.collapsed_library.contains(key);
             let folder_current = Self::folder_is_current(tracks, current_path);
             let key_click = key.clone();
+            let drag_paths: Vec<String> = tracks.iter().map(|track| track.path.clone()).collect();
+            let drag_label = format!("{} ({}곡)", label, count);
             rows.push(
                 h_flex()
                     .id(SharedString::from(format!("lib-folder-{key}")))
@@ -2666,6 +2770,22 @@ impl MomsoryApp {
                     .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
                         this.toggle_library_folder(&key_click, cx);
                     }))
+                    .on_drag(
+                        LibraryDrag {
+                            paths: drag_paths,
+                            label: drag_label,
+                        },
+                        move |drag, _position, _window, cx| {
+                            cx.new(|_| {
+                                DragPreview::new(
+                                    format!("+ {}", drag.label),
+                                    c(p.panel_alt),
+                                    c(p.accent),
+                                    c(p.text),
+                                )
+                            })
+                        },
+                    )
                     .child(
                         div()
                             .w(px(10.))
@@ -2744,6 +2864,8 @@ impl MomsoryApp {
             let total_ms: u64 = tracks.iter().map(|track| track.duration_ms).sum();
             let folder_current = Self::folder_is_current(tracks, current_path);
             let key_click = key.clone();
+            let drag_paths: Vec<String> = tracks.iter().map(|track| track.path.clone()).collect();
+            let drag_label = format!("{} ({}곡)", label, tracks.len());
             let cover_el: AnyElement = match image {
                 Some(image) => div()
                     .size_full()
@@ -2772,6 +2894,22 @@ impl MomsoryApp {
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.play_folder(&key_click, window, cx);
                     }))
+                    .on_drag(
+                        LibraryDrag {
+                            paths: drag_paths,
+                            label: drag_label,
+                        },
+                        move |drag, _position, _window, cx| {
+                            cx.new(|_| {
+                                DragPreview::new(
+                                    format!("+ {}", drag.label),
+                                    c(p.panel_alt),
+                                    c(p.accent),
+                                    c(p.text),
+                                )
+                            })
+                        },
+                    )
                     .child(
                         div()
                             .relative()
@@ -2858,6 +2996,8 @@ impl MomsoryApp {
             let total_ms: u64 = tracks.iter().map(|track| track.duration_ms).sum();
             let folder_current = Self::folder_is_current(tracks, current_path);
             let key_click = key.clone();
+            let drag_paths: Vec<String> = tracks.iter().map(|track| track.path.clone()).collect();
+            let drag_label = format!("{} ({}곡)", label, tracks.len());
             let bg: AnyElement = match image {
                 Some(image) => img(image)
                     .size_full()
@@ -2883,6 +3023,22 @@ impl MomsoryApp {
                 .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
                     this.toggle_library_folder(&key_click, cx);
                 }))
+                .on_drag(
+                    LibraryDrag {
+                        paths: drag_paths,
+                        label: drag_label,
+                    },
+                    move |drag, _position, _window, cx| {
+                        cx.new(|_| {
+                            DragPreview::new(
+                                format!("+ {}", drag.label),
+                                c(p.panel_alt),
+                                c(p.accent),
+                                c(p.text),
+                            )
+                        })
+                    },
+                )
                 .child(bg)
                 .child(div().absolute().inset_0().bg(c(p.bg).opacity(0.45)))
                 .child(
@@ -2924,6 +3080,8 @@ impl MomsoryApp {
                 for track in tracks {
                     row_id += 1;
                     let path = track.path.clone();
+                    let drag_path = track.path.clone();
+                    let drag_label = track.title.clone();
                     let active =
                         current_path.is_some_and(|current| current == track.path.to_lowercase());
                     children.push(
@@ -2940,6 +3098,22 @@ impl MomsoryApp {
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 this.play_library_path(&path, window, cx);
                             }))
+                            .on_drag(
+                                LibraryDrag {
+                                    paths: vec![drag_path],
+                                    label: drag_label,
+                                },
+                                move |drag, _position, _window, cx| {
+                                    cx.new(|_| {
+                                        DragPreview::new(
+                                            format!("+ {}", drag.label),
+                                            c(p.panel_alt),
+                                            c(p.accent),
+                                            c(p.text),
+                                        )
+                                    })
+                                },
+                            )
                             .child(
                                 div()
                                     .w(px(13.))
@@ -3043,6 +3217,9 @@ impl MomsoryApp {
         if self.skin.is_some() {
             return self.render_skin_player(window, cx).into_any_element();
         }
+        let viewport_width = window.viewport_size().width.as_f32();
+        let sidebar_width = if self.library_hidden { 0.0 } else { 286.0 };
+        let stage_width = (viewport_width - sidebar_width - 28.0).max(560.0);
         v_flex()
             .flex_1()
             .min_w(px(0.))
@@ -3050,7 +3227,9 @@ impl MomsoryApp {
             .gap(px(12.))
             .p(px(14.))
             .child(self.player_card(cx))
-            .when(!self.playlist_hidden, |el| el.child(self.queue_panel(cx)))
+            .when(!self.playlist_hidden, |el| {
+                el.child(self.queue_panel(stage_width, cx))
+            })
             .into_any_element()
     }
 
@@ -3087,7 +3266,9 @@ impl MomsoryApp {
                     .overflow_hidden()
                     .children(elements),
             )
-            .when(!self.playlist_hidden, |el| el.child(self.queue_panel(cx)))
+            .when(!self.playlist_hidden, |el| {
+                el.child(self.queue_panel(stage_width, cx))
+            })
             .into_any_element()
     }
 
@@ -3418,12 +3599,9 @@ impl MomsoryApp {
             )
     }
 
-    fn queue_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + 'static {
-        let p = *self.palette();
-        let queue = self.state.queue.clone();
-        let current_index = self.state.current_index;
+    fn queue_groups(&self) -> Vec<(String, String, Vec<(usize, Track)>)> {
         let mut groups: Vec<(String, String, Vec<(usize, Track)>)> = Vec::new();
-        for (index, track) in queue.iter().enumerate() {
+        for (index, track) in self.state.queue.iter().enumerate() {
             let label = if track.folder_label == "." {
                 leaf_name(&track.folder_key)
             } else {
@@ -3441,30 +3619,624 @@ impl MomsoryApp {
                 )),
             }
         }
+        groups
+    }
+
+    fn playlist_view_button(
+        &self,
+        target: PlaylistView,
+        icon: IconName,
+        label: &'static str,
+        current: PlaylistView,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = *self.palette();
+        let active = target == current;
+        div()
+            .id(SharedString::from(format!("pl-view-{label}")))
+            .size(px(23.))
+            .flex_none()
+            .rounded(px(7.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .when(active, |el| el.bg(c(p.panel_alt)))
+            .when(!active, |el| el.hover(|style| style.bg(c(p.panel_alt))))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                this.set_playlist_view(target, cx);
+            }))
+            .child(Icon::new(icon).size(px(14.)).text_color(if active {
+                c(p.accent)
+            } else {
+                c(p.muted)
+            }))
+            .into_any_element()
+    }
+
+    fn set_playlist_view(&mut self, view: PlaylistView, cx: &mut Context<Self>) {
+        if self.state.playlist_view == view {
+            return;
+        }
+        match self.core.set_playlist_view(view) {
+            Ok(()) => self.state = self.core.state(),
+            Err(error) => self.notice = Some(error),
+        }
+        self.queue_menu_open = false;
+        cx.notify();
+    }
+
+    /// Reorders a track within its folder group. The playlist is painted
+    /// grouped by folder, so when a folder's tracks are not contiguous in the
+    /// flat queue (e.g. tracks appended later by a library drop or M3U import)
+    /// the folder's slots are swapped in place with `move_track` pairs, which
+    /// keeps the folder's position in the list stable.
+    fn move_queue_track(
+        &mut self,
+        from: usize,
+        to: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if from == to || from >= self.state.queue.len() || to >= self.state.queue.len() {
+            return;
+        }
+        let folder_keys: Vec<String> = self
+            .state
+            .queue
+            .iter()
+            .map(|track| track.folder_key.clone())
+            .collect();
+        let keys: Vec<&str> = folder_keys.iter().map(String::as_str).collect();
+        let result = match group_reorder_swaps(&keys, from, to) {
+            None => self.core.move_track(from, to),
+            Some(swaps) => {
+                let mut result = Ok(());
+                for (p, q) in swaps {
+                    result = self.swap_queue_positions(p, q);
+                    if result.is_err() {
+                        break;
+                    }
+                }
+                result
+            }
+        };
+        match result {
+            Ok(()) => self.after_core_change(window, cx),
+            Err(error) => {
+                self.notice = Some(format!("순서 변경 실패: {error}"));
+                cx.notify();
+            }
+        }
+    }
+
+    /// Swaps the tracks at two flat queue positions (two `move_track` calls for
+    /// non-adjacent positions; other tracks keep their positions).
+    fn swap_queue_positions(&mut self, p: usize, q: usize) -> Result<(), String> {
+        let (p, q) = if p <= q { (p, q) } else { (q, p) };
+        if p == q {
+            return Ok(());
+        }
+        self.core.move_track(p, q)?;
+        if q - 1 != p {
+            self.core.move_track(q - 1, p)?;
+        }
+        Ok(())
+    }
+
+    fn move_queue_folder(
+        &mut self,
+        folder_key: &str,
+        target_key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if folder_key == target_key {
+            return;
+        }
+        let order: Vec<String> = self
+            .queue_groups()
+            .into_iter()
+            .map(|(key, _, _)| key)
+            .collect();
+        let Some(from) = order.iter().position(|key| key == folder_key) else {
+            return;
+        };
+        let Some(to) = order.iter().position(|key| key == target_key) else {
+            return;
+        };
+        let after = from < to;
+        match self.core.move_folder(folder_key, target_key, after) {
+            Ok(()) => self.after_core_change(window, cx),
+            Err(error) => {
+                self.notice = Some(format!("폴더 순서 변경 실패: {error}"));
+                cx.notify();
+            }
+        }
+    }
+
+    fn remove_queue_folder(
+        &mut self,
+        folder_key: &str,
+        label: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let count = self
+            .state
+            .queue
+            .iter()
+            .filter(|track| track.folder_key == folder_key)
+            .count();
+        if count == 0 {
+            return;
+        }
+        match self.core.remove_folder(folder_key) {
+            Ok(()) => {
+                self.collapsed_queue.remove(folder_key);
+                self.notice = Some(format!("재생목록에서 폴더 삭제: {label} ({count}곡)"));
+                self.after_core_change(window, cx);
+            }
+            Err(error) => {
+                self.notice = Some(format!("폴더 삭제 실패: {error}"));
+                cx.notify();
+            }
+        }
+    }
+
+    fn remove_queue_track(
+        &mut self,
+        index: usize,
+        title: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if index >= self.state.queue.len() {
+            return;
+        }
+        match self.core.remove_track(index) {
+            Ok(()) => {
+                self.notice = Some(format!("재생목록에서 삭제: {title}"));
+                self.after_core_change(window, cx);
+            }
+            Err(error) => {
+                self.notice = Some(format!("곡 삭제 실패: {error}"));
+                cx.notify();
+            }
+        }
+    }
+
+    fn add_library_drag_to_playlist(
+        &mut self,
+        drag: &LibraryDrag,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if drag.paths.is_empty() {
+            return;
+        }
+        match self.core.add_library_paths_to_playlist(&drag.paths) {
+            Ok(added) if added > 0 => {
+                self.after_core_change(window, cx);
+                self.notice = Some(format!("재생목록에 {added}곡 추가: {}", drag.label));
+                cx.notify();
+            }
+            Ok(_) => {
+                self.notice = Some(format!("이미 재생목록에 있습니다: {}", drag.label));
+                cx.notify();
+            }
+            Err(error) => {
+                self.notice = Some(error);
+                cx.notify();
+            }
+        }
+    }
+
+    fn toggle_queue_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.queue_menu_open = !self.queue_menu_open;
+        if self.queue_menu_open {
+            let _ = self.core.sync_m3u_paths();
+            self.state = self.core.state();
+            if self.m3u_input.read(cx).value().trim().is_empty() {
+                let default = self
+                    .state_path
+                    .parent()
+                    .map(|dir| dir.join("playlists").join("momsory.m3u"))
+                    .unwrap_or_else(|| PathBuf::from("momsory.m3u"))
+                    .to_string_lossy()
+                    .to_string();
+                self.m3u_input
+                    .update(cx, |input, cx| input.set_value(default, window, cx));
+            }
+        }
+        cx.notify();
+    }
+
+    fn export_queue_m3u(&mut self, cx: &mut Context<Self>) {
+        let path = self.m3u_input.read(cx).value().trim().to_string();
+        if path.is_empty() {
+            self.notice = Some("M3U 파일 경로를 입력하세요".to_string());
+            cx.notify();
+            return;
+        }
+        match self.core.export_m3u(&path) {
+            Ok(count) => {
+                let _ = self.core.sync_m3u_paths();
+                self.state = self.core.state();
+                self.queue_menu_open = false;
+                self.notice = Some(format!("M3U 저장 완료: {count}곡 → {path}"));
+            }
+            Err(error) => self.notice = Some(error),
+        }
+        cx.notify();
+    }
+
+    fn import_queue_m3u(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.m3u_input.read(cx).value().trim().to_string();
+        if path.is_empty() {
+            self.notice = Some("M3U 파일 경로를 입력하세요".to_string());
+            cx.notify();
+            return;
+        }
+        self.import_m3u_path(&path, window, cx);
+    }
+
+    fn import_m3u_path(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match self.core.import_m3u(path) {
+            Ok(tracks) => {
+                let count = tracks.len();
+                let _ = self.core.sync_m3u_paths();
+                self.queue_menu_open = false;
+                self.after_core_change(window, cx);
+                self.notice = Some(if count > 0 {
+                    format!("M3U 열기 완료: {count}곡 추가됨")
+                } else {
+                    "M3U 열기 완료: 새로 추가된 곡이 없습니다 (이미 재생목록에 있음)".to_string()
+                });
+                cx.notify();
+            }
+            Err(error) => {
+                self.notice = Some(error);
+                cx.notify();
+            }
+        }
+    }
+
+    fn queue_panel(&self, panel_width: f32, cx: &mut Context<Self>) -> impl IntoElement + 'static {
+        let p = *self.palette();
+        let groups = self.queue_groups();
+        let queue_len = self.state.queue.len();
         let folder_count = groups.len();
-        let mut rows: Vec<AnyElement> = Vec::new();
-        if queue.is_empty() {
-            rows.push(
-                div()
-                    .p(px(14.))
-                    .text_size(px(12.))
-                    .text_color(c(p.muted))
+        let view = self.state.playlist_view;
+        let available = (panel_width - 26.0).max(240.0);
+        let gallery_cols = (((available + 12.0) / (168.0 + 12.0)).floor() as usize).max(1);
+        let gallery_tile =
+            ((available - 12.0 * (gallery_cols as f32 - 1.0)) / gallery_cols as f32).max(120.0);
+        let masonry_cols = (((available + 12.0) / (236.0 + 12.0)).floor() as usize).max(1);
+        let masonry_col =
+            ((available - 12.0 * (masonry_cols as f32 - 1.0)) / masonry_cols as f32).max(160.0);
+        let counts = match view {
+            PlaylistView::List => format!("{queue_len}곡 · {folder_count}폴더"),
+            PlaylistView::Gallery => format!("{folder_count}개 폴더 · {gallery_cols}열"),
+            PlaylistView::Thumbnail => format!("{queue_len}곡 · {folder_count}앨범"),
+            PlaylistView::Masonry => format!("{folder_count}개 폴더 · {masonry_cols}열"),
+        };
+        let content: AnyElement = if queue_len == 0 {
+            div()
+                .flex_1()
+                .min_h(px(0.))
+                .p(px(14.))
+                .text_size(px(12.))
+                .text_color(c(p.muted))
+                .child(
+                    "재생목록이 비어 있습니다. 라이브러리에서 곡을 클릭하거나 끌어다 놓아 추가하세요.",
+                )
+                .into_any_element()
+        } else {
+            match view {
+                PlaylistView::List => self.queue_list_view(&groups, cx),
+                PlaylistView::Gallery => self.queue_gallery_view(&groups, gallery_tile, cx),
+                PlaylistView::Thumbnail => self.queue_thumb_view(&groups, cx),
+                PlaylistView::Masonry => {
+                    self.queue_masonry_view(&groups, masonry_cols, masonry_col, cx)
+                }
+            }
+        };
+        v_flex()
+            .id("queue-panel")
+            .relative()
+            .flex_1()
+            .min_h(px(0.))
+            .min_w(px(0.))
+            .rounded(px(14.))
+            .bg(c(p.panel))
+            .border_1()
+            .border_color(c(p.border))
+            .overflow_hidden()
+            .on_drop(cx.listener(|this, drag: &LibraryDrag, window, cx| {
+                this.add_library_drag_to_playlist(drag, window, cx);
+            }))
+            .child(
+                h_flex()
+                    .flex_none()
+                    .px(px(12.))
+                    .py(px(8.))
+                    .gap(px(8.))
+                    .items_center()
+                    .border_b_1()
+                    .border_color(c(p.border_soft))
                     .child(
-                        "재생목록이 비어 있습니다. 라이브러리에서 곡을 클릭하면 여기에 추가됩니다.",
+                        Icon::new(IconName::ListMusic)
+                            .size(px(13.))
+                            .text_color(c(p.accent)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(p.text))
+                            .child("재생목록"),
+                    )
+                    .child(
+                        div()
+                            .font_family("Cascadia Mono")
+                            .text_size(px(10.))
+                            .text_color(c(p.dim))
+                            .child(counts),
+                    )
+                    .child(div().flex_1())
+                    .child(self.playlist_view_button(
+                        PlaylistView::List,
+                        IconName::List,
+                        "리스트형",
+                        view,
+                        cx,
+                    ))
+                    .child(self.playlist_view_button(
+                        PlaylistView::Gallery,
+                        IconName::LayoutGrid,
+                        "갤러리",
+                        view,
+                        cx,
+                    ))
+                    .child(self.playlist_view_button(
+                        PlaylistView::Thumbnail,
+                        IconName::GalleryHorizontal,
+                        "섬네일 리스트",
+                        view,
+                        cx,
+                    ))
+                    .child(self.playlist_view_button(
+                        PlaylistView::Masonry,
+                        IconName::Columns3,
+                        "메이슨리",
+                        view,
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .id("queue-menu-btn")
+                            .size(px(23.))
+                            .flex_none()
+                            .rounded(px(7.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .when(self.queue_menu_open, |el| el.bg(c(p.panel_alt)))
+                            .when(!self.queue_menu_open, |el| {
+                                el.hover(|style| style.bg(c(p.panel_alt)))
+                            })
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.toggle_queue_menu(window, cx);
+                            }))
+                            .child(Icon::new(IconName::Ellipsis).size(px(14.)).text_color(
+                                if self.queue_menu_open {
+                                    c(p.accent)
+                                } else {
+                                    c(p.muted)
+                                },
+                            )),
+                    ),
+            )
+            .child(content)
+            .when(self.queue_menu_open, |el| {
+                el.child(self.render_queue_menu(cx))
+            })
+    }
+
+    fn render_queue_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = *self.palette();
+        let m3u_paths = self.state.m3u_paths.clone();
+        let mut saved_rows: Vec<AnyElement> = Vec::new();
+        if m3u_paths.is_empty() {
+            saved_rows.push(
+                div()
+                    .px(px(2.))
+                    .py(px(4.))
+                    .text_size(px(10.5))
+                    .text_color(c(p.dim))
+                    .child("저장하거나 연 M3U 파일이 없습니다.")
+                    .into_any_element(),
+            );
+        }
+        for path in m3u_paths.iter().take(12) {
+            let path_owned = path.clone();
+            let file_name = std::path::Path::new(path)
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_else(|| path.clone());
+            let dir = std::path::Path::new(path)
+                .parent()
+                .map(|dir| dir.to_string_lossy().to_string())
+                .unwrap_or_default();
+            saved_rows.push(
+                div()
+                    .id(SharedString::from(format!("m3u-saved-{path}")))
+                    .w_full()
+                    .px(px(8.))
+                    .py(px(6.))
+                    .rounded(px(7.))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(c(p.panel)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.import_m3u_path(&path_owned, window, cx);
+                    }))
+                    .child(
+                        v_flex()
+                            .gap(px(1.))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(c(p.text))
+                                    .child(file_name),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_family("Cascadia Mono")
+                                    .text_size(px(9.))
+                                    .text_color(c(p.dim))
+                                    .child(dir),
+                            ),
                     )
                     .into_any_element(),
             );
         }
-        for (key, label, items) in &groups {
+        v_flex()
+            .absolute()
+            .top(px(40.))
+            .right(px(8.))
+            .w(px(340.))
+            .p(px(10.))
+            .gap(px(8.))
+            .rounded(px(12.))
+            .bg(c(p.panel_alt))
+            .border_1()
+            .border_color(c(p.accent))
+            .occlude()
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        Icon::new(IconName::ListMusic)
+                            .size(px(13.))
+                            .text_color(c(p.accent)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(c(p.text))
+                            .child("M3U 재생목록"),
+                    )
+                    .child(
+                        div()
+                            .id("queue-menu-close")
+                            .size(px(20.))
+                            .rounded(px(6.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|style| style.bg(c(p.panel)))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                this.queue_menu_open = false;
+                                cx.notify();
+                            }))
+                            .child(Icon::new(IconName::X).size(px(12.)).text_color(c(p.muted))),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(9.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(p.muted))
+                            .child("M3U 파일 경로 (저장 대상 / 열 파일)"),
+                    )
+                    .child(
+                        div()
+                            .rounded(px(8.))
+                            .bg(c(p.panel))
+                            .child(Input::new(&self.m3u_input).cleanable(false)),
+                    )
+                    .child(
+                        h_flex()
+                            .gap(px(6.))
+                            .child(self.editor_action_button(
+                                "m3u-export".to_string(),
+                                "M3U 저장",
+                                true,
+                                cx,
+                                |this, cx| this.export_queue_m3u(cx),
+                            ))
+                            .child(self.editor_action_button_window(
+                                "m3u-import".to_string(),
+                                "M3U 열기",
+                                false,
+                                cx,
+                                |this, window, cx| this.import_queue_m3u(window, cx),
+                            )),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(px(9.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(p.muted))
+                            .child("저장한 M3U 파일 (클릭하여 열기)"),
+                    )
+                    .child(
+                        v_flex()
+                            .id("m3u-saved-scroll")
+                            .gap(px(1.))
+                            .when(m3u_paths.len() > 5, |el| {
+                                el.max_h(px(150.)).overflow_y_scroll()
+                            })
+                            .children(saved_rows),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn queue_list_view(
+        &self,
+        groups: &[(String, String, Vec<(usize, Track)>)],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = *self.palette();
+        let drop_bg = c(p.accent).opacity(0.16);
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for (key, label, items) in groups {
             let collapsed = self.collapsed_queue.contains(key);
             let total_ms: u64 = items.iter().map(|(_, track)| track.duration_ms).sum();
+            let has_current = self
+                .state
+                .current_index
+                .is_some_and(|current| items.iter().any(|(index, _)| *index == current));
             let key_click = key.clone();
+            let key_drop_folder = key.clone();
+            let key_remove = key.clone();
+            let label_drag = label.clone();
+            let label_remove = label.clone();
             rows.push(
                 h_flex()
                     .id(SharedString::from(format!("queue-folder-{key}")))
-                    .mx(px(4.))
-                    .px(px(10.))
-                    .py(px(7.))
+                    .mx(px(6.))
+                    .mt(px(2.))
+                    .pl(px(8.))
+                    .pr(px(6.))
+                    .py(px(6.))
                     .gap(px(7.))
                     .items_center()
                     .rounded(px(7.))
@@ -3473,6 +4245,30 @@ impl MomsoryApp {
                     .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
                         this.toggle_queue_folder(&key_click, cx);
                     }))
+                    .on_drag(
+                        QueueFolderDrag {
+                            key: key.clone(),
+                            label: label_drag,
+                        },
+                        move |drag, _position, _window, cx| {
+                            cx.new(|_| {
+                                DragPreview::new(
+                                    format!("▸ {}", drag.label),
+                                    c(p.panel_alt),
+                                    c(p.accent),
+                                    c(p.text),
+                                )
+                            })
+                        },
+                    )
+                    .on_drop::<QueueFolderDrag>(cx.listener(
+                        move |this, drag: &QueueFolderDrag, window, cx| {
+                            this.move_queue_folder(&drag.key, &key_drop_folder, window, cx);
+                        },
+                    ))
+                    .drag_over::<QueueFolderDrag>(move |style, _drag, _window, _cx| {
+                        style.bg(drop_bg)
+                    })
                     .child(
                         div()
                             .w(px(10.))
@@ -3492,7 +4288,7 @@ impl MomsoryApp {
                             .truncate()
                             .text_size(px(12.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c(p.text))
+                            .text_color(if has_current { c(p.accent) } else { c(p.text) })
                             .child(label.clone()),
                     )
                     .child(
@@ -3502,118 +4298,848 @@ impl MomsoryApp {
                             .text_color(c(p.dim))
                             .child(format!("{}곡 · {}", items.len(), format_time(total_ms))),
                     )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("queue-folder-remove-{key}")))
+                            .size(px(20.))
+                            .flex_none()
+                            .rounded(px(6.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|style| style.bg(c(p.cover_bg)))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.remove_queue_folder(&key_remove, &label_remove, window, cx);
+                            }))
+                            .child(Icon::new(IconName::X).size(px(11.)).text_color(c(p.dim))),
+                    )
                     .into_any_element(),
             );
             if collapsed {
                 continue;
             }
             for (index, track) in items {
-                let active = current_index == Some(*index);
-                let time = format_time(track.duration_ms);
-                let index_value = *index;
-                rows.push(
-                    h_flex()
-                        .id(SharedString::from(format!("queue-row-{index_value}")))
-                        .px(px(12.))
-                        .py(px(6.))
-                        .gap(px(10.))
-                        .items_center()
-                        .cursor_pointer()
-                        .when(active, |el| el.bg(c(p.panel_alt)))
-                        .when(!active, |el| el.hover(|style| style.bg(c(p.panel_alt))))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.play_queue_index(index_value, window, cx);
-                        }))
-                        .child(
-                            div()
-                                .w(px(24.))
-                                .flex_none()
-                                .font_family("Cascadia Mono")
-                                .text_size(px(10.))
-                                .text_color(c(p.dim))
-                                .child(format!("{:02}", index_value + 1)),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
-                                .text_size(px(12.))
-                                .text_color(if active { c(p.accent) } else { c(p.text) })
-                                .child(track.title.clone()),
-                        )
-                        .child(
-                            div()
-                                .w(px(180.))
-                                .flex_none()
-                                .truncate()
-                                .text_size(px(11.))
-                                .text_color(c(p.muted))
-                                .child(track.artist.clone().unwrap_or_else(|| "—".to_string())),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .font_family("Cascadia Mono")
-                                .text_size(px(10.))
-                                .text_color(c(p.dim))
-                                .child(time),
-                        )
-                        .into_any_element(),
-                );
+                let active = self.state.current_index == Some(*index);
+                rows.push(self.queue_list_row(*index, track, active, cx));
             }
         }
-        v_flex()
+        div()
+            .id("queue-list-scroll")
             .flex_1()
             .min_h(px(0.))
-            .rounded(px(14.))
-            .bg(c(p.panel))
-            .border_1()
-            .border_color(c(p.border))
-            .overflow_hidden()
+            .min_w(px(0.))
+            .overflow_y_scroll()
+            .py(px(5.))
+            .children(rows)
+            .into_any_element()
+    }
+
+    fn queue_list_row(
+        &self,
+        index: usize,
+        track: &Track,
+        active: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = *self.palette();
+        let drop_bg = c(p.accent).opacity(0.16);
+        let title = track.title.clone();
+        let title_remove = track.title.clone();
+        let drag_target_folder = track.folder_key.clone();
+        let time = format_time(track.duration_ms);
+        h_flex()
+            .id(SharedString::from(format!("queue-row-{index}")))
+            .mx(px(4.))
+            .rounded(px(7.))
+            .when(active, |el| el.bg(c(p.panel_alt)))
+            .when(!active, |el| el.hover(|style| style.bg(c(p.panel_alt))))
+            .on_drag(
+                QueueTrackDrag {
+                    index,
+                    folder_key: track.folder_key.clone(),
+                    label: title,
+                },
+                move |drag, _position, _window, cx| {
+                    cx.new(|_| {
+                        DragPreview::new(
+                            format!("♪ {}", drag.label),
+                            c(p.panel_alt),
+                            c(p.accent),
+                            c(p.text),
+                        )
+                    })
+                },
+            )
+            .on_drop::<QueueTrackDrag>(cx.listener(
+                move |this, drag: &QueueTrackDrag, window, cx| {
+                    this.move_queue_track(drag.index, index, window, cx);
+                },
+            ))
+            .drag_over::<QueueTrackDrag>(move |style, drag, _window, _cx| {
+                if drag.folder_key == drag_target_folder {
+                    style.bg(drop_bg)
+                } else {
+                    style
+                }
+            })
             .child(
                 h_flex()
-                    .flex_none()
-                    .px(px(14.))
-                    .py(px(9.))
+                    .id(SharedString::from(format!("queue-row-play-{index}")))
+                    .flex_1()
+                    .min_w(px(0.))
+                    .px(px(12.))
+                    .py(px(6.))
+                    .gap(px(10.))
                     .items_center()
-                    .justify_between()
-                    .border_b_1()
-                    .border_color(c(p.border_soft))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.play_queue_index(index, window, cx);
+                    }))
+                    .child(
+                        div()
+                            .w(px(24.))
+                            .flex_none()
+                            .font_family("Cascadia Mono")
+                            .text_size(px(10.))
+                            .text_color(if active { c(p.accent) } else { c(p.dim) })
+                            .child(if active {
+                                "▶".to_string()
+                            } else {
+                                format!("{:02}", index + 1)
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(if active { c(p.accent) } else { c(p.text) })
+                            .child(track.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .w(px(170.))
+                            .flex_none()
+                            .truncate()
+                            .text_size(px(11.))
+                            .text_color(c(p.muted))
+                            .child(track.artist.clone().unwrap_or_else(|| "—".to_string())),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_family("Cascadia Mono")
+                            .text_size(px(10.))
+                            .text_color(c(p.dim))
+                            .child(time),
+                    ),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("queue-row-remove-{index}")))
+                    .flex_none()
+                    .mr(px(6.))
+                    .size(px(22.))
+                    .rounded(px(6.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(c(p.cover_bg)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.remove_queue_track(index, &title_remove, window, cx);
+                    }))
+                    .child(Icon::new(IconName::X).size(px(11.)).text_color(c(p.dim))),
+            )
+            .into_any_element()
+    }
+
+    fn queue_folder_card(
+        &self,
+        key: &str,
+        label: &str,
+        items: &[(usize, Track)],
+        card_width: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = *self.palette();
+        let drop_bg = c(p.accent).opacity(0.16);
+        let cover = items.iter().find_map(|(_, track)| track.cover_path.clone());
+        let image = self.cover_for_path(cover.as_deref());
+        let total_ms: u64 = items.iter().map(|(_, track)| track.duration_ms).sum();
+        let has_current = self
+            .state
+            .current_index
+            .is_some_and(|current| items.iter().any(|(index, _)| *index == current));
+        let first_index = items.first().map(|(index, _)| *index).unwrap_or(0);
+        let key_cover = key.to_string();
+        let key_drop_folder = key.to_string();
+        let key_remove = key.to_string();
+        let label_drag = label.to_string();
+        let label_remove = label.to_string();
+        let cover_el: AnyElement = match image {
+            Some(image) => img(image)
+                .size_full()
+                .object_fit(ObjectFit::Cover)
+                .into_any_element(),
+            None => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(c(p.cover_bg))
+                .child(
+                    Icon::new(IconName::Music2)
+                        .size(px(34.))
+                        .text_color(c(p.dim)),
+                )
+                .into_any_element(),
+        };
+        let track_rows: Vec<AnyElement> = items
+            .iter()
+            .map(|(index, track)| {
+                let active = self.state.current_index == Some(*index);
+                self.queue_compact_row(*index, track, active, cx)
+            })
+            .collect();
+        v_flex()
+            .w(px(card_width))
+            .flex_none()
+            .rounded(px(12.))
+            .bg(c(p.panel_alt))
+            .border_1()
+            .border_color(if has_current {
+                c(p.accent)
+            } else {
+                c(p.border)
+            })
+            .overflow_hidden()
+            .child(
+                div()
+                    .id(SharedString::from(format!("queue-card-cover-{key}")))
+                    .relative()
+                    .w(px(card_width))
+                    .h(px(card_width))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.play_queue_index(first_index, window, cx);
+                    }))
+                    .on_drag(
+                        QueueFolderDrag {
+                            key: key_cover,
+                            label: label_drag,
+                        },
+                        move |drag, _position, _window, cx| {
+                            cx.new(|_| {
+                                DragPreview::new(
+                                    format!("▸ {}", drag.label),
+                                    c(p.panel_alt),
+                                    c(p.accent),
+                                    c(p.text),
+                                )
+                            })
+                        },
+                    )
+                    .on_drop::<QueueFolderDrag>(cx.listener(
+                        move |this, drag: &QueueFolderDrag, window, cx| {
+                            this.move_queue_folder(&drag.key, &key_drop_folder, window, cx);
+                        },
+                    ))
+                    .drag_over::<QueueFolderDrag>(move |style, _drag, _window, _cx| {
+                        style.bg(drop_bg)
+                    })
+                    .child(cover_el)
+                    .child(div().absolute().inset_0().bg(c(p.bg).opacity(0.18)))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(10.))
+                            .bottom(px(10.))
+                            .size(px(38.))
+                            .rounded_full()
+                            .bg(c(p.bg).opacity(0.78))
+                            .border_1()
+                            .border_color(c(p.accent))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                Icon::new(IconName::Play)
+                                    .size(px(18.))
+                                    .text_color(c(p.accent)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .right(px(9.))
+                            .bottom(px(9.))
+                            .px(px(7.))
+                            .py(px(2.))
+                            .rounded(px(6.))
+                            .bg(c(p.bg).opacity(0.82))
+                            .font_family("Cascadia Mono")
+                            .text_size(px(9.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(p.text))
+                            .child(format!("{}곡", items.len())),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .px(px(10.))
+                    .pt(px(7.))
+                    .pb(px(4.))
+                    .gap(px(6.))
+                    .items_center()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .gap(px(1.))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(if has_current { c(p.accent) } else { c(p.text) })
+                                    .child(label.to_string()),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_family("Cascadia Mono")
+                                    .text_size(px(9.5))
+                                    .text_color(c(p.dim))
+                                    .child(format!(
+                                        "{} · {}곡",
+                                        format_time(total_ms),
+                                        items.len()
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("queue-card-remove-{key}")))
+                            .size(px(22.))
+                            .flex_none()
+                            .rounded(px(6.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|style| style.bg(c(p.cover_bg)))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.remove_queue_folder(&key_remove, &label_remove, window, cx);
+                            }))
+                            .child(Icon::new(IconName::X).size(px(11.)).text_color(c(p.muted))),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .px(px(6.))
+                    .pb(px(7.))
+                    .gap(px(1.))
+                    .children(track_rows),
+            )
+            .into_any_element()
+    }
+
+    fn queue_compact_row(
+        &self,
+        index: usize,
+        track: &Track,
+        active: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = *self.palette();
+        let drop_bg = c(p.accent).opacity(0.16);
+        let title = track.title.clone();
+        let title_remove = track.title.clone();
+        let drag_target_folder = track.folder_key.clone();
+        let time = format_time(track.duration_ms);
+        h_flex()
+            .id(SharedString::from(format!("queue-card-row-{index}")))
+            .rounded(px(6.))
+            .when(active, |el| el.bg(c(p.panel)))
+            .when(!active, |el| el.hover(|style| style.bg(c(p.panel))))
+            .on_drag(
+                QueueTrackDrag {
+                    index,
+                    folder_key: track.folder_key.clone(),
+                    label: title,
+                },
+                move |drag, _position, _window, cx| {
+                    cx.new(|_| {
+                        DragPreview::new(
+                            format!("♪ {}", drag.label),
+                            c(p.panel_alt),
+                            c(p.accent),
+                            c(p.text),
+                        )
+                    })
+                },
+            )
+            .on_drop::<QueueTrackDrag>(cx.listener(
+                move |this, drag: &QueueTrackDrag, window, cx| {
+                    this.move_queue_track(drag.index, index, window, cx);
+                },
+            ))
+            .drag_over::<QueueTrackDrag>(move |style, drag, _window, _cx| {
+                if drag.folder_key == drag_target_folder {
+                    style.bg(drop_bg)
+                } else {
+                    style
+                }
+            })
+            .child(
+                h_flex()
+                    .id(SharedString::from(format!("queue-card-row-play-{index}")))
+                    .flex_1()
+                    .min_w(px(0.))
+                    .px(px(6.))
+                    .py(px(4.))
+                    .gap(px(6.))
+                    .items_center()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.play_queue_index(index, window, cx);
+                    }))
+                    .child(
+                        div()
+                            .w(px(12.))
+                            .flex_none()
+                            .font_family("Cascadia Mono")
+                            .text_size(px(9.))
+                            .text_color(if active { c(p.accent) } else { c(p.dim) })
+                            .child(if active { "▶" } else { "♪" }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_size(px(11.5))
+                            .text_color(if active { c(p.accent) } else { c(p.text) })
+                            .child(track.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_family("Cascadia Mono")
+                            .text_size(px(9.5))
+                            .text_color(c(p.dim))
+                            .child(time),
+                    ),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("queue-card-row-remove-{index}")))
+                    .flex_none()
+                    .size(px(20.))
+                    .mr(px(2.))
+                    .rounded(px(5.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(c(p.cover_bg)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.remove_queue_track(index, &title_remove, window, cx);
+                    }))
+                    .child(Icon::new(IconName::X).size(px(10.)).text_color(c(p.dim))),
+            )
+            .into_any_element()
+    }
+
+    fn queue_gallery_view(
+        &self,
+        groups: &[(String, String, Vec<(usize, Track)>)],
+        tile: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let cards: Vec<AnyElement> = groups
+            .iter()
+            .map(|(key, label, items)| self.queue_folder_card(key, label, items, tile, cx))
+            .collect();
+        div()
+            .id("queue-gallery-scroll")
+            .flex_1()
+            .min_h(px(0.))
+            .min_w(px(0.))
+            .overflow_y_scroll()
+            .px(px(12.))
+            .py(px(10.))
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap(px(12.))
+                    .items_start()
+                    .children(cards),
+            )
+            .into_any_element()
+    }
+
+    fn queue_masonry_view(
+        &self,
+        groups: &[(String, String, Vec<(usize, Track)>)],
+        cols: usize,
+        col_width: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let cols = cols.max(1);
+        let mut columns: Vec<(f32, Vec<usize>)> = vec![(0.0, Vec::new()); cols];
+        for (index, (_, _, items)) in groups.iter().enumerate() {
+            let height = col_width + 52.0 + items.len() as f32 * 27.0;
+            let best = columns
+                .iter()
+                .enumerate()
+                .min_by(|a, b| {
+                    a.1.0
+                        .partial_cmp(&b.1.0)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .map(|(index, _)| index)
+                .unwrap_or(0);
+            columns[best].0 += height + 12.0;
+            columns[best].1.push(index);
+        }
+        let column_els: Vec<AnyElement> = columns
+            .into_iter()
+            .filter(|(_, indices)| !indices.is_empty())
+            .map(|(_, indices)| {
+                let cards: Vec<AnyElement> = indices
+                    .into_iter()
+                    .filter_map(|index| groups.get(index))
+                    .map(|(key, label, items)| {
+                        self.queue_folder_card(key, label, items, col_width, cx)
+                    })
+                    .collect();
+                v_flex()
+                    .flex_none()
+                    .w(px(col_width))
+                    .gap(px(12.))
+                    .children(cards)
+                    .into_any_element()
+            })
+            .collect();
+        div()
+            .id("queue-masonry-scroll")
+            .flex_1()
+            .min_h(px(0.))
+            .min_w(px(0.))
+            .overflow_y_scroll()
+            .px(px(12.))
+            .py(px(10.))
+            .child(h_flex().gap(px(12.)).items_start().children(column_els))
+            .into_any_element()
+    }
+
+    fn queue_thumb_view(
+        &self,
+        groups: &[(String, String, Vec<(usize, Track)>)],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = *self.palette();
+        let drop_bg = c(p.accent).opacity(0.16);
+        let mut sections: Vec<AnyElement> = Vec::new();
+        for (key, label, items) in groups {
+            let collapsed = self.collapsed_queue.contains(key);
+            let total_ms: u64 = items.iter().map(|(_, track)| track.duration_ms).sum();
+            let has_current = self
+                .state
+                .current_index
+                .is_some_and(|current| items.iter().any(|(index, _)| *index == current));
+            let cover = items.iter().find_map(|(_, track)| track.cover_path.clone());
+            let image = self.cover_for_path(cover.as_deref());
+            let key_click = key.clone();
+            let key_drop_folder = key.clone();
+            let key_remove = key.clone();
+            let label_drag = label.clone();
+            let label_remove = label.clone();
+            let bg: AnyElement = match image {
+                Some(image) => img(image)
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Cover)
+                    .into_any_element(),
+                None => div()
+                    .absolute()
+                    .inset_0()
+                    .bg(c(p.cover_bg))
+                    .into_any_element(),
+            };
+            let mut children: Vec<AnyElement> = Vec::new();
+            children.push(
+                div()
+                    .id(SharedString::from(format!("queue-thumb-head-{key}")))
+                    .relative()
+                    .w_full()
+                    .flex_none()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        this.toggle_queue_folder(&key_click, cx);
+                    }))
+                    .on_drag(
+                        QueueFolderDrag {
+                            key: key.clone(),
+                            label: label_drag,
+                        },
+                        move |drag, _position, _window, cx| {
+                            cx.new(|_| {
+                                DragPreview::new(
+                                    format!("▸ {}", drag.label),
+                                    c(p.panel_alt),
+                                    c(p.accent),
+                                    c(p.text),
+                                )
+                            })
+                        },
+                    )
+                    .on_drop::<QueueFolderDrag>(cx.listener(
+                        move |this, drag: &QueueFolderDrag, window, cx| {
+                            this.move_queue_folder(&drag.key, &key_drop_folder, window, cx);
+                        },
+                    ))
+                    .drag_over::<QueueFolderDrag>(move |style, _drag, _window, _cx| {
+                        style.bg(drop_bg)
+                    })
+                    .child(bg)
+                    .child(div().absolute().inset_0().bg(c(p.bg).opacity(0.66)))
                     .child(
                         h_flex()
-                            .gap(px(7.))
+                            .relative()
+                            .px(px(12.))
+                            .py(px(9.))
+                            .gap(px(8.))
                             .items_center()
                             .child(
-                                Icon::new(IconName::List)
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(c(p.text))
+                                    .child(if collapsed { "▸" } else { "▾" }),
+                            )
+                            .child(
+                                Icon::new(IconName::Folder)
                                     .size(px(13.))
                                     .text_color(c(p.accent)),
                             )
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .truncate()
                                     .text_size(px(12.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .font_weight(FontWeight::BOLD)
                                     .text_color(c(p.text))
-                                    .child("재생목록"),
+                                    .child(label.clone()),
+                            )
+                            .child(
+                                div()
+                                    .font_family("Cascadia Mono")
+                                    .text_size(px(10.))
+                                    .text_color(c(p.muted))
+                                    .child(format!(
+                                        "{}곡 · {}",
+                                        items.len(),
+                                        format_time(total_ms)
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("queue-thumb-remove-{key}")))
+                                    .size(px(22.))
+                                    .flex_none()
+                                    .rounded(px(6.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .bg(c(p.bg).opacity(0.55))
+                                    .hover(|style| style.bg(c(p.cover_bg)))
+                                    .on_click(cx.listener(
+                                        move |this, _: &ClickEvent, window, cx| {
+                                            cx.stop_propagation();
+                                            this.remove_queue_folder(
+                                                &key_remove,
+                                                &label_remove,
+                                                window,
+                                                cx,
+                                            );
+                                        },
+                                    ))
+                                    .child(
+                                        Icon::new(IconName::X).size(px(11.)).text_color(c(p.muted)),
+                                    ),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+            if !collapsed {
+                for (index, track) in items {
+                    let active = self.state.current_index == Some(*index);
+                    children.push(self.queue_thumb_row(*index, track, active, cx));
+                }
+            }
+            sections.push(
+                v_flex()
+                    .w_full()
+                    .rounded(px(12.))
+                    .overflow_hidden()
+                    .bg(c(p.panel_alt))
+                    .border_1()
+                    .border_color(if has_current {
+                        c(p.accent)
+                    } else {
+                        c(p.border)
+                    })
+                    .children(children)
+                    .into_any_element(),
+            );
+        }
+        div()
+            .id("queue-thumb-scroll")
+            .flex_1()
+            .min_h(px(0.))
+            .min_w(px(0.))
+            .overflow_y_scroll()
+            .px(px(10.))
+            .py(px(8.))
+            .child(v_flex().gap(px(8.)).children(sections))
+            .into_any_element()
+    }
+
+    fn queue_thumb_row(
+        &self,
+        index: usize,
+        track: &Track,
+        active: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = *self.palette();
+        let drop_bg = c(p.accent).opacity(0.16);
+        let title = track.title.clone();
+        let title_remove = track.title.clone();
+        let drag_target_folder = track.folder_key.clone();
+        let time = format_time(track.duration_ms);
+        h_flex()
+            .id(SharedString::from(format!("queue-thumb-row-{index}")))
+            .w_full()
+            .when(active, |el| el.bg(c(p.panel)))
+            .when(!active, |el| el.hover(|style| style.bg(c(p.panel))))
+            .on_drag(
+                QueueTrackDrag {
+                    index,
+                    folder_key: track.folder_key.clone(),
+                    label: title,
+                },
+                move |drag, _position, _window, cx| {
+                    cx.new(|_| {
+                        DragPreview::new(
+                            format!("♪ {}", drag.label),
+                            c(p.panel_alt),
+                            c(p.accent),
+                            c(p.text),
+                        )
+                    })
+                },
+            )
+            .on_drop::<QueueTrackDrag>(cx.listener(
+                move |this, drag: &QueueTrackDrag, window, cx| {
+                    this.move_queue_track(drag.index, index, window, cx);
+                },
+            ))
+            .drag_over::<QueueTrackDrag>(move |style, drag, _window, _cx| {
+                if drag.folder_key == drag_target_folder {
+                    style.bg(drop_bg)
+                } else {
+                    style
+                }
+            })
+            .child(
+                h_flex()
+                    .id(SharedString::from(format!("queue-thumb-row-play-{index}")))
+                    .flex_1()
+                    .min_w(px(0.))
+                    .px(px(12.))
+                    .py(px(6.))
+                    .gap(px(10.))
+                    .items_center()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.play_queue_index(index, window, cx);
+                    }))
+                    .child(
+                        div()
+                            .w(px(24.))
+                            .flex_none()
+                            .font_family("Cascadia Mono")
+                            .text_size(px(10.))
+                            .text_color(if active { c(p.accent) } else { c(p.dim) })
+                            .child(if active {
+                                "▶".to_string()
+                            } else {
+                                format!("{:02}", index + 1)
+                            }),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .gap(px(1.))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .text_color(if active { c(p.accent) } else { c(p.text) })
+                                    .child(track.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(10.))
+                                    .text_color(c(p.muted))
+                                    .child(
+                                        track
+                                            .artist
+                                            .clone()
+                                            .unwrap_or_else(|| "알 수 없는 아티스트".to_string()),
+                                    ),
                             ),
                     )
                     .child(
                         div()
+                            .flex_none()
                             .font_family("Cascadia Mono")
                             .text_size(px(10.))
                             .text_color(c(p.dim))
-                            .child(format!("{}곡 · {}폴더", queue.len(), folder_count)),
+                            .child(time),
                     ),
             )
             .child(
                 div()
-                    .id("queue-scroll")
-                    .flex_1()
-                    .min_h(px(0.))
-                    .overflow_y_scroll()
-                    .py(px(4.))
-                    .children(rows),
+                    .id(SharedString::from(format!(
+                        "queue-thumb-row-remove-{index}"
+                    )))
+                    .flex_none()
+                    .mr(px(8.))
+                    .size(px(22.))
+                    .rounded(px(6.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(c(p.cover_bg)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.remove_queue_track(index, &title_remove, window, cx);
+                    }))
+                    .child(Icon::new(IconName::X).size(px(11.)).text_color(c(p.dim))),
             )
+            .into_any_element()
     }
 
     fn render_themes(&self, cx: &mut Context<Self>) -> impl IntoElement + 'static {
@@ -4477,6 +6003,49 @@ fn absolute_rect_for(elements: &[Element], id: &str) -> Option<[f32; 4]> {
     walk(elements, id, [0.0, 0.0])
 }
 
+/// Plans a track drag inside the folder-grouped playlist.
+///
+/// `None` means the folder's tracks are contiguous in the flat queue, so one
+/// `move_track(from, to)` is enough. `Some(swaps)` lists flat-position pairs to
+/// swap in order (for non-contiguous folder groups, keeping the folder's place
+/// in the list stable); an empty list means the drop is a no-op (same index or
+/// a track dropped onto another folder's row).
+fn group_reorder_swaps(
+    folder_keys: &[&str],
+    from: usize,
+    to: usize,
+) -> Option<Vec<(usize, usize)>> {
+    if from == to || from >= folder_keys.len() || to >= folder_keys.len() {
+        return Some(Vec::new());
+    }
+    let folder = folder_keys[from];
+    if folder_keys[to] != folder {
+        return Some(Vec::new());
+    }
+    let slots: Vec<usize> = folder_keys
+        .iter()
+        .enumerate()
+        .filter(|(_, key)| **key == folder)
+        .map(|(index, _)| index)
+        .collect();
+    if slots.windows(2).all(|pair| pair[1] == pair[0] + 1) {
+        return None;
+    }
+    let from_pos = slots.iter().position(|slot| *slot == from)?;
+    let to_pos = slots.iter().position(|slot| *slot == to)?;
+    let mut swaps = Vec::new();
+    if from_pos < to_pos {
+        for k in from_pos..to_pos {
+            swaps.push((slots[k], slots[k + 1]));
+        }
+    } else if from_pos > to_pos {
+        for k in (to_pos + 1..=from_pos).rev() {
+            swaps.push((slots[k - 1], slots[k]));
+        }
+    }
+    Some(swaps)
+}
+
 fn format_time(ms: u64) -> String {
     let total_seconds = ms / 1000;
     let minutes = total_seconds / 60;
@@ -4535,7 +6104,7 @@ pub fn run(core: AppCore, settings_root: PathBuf) {
 mod tests {
     use super::{
         absolute_rect_for, cycle_name, element_type_name, find_element, find_element_mut,
-        flatten_editor_elements, unique_skin_copy_id, unique_skin_copy_name,
+        flatten_editor_elements, group_reorder_swaps, unique_skin_copy_id, unique_skin_copy_name,
     };
     use skin_core::{Element, Skin as SkinModel};
 
@@ -4595,6 +6164,33 @@ mod tests {
         assert_eq!(cycle_name(&names, None, 1, None), Some("a"));
         let empty: [&str; 0] = [];
         assert_eq!(cycle_name(&empty, Some("a"), 1, None), None);
+    }
+
+    #[test]
+    fn group_reorder_swaps_only_rewrites_non_contiguous_groups() {
+        // contiguous folders: a single move_track is enough
+        let keys = ["F", "F", "M", "M"];
+        assert_eq!(group_reorder_swaps(&keys, 0, 1), None);
+        assert_eq!(group_reorder_swaps(&keys, 1, 0), None);
+        // cross-folder drops and no-ops are ignored
+        assert_eq!(group_reorder_swaps(&keys, 0, 2), Some(vec![]));
+        assert_eq!(group_reorder_swaps(&keys, 1, 1), Some(vec![]));
+        assert_eq!(group_reorder_swaps(&keys, 0, 9), Some(vec![]));
+        // non-contiguous folder ("A" at 0, 2, 4): swaps keep the slots fixed
+        let keys = ["A", "M", "A", "N", "A"];
+        assert_eq!(group_reorder_swaps(&keys, 0, 2), Some(vec![(0, 2)]));
+        assert_eq!(group_reorder_swaps(&keys, 0, 4), Some(vec![(0, 2), (2, 4)]));
+        assert_eq!(group_reorder_swaps(&keys, 4, 0), Some(vec![(2, 4), (0, 2)]));
+        assert_eq!(group_reorder_swaps(&keys, 2, 2), Some(vec![]));
+        assert_eq!(group_reorder_swaps(&keys, 0, 3), Some(vec![]));
+        // simulate the swaps for move 4 -> 0 on items [a0, a1, a2]
+        let mut items = ["a0", "a1", "a2"];
+        for (p, q) in group_reorder_swaps(&keys, 4, 0).unwrap() {
+            let i = p / 2;
+            let j = q / 2;
+            items.swap(i, j);
+        }
+        assert_eq!(items, ["a2", "a0", "a1"]);
     }
 
     #[test]
