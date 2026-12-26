@@ -75,6 +75,20 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     mixed automatically (`ember-slate.json` exercises this).
   - **Plugin Market**: real local plugin catalog from `AppCore` with working
     enable/disable toggles, plus mock community-market cards
+  - **Skin Maker**: the sidebar `Skin Maker` row opens a full-window editor
+    (library sidebar hidden) that works on a copy of the active skin:
+    - left layer tree (containers indented) + 50-step undo/redo and draft reset
+    - center live preview drawn by the same `SkinRenderer`, with an accent
+      selection outline around the selected element
+    - right inspector: `X/Y/W/H` ±1 px nudges; text binding, font token,
+      per-element font size (±1 px, clears back to token), color token,
+      text-align cycle and uppercase toggle; button action/resource cycles;
+      image resource cycle
+    - **"복사본으로 저장"** validates the draft with `skin_core`, writes it to
+      `<config dir>/skins/<id>/` via `AppCore::save_user_skin` (copy gets a
+      unique id/name such as `modern-copy` / `Modern 복사본`), activates it with
+      `AppCore::set_skin`, reloads the native renderer and returns to Player
+      (persisted + verified across restart)
 
 Measured on the development machine (debug build, 3-track fixture):
 
@@ -89,9 +103,12 @@ cover-heavy libraries.
 
 ## Not ported yet
 
-- Skin Maker in GPUI; `Knob`, `VuMeter` and `Animator` skin elements; text
-  `letterSpacing`; bitmap 9-slice (the built-in Modern/Odyssey skins use none
-  of these except their 9-sliced `module.svg`, which works)
+- Skin Maker niceties: free-form text/id inputs, color pickers, adding/removing
+  or reordering layers, drag-on-canvas editing and per-resource replacement
+  (editing is stepper/cycler based today)
+- `Knob`, `VuMeter` and `Animator` skin elements; text `letterSpacing`; bitmap
+  9-slice (the built-in Modern/Odyssey skins use none of these except their
+  9-sliced `module.svg`, which works)
 - Library folder/track drag reorder and drag-to-playlist
 - Playlist extra views (gallery, thumbnail list, masonry), drag reorder and the
   M3U title menu
@@ -205,8 +222,9 @@ permissions and screenshots before install.
 
 ## Next milestones
 
-1. Port Skin Maker + remaining skin elements (`Knob`, `VuMeter`, `Animator`,
-   letter spacing) and real VU meter skins.
+1. Port remaining skin elements (`Knob`, `VuMeter`, `Animator`, letter spacing)
+   and real VU meter skins; expand Skin Maker editing (text inputs, overlay add/
+   delete/reorder, drag on canvas).
 2. Playlist extra views + drag reorder/drag-to-playlist + M3U menu; library
    drag reorder.
 3. Port options, equalizer UI, visualizer plugin host and tray/updater

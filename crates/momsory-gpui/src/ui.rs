@@ -6,7 +6,7 @@
 //! controls, seek/volume sliders, live spectrum, cover thumbnails, and a
 //! Glint-style theme / plugin market surface.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -44,12 +44,23 @@ enum MarketView {
     Player,
     Themes,
     Plugins,
+    Editor,
+}
+
+struct SkinEditorState {
+    draft: SkinModel,
+    selected_id: Option<String>,
+    assets: BTreeMap<String, String>,
+    undo: Vec<SkinModel>,
+    redo: Vec<SkinModel>,
+    error: Option<String>,
 }
 
 pub struct MomsoryApp {
     core: AppCore,
     state: PlayerState,
     skin: Option<LoadedSkin>,
+    editor: Option<SkinEditorState>,
     library_hidden: bool,
     playlist_hidden: bool,
     library_covers: HashMap<String, Option<Arc<Image>>>,
@@ -180,6 +191,7 @@ impl MomsoryApp {
             core,
             state,
             skin: None,
+            editor: None,
             library_hidden: false,
             playlist_hidden: false,
             library_covers: HashMap::new(),
@@ -624,6 +636,1025 @@ impl MomsoryApp {
             Err(error) => self.notice = Some(format!("스킨 변경 실패: {error}")),
         }
         cx.notify();
+    }
+
+    fn open_skin_editor(&mut self, cx: &mut Context<Self>) {
+        if self.editor.is_some() {
+            return;
+        }
+        let loaded = match load_skin(&self.core) {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                self.notice = Some(format!("스킨 편집기 로드 실패: {error}"));
+                cx.notify();
+                return;
+            }
+        };
+        let mut draft = loaded.bundle.skin.clone();
+        let existing_ids: Vec<String> = self
+            .state
+            .skins
+            .iter()
+            .map(|skin| skin.id.clone())
+            .collect();
+        let existing_names: Vec<String> = self
+            .state
+            .skins
+            .iter()
+            .map(|skin| skin.name.clone())
+            .collect();
+        draft.id = unique_skin_copy_id(&draft.id, &existing_ids);
+        draft.name = unique_skin_copy_name(&draft.name, &existing_names);
+        let selected_id = draft
+            .elements
+            .first()
+            .map(|element| element.id().to_string());
+        self.editor = Some(SkinEditorState {
+            draft,
+            selected_id,
+            assets: loaded.bundle.assets.clone(),
+            undo: Vec::new(),
+            redo: Vec::new(),
+            error: None,
+        });
+        cx.notify();
+    }
+
+    fn editor_reset_draft(&mut self, cx: &mut Context<Self>) {
+        self.editor = None;
+        self.open_skin_editor(cx);
+    }
+
+    fn editor_push_undo(&mut self) {
+        if let Some(editor) = &mut self.editor {
+            let snapshot = editor.draft.clone();
+            editor.undo.push(snapshot);
+            if editor.undo.len() > 50 {
+                editor.undo.remove(0);
+            }
+            editor.redo.clear();
+            editor.error = None;
+        }
+    }
+
+    fn editor_undo(&mut self, cx: &mut Context<Self>) {
+        if let Some(editor) = &mut self.editor {
+            if let Some(previous) = editor.undo.pop() {
+                let current = std::mem::replace(&mut editor.draft, previous);
+                editor.redo.push(current);
+                editor.error = None;
+            }
+        }
+        cx.notify();
+    }
+
+    fn editor_redo(&mut self, cx: &mut Context<Self>) {
+        if let Some(editor) = &mut self.editor {
+            if let Some(next) = editor.redo.pop() {
+                let current = std::mem::replace(&mut editor.draft, next);
+                editor.undo.push(current);
+                editor.error = None;
+            }
+        }
+        cx.notify();
+    }
+
+    fn editor_select(&mut self, id: String, cx: &mut Context<Self>) {
+        if let Some(editor) = &mut self.editor {
+            editor.selected_id = Some(id);
+            editor.error = None;
+        }
+        cx.notify();
+    }
+
+    fn editor_selected(&self) -> Option<&Element> {
+        let editor = self.editor.as_ref()?;
+        let id = editor.selected_id.as_deref()?;
+        find_element(&editor.draft.elements, id)
+    }
+
+    fn editor_selected_mut(&mut self) -> Option<&mut Element> {
+        let editor = self.editor.as_mut()?;
+        let id = editor.selected_id.clone()?;
+        find_element_mut(&mut editor.draft.elements, &id)
+    }
+
+    fn editor_nudge(&mut self, axis: usize, delta: f32, cx: &mut Context<Self>) {
+        if self.editor_selected().is_none() {
+            return;
+        }
+        self.editor_push_undo();
+        if let Some(element) = self.editor_selected_mut() {
+            let mut rect = element.rect();
+            let minimum = if axis >= 2 { 4.0 } else { -2000.0 };
+            rect[axis] = (rect[axis] + delta).clamp(minimum, 4000.0);
+            element.set_rect(rect);
+        }
+        cx.notify();
+    }
+
+    fn editor_cycle_text_bind(&mut self, direction: i32, cx: &mut Context<Self>) {
+        let Some(Element::Text(item)) = self.editor_selected().cloned() else {
+            return;
+        };
+        let names: Vec<&str> = skin_core::bindings::TEXT_BINDINGS
+            .iter()
+            .map(|binding| binding.name)
+            .collect();
+        let next = cycle_name(&names, item.bind.as_deref(), direction, None).map(str::to_string);
+        self.editor_push_undo();
+        if let Some(Element::Text(item)) = self.editor_selected_mut() {
+            item.bind = next;
+        }
+        cx.notify();
+    }
+
+    fn editor_cycle_font_token(&mut self, direction: i32, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.as_ref() else {
+            return;
+        };
+        let tokens: Vec<&str> = editor
+            .draft
+            .theme
+            .fonts
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let Some(Element::Text(item)) = self.editor_selected().cloned() else {
+            return;
+        };
+        let next = cycle_name(
+            &tokens,
+            item.style.as_ref().and_then(|s| s.font.as_deref()),
+            direction,
+            None,
+        )
+        .map(str::to_string);
+        self.editor_push_undo();
+        if let Some(Element::Text(item)) = self.editor_selected_mut() {
+            let style = item.style.get_or_insert_with(Default::default);
+            style.font = next;
+        }
+        cx.notify();
+    }
+
+    fn editor_cycle_text_color(&mut self, direction: i32, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.as_ref() else {
+            return;
+        };
+        let tokens: Vec<&str> = editor
+            .draft
+            .theme
+            .colors
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let Some(Element::Text(item)) = self.editor_selected().cloned() else {
+            return;
+        };
+        let next = cycle_name(
+            &tokens,
+            item.style.as_ref().and_then(|s| s.color.as_deref()),
+            direction,
+            None,
+        )
+        .map(str::to_string);
+        self.editor_push_undo();
+        if let Some(Element::Text(item)) = self.editor_selected_mut() {
+            let style = item.style.get_or_insert_with(Default::default);
+            style.color = next;
+        }
+        cx.notify();
+    }
+
+    fn editor_cycle_font_size(&mut self, delta: f32, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.as_ref() else {
+            return;
+        };
+        let Some(Element::Text(item)) = self.editor_selected().cloned() else {
+            return;
+        };
+        let token_size = item
+            .style
+            .as_ref()
+            .and_then(|style| style.font.as_deref())
+            .and_then(|token| editor.draft.theme.fonts.get(token))
+            .map(|raw| parse_font(Some(raw)).size)
+            .unwrap_or(13.0);
+        let current = item
+            .style
+            .as_ref()
+            .and_then(|style| style.font_size)
+            .unwrap_or(token_size);
+        let next = ((current + delta).clamp(4.0, 200.0) * 2.0).round() / 2.0;
+        self.editor_push_undo();
+        if let Some(Element::Text(item)) = self.editor_selected_mut() {
+            let style = item.style.get_or_insert_with(Default::default);
+            if (next - token_size).abs() < 0.01 {
+                style.font_size = None;
+            } else {
+                style.font_size = Some(next);
+            }
+        }
+        cx.notify();
+    }
+
+    fn editor_cycle_align(&mut self, cx: &mut Context<Self>) {
+        let Some(Element::Text(item)) = self.editor_selected().cloned() else {
+            return;
+        };
+        let next = match item.style.as_ref().and_then(|style| style.align) {
+            None | Some(skin_core::TextAlign::Left) => skin_core::TextAlign::Center,
+            Some(skin_core::TextAlign::Center) => skin_core::TextAlign::Right,
+            Some(skin_core::TextAlign::Right) => skin_core::TextAlign::Left,
+        };
+        self.editor_push_undo();
+        if let Some(Element::Text(item)) = self.editor_selected_mut() {
+            let style = item.style.get_or_insert_with(Default::default);
+            style.align = Some(next);
+        }
+        cx.notify();
+    }
+
+    fn editor_toggle_uppercase(&mut self, cx: &mut Context<Self>) {
+        let Some(Element::Text(item)) = self.editor_selected().cloned() else {
+            return;
+        };
+        let next = !item
+            .style
+            .as_ref()
+            .and_then(|style| style.uppercase)
+            .unwrap_or(false);
+        self.editor_push_undo();
+        if let Some(Element::Text(item)) = self.editor_selected_mut() {
+            let style = item.style.get_or_insert_with(Default::default);
+            if next {
+                style.uppercase = Some(true);
+            } else {
+                style.uppercase = None;
+            }
+        }
+        cx.notify();
+    }
+
+    fn editor_cycle_button_action(&mut self, direction: i32, cx: &mut Context<Self>) {
+        let names: Vec<&str> = skin_core::bindings::ACTIONS
+            .iter()
+            .filter(|action| action.kind == "button")
+            .map(|action| action.name)
+            .collect();
+        let Some(Element::Button(item)) = self.editor_selected().cloned() else {
+            return;
+        };
+        let next = cycle_name(&names, Some(item.action.as_str()), direction, None);
+        self.editor_push_undo();
+        if let Some(Element::Button(item)) = self.editor_selected_mut() {
+            if let Some(action) = next {
+                item.action = action.to_string();
+            }
+        }
+        cx.notify();
+    }
+
+    fn editor_cycle_resource(&mut self, direction: i32, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.as_ref() else {
+            return;
+        };
+        let keys: Vec<&str> = editor.draft.resources.keys().map(String::as_str).collect();
+        if keys.is_empty() {
+            return;
+        }
+        let selected = self.editor_selected().cloned();
+        let current: Option<&str> = match &selected {
+            Some(Element::Button(item)) => Some(item.resource.as_str()),
+            Some(Element::Image(item)) => item.resource.as_deref(),
+            _ => return,
+        };
+        let next = cycle_name(&keys, current, direction, None).map(str::to_string);
+        self.editor_push_undo();
+        if let Some(element) = self.editor_selected_mut() {
+            match element {
+                Element::Button(item) => {
+                    if let Some(key) = next {
+                        item.resource = key;
+                    }
+                }
+                Element::Image(item) => item.resource = next,
+                _ => {}
+            }
+        }
+        cx.notify();
+    }
+
+    fn editor_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.as_ref() else {
+            return;
+        };
+        let json = match serde_json::to_string(&editor.draft) {
+            Ok(json) => json,
+            Err(error) => {
+                if let Some(editor) = &mut self.editor {
+                    editor.error = Some(format!("스킨 JSON 변환 실패: {error}"));
+                }
+                cx.notify();
+                return;
+            }
+        };
+        let mut assets: HashMap<String, String> = HashMap::new();
+        for resource in editor.draft.resources.values() {
+            if let Some(url) = editor.assets.get(&resource.src) {
+                assets.insert(resource.src.clone(), url.clone());
+            }
+        }
+        match self.core.save_user_skin(&json, &assets) {
+            Ok(saved) => {
+                let id = saved.id.clone();
+                let name = saved.name.clone();
+                let activated = self.core.set_skin(&id);
+                self.editor = None;
+                self.reload_skin(cx);
+                self.sync_from_state(window, cx);
+                self.view = MarketView::Player;
+                self.notice = Some(match activated {
+                    Ok(()) => format!("스킨 저장 완료: {name} ({id}) — 활성 스킨으로 적용됨"),
+                    Err(error) => format!("스킨은 저장했지만 활성화하지 못했습니다: {error}"),
+                });
+            }
+            Err(error) => {
+                if let Some(editor) = &mut self.editor {
+                    editor.error = Some(format!("스킨 검증/저장 실패: {error}"));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn editor_action_button(
+        &self,
+        id: String,
+        label: impl Into<SharedString>,
+        primary: bool,
+        cx: &mut Context<Self>,
+        action: impl Fn(&mut MomsoryApp, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let mut button = Button::new(SharedString::from(id)).label(label).compact();
+        button = if primary {
+            button.primary()
+        } else {
+            button.secondary()
+        };
+        button
+            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| action(this, cx)))
+            .into_any_element()
+    }
+
+    fn editor_action_button_window(
+        &self,
+        id: String,
+        label: impl Into<SharedString>,
+        primary: bool,
+        cx: &mut Context<Self>,
+        action: impl Fn(&mut MomsoryApp, &mut Window, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let mut button = Button::new(SharedString::from(id)).label(label).compact();
+        button = if primary {
+            button.primary()
+        } else {
+            button.secondary()
+        };
+        button
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| action(this, window, cx)))
+            .into_any_element()
+    }
+
+    fn editor_cycle_row(
+        &self,
+        label: &'static str,
+        value: String,
+        id: &str,
+        cx: &mut Context<Self>,
+        previous: impl Fn(&mut MomsoryApp, &mut Context<Self>) + 'static,
+        next: impl Fn(&mut MomsoryApp, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let p = *self.palette();
+        v_flex()
+            .gap(px(3.))
+            .child(
+                div()
+                    .text_size(px(9.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c(p.muted))
+                    .child(label),
+            )
+            .child(
+                h_flex()
+                    .gap(px(4.))
+                    .items_center()
+                    .child(self.editor_action_button(
+                        format!("{id}-prev"),
+                        "◀",
+                        false,
+                        cx,
+                        previous,
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_align(gpui_kit::TextAlign::Center)
+                            .font_family("Cascadia Mono")
+                            .text_size(px(10.))
+                            .text_color(c(p.text))
+                            .child(value),
+                    )
+                    .child(self.editor_action_button(format!("{id}-next"), "▶", false, cx, next)),
+            )
+            .into_any_element()
+    }
+
+    fn render_editor(
+        &self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + 'static {
+        let p = *self.palette();
+        let Some(editor) = self.editor.as_ref() else {
+            return v_flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(c(p.muted))
+                        .child("편집 중인 스킨 초안이 없습니다."),
+                )
+                .child(
+                    h_flex()
+                        .gap(px(6.))
+                        .child(self.editor_action_button(
+                            "editor-open".to_string(),
+                            "스킨 편집기 열기",
+                            true,
+                            cx,
+                            |this, cx| this.open_skin_editor(cx),
+                        ))
+                        .child(self.editor_action_button(
+                            "editor-back".to_string(),
+                            "플레이어로 돌아가기",
+                            false,
+                            cx,
+                            |this, cx| {
+                                this.view = MarketView::Player;
+                                cx.notify();
+                            },
+                        )),
+                )
+                .into_any_element();
+        };
+        let draft = &editor.draft;
+        let layers = flatten_editor_elements(&draft.elements);
+        let selected_id = editor.selected_id.clone();
+        let layer_rows: Vec<AnyElement> = layers
+            .iter()
+            .enumerate()
+            .map(|(index, (depth, kind, id))| {
+                let active = selected_id.as_deref() == Some(id.as_str());
+                let id_click = id.clone();
+                let padding = 8.0 + *depth as f32 * 12.0;
+                h_flex()
+                    .id(SharedString::from(format!("editor-layer-{index}")))
+                    .pl(px(padding))
+                    .pr(px(8.))
+                    .py(px(5.))
+                    .gap(px(6.))
+                    .items_center()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .when(active, |el| el.bg(c(p.panel_alt)))
+                    .when(!active, |el| el.hover(|style| style.bg(c(p.panel_alt))))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        this.editor_select(id_click.clone(), cx);
+                    }))
+                    .child(
+                        div()
+                            .w(px(54.))
+                            .flex_none()
+                            .font_family("Cascadia Mono")
+                            .text_size(px(8.5))
+                            .text_color(c(p.accent))
+                            .child(*kind),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_size(px(11.))
+                            .text_color(if active { c(p.text) } else { c(p.muted) })
+                            .child(id.clone()),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+
+        let preview_elements = self.skin_elements(&draft.elements, draft, cx);
+        let selection_overlay = selected_id
+            .as_deref()
+            .and_then(|id| absolute_rect_for(&draft.elements, id))
+            .map(|rect| {
+                div()
+                    .absolute()
+                    .left(px(rect[0]))
+                    .top(px(rect[1]))
+                    .w(px(rect[2]))
+                    .h(px(rect[3]))
+                    .border_2()
+                    .border_color(c(p.accent))
+                    .rounded(px(3.))
+                    .into_any_element()
+            });
+
+        let undo_disabled = editor.undo.is_empty();
+        let redo_disabled = editor.redo.is_empty();
+        let mut undo_button = Button::new("editor-undo")
+            .secondary()
+            .compact()
+            .icon(IconName::RotateCcw)
+            .tooltip("실행 취소")
+            .disabled(undo_disabled);
+        if !undo_disabled {
+            undo_button = undo_button.on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                this.editor_undo(cx);
+            }));
+        }
+        let mut redo_button = Button::new("editor-redo")
+            .secondary()
+            .compact()
+            .icon(IconName::RotateCw)
+            .tooltip("다시 실행")
+            .disabled(redo_disabled);
+        if !redo_disabled {
+            redo_button = redo_button.on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                this.editor_redo(cx);
+            }));
+        }
+
+        let error_banner: Option<AnyElement> = editor.error.clone().map(|error| {
+            div()
+                .mx(px(12.))
+                .mt(px(6.))
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(8.))
+                .bg(c(p.bg))
+                .border_1()
+                .border_color(c(p.accent_alt))
+                .text_size(px(10.5))
+                .text_color(c(p.text))
+                .child(error)
+                .into_any_element()
+        });
+
+        h_flex()
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .bg(c(p.panel_alt))
+            .child(
+                v_flex()
+                    .w(px(172.))
+                    .h_full()
+                    .flex_none()
+                    .bg(c(p.panel))
+                    .border_r_1()
+                    .border_color(c(p.border))
+                    .child(
+                        v_flex()
+                            .gap(px(2.))
+                            .px(px(12.))
+                            .py(px(10.))
+                            .border_b_1()
+                            .border_color(c(p.border_soft))
+                            .child(
+                                div()
+                                    .text_size(px(9.5))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(c(p.accent))
+                                    .child("SKIN MAKER"),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(c(p.text))
+                                    .child(draft.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_family("Cascadia Mono")
+                                    .text_size(px(9.))
+                                    .text_color(c(p.dim))
+                                    .child(format!("{} · {}요소", draft.id, layers.len())),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .gap(px(4.))
+                            .px(px(8.))
+                            .py(px(6.))
+                            .items_center()
+                            .border_b_1()
+                            .border_color(c(p.border_soft))
+                            .child(undo_button)
+                            .child(redo_button)
+                            .child(self.editor_action_button(
+                                "editor-reset".to_string(),
+                                "초안",
+                                false,
+                                cx,
+                                |this, cx| this.editor_reset_draft(cx),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id("editor-layers-scroll")
+                            .flex_1()
+                            .min_h(px(0.))
+                            .overflow_y_scroll()
+                            .py(px(4.))
+                            .children(layer_rows),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .px(px(10.))
+                            .py(px(8.))
+                            .border_t_1()
+                            .border_color(c(p.border_soft))
+                            .text_size(px(10.))
+                            .text_color(c(p.dim))
+                            .child(format!(
+                                "복사본으로 저장됩니다: {} ({})",
+                                draft.name, draft.id
+                            )),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .h_full()
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(8.))
+                            .px(px(14.))
+                            .py(px(8.))
+                            .bg(c(p.panel))
+                            .border_b_1()
+                            .border_color(c(p.border))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .gap(px(1.))
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(13.))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(c(p.text))
+                                            .child(format!("Skin Maker · {}", draft.name)),
+                                    )
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(10.))
+                                            .text_color(c(p.muted))
+                                            .child(
+                                                "레이어를 선택하고 오른쪽 인스펙터에서 수정하세요. 미리보기는 실제 스킨 렌더러로 그립니다.",
+                                            ),
+                                    ),
+                            )
+                            .child(self.editor_action_button(
+                                "editor-cancel".to_string(),
+                                "닫기",
+                                false,
+                                cx,
+                                |this, cx| {
+                                    this.view = MarketView::Player;
+                                    cx.notify();
+                                },
+                            ))
+                            .child(self.editor_action_button_window(
+                                "editor-save".to_string(),
+                                "복사본으로 저장",
+                                true,
+                                cx,
+                                |this, window, cx| this.editor_save(window, cx),
+                            )),
+                    )
+                    .when_some(error_banner, |el, banner| el.child(banner))
+                    .child(
+                        div()
+                            .id("editor-canvas-scroll")
+                            .flex_1()
+                            .min_w(px(0.))
+                            .min_h(px(0.))
+                            .overflow_x_scroll()
+                            .overflow_y_scroll()
+                            .px(px(4.))
+                            .py(px(14.))
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex_none()
+                                    .w(px(draft.size.width))
+                                    .h(px(draft.size.height))
+                                    .bg(c(p.bg))
+                                    .overflow_hidden()
+                                    .children(preview_elements)
+                                    .when_some(selection_overlay, |el, overlay| el.child(overlay)),
+                            ),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .w(px(224.))
+                    .h_full()
+                    .flex_none()
+                    .bg(c(p.panel))
+                    .border_l_1()
+                    .border_color(c(p.border))
+                    .child(
+                        div()
+                            .flex_none()
+                            .px(px(12.))
+                            .py(px(10.))
+                            .border_b_1()
+                            .border_color(c(p.border_soft))
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(c(p.text))
+                            .child("선택한 요소"),
+                    )
+                    .child(
+                        div()
+                            .id("editor-inspector-scroll")
+                            .flex_1()
+                            .min_h(px(0.))
+                            .overflow_y_scroll()
+                            .p(px(12.))
+                            .child(self.editor_inspector(cx)),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn editor_inspector(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = *self.palette();
+        let Some(element) = self.editor_selected() else {
+            return div()
+                .text_size(px(11.5))
+                .text_color(c(p.muted))
+                .child("왼쪽 레이어 목록에서 요소를 선택하세요.")
+                .into_any_element();
+        };
+        let kind = element_type_name(element);
+        let id = element.id().to_string();
+        let rect = element.rect();
+        let mut rows: Vec<AnyElement> = Vec::new();
+        rows.push(
+            h_flex()
+                .gap(px(6.))
+                .items_center()
+                .child(
+                    div()
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(5.))
+                        .bg(c(p.panel_alt))
+                        .text_size(px(9.5))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(c(p.accent))
+                        .child(kind),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .font_family("Cascadia Mono")
+                        .text_size(px(10.))
+                        .text_color(c(p.text))
+                        .child(id),
+                )
+                .into_any_element(),
+        );
+
+        let labels = ["X", "Y", "W", "H"];
+        let mut rect_rows: Vec<AnyElement> = Vec::new();
+        for (axis, label) in labels.iter().enumerate() {
+            let value = rect[axis];
+            let text = if (value - value.round()).abs() < 0.05 {
+                format!("{:.0}", value)
+            } else {
+                format!("{:.1}", value)
+            };
+            rect_rows.push(
+                h_flex()
+                    .gap(px(4.))
+                    .items_center()
+                    .child(
+                        div()
+                            .w(px(14.))
+                            .text_size(px(10.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(p.muted))
+                            .child(*label),
+                    )
+                    .child(self.editor_action_button(
+                        format!("ed-rect-{axis}-minus"),
+                        "−",
+                        false,
+                        cx,
+                        move |this, cx| this.editor_nudge(axis, -1.0, cx),
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_align(gpui_kit::TextAlign::Center)
+                            .font_family("Cascadia Mono")
+                            .text_size(px(10.5))
+                            .text_color(c(p.text))
+                            .child(text),
+                    )
+                    .child(self.editor_action_button(
+                        format!("ed-rect-{axis}-plus"),
+                        "+",
+                        false,
+                        cx,
+                        move |this, cx| this.editor_nudge(axis, 1.0, cx),
+                    ))
+                    .into_any_element(),
+            );
+        }
+        rows.push(
+            v_flex()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .text_size(px(9.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c(p.muted))
+                        .child("위치 / 크기 (px)"),
+                )
+                .children(rect_rows)
+                .into_any_element(),
+        );
+
+        match element {
+            Element::Text(item) => {
+                let bind = item.bind.clone().unwrap_or_else(|| "(없음)".to_string());
+                rows.push(self.editor_cycle_row(
+                    "바인딩",
+                    bind,
+                    "ed-text-bind",
+                    cx,
+                    |this, cx| this.editor_cycle_text_bind(-1, cx),
+                    |this, cx| this.editor_cycle_text_bind(1, cx),
+                ));
+                let font = item
+                    .style
+                    .as_ref()
+                    .and_then(|style| style.font.clone())
+                    .unwrap_or_else(|| "(기본)".to_string());
+                rows.push(self.editor_cycle_row(
+                    "폰트 토큰",
+                    font,
+                    "ed-text-font",
+                    cx,
+                    |this, cx| this.editor_cycle_font_token(-1, cx),
+                    |this, cx| this.editor_cycle_font_token(1, cx),
+                ));
+                let size_text = match item.style.as_ref().and_then(|style| style.font_size) {
+                    Some(size) => format!("{size}px (직접)"),
+                    None => "토큰 크기".to_string(),
+                };
+                rows.push(self.editor_cycle_row(
+                    "글자 크기",
+                    size_text,
+                    "ed-text-size",
+                    cx,
+                    |this, cx| this.editor_cycle_font_size(-1.0, cx),
+                    |this, cx| this.editor_cycle_font_size(1.0, cx),
+                ));
+                let color = item
+                    .style
+                    .as_ref()
+                    .and_then(|style| style.color.clone())
+                    .unwrap_or_else(|| "(기본)".to_string());
+                rows.push(self.editor_cycle_row(
+                    "색상 토큰",
+                    color,
+                    "ed-text-color",
+                    cx,
+                    |this, cx| this.editor_cycle_text_color(-1, cx),
+                    |this, cx| this.editor_cycle_text_color(1, cx),
+                ));
+                let align = match item.style.as_ref().and_then(|style| style.align) {
+                    None | Some(skin_core::TextAlign::Left) => "left",
+                    Some(skin_core::TextAlign::Center) => "center",
+                    Some(skin_core::TextAlign::Right) => "right",
+                };
+                rows.push(self.editor_action_button(
+                    "ed-text-align".to_string(),
+                    format!("정렬: {align} (클릭하여 전환)"),
+                    false,
+                    cx,
+                    |this, cx| this.editor_cycle_align(cx),
+                ));
+                let uppercase = item
+                    .style
+                    .as_ref()
+                    .and_then(|style| style.uppercase)
+                    .unwrap_or(false);
+                rows.push(self.editor_action_button(
+                    "ed-text-upper".to_string(),
+                    format!("대문자: {}", if uppercase { "켜짐" } else { "꺼짐" }),
+                    false,
+                    cx,
+                    |this, cx| this.editor_toggle_uppercase(cx),
+                ));
+            }
+            Element::Button(item) => {
+                rows.push(self.editor_cycle_row(
+                    "동작",
+                    item.action.clone(),
+                    "ed-button-action",
+                    cx,
+                    |this, cx| this.editor_cycle_button_action(-1, cx),
+                    |this, cx| this.editor_cycle_button_action(1, cx),
+                ));
+                rows.push(self.editor_cycle_row(
+                    "리소스",
+                    item.resource.clone(),
+                    "ed-button-resource",
+                    cx,
+                    |this, cx| this.editor_cycle_resource(-1, cx),
+                    |this, cx| this.editor_cycle_resource(1, cx),
+                ));
+            }
+            Element::Image(item) => {
+                rows.push(
+                    self.editor_cycle_row(
+                        "리소스",
+                        item.resource
+                            .clone()
+                            .unwrap_or_else(|| "(단색 토큰)".to_string()),
+                        "ed-image-resource",
+                        cx,
+                        |this, cx| this.editor_cycle_resource(-1, cx),
+                        |this, cx| this.editor_cycle_resource(1, cx),
+                    ),
+                );
+            }
+            Element::Slider(item) | Element::SeekBar(item) => {
+                rows.push(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(c(p.muted))
+                        .child(format!("바인딩: {} · 동작: {}", item.bind, item.action))
+                        .into_any_element(),
+                );
+            }
+            Element::Container(item) => {
+                rows.push(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(c(p.muted))
+                        .child(format!("자식 요소 {}개", item.children.len()))
+                        .into_any_element(),
+                );
+            }
+            _ => {}
+        }
+        rows.push(
+            div()
+                .mt(px(4.))
+                .text_size(px(10.))
+                .text_color(c(p.dim))
+                .child("변경은 초안에만 적용됩니다. '복사본으로 저장'을 누르면 검증 후 새 사용자 스킨으로 저장하고 활성화합니다.")
+                .into_any_element(),
+        );
+        v_flex().gap(px(9.)).children(rows).into_any_element()
     }
 
     fn after_core_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1147,8 +2178,9 @@ impl Render for MomsoryApp {
             MarketView::Player => self.render_player(window, cx).into_any_element(),
             MarketView::Themes => self.render_themes(cx).into_any_element(),
             MarketView::Plugins => self.render_plugins(cx).into_any_element(),
+            MarketView::Editor => self.render_editor(window, cx).into_any_element(),
         };
-        let sidebar = if self.library_hidden {
+        let sidebar = if self.library_hidden || self.view == MarketView::Editor {
             None
         } else {
             Some(self.render_sidebar(cx).into_any_element())
@@ -1485,6 +2517,12 @@ impl MomsoryApp {
                         MarketView::Plugins,
                         IconName::Puzzle,
                         "Plugin Market",
+                        cx,
+                    ))
+                    .child(self.nav_item(
+                        MarketView::Editor,
+                        IconName::Paintbrush,
+                        "Skin Maker",
                         cx,
                     )),
             )
@@ -1973,6 +3011,9 @@ impl MomsoryApp {
             .when(active, |el| el.bg(c(p.panel_alt)))
             .when(!active, |el| el.hover(|style| style.bg(c(p.panel_alt))))
             .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                if target == MarketView::Editor {
+                    this.open_skin_editor(cx);
+                }
                 this.view = target;
                 cx.notify();
             }))
@@ -3297,6 +4338,145 @@ fn slider_value(value: SliderValue) -> f32 {
     }
 }
 
+fn unique_skin_copy_id(base: &str, existing: &[String]) -> String {
+    let base = base.trim();
+    let base = if base.is_empty() { "custom-skin" } else { base };
+    let candidate = format!("{base}-copy");
+    if !existing.iter().any(|id| id == &candidate) {
+        return candidate;
+    }
+    for index in 2..1000 {
+        let candidate = format!("{base}-copy-{index}");
+        if !existing.iter().any(|id| id == &candidate) {
+            return candidate;
+        }
+    }
+    format!("{base}-copy-{}", existing.len() + 1)
+}
+
+fn unique_skin_copy_name(base: &str, existing: &[String]) -> String {
+    let base = base.trim();
+    let candidate = format!("{base} 복사본");
+    if !existing.iter().any(|name| name == &candidate) {
+        return candidate;
+    }
+    for index in 2..1000 {
+        let candidate = format!("{base} 복사본 {index}");
+        if !existing.iter().any(|name| name == &candidate) {
+            return candidate;
+        }
+    }
+    format!("{base} 복사본 {}", existing.len() + 1)
+}
+
+fn cycle_name<'a>(
+    names: &[&'a str],
+    current: Option<&str>,
+    direction: i32,
+    fallback: Option<&'a str>,
+) -> Option<&'a str> {
+    if names.is_empty() {
+        return fallback;
+    }
+    let forward = direction >= 0;
+    let index = current.and_then(|current| names.iter().position(|name| *name == current));
+    match index {
+        Some(index) => {
+            let len = names.len();
+            let next = if forward {
+                (index + 1) % len
+            } else {
+                (index + len - 1) % len
+            };
+            Some(names[next])
+        }
+        None => Some(if forward {
+            names[0]
+        } else {
+            names[names.len() - 1]
+        }),
+    }
+}
+
+fn find_element<'a>(elements: &'a [Element], id: &str) -> Option<&'a Element> {
+    for element in elements {
+        if element.id() == id {
+            return Some(element);
+        }
+        if let Some(found) = element
+            .children()
+            .and_then(|children| find_element(children, id))
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn find_element_mut<'a>(elements: &'a mut [Element], id: &str) -> Option<&'a mut Element> {
+    let index = elements.iter().position(|element| {
+        element.id() == id
+            || element
+                .children()
+                .is_some_and(|children| find_element(children, id).is_some())
+    })?;
+    if elements[index].id() == id {
+        return Some(&mut elements[index]);
+    }
+    let children = elements[index].children_mut()?;
+    find_element_mut(children, id)
+}
+
+fn element_type_name(element: &Element) -> &'static str {
+    match element {
+        Element::Image(_) => "Image",
+        Element::Text(_) => "Text",
+        Element::Button(_) => "Button",
+        Element::Slider(_) => "Slider",
+        Element::SeekBar(_) => "SeekBar",
+        Element::Knob(_) => "Knob",
+        Element::CoverArt(_) => "CoverArt",
+        Element::Spectrum(_) => "Spectrum",
+        Element::VuMeter(_) => "VuMeter",
+        Element::Animator(_) => "Animator",
+        Element::Container(_) => "Container",
+    }
+}
+
+fn flatten_editor_elements(elements: &[Element]) -> Vec<(usize, &'static str, String)> {
+    fn walk(elements: &[Element], depth: usize, out: &mut Vec<(usize, &'static str, String)>) {
+        for element in elements {
+            out.push((depth, element_type_name(element), element.id().to_string()));
+            if let Some(children) = element.children() {
+                walk(children, depth + 1, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(elements, 0, &mut out);
+    out
+}
+
+fn absolute_rect_for(elements: &[Element], id: &str) -> Option<[f32; 4]> {
+    fn walk(elements: &[Element], id: &str, offset: [f32; 2]) -> Option<[f32; 4]> {
+        for element in elements {
+            let rect = element.rect();
+            let absolute = [rect[0] + offset[0], rect[1] + offset[1], rect[2], rect[3]];
+            if element.id() == id {
+                return Some(absolute);
+            }
+            if let Some(found) = element
+                .children()
+                .and_then(|children| walk(children, id, [absolute[0], absolute[1]]))
+            {
+                return Some(found);
+            }
+        }
+        None
+    }
+    walk(elements, id, [0.0, 0.0])
+}
+
 fn format_time(ms: u64) -> String {
     let total_seconds = ms / 1000;
     let minutes = total_seconds / 60;
@@ -3349,4 +4529,105 @@ pub fn run(core: AppCore, settings_root: PathBuf) {
         })
         .detach_and_log_err(cx);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        absolute_rect_for, cycle_name, element_type_name, find_element, find_element_mut,
+        flatten_editor_elements, unique_skin_copy_id, unique_skin_copy_name,
+    };
+    use skin_core::{Element, Skin as SkinModel};
+
+    fn sample_skin() -> SkinModel {
+        serde_json::from_str(
+            r#"{
+                "formatVersion": 1,
+                "id": "sample",
+                "name": "Sample",
+                "size": { "width": 200, "height": 100 },
+                "theme": { "colors": {}, "fonts": {} },
+                "elements": [
+                    { "type": "Image", "id": "bg", "rect": [0, 0, 200, 100] },
+                    {
+                        "type": "Container",
+                        "id": "box",
+                        "rect": [10, 20, 100, 50],
+                        "children": [
+                            { "type": "Text", "id": "label", "rect": [5, 6, 80, 20], "bind": "track.title" }
+                        ]
+                    }
+                ]
+            }"#,
+        )
+        .expect("sample skin")
+    }
+
+    #[test]
+    fn editor_copy_ids_and_names_stay_unique() {
+        let ids = vec!["modern-copy".to_string()];
+        assert_eq!(unique_skin_copy_id("modern", &[]), "modern-copy");
+        assert_eq!(unique_skin_copy_id("modern", &ids), "modern-copy-2");
+        assert_eq!(unique_skin_copy_id("modern-copy", &ids), "modern-copy-copy");
+        let ids = vec!["modern-copy".to_string(), "modern-copy-copy".to_string()];
+        assert_eq!(
+            unique_skin_copy_id("modern-copy", &ids),
+            "modern-copy-copy-2"
+        );
+        assert_eq!(unique_skin_copy_id("", &[]), "custom-skin-copy");
+        let names = vec!["Modern 복사본".to_string()];
+        assert_eq!(unique_skin_copy_name("Modern", &[]), "Modern 복사본");
+        assert_eq!(unique_skin_copy_name("Modern", &names), "Modern 복사본 2");
+        assert_eq!(
+            unique_skin_copy_name("Modern 복사본", &names),
+            "Modern 복사본 복사본"
+        );
+    }
+
+    #[test]
+    fn editor_cycles_names_both_directions() {
+        let names = ["a", "b", "c"];
+        assert_eq!(cycle_name(&names, Some("a"), 1, None), Some("b"));
+        assert_eq!(cycle_name(&names, Some("c"), 1, None), Some("a"));
+        assert_eq!(cycle_name(&names, Some("a"), -1, None), Some("c"));
+        assert_eq!(cycle_name(&names, Some("missing"), 1, None), Some("a"));
+        assert_eq!(cycle_name(&names, Some("missing"), -1, None), Some("c"));
+        assert_eq!(cycle_name(&names, None, 1, None), Some("a"));
+        let empty: [&str; 0] = [];
+        assert_eq!(cycle_name(&empty, Some("a"), 1, None), None);
+    }
+
+    #[test]
+    fn editor_finds_nested_elements_with_absolute_rects() {
+        let mut skin = sample_skin();
+        let label = find_element(&skin.elements, "label").expect("label");
+        assert_eq!(element_type_name(label), "Text");
+        assert_eq!(find_element(&skin.elements, "missing"), None);
+        assert_eq!(
+            absolute_rect_for(&skin.elements, "label"),
+            Some([15.0, 26.0, 80.0, 20.0])
+        );
+        assert_eq!(
+            absolute_rect_for(&skin.elements, "box"),
+            Some([10.0, 20.0, 100.0, 50.0])
+        );
+        match find_element_mut(&mut skin.elements, "label") {
+            Some(Element::Text(text)) => {
+                text.style = Some(skin_core::TextStyle {
+                    color: Some("accent".to_string()),
+                    ..Default::default()
+                });
+            }
+            _ => panic!("nested text not found"),
+        }
+        let layers = flatten_editor_elements(&skin.elements);
+        assert_eq!(
+            layers,
+            vec![
+                (0, "Image", "bg".to_string()),
+                (0, "Container", "box".to_string()),
+                (1, "Text", "label".to_string()),
+            ]
+        );
+    }
 }
