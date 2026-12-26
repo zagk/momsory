@@ -517,6 +517,7 @@ pub fn eval_bool_binding(
     state: &PlayerState,
     library_hidden: bool,
     playlist_hidden: bool,
+    eq_open: bool,
 ) -> bool {
     match name {
         "player.playing" => state.status == PlaybackStatus::Playing,
@@ -529,7 +530,7 @@ pub fn eval_bool_binding(
         "player.repeatOne" => state.repeat_mode == app_core::RepeatMode::One,
         "player.libraryHidden" => library_hidden,
         "player.playlistHidden" => playlist_hidden,
-        "player.eqOpen" => false,
+        "player.eqOpen" => eq_open,
         "player.replayGainActive" => state.replay_gain != app_core::ReplayGainMode::Off,
         "player.hasTrack" => state.current_track.is_some(),
         _ => false,

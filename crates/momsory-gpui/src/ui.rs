@@ -137,6 +137,12 @@ pub struct MomsoryApp {
     playlist_hidden: bool,
     queue_menu_open: bool,
     m3u_input: Entity<InputState>,
+    eq_open: bool,
+    eq_sliders: Vec<Entity<SliderState>>,
+    options_open: bool,
+    options_source_input: Entity<InputState>,
+    options_confirm_clear: bool,
+    options_confirm_delete_skin: Option<String>,
     knob_drag: Option<KnobDragState>,
     knob_wheel_id: Option<String>,
     knob_wheel_accum: f32,
@@ -270,6 +276,45 @@ impl MomsoryApp {
             },
         ));
 
+        let eq_sliders: Vec<Entity<SliderState>> = state
+            .eq_gains
+            .iter()
+            .map(|gain| {
+                cx.new(|_| {
+                    SliderState::new()
+                        .min(-12.0)
+                        .max(12.0)
+                        .step(0.5)
+                        .default_value(*gain)
+                })
+            })
+            .collect();
+        for (band, slider) in eq_sliders.iter().enumerate() {
+            subscriptions.push(cx.subscribe(
+                slider,
+                move |this: &mut Self, _slider, event: &SliderEvent, cx| {
+                    let value = match event {
+                        SliderEvent::Change(value) | SliderEvent::Release(value) => {
+                            slider_value(*value)
+                        }
+                    }
+                    .clamp(-12.0, 12.0);
+                    let mut gains = this.state.eq_gains;
+                    if (gains[band] - value).abs() < 0.001 {
+                        return;
+                    }
+                    gains[band] = value;
+                    this.state.eq_gains = gains;
+                    if let Err(error) = this.core.set_eq_gains(gains) {
+                        this.notice = Some(error);
+                    }
+                    cx.notify();
+                },
+            ));
+        }
+        let options_source_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("음악 폴더 경로 (예: C:\\Music)…"));
+
         let default_m3u_path = state_path
             .parent()
             .map(|dir| dir.join("playlists").join("momsory.m3u"))
@@ -298,6 +343,12 @@ impl MomsoryApp {
             playlist_hidden: false,
             queue_menu_open: false,
             m3u_input,
+            eq_open: false,
+            eq_sliders,
+            options_open: false,
+            options_source_input,
+            options_confirm_clear: false,
+            options_confirm_delete_skin: None,
             knob_drag: None,
             knob_wheel_id: None,
             knob_wheel_accum: 0.0,
@@ -383,6 +434,7 @@ impl MomsoryApp {
             }
         });
         self.sync_seek_slider(window, cx);
+        self.sync_eq_sliders(window, cx);
         self.ensure_library_covers();
     }
 
@@ -2036,6 +2088,859 @@ impl MomsoryApp {
         changed
     }
 
+    fn toggle_eq_panel(&mut self, cx: &mut Context<Self>) {
+        self.eq_open = !self.eq_open;
+        cx.notify();
+    }
+
+    fn toggle_eq_enabled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = !self.state.eq_enabled;
+        match self.core.set_eq_enabled(next) {
+            Ok(()) => {
+                self.notice = Some(format!("이퀄라이저 {}", if next { "ON" } else { "OFF" }));
+            }
+            Err(error) => self.notice = Some(error),
+        }
+        self.sync_from_state(window, cx);
+        cx.notify();
+    }
+
+    fn apply_eq_preset(
+        &mut self,
+        label: &str,
+        gains: [f32; 10],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.core.set_eq_gains(gains) {
+            Ok(()) => self.notice = Some(format!("EQ 프리셋: {label}")),
+            Err(error) => self.notice = Some(error),
+        }
+        self.sync_from_state(window, cx);
+        cx.notify();
+    }
+
+    fn sync_eq_sliders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for (index, slider) in self.eq_sliders.iter().enumerate() {
+            let target = self.state.eq_gains.get(index).copied().unwrap_or(0.0);
+            slider.update(cx, |state, cx| {
+                if (slider_value(state.value()) - target).abs() > 0.01 {
+                    state.set_value(target, window, cx);
+                }
+            });
+        }
+    }
+
+    fn eq_preset_chip(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        active: bool,
+        gains: Option<[f32; 10]>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = *self.palette();
+        let chip = div()
+            .id(SharedString::from(format!("eq-preset-{id}")))
+            .px(px(8.))
+            .py(px(3.))
+            .rounded(px(6.))
+            .text_size(px(10.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .when(active, |el| el.bg(c(p.accent)).text_color(c(p.cover_bg)))
+            .when(!active, |el| {
+                el.bg(c(p.panel_alt))
+                    .text_color(c(p.muted))
+                    .hover(|style| style.bg(c(p.cover_bg)).text_color(c(p.text)))
+            })
+            .child(label);
+        match gains {
+            Some(gains) => chip
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.apply_eq_preset(label, gains, window, cx);
+                }))
+                .into_any_element(),
+            None => chip.into_any_element(),
+        }
+    }
+
+    fn eq_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + 'static {
+        let p = *self.palette();
+        let enabled = self.state.eq_enabled;
+        let preset = eq_preset_for(&self.state.eq_gains);
+        let mut chips: Vec<AnyElement> = Vec::new();
+        if preset.is_none() {
+            chips.push(self.eq_preset_chip("custom", "사용자 지정", true, None, cx));
+        }
+        for (id, label, gains) in EQ_PRESETS {
+            chips.push(self.eq_preset_chip(id, label, preset == Some(id), Some(gains), cx));
+        }
+        let mut bands: Vec<AnyElement> = Vec::new();
+        for (index, label) in EQ_FREQ_LABELS.iter().enumerate() {
+            let gain = self.state.eq_gains.get(index).copied().unwrap_or(0.0);
+            let gain_color = if gain > 0.25 {
+                parse_css_color("#ffc46b").unwrap_or(c(p.accent))
+            } else if gain < -0.25 {
+                parse_css_color("#7fb5ff").unwrap_or(c(p.muted))
+            } else {
+                c(p.dim)
+            };
+            bands.push(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .items_center()
+                    .gap(px(3.))
+                    .child(
+                        div()
+                            .font_family("Cascadia Mono")
+                            .text_size(px(9.5))
+                            .text_color(gain_color)
+                            .child(format_gain(gain)),
+                    )
+                    .child(
+                        div()
+                            .w(px(28.))
+                            .h(px(80.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                Slider::new(&self.eq_sliders[index])
+                                    .vertical()
+                                    .w(px(22.))
+                                    .h(px(76.)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .font_family("Cascadia Mono")
+                            .text_size(px(9.))
+                            .text_color(c(p.muted))
+                            .child(*label),
+                    )
+                    .into_any_element(),
+            );
+        }
+        v_flex()
+            .flex_none()
+            .rounded(px(12.))
+            .bg(c(p.panel))
+            .border_1()
+            .border_color(c(p.border))
+            .px(px(14.))
+            .py(px(9.))
+            .gap(px(7.))
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(7.))
+                    .child(
+                        div()
+                            .px(px(5.))
+                            .py(px(1.))
+                            .rounded(px(5.))
+                            .bg(c(p.accent))
+                            .font_family("Cascadia Mono")
+                            .text_size(px(9.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(c(p.cover_bg))
+                            .child("EQ"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(c(p.text))
+                            .child("이퀄라이저"),
+                    )
+                    .child(
+                        div()
+                            .font_family("Cascadia Mono")
+                            .text_size(px(9.5))
+                            .text_color(c(p.dim))
+                            .child("10밴드 · ±12dB"),
+                    )
+                    .child(div().flex_1())
+                    .child(self.editor_action_button_window(
+                        "eq-reset".to_string(),
+                        "초기화",
+                        false,
+                        cx,
+                        |this, window, cx| {
+                            this.apply_eq_preset("Flat", EQ_PRESETS[0].2, window, cx)
+                        },
+                    ))
+                    .child(
+                        div()
+                            .id("eq-power")
+                            .w(px(48.))
+                            .py(px(5.))
+                            .rounded(px(7.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .when(enabled, |el| el.bg(c(p.accent)))
+                            .when(!enabled, |el| {
+                                el.bg(c(p.panel_alt))
+                                    .border_1()
+                                    .border_color(c(p.border))
+                                    .hover(|style| style.bg(c(p.cover_bg)))
+                            })
+                            .font_family("Cascadia Mono")
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(if enabled { c(p.cover_bg) } else { c(p.muted) })
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.toggle_eq_enabled(window, cx);
+                            }))
+                            .child(if enabled { "ON" } else { "OFF" }),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .gap(px(6.))
+                    .items_center()
+                    .flex_wrap()
+                    .children(chips),
+            )
+            .child(
+                h_flex()
+                    .gap(px(4.))
+                    .items_end()
+                    .when(!enabled, |el| el.opacity(0.5))
+                    .children(bands),
+            )
+    }
+
+    fn open_options(&mut self, cx: &mut Context<Self>) {
+        self.options_open = true;
+        self.options_confirm_clear = false;
+        self.options_confirm_delete_skin = None;
+        cx.notify();
+    }
+
+    fn close_options(&mut self, cx: &mut Context<Self>) {
+        self.options_open = false;
+        self.options_confirm_clear = false;
+        self.options_confirm_delete_skin = None;
+        cx.notify();
+    }
+
+    fn options_add_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self
+            .options_source_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        if path.is_empty() {
+            self.notice = Some("추가할 음악 폴더 경로를 입력하세요".to_string());
+            cx.notify();
+            return;
+        }
+        match self.core.add_paths(&[path]) {
+            Ok(tracks) => {
+                self.notice = Some(format!("음악 폴더 추가: {}곡 불러옴", tracks.len()));
+                self.options_source_input
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+                self.after_core_change(window, cx);
+            }
+            Err(error) => {
+                self.notice = Some(error);
+                cx.notify();
+            }
+        }
+    }
+
+    fn options_remove_source(&mut self, source: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match self.core.remove_source(source) {
+            Ok(true) => {
+                self.notice = Some(format!("음악 폴더 제외: {source}"));
+                self.after_core_change(window, cx);
+            }
+            Ok(false) => {
+                self.notice = Some("이미 제외된 음악 폴더입니다".to_string());
+                cx.notify();
+            }
+            Err(error) => {
+                self.notice = Some(error);
+                cx.notify();
+            }
+        }
+    }
+
+    fn options_clear_sources(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.options_confirm_clear {
+            self.options_confirm_clear = true;
+            cx.notify();
+            return;
+        }
+        self.options_confirm_clear = false;
+        match self.core.remove_all_sources() {
+            Ok(count) => {
+                self.notice = Some(format!("음악 폴더와 곡 모두 제거됨 ({count}곡)"));
+                self.after_core_change(window, cx);
+            }
+            Err(error) => {
+                self.notice = Some(error);
+                cx.notify();
+            }
+        }
+    }
+
+    fn toggle_option_bool(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let result = match key {
+            "close-to-tray" => self.core.set_close_to_tray(!self.state.close_to_tray),
+            "confirm-delete" => self.core.set_confirm_delete(!self.state.confirm_delete),
+            "delete-to-trash" => self.core.set_delete_to_trash(!self.state.delete_to_trash),
+            "watch-folders" => self.core.set_watch_folders(!self.state.watch_folders),
+            _ => return,
+        };
+        if let Err(error) = result {
+            self.notice = Some(error);
+        }
+        self.sync_from_state(window, cx);
+        cx.notify();
+    }
+
+    fn options_select_skin(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match self.core.set_skin(id) {
+            Ok(()) => {
+                self.reload_skin(cx);
+                self.sync_from_state(window, cx);
+                self.notice = Some(format!("스킨: {id}"));
+            }
+            Err(error) => self.notice = Some(format!("스킨 변경 실패: {error}")),
+        }
+        cx.notify();
+    }
+
+    fn options_delete_skin(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.options_confirm_delete_skin.as_deref() != Some(id) {
+            self.options_confirm_delete_skin = Some(id.to_string());
+            cx.notify();
+            return;
+        }
+        self.options_confirm_delete_skin = None;
+        match self.core.delete_user_skin(id) {
+            Ok(_) => {
+                self.reload_skin(cx);
+                self.sync_from_state(window, cx);
+                self.notice = Some(format!("사용자 스킨 삭제됨: {id}"));
+            }
+            Err(error) => self.notice = Some(format!("스킨 삭제 실패: {error}")),
+        }
+        cx.notify();
+    }
+
+    fn open_editor_from_options(&mut self, cx: &mut Context<Self>) {
+        self.options_open = false;
+        self.open_skin_editor(cx);
+        self.view = MarketView::Editor;
+        cx.notify();
+    }
+
+    fn options_nav_item(&self, cx: &mut Context<Self>) -> impl IntoElement + 'static {
+        let p = *self.palette();
+        let active = self.options_open;
+        h_flex()
+            .id("nav-Options")
+            .px(px(10.))
+            .py(px(8.))
+            .gap(px(8.))
+            .items_center()
+            .rounded(px(8.))
+            .cursor_pointer()
+            .when(active, |el| el.bg(c(p.panel_alt)))
+            .when(!active, |el| el.hover(|style| style.bg(c(p.panel_alt))))
+            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| this.open_options(cx)))
+            .child(
+                Icon::new(IconName::Settings)
+                    .size(px(15.))
+                    .text_color(if active { c(p.accent) } else { c(p.muted) }),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if active { c(p.text) } else { c(p.muted) })
+                    .child("Options"),
+            )
+    }
+
+    fn options_section(
+        &self,
+        title: &'static str,
+        subtitle: Option<&'static str>,
+        children: Vec<AnyElement>,
+    ) -> AnyElement {
+        let p = *self.palette();
+        let mut head = v_flex().gap(px(2.)).child(
+            div()
+                .text_size(px(13.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(c(p.text))
+                .child(title),
+        );
+        if let Some(subtitle) = subtitle {
+            head = head.child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(c(p.muted))
+                    .child(subtitle),
+            );
+        }
+        v_flex()
+            .w_full()
+            .gap(px(8.))
+            .p(px(12.))
+            .rounded(px(12.))
+            .bg(c(p.panel_alt))
+            .border_1()
+            .border_color(c(p.border))
+            .child(head)
+            .children(children)
+            .into_any_element()
+    }
+
+    fn options_toggle_row(
+        &self,
+        key: &'static str,
+        name: &'static str,
+        sub: &'static str,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = *self.palette();
+        h_flex()
+            .w_full()
+            .gap(px(12.))
+            .items_center()
+            .px(px(4.))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .gap(px(1.))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(p.text))
+                            .child(name),
+                    )
+                    .child(div().text_size(px(10.)).text_color(c(p.muted)).child(sub)),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("opt-toggle-{key}")))
+                    .w(px(38.))
+                    .h(px(22.))
+                    .flex_none()
+                    .rounded_full()
+                    .px(px(2.))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .when(on, |el| el.justify_end().bg(c(p.accent)))
+                    .when(!on, |el| el.justify_start().bg(c(p.cover_bg)))
+                    .border_1()
+                    .border_color(if on { c(p.accent) } else { c(p.border) })
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.toggle_option_bool(key, window, cx);
+                    }))
+                    .child(div().size(px(16.)).rounded_full().bg(if on {
+                        c(p.cover_bg)
+                    } else {
+                        c(p.muted)
+                    })),
+            )
+            .into_any_element()
+    }
+
+    fn render_options(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = *self.palette();
+        let mut body: Vec<AnyElement> = Vec::new();
+
+        // ---- music folders ----
+        let mut source_children: Vec<AnyElement> = Vec::new();
+        source_children.push(
+            h_flex()
+                .w_full()
+                .gap(px(6.))
+                .items_center()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .rounded(px(8.))
+                        .bg(c(p.panel))
+                        .child(Input::new(&self.options_source_input).cleanable(true)),
+                )
+                .child(self.editor_action_button_window(
+                    "opt-source-add".to_string(),
+                    "경로 추가",
+                    true,
+                    cx,
+                    |this, window, cx| this.options_add_source(window, cx),
+                ))
+                .into_any_element(),
+        );
+        source_children.push(
+            h_flex()
+                .w_full()
+                .gap(px(8.))
+                .items_center()
+                .child(
+                    div()
+                        .font_family("Cascadia Mono")
+                        .text_size(px(10.))
+                        .text_color(c(p.dim))
+                        .child(format!(
+                            "라이브러리 {}곡 · 음악 폴더 {}개",
+                            self.state.library_tracks.len(),
+                            self.state.sources.len()
+                        )),
+                )
+                .child(div().flex_1())
+                .child(self.editor_action_button_window(
+                    "opt-source-clear".to_string(),
+                    if self.options_confirm_clear {
+                        "정말 모두 제거? (한 번 더 클릭)"
+                    } else {
+                        "모두 제거"
+                    },
+                    false,
+                    cx,
+                    |this, window, cx| this.options_clear_sources(window, cx),
+                ))
+                .into_any_element(),
+        );
+        if self.state.sources.is_empty() {
+            source_children.push(
+                div()
+                    .px(px(4.))
+                    .text_size(px(10.5))
+                    .text_color(c(p.muted))
+                    .child("지정된 음악 폴더가 없습니다. 위에 경로를 입력해 추가하세요.")
+                    .into_any_element(),
+            );
+        }
+        for (index, source) in self.state.sources.iter().enumerate() {
+            let source_remove = source.clone();
+            source_children.push(
+                h_flex()
+                    .w_full()
+                    .gap(px(8.))
+                    .items_center()
+                    .px(px(8.))
+                    .py(px(6.))
+                    .rounded(px(8.))
+                    .bg(c(p.panel))
+                    .child(
+                        Icon::new(IconName::Folder)
+                            .size(px(13.))
+                            .text_color(c(p.accent)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .font_family("Cascadia Mono")
+                            .text_size(px(10.5))
+                            .text_color(c(p.text))
+                            .child(source.clone()),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("opt-source-remove-{index}")))
+                            .size(px(22.))
+                            .flex_none()
+                            .rounded(px(6.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|style| style.bg(c(p.cover_bg)))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.options_remove_source(&source_remove, window, cx);
+                            }))
+                            .child(Icon::new(IconName::X).size(px(11.)).text_color(c(p.muted))),
+                    )
+                    .into_any_element(),
+            );
+        }
+        body.push(self.options_section(
+            "음악 폴더",
+            Some("경로를 추가하면 하위 폴더의 오디오 파일을 모두 읽어 라이브러리로 정리합니다. 제외해도 파일은 삭제되지 않습니다."),
+            source_children,
+        ));
+
+        // ---- environment toggles ----
+        let env_children = vec![
+            self.options_toggle_row(
+                "close-to-tray",
+                "종료 시 트레이",
+                "켜면 창을 닫아도 트레이에 남습니다 (트레이 아이콘은 다음 단계)",
+                self.state.close_to_tray,
+                cx,
+            ),
+            self.options_toggle_row(
+                "confirm-delete",
+                "삭제 시 확인",
+                "삭제 전에 확인 메시지를 표시합니다 (기본 켜짐)",
+                self.state.confirm_delete,
+                cx,
+            ),
+            self.options_toggle_row(
+                "delete-to-trash",
+                "삭제 시 휴지통으로 이동",
+                "끄면 재생목록에서만 삭제 · 켜면 실제 파일을 Windows 휴지통으로 이동",
+                self.state.delete_to_trash,
+                cx,
+            ),
+            self.options_toggle_row(
+                "watch-folders",
+                "폴더 변경 감시",
+                "음악 폴더의 파일 추가·삭제·변경을 감지해 자동으로 반영합니다",
+                self.state.watch_folders,
+                cx,
+            ),
+        ];
+        body.push(self.options_section("환경 설정", None, env_children));
+
+        // ---- skins ----
+        let mut skin_children: Vec<AnyElement> = Vec::new();
+        let armed_skin = self.options_confirm_delete_skin.clone();
+        for skin in &self.state.skins {
+            let active = skin.id == self.state.active_skin;
+            let skin_id_select = skin.id.clone();
+            let skin_id_delete = skin.id.clone();
+            let armed = armed_skin.as_deref() == Some(skin.id.as_str());
+            let row = h_flex()
+                .w_full()
+                .gap(px(8.))
+                .items_center()
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(8.))
+                .bg(c(p.panel))
+                .when(active, |el| el.border_1().border_color(c(p.accent)))
+                .child(
+                    h_flex()
+                        .id(SharedString::from(format!("opt-skin-select-{}", skin.id)))
+                        .flex_1()
+                        .min_w(px(0.))
+                        .gap(px(8.))
+                        .items_center()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.options_select_skin(&skin_id_select, window, cx);
+                        }))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(if active { c(p.accent) } else { c(p.text) })
+                                .child(skin.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .font_family("Cascadia Mono")
+                                .text_size(px(9.5))
+                                .text_color(c(p.dim))
+                                .child(skin.id.clone()),
+                        )
+                        .when(active, |el| {
+                            el.child(div().size(px(6.)).rounded_full().bg(c(p.accent)))
+                        }),
+                )
+                .child(
+                    div()
+                        .px(px(6.))
+                        .py(px(1.))
+                        .rounded(px(5.))
+                        .bg(if skin.built_in {
+                            c(p.panel_alt)
+                        } else {
+                            c(p.accent).opacity(0.22)
+                        })
+                        .text_size(px(9.))
+                        .text_color(c(p.muted))
+                        .child(if skin.built_in { "내장" } else { "사용자" }),
+                );
+            let row = if skin.built_in {
+                row
+            } else {
+                row.child(
+                    div()
+                        .id(SharedString::from(format!("opt-skin-delete-{}", skin.id)))
+                        .px(px(8.))
+                        .py(px(3.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .bg(if armed {
+                            c(p.accent_alt)
+                        } else {
+                            c(p.panel_alt)
+                        })
+                        .text_size(px(10.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c(p.text))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.options_delete_skin(&skin_id_delete, window, cx);
+                        }))
+                        .child(if armed { "정말 삭제?" } else { "삭제" }),
+                )
+            };
+            skin_children.push(row.into_any_element());
+        }
+        skin_children.push(
+            h_flex()
+                .w_full()
+                .gap(px(8.))
+                .items_center()
+                .child(self.editor_action_button(
+                    "opt-open-editor".to_string(),
+                    "Skin Maker 열기",
+                    true,
+                    cx,
+                    |this, cx| this.open_editor_from_options(cx),
+                ))
+                .child(
+                    div()
+                        .text_size(px(10.))
+                        .text_color(c(p.dim))
+                        .child("선택한 스킨은 즉시 적용되고 설정에 저장됩니다."),
+                )
+                .into_any_element(),
+        );
+        body.push(self.options_section(
+            "스킨",
+            Some("스킨을 클릭하면 즉시 적용됩니다. 사용자 스킨 삭제는 Windows 휴지통으로 이동합니다."),
+            skin_children,
+        ));
+
+        // ---- shortcuts ----
+        let enabled_plugins = self
+            .state
+            .plugins
+            .iter()
+            .filter(|plugin| plugin.enabled)
+            .count();
+        let total_plugins = self.state.plugins.len();
+        let shortcuts = vec![
+            h_flex()
+                .w_full()
+                .gap(px(8.))
+                .items_center()
+                .child(self.editor_action_button(
+                    "opt-open-plugins".to_string(),
+                    format!("Plugin Market 열기 ({enabled_plugins}/{total_plugins} 사용)"),
+                    false,
+                    cx,
+                    |this, cx| {
+                        this.options_open = false;
+                        this.view = MarketView::Plugins;
+                        cx.notify();
+                    },
+                ))
+                .child(self.editor_action_button(
+                    "opt-open-themes".to_string(),
+                    "Theme Gallery 열기",
+                    false,
+                    cx,
+                    |this, cx| {
+                        this.options_open = false;
+                        this.view = MarketView::Themes;
+                        cx.notify();
+                    },
+                ))
+                .into_any_element(),
+        ];
+        body.push(self.options_section("플러그인 · 테마", None, shortcuts));
+        body.push(
+            div()
+                .text_size(px(10.))
+                .text_color(c(p.dim))
+                .child("설정은 프로토타입 설정 파일(settings.json)에 즉시 저장됩니다.")
+                .into_any_element(),
+        );
+
+        div()
+            .id("options-overlay")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(c(p.bg).opacity(0.72))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                v_flex()
+                    .w(px(720.))
+                    .max_h(px(664.))
+                    .rounded(px(16.))
+                    .bg(c(p.panel))
+                    .border_1()
+                    .border_color(c(p.border))
+                    .overflow_hidden()
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .px(px(16.))
+                            .py(px(11.))
+                            .gap(px(8.))
+                            .items_center()
+                            .border_b_1()
+                            .border_color(c(p.border_soft))
+                            .child(
+                                div()
+                                    .px(px(7.))
+                                    .py(px(2.))
+                                    .rounded(px(6.))
+                                    .bg(c(p.accent))
+                                    .font_family("Cascadia Mono")
+                                    .text_size(px(9.5))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(c(p.cover_bg))
+                                    .child("OPTIONS"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(14.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(c(p.text))
+                                    .child("옵션"),
+                            )
+                            .child(div().flex_1())
+                            .child(self.editor_action_button(
+                                "options-close".to_string(),
+                                "닫기",
+                                false,
+                                cx,
+                                |this, cx| this.close_options(cx),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id("options-scroll")
+                            .flex_1()
+                            .min_h(px(0.))
+                            .min_w(px(0.))
+                            .overflow_y_scroll()
+                            .p(px(14.))
+                            .child(v_flex().w_full().gap(px(12.)).children(body)),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn after_core_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_from_state(window, cx);
         self.ensure_cover(cx);
@@ -2077,13 +2982,7 @@ impl MomsoryApp {
                 }
                 self.after_core_change(window, cx);
             }
-            "player.toggleEq" => {
-                let next = !self.state.eq_enabled;
-                if let Err(error) = self.core.set_eq_enabled(next) {
-                    self.notice = Some(error);
-                }
-                self.after_core_change(window, cx);
-            }
+            "player.toggleEq" => self.toggle_eq_panel(cx),
             "player.cycleReplayGain" => {
                 let next = match self.state.replay_gain {
                     ReplayGainMode::Off => ReplayGainMode::Track,
@@ -2104,10 +3003,7 @@ impl MomsoryApp {
                 self.playlist_hidden = !self.playlist_hidden;
                 cx.notify();
             }
-            "ui.openOptions" => {
-                self.notice = Some("옵션 패널은 다음 단계입니다".to_string());
-                cx.notify();
-            }
+            "ui.openOptions" => self.open_options(cx),
             "ui.openLayout" => {
                 self.notice = Some("화면 레이아웃 메뉴는 다음 단계입니다".to_string());
                 cx.notify();
@@ -2151,6 +3047,7 @@ impl MomsoryApp {
                             &self.state,
                             self.library_hidden,
                             self.playlist_hidden,
+                            self.eq_open,
                         )
                     })
                     .unwrap_or(true);
@@ -2260,6 +3157,7 @@ impl MomsoryApp {
                             &self.state,
                             self.library_hidden,
                             self.playlist_hidden,
+                            self.eq_open,
                         )
                     })
                     .unwrap_or(false);
@@ -2272,6 +3170,7 @@ impl MomsoryApp {
                             &self.state,
                             self.library_hidden,
                             self.playlist_hidden,
+                            self.eq_open,
                         )
                     })
                     .unwrap_or(false);
@@ -2286,6 +3185,7 @@ impl MomsoryApp {
                         &self.state,
                         self.library_hidden,
                         self.playlist_hidden,
+                        self.eq_open,
                     ) {
                         key = alternate.resource.as_str();
                     }
@@ -2884,6 +3784,7 @@ impl MomsoryApp {
                             &self.state,
                             self.library_hidden,
                             self.playlist_hidden,
+                            self.eq_open,
                         )
                     })
                     .unwrap_or(true);
@@ -3079,6 +3980,7 @@ impl Render for MomsoryApp {
                             }),
                     ),
             )
+            .when(self.options_open, |el| el.child(self.render_options(cx)))
             .when(self.knob_drag.is_some(), |el| {
                 el.child(
                     div()
@@ -3362,7 +4264,8 @@ impl MomsoryApp {
                         IconName::Paintbrush,
                         "Skin Maker",
                         cx,
-                    )),
+                    ))
+                    .child(self.options_nav_item(cx)),
             )
     }
 
@@ -3981,6 +4884,7 @@ impl MomsoryApp {
             .gap(px(12.))
             .p(px(14.))
             .child(self.player_card(cx))
+            .when(self.eq_open, |el| el.child(self.eq_panel(cx)))
             .when(!self.playlist_hidden, |el| {
                 el.child(self.queue_panel(stage_width, cx))
             })
@@ -4020,6 +4924,7 @@ impl MomsoryApp {
                     .overflow_hidden()
                     .children(elements),
             )
+            .when(self.eq_open, |el| el.child(self.eq_panel(cx)))
             .when(!self.playlist_hidden, |el| {
                 el.child(self.queue_panel(stage_width, cx))
             })
@@ -6819,6 +7724,80 @@ fn canvas_shapes(shapes: Vec<(Vec<(f32, f32)>, Hsla)>) -> AnyElement {
         .into_any_element()
 }
 
+const EQ_FREQ_LABELS: [&str; 10] = [
+    "31", "62", "125", "250", "500", "1K", "2K", "4K", "8K", "16K",
+];
+
+/// Same presets as `src/lib/eq-presets.ts` (10 bands, ±12 dB).
+const EQ_PRESETS: [(&str, &str, [f32; 10]); 8] = [
+    (
+        "flat",
+        "Flat",
+        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    ),
+    (
+        "rock",
+        "Rock",
+        [5.0, 4.0, 2.0, -1.0, -2.0, 0.0, 3.0, 5.0, 6.0, 5.0],
+    ),
+    (
+        "pop",
+        "Pop",
+        [-1.0, 1.0, 3.0, 4.0, 3.0, 1.0, -1.0, -1.0, 0.0, 1.0],
+    ),
+    (
+        "jazz",
+        "Jazz",
+        [3.0, 2.0, 1.0, 2.0, -1.0, -1.0, 0.0, 2.0, 3.0, 4.0],
+    ),
+    (
+        "classical",
+        "Classical",
+        [4.0, 3.0, 2.0, 0.0, -1.0, -1.0, 0.0, 2.0, 3.0, 4.0],
+    ),
+    (
+        "bass",
+        "Bass Boost",
+        [8.0, 7.0, 5.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    ),
+    (
+        "vocal",
+        "Vocal",
+        [-2.0, -1.0, 0.0, 3.0, 5.0, 5.0, 4.0, 2.0, 0.0, -1.0],
+    ),
+    (
+        "electronic",
+        "Electronic",
+        [5.0, 4.0, 1.0, -2.0, -1.0, 2.0, 4.0, 4.0, 5.0, 4.0],
+    ),
+];
+
+fn format_gain(gain: f32) -> String {
+    let rounded = (gain * 10.0).round() / 10.0;
+    let base = if (rounded - rounded.round()).abs() < 0.01 {
+        format!("{:.0}", rounded)
+    } else {
+        format!("{:.1}", rounded)
+    };
+    if rounded > 0.0 {
+        format!("+{base}")
+    } else {
+        base
+    }
+}
+
+fn eq_preset_for(gains: &[f32; 10]) -> Option<&'static str> {
+    EQ_PRESETS
+        .iter()
+        .find(|(_, _, preset)| {
+            preset
+                .iter()
+                .zip(gains.iter())
+                .all(|(preset, gain)| (preset - gain).abs() < 0.26)
+        })
+        .map(|(id, _, _)| *id)
+}
+
 /// Plans a track drag inside the folder-grouped playlist.
 ///
 /// `None` means the folder's tracks are contiguous in the flat queue, so one
@@ -6919,9 +7898,9 @@ pub fn run(core: AppCore, settings_root: PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::{
-        absolute_rect_for, contains_animator, cycle_name, element_type_name, find_element,
-        find_element_mut, flatten_editor_elements, group_reorder_swaps, unique_skin_copy_id,
-        unique_skin_copy_name,
+        EQ_PRESETS, absolute_rect_for, contains_animator, cycle_name, element_type_name,
+        eq_preset_for, find_element, find_element_mut, flatten_editor_elements, format_gain,
+        group_reorder_swaps, unique_skin_copy_id, unique_skin_copy_name,
     };
     use skin_core::{Element, Skin as SkinModel};
 
@@ -7043,6 +8022,27 @@ mod tests {
         )
         .expect("animated skin");
         assert!(contains_animator(&nested.elements));
+    }
+
+    #[test]
+    fn eq_gain_formatting_and_preset_matching_follow_the_web_runtime() {
+        assert_eq!(format_gain(0.0), "0");
+        assert_eq!(format_gain(5.0), "+5");
+        assert_eq!(format_gain(-2.0), "-2");
+        assert_eq!(format_gain(0.5), "+0.5");
+        assert_eq!(format_gain(-3.5), "-3.5");
+        assert_eq!(format_gain(1.24), "+1.2");
+        assert_eq!(format_gain(1.26), "+1.3");
+        assert_eq!(eq_preset_for(&EQ_PRESETS[0].2), Some("flat"));
+        assert_eq!(eq_preset_for(&EQ_PRESETS[1].2), Some("rock"));
+        assert_eq!(eq_preset_for(&EQ_PRESETS[5].2), Some("bass"));
+        let mut custom = EQ_PRESETS[1].2;
+        custom[3] = 4.0;
+        assert_eq!(eq_preset_for(&custom), None);
+        // values within half a step still match the preset
+        let mut near = EQ_PRESETS[2].2;
+        near[0] += 0.25;
+        assert_eq!(eq_preset_for(&near), Some("pop"));
     }
 
     #[test]

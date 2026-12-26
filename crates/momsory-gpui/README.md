@@ -75,7 +75,7 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `fontSize`, token/literal colors, align, uppercase, opacity, ellipsis
   - `Button`: `alternate` (play→pause), `disabledWhen`/`disabledResource`,
     `activeWhen` highlight; actions wired to `AppCore` (togglePlay, play, pause,
-    next, previous, stop, shuffle, repeat cycle, EQ enable, ReplayGain cycle,
+    next, previous, stop, shuffle, repeat cycle, EQ panel toggle, ReplayGain cycle,
     mute, `ui.toggleLibrary`/`ui.togglePlaylist`, `ui.openOptions`,
     `ui.openLayout`, `window.minimize`, `window.close`)
   - `Slider`/`SeekBar`: bound to the shared seek/volume `SliderState`s
@@ -99,6 +99,27 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     backgrounds/modules/icons stay crisp (GPUI's built-in SVG path is 1×)
   - The skin's own `stage-controls` buttons work: hiding the library resizes
     the skin stage live; hiding the playlist collapses the queue panel
+- **Equalizer panel** (toggled by the skin's `player.toggleEq` action /
+  `player.eqOpen` binding): 10 vertical `gpui-kit` sliders (−12..+12 dB, 0.5 dB
+  step) with gain labels (boost amber / cut blue), the 8 web presets (Flat,
+  Rock, Pop, Jazz, Classical, Bass Boost, Vocal, Electronic) plus live
+  `사용자 지정` detection, `초기화`, and an ON/OFF power button
+  (`set_eq_enabled`); band changes call `set_eq_gains` and persist to
+  `eqGains`/`eqEnabled`
+- **Options dialog** (sidebar `Options`, or any skin button with
+  `ui.openOptions`, e.g. Modern's gear): scrollable modal with
+  - **음악 폴더**: library/source counts, path input + `경로 추가`
+    (`AppCore::add_paths`, rescans and refreshes the library), source rows with
+    remove (`remove_source`), and a two-step `모두 제거` (`remove_all_sources`)
+  - **환경 설정**: switches for 종료 시 트레이 (`set_close_to_tray`),
+    삭제 시 확인 (`set_confirm_delete`), 삭제 시 휴지통 (`set_delete_to_trash`),
+    폴더 변경 감시 (`set_watch_folders`)
+  - **스킨**: every skin from `AppCore` with click-to-apply (`set_skin` +
+    renderer reload), 내장/사용자 badge, two-step 사용자 스킨 삭제
+    (`delete_user_skin`), and `Skin Maker 열기`
+  - **플러그인 · 테마**: shortcuts to Plugin Market / Theme Gallery
+  - All changes persist immediately to the prototype `settings.json` and are
+    restored on restart
 - Glint-style market surfaces:
   - **Theme Gallery**: `themes/*.json` files (5 embedded built-ins, embedded with
     `include_str!`) plus user themes dropped into `<config dir>/themes/*.json`
@@ -151,7 +172,11 @@ cover-heavy libraries.
   reorder in the library sidebar
 - Playlist search, sort presets and smart playlists; M3U pick/save through a
   native file dialog (the M3U menu uses an editable path input today)
-- Options dialog, equalizer UI, analog VU meter rendering, visualizer plugin host
+- Options extras: 화면 설정 (thumbnail scale, title/track sizes and colors),
+  sign-in autostart, portable storage toggle and the update dialog; music
+  folders are added through a path input (no native folder picker yet)
+- Analog VU meter rendering (VU meter plugin skins) and the visualizer plugin
+  host
 - Tray, single instance, autostart, native dialogs, auto-updater, SMTC
 - GitHub Pages remote theme gallery, theme mix-and-match, VS Code/terminal
   palette import (local theme JSON files already work)
@@ -264,7 +289,7 @@ permissions and screenshots before install.
 1. Expand Skin Maker editing (text inputs, overlay add/delete/reorder, drag on
    canvas) and optional Knob keyboard focus.
 2. Playlist search / sort presets / smart playlists and library drag reorder.
-3. Port options, equalizer UI, visualizer plugin host and tray/updater
-   integrations.
+3. Port the remaining options (appearance sizes/colors, autostart/portable
+   storage), visualizer plugin host and tray/updater integrations.
 4. Theme JSON GitHub Pages gallery + mix/import/share.
 5. Plugin market (index, install, update, permissions).
