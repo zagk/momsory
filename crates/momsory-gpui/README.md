@@ -81,6 +81,19 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
   - `Slider`/`SeekBar`: bound to the shared seek/volume `SliderState`s
   - `CoverArt`: cover thumbnail, vinyl/note placeholders
   - `Spectrum`: bars, gap, low→high color gradient from `TickResult`
+  - `Knob`: same geometry as the web `SkinKnob` (270° ring from 135°, round
+    caps, vector cap + indicator, optional `trackResource` dial backdrop and
+    `capResource` clipped round); drag vertically (140 px = full range; volume
+    applies live, `player.seek` previews then seeks on release) and mouse wheel
+    (1% per notch for volume, 2% of range for seek). A full-window drag overlay
+    captures the pointer while dragging
+  - `VuMeter`: LED segments (`segments` 4–32, mono/stereo, horizontal rows or
+    vertical columns filling bottom-to-top) driven by `TickResult.levels` with
+    the web runtime's fast-attack/slow-release ballistics, 650 ms peak hold and
+    low/mid/high color zones + peak segment
+  - `Animator`: horizontal sprite strip clipped to its rect; frame advances at
+    `fps` while `playWhen` is true (frame 0 otherwise), loops or stops on the
+    last frame; the 30 Hz tick forces redraw only while the skin has animators
   - `Container`: nested absolute children, clip, radius
   - SVG resources are rasterized at 2× with `resvg` into PNG so stretched
     backgrounds/modules/icons stay crisp (GPUI's built-in SVG path is 1×)
@@ -129,9 +142,11 @@ cover-heavy libraries.
 - Skin Maker niceties: free-form text/id inputs, color pickers, adding/removing
   or reordering layers, drag-on-canvas editing and per-resource replacement
   (editing is stepper/cycler based today)
-- `Knob`, `VuMeter` and `Animator` skin elements; text `letterSpacing`; bitmap
+- Text `letterSpacing` (GPUI 0.3 has no letter-spacing style) and bitmap
   9-slice (the built-in Modern/Odyssey skins use none of these except their
   9-sliced `module.svg`, which works)
+- Knob keyboard arrows/focus ring and value tooltips; Animator shares one clock
+  (reset when playback starts) instead of a per-element timer
 - Library folder/track drag reorder (drag-to-playlist is done) and folder
   reorder in the library sidebar
 - Playlist search, sort presets and smart playlists; M3U pick/save through a
@@ -246,9 +261,8 @@ permissions and screenshots before install.
 
 ## Next milestones
 
-1. Port remaining skin elements (`Knob`, `VuMeter`, `Animator`, letter spacing)
-   and real VU meter skins; expand Skin Maker editing (text inputs, overlay add/
-   delete/reorder, drag on canvas).
+1. Expand Skin Maker editing (text inputs, overlay add/delete/reorder, drag on
+   canvas) and optional Knob keyboard focus.
 2. Playlist search / sort presets / smart playlists and library drag reorder.
 3. Port options, equalizer UI, visualizer plugin host and tray/updater
    integrations.

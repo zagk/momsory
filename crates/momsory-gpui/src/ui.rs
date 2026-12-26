@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use app_core::{
     AppCore, LibraryView, PlaybackStatus, PlayerState, PlaylistView, PluginInfo, RepeatMode,
@@ -26,10 +26,11 @@ use gpui_kit::*;
 
 use crate::palette::{Palette, apply_to_gpui_kit, color as c, load_themes};
 use crate::skin_render::{
-    LoadedSkin, eval_bool_binding, eval_text_binding, lerp_color, load_skin, parse_font,
-    resolve_color, text_align_of,
+    LoadedSkin, eval_bool_binding, eval_text_binding, knob_circle_polygon, knob_line_quad,
+    knob_ring_polygon, lerp_color, load_skin, parse_css_color, parse_font, resolve_color,
+    text_align_of,
 };
-use skin_core::{CoverPlaceholder, Element, Skin as SkinModel};
+use skin_core::{CoverPlaceholder, Element, MeterChannels, MeterOrientation, Skin as SkinModel};
 
 const TICK_MS: u64 = 33;
 
@@ -54,6 +55,17 @@ struct SkinEditorState {
     undo: Vec<SkinModel>,
     redo: Vec<SkinModel>,
     error: Option<String>,
+}
+
+#[derive(Clone)]
+struct KnobDragState {
+    id: String,
+    start_y: f32,
+    start_value: f32,
+    value: f32,
+    max_value: f32,
+    is_seek: bool,
+    action: String,
 }
 
 #[derive(Clone)]
@@ -125,6 +137,15 @@ pub struct MomsoryApp {
     playlist_hidden: bool,
     queue_menu_open: bool,
     m3u_input: Entity<InputState>,
+    knob_drag: Option<KnobDragState>,
+    knob_wheel_id: Option<String>,
+    knob_wheel_accum: f32,
+    vu_shown: [f32; 2],
+    vu_peak: [f32; 2],
+    vu_peak_until: [u64; 2],
+    vu_clock: Instant,
+    anim_clock: Instant,
+    has_animator: bool,
     library_covers: HashMap<String, Option<Arc<Image>>>,
     collapsed_library: BTreeSet<String>,
     collapsed_queue: BTreeSet<String>,
@@ -277,6 +298,15 @@ impl MomsoryApp {
             playlist_hidden: false,
             queue_menu_open: false,
             m3u_input,
+            knob_drag: None,
+            knob_wheel_id: None,
+            knob_wheel_accum: 0.0,
+            vu_shown: [0.0; 2],
+            vu_peak: [0.0; 2],
+            vu_peak_until: [0; 2],
+            vu_clock: Instant::now(),
+            anim_clock: Instant::now(),
+            has_animator: false,
             library_covers: HashMap::new(),
             collapsed_library: BTreeSet::new(),
             collapsed_queue: BTreeSet::new(),
@@ -470,6 +500,11 @@ impl MomsoryApp {
         let tick = self.core.tick();
         let mut dirty = false;
         if let Some(state) = tick.state {
+            if state.status == PlaybackStatus::Playing
+                && self.state.status != PlaybackStatus::Playing
+            {
+                self.anim_clock = Instant::now();
+            }
             self.state = state;
             self.duration_ms = self
                 .state
@@ -492,9 +527,10 @@ impl MomsoryApp {
             self.spectrum = spectrum;
             dirty = true;
         }
+        let vu_dirty = self.update_vu_meters(tick.levels);
         self.ensure_cover(cx);
         self.sync_seek_slider(window, cx);
-        if dirty {
+        if dirty || vu_dirty || self.has_animator {
             cx.notify();
         }
     }
@@ -697,6 +733,11 @@ impl MomsoryApp {
                 self.notice = Some(format!("스킨 로드 실패: {error}"));
             }
         }
+        self.has_animator = self
+            .skin
+            .as_ref()
+            .is_some_and(|loaded| contains_animator(&loaded.bundle.skin.elements));
+        self.knob_drag = None;
         cx.notify();
     }
 
@@ -1710,12 +1751,50 @@ impl MomsoryApp {
                     ),
                 );
             }
-            Element::Slider(item) | Element::SeekBar(item) => {
+            Element::Slider(item) | Element::SeekBar(item) | Element::Knob(item) => {
                 rows.push(
                     div()
                         .text_size(px(10.5))
                         .text_color(c(p.muted))
                         .child(format!("바인딩: {} · 동작: {}", item.bind, item.action))
+                        .into_any_element(),
+                );
+            }
+            Element::VuMeter(item) => {
+                let channels = match item.channels.unwrap_or(MeterChannels::Stereo) {
+                    MeterChannels::Mono => "mono",
+                    MeterChannels::Stereo => "stereo",
+                };
+                let orientation = match item.orientation.unwrap_or(MeterOrientation::Horizontal) {
+                    MeterOrientation::Horizontal => "horizontal",
+                    MeterOrientation::Vertical => "vertical",
+                };
+                rows.push(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(c(p.muted))
+                        .child(format!(
+                            "VU 미터 · {}세그먼트 · {channels} · {orientation}",
+                            item.segments.unwrap_or(12).clamp(4, 32)
+                        ))
+                        .into_any_element(),
+                );
+            }
+            Element::Animator(item) => {
+                rows.push(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(c(p.muted))
+                        .child(format!(
+                            "스프라이트 애니메이션 · {}프레임 · {}fps · {}",
+                            item.frames.clamp(2, 64),
+                            item.fps.unwrap_or(12.0),
+                            if item.loop_animation.unwrap_or(true) {
+                                "loop"
+                            } else {
+                                "once"
+                            }
+                        ))
                         .into_any_element(),
                 );
             }
@@ -1739,6 +1818,222 @@ impl MomsoryApp {
                 .into_any_element(),
         );
         v_flex().gap(px(9.)).children(rows).into_any_element()
+    }
+
+    fn begin_knob_drag(
+        &mut self,
+        id: String,
+        bind: String,
+        max_bind: Option<String>,
+        action: String,
+        y: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let is_seek = action == "player.seek";
+        let max_value = max_bind
+            .as_deref()
+            .map(|binding| {
+                eval_number_binding(binding, &self.state, self.position_ms, self.duration_ms)
+            })
+            .unwrap_or(1.0)
+            .max(0.0);
+        if is_seek && max_value <= 0.0 {
+            return;
+        }
+        let current = eval_number_binding(&bind, &self.state, self.position_ms, self.duration_ms)
+            .clamp(0.0, max_value);
+        if is_seek {
+            self.seek_preview = Some(current);
+        }
+        self.knob_drag = Some(KnobDragState {
+            id,
+            start_y: y,
+            start_value: current,
+            value: current,
+            max_value,
+            is_seek,
+            action,
+        });
+        cx.notify();
+    }
+
+    fn update_knob_drag(&mut self, y: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.knob_drag.clone() else {
+            return;
+        };
+        let range = if drag.is_seek { drag.max_value } else { 1.0 };
+        let next = (drag.start_value - ((y - drag.start_y) / 140.0) * range)
+            .clamp(0.0, drag.max_value.max(0.0));
+        if (next - drag.value).abs() < 0.0001 {
+            return;
+        }
+        if let Some(state) = self.knob_drag.as_mut() {
+            state.value = next;
+        }
+        if drag.is_seek {
+            self.seek_preview = Some(next);
+            self.position_ms = next.round().max(0.0) as u64;
+            cx.notify();
+        } else {
+            self.apply_knob_action(&drag.action, next, window, cx);
+            cx.notify();
+        }
+    }
+
+    fn finish_knob_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.knob_drag.take() else {
+            return;
+        };
+        if drag.is_seek {
+            let target = drag.value.clamp(0.0, drag.max_value.max(0.0)).round() as u64;
+            self.seek_preview = None;
+            self.position_ms = target;
+            if let Err(error) = self.core.seek(target) {
+                self.notice = Some(error);
+            }
+            self.sync_from_state(window, cx);
+            self.ensure_cover(cx);
+        }
+        cx.notify();
+    }
+
+    fn knob_wheel(
+        &mut self,
+        id: &str,
+        bind: &str,
+        max_bind: Option<&str>,
+        action: &str,
+        delta_y: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let is_seek = action == "player.seek";
+        let max_value = max_bind
+            .map(|binding| {
+                eval_number_binding(binding, &self.state, self.position_ms, self.duration_ms)
+            })
+            .unwrap_or(1.0)
+            .max(0.0);
+        if is_seek && max_value <= 0.0 {
+            return;
+        }
+        let current = eval_number_binding(bind, &self.state, self.position_ms, self.duration_ms);
+        if self.knob_wheel_id.as_deref() != Some(id) {
+            self.knob_wheel_id = Some(id.to_string());
+            self.knob_wheel_accum = 0.0;
+        }
+        self.knob_wheel_accum += delta_y;
+        let steps = (self.knob_wheel_accum / 100.0).trunc();
+        if steps == 0.0 {
+            return;
+        }
+        self.knob_wheel_accum -= steps * 100.0;
+        let step = if is_seek { max_value * 0.02 } else { 0.01 };
+        let next = (current - steps * step).clamp(0.0, max_value);
+        if is_seek {
+            let target = next.round() as u64;
+            self.seek_preview = None;
+            self.position_ms = target;
+            if let Err(error) = self.core.seek(target) {
+                self.notice = Some(error);
+            }
+            self.sync_from_state(window, cx);
+        } else {
+            self.apply_knob_action(action, next, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn apply_knob_action(
+        &mut self,
+        action: &str,
+        value: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            "player.setVolume" => {
+                let ratio = value.clamp(0.0, 1.0);
+                if let Err(error) = self.core.set_volume(ratio) {
+                    self.notice = Some(error);
+                }
+                self.state.volume = ratio;
+                if ratio > 0.0 {
+                    self.volume_before_mute = Some(ratio);
+                }
+                self.sync_from_state(window, cx);
+            }
+            "player.seek" => {
+                let target = value.max(0.0).round() as u64;
+                self.seek_preview = None;
+                self.position_ms = target;
+                if let Err(error) = self.core.seek(target) {
+                    self.notice = Some(error);
+                }
+                self.sync_from_state(window, cx);
+            }
+            _ => {}
+        }
+    }
+
+    /// Advances the shared VU meter ballistics (fast attack, slower release,
+    /// 650 ms peak hold) like the web SkinVuMeter and returns whether anything
+    /// visibly changed.
+    fn update_vu_meters(&mut self, levels: Option<[f32; 2]>) -> bool {
+        let playing = self.state.status == PlaybackStatus::Playing;
+        let targets = if playing {
+            let raw = levels.unwrap_or([0.0, 0.0]);
+            [
+                if raw[0].is_finite() {
+                    raw[0].clamp(0.0, 1.0)
+                } else {
+                    0.0
+                },
+                if raw[1].is_finite() {
+                    raw[1].clamp(0.0, 1.0)
+                } else {
+                    0.0
+                },
+            ]
+        } else {
+            [0.0, 0.0]
+        };
+        let dt = 1.0_f32 / 30.0;
+        let now = self.vu_clock.elapsed().as_millis() as u64;
+        let mut changed = false;
+        for channel in 0..2 {
+            let current = self.vu_shown[channel];
+            let target = targets[channel];
+            let factor = if target > current {
+                (dt * 28.0).min(1.0)
+            } else {
+                (dt * if playing { 7.0 } else { 12.0 }).min(1.0)
+            };
+            let mut next = current + (target - current) * factor;
+            if next < 0.002 {
+                next = 0.0;
+            }
+            if (next - current).abs() > 0.0005 {
+                changed = true;
+            }
+            self.vu_shown[channel] = next;
+            let previous_peak = self.vu_peak[channel];
+            if playing {
+                if next >= self.vu_peak[channel] {
+                    self.vu_peak[channel] = next;
+                    self.vu_peak_until[channel] = now + 650;
+                } else if now > self.vu_peak_until[channel] {
+                    self.vu_peak[channel] = next.max(self.vu_peak[channel] - dt * 0.55);
+                }
+            } else {
+                self.vu_peak[channel] = next;
+                self.vu_peak_until[channel] = now;
+            }
+            if (self.vu_peak[channel] - previous_peak).abs() > 0.0005 {
+                changed = true;
+            }
+        }
+        changed
     }
 
     fn after_core_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2184,7 +2479,446 @@ impl MomsoryApp {
                 }
                 Some(node.children(children).into_any_element())
             }
-            Element::Knob(_) | Element::VuMeter(_) | Element::Animator(_) => None,
+            Element::Knob(item) => {
+                let rect = item.rect;
+                let is_seek = item.action == "player.seek" || item.bind == "player.positionMs";
+                let max_value = item
+                    .max_bind
+                    .as_deref()
+                    .map(|binding| eval_number_binding(binding, &self.state, position, duration))
+                    .unwrap_or(1.0)
+                    .max(0.0);
+                let mut current = eval_number_binding(&item.bind, &self.state, position, duration);
+                if let Some(drag) = self.knob_drag.as_ref() {
+                    if drag.id == item.id {
+                        current = drag.value;
+                    }
+                }
+                let inactive = is_seek && max_value <= 0.0;
+                let ratio = if max_value <= 0.0 {
+                    0.0
+                } else {
+                    (current / max_value).clamp(0.0, 1.0)
+                };
+                let style = item.style.as_ref();
+                let track_color = resolve_color(
+                    skin,
+                    style.and_then(|style| style.track_color.as_deref()),
+                    parse_css_color("#2a3644").unwrap_or(c(p.border)),
+                );
+                let fill_color = resolve_color(
+                    skin,
+                    style.and_then(|style| style.fill_color.as_deref()),
+                    parse_css_color("#ffa42b").unwrap_or(c(p.accent)),
+                );
+                let thumb_color = resolve_color(
+                    skin,
+                    style.and_then(|style| style.thumb_color.as_deref()),
+                    parse_css_color("#e9eef5").unwrap_or(c(p.text)),
+                );
+                let size = rect[2].min(rect[3]).max(2.0);
+                let ring = {
+                    let width = style
+                        .and_then(|style| style.track_height)
+                        .unwrap_or_else(|| (size * 0.12).max(4.0));
+                    ((width / size) * 100.0).clamp(3.0, 18.0)
+                };
+                let arc_radius = 44.0 - ring / 2.0;
+                let cap_radius = (arc_radius - ring * 1.05).max(4.0);
+                let loaded = self.skin.as_ref();
+                let track_image = style
+                    .and_then(|style| style.track_resource.as_deref())
+                    .and_then(|key| loaded.and_then(|skin| skin.images.get(key).cloned()));
+                let cap_image = style
+                    .and_then(|style| style.cap_resource.as_deref())
+                    .and_then(|key| loaded.and_then(|skin| skin.images.get(key).cloned()));
+
+                // Same geometry as the web SkinKnob: 270-degree ring from
+                // 135deg, round caps, center cap + value indicator.
+                let start = 135.0_f32;
+                let cap_round = ring / 2.0;
+                let mut arcs: Vec<(Vec<(f32, f32)>, Hsla)> = Vec::new();
+                arcs.push((
+                    knob_ring_polygon(arc_radius, ring, start, 270.0),
+                    track_color,
+                ));
+                for angle in [start, start + 270.0] {
+                    let rad = angle.to_radians();
+                    arcs.push((
+                        knob_circle_polygon(
+                            50.0 + arc_radius * rad.cos(),
+                            50.0 + arc_radius * rad.sin(),
+                            cap_round,
+                        ),
+                        track_color,
+                    ));
+                }
+                if ratio > 0.001 {
+                    let sweep = 270.0 * ratio;
+                    arcs.push((
+                        knob_ring_polygon(arc_radius, ring, start, sweep),
+                        fill_color,
+                    ));
+                    for angle in [start, start + sweep] {
+                        let rad = angle.to_radians();
+                        arcs.push((
+                            knob_circle_polygon(
+                                50.0 + arc_radius * rad.cos(),
+                                50.0 + arc_radius * rad.sin(),
+                                cap_round,
+                            ),
+                            fill_color,
+                        ));
+                    }
+                }
+                if cap_image.is_none() {
+                    arcs.push((
+                        knob_circle_polygon(50.0, 50.0, cap_radius + 1.0),
+                        Hsla::from(rgb(0x000000)).opacity(0.42),
+                    ));
+                    arcs.push((
+                        knob_circle_polygon(50.0, 50.0, (cap_radius - 1.0).max(0.5)),
+                        thumb_color,
+                    ));
+                    arcs.push((
+                        knob_circle_polygon(50.0, 50.0, (cap_radius - 4.0).max(1.0)),
+                        Hsla::from(rgb(0xffffff)).opacity(0.18),
+                    ));
+                }
+
+                let indicator_rad = (135.0 + 270.0 * ratio).to_radians();
+                let (cos, sin) = (indicator_rad.cos(), indicator_rad.sin());
+                let p1 = (
+                    50.0 + cos * cap_radius * 0.25,
+                    50.0 + sin * cap_radius * 0.25,
+                );
+                let p2 = (
+                    50.0 + cos * cap_radius * 0.72,
+                    50.0 + sin * cap_radius * 0.72,
+                );
+                let indicator_width = (ring * 0.42).max(2.0);
+                let quad = knob_line_quad(p1.0, p1.1, p2.0, p2.1, indicator_width);
+                let mut indicator: Vec<(Vec<(f32, f32)>, Hsla)> = Vec::new();
+                indicator.push((quad.to_vec(), fill_color));
+                indicator.push((
+                    knob_circle_polygon(p1.0, p1.1, indicator_width / 2.0),
+                    fill_color,
+                ));
+                indicator.push((
+                    knob_circle_polygon(p2.0, p2.1, indicator_width / 2.0),
+                    fill_color,
+                ));
+                indicator.push((
+                    knob_circle_polygon(50.0, 50.0, (ring * 0.32).max(2.0)),
+                    fill_color,
+                ));
+
+                let drag_id = item.id.clone();
+                let drag_bind = item.bind.clone();
+                let drag_max_bind = item.max_bind.clone();
+                let drag_action = item.action.clone();
+                let wheel_id = item.id.clone();
+                let wheel_bind = item.bind.clone();
+                let wheel_max_bind = item.max_bind.clone();
+                let wheel_action = item.action.clone();
+                let mut node = div()
+                    .id(SharedString::from(format!("skin-knob-{}", item.id)))
+                    .absolute()
+                    .left(px(rect[0]))
+                    .top(px(rect[1]))
+                    .w(px(rect[2]))
+                    .h(px(rect[3]))
+                    .rounded_full()
+                    .cursor(CursorStyle::ResizeUpDown)
+                    .when(inactive, |el| el.opacity(0.45))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+                            if !inactive {
+                                this.begin_knob_drag(
+                                    drag_id.clone(),
+                                    drag_bind.clone(),
+                                    drag_max_bind.clone(),
+                                    drag_action.clone(),
+                                    event.position.y.as_f32(),
+                                    cx,
+                                );
+                            }
+                        }),
+                    )
+                    .on_scroll(cx.listener(move |this, event: &ScrollEvent, window, cx| {
+                        if inactive {
+                            return;
+                        }
+                        // Windows reports one wheel notch as three lines; the
+                        // web runtime gets ~100px per notch, so one notch == 1%.
+                        let delta_y = match event.delta {
+                            ScrollDelta::Lines(delta) => delta.y * (100.0 / 3.0),
+                            ScrollDelta::Pixels(delta) => delta.y.as_f32(),
+                        };
+                        this.knob_wheel(
+                            &wheel_id,
+                            &wheel_bind,
+                            wheel_max_bind.as_deref(),
+                            &wheel_action,
+                            delta_y,
+                            window,
+                            cx,
+                        );
+                    }));
+                if let Some(image) = track_image {
+                    node = node.child(
+                        img(image)
+                            .absolute()
+                            .inset_0()
+                            .size_full()
+                            .object_fit(ObjectFit::Contain),
+                    );
+                }
+                node = node.child(canvas_shapes(arcs));
+                if let Some(image) = cap_image {
+                    let unit = size / 100.0;
+                    let diameter = cap_radius * 2.0 * unit;
+                    node = node.child(
+                        div()
+                            .absolute()
+                            .left(px(rect[2] / 2.0 - diameter / 2.0))
+                            .top(px(rect[3] / 2.0 - diameter / 2.0))
+                            .w(px(diameter))
+                            .h(px(diameter))
+                            .child(
+                                img(image)
+                                    .size_full()
+                                    .rounded(px(diameter / 2.0))
+                                    .object_fit(ObjectFit::Cover),
+                            ),
+                    );
+                }
+                node = node.child(canvas_shapes(indicator));
+                Some(node.into_any_element())
+            }
+            Element::VuMeter(item) => {
+                let rect = item.rect;
+                let segments = item.segments.unwrap_or(12).clamp(4, 32) as usize;
+                let channels = match item.channels.unwrap_or(MeterChannels::Stereo) {
+                    MeterChannels::Mono => 1usize,
+                    MeterChannels::Stereo => 2usize,
+                };
+                let horizontal = item.orientation.unwrap_or(MeterOrientation::Horizontal)
+                    != MeterOrientation::Vertical;
+                let style = item.style.as_ref();
+                let low = resolve_color(
+                    skin,
+                    style.and_then(|style| style.low_color.as_deref()),
+                    parse_css_color("#56d98b").unwrap_or(c(p.accent)),
+                );
+                let mid = resolve_color(
+                    skin,
+                    style.and_then(|style| style.mid_color.as_deref()),
+                    parse_css_color("#ffd166").unwrap_or(c(p.accent_alt)),
+                );
+                let high = resolve_color(
+                    skin,
+                    style.and_then(|style| style.high_color.as_deref()),
+                    parse_css_color("#ff5c5c").unwrap_or(c(p.accent_alt)),
+                );
+                let off = resolve_color(
+                    skin,
+                    style.and_then(|style| style.off_color.as_deref()),
+                    Hsla::from(rgb(0xffffff)).opacity(0.10),
+                );
+                let peak_color = resolve_color(
+                    skin,
+                    style.and_then(|style| style.peak_color.as_deref()),
+                    high,
+                );
+                let gap = style.and_then(|style| style.gap).unwrap_or(2.0).max(0.0);
+                let peak_hold = style.and_then(|style| style.peak_hold).unwrap_or(true);
+                let playing = self.state.status == PlaybackStatus::Playing;
+                let (levels, peaks) = if channels == 1 {
+                    let shown = ((self.vu_shown[0] + self.vu_shown[1]) * 0.5).clamp(0.0, 1.0);
+                    let peak = ((self.vu_peak[0] + self.vu_peak[1]) * 0.5).clamp(0.0, 1.0);
+                    ([shown, shown], [peak, peak])
+                } else {
+                    (
+                        [
+                            self.vu_shown[0].clamp(0.0, 1.0),
+                            self.vu_shown[1].clamp(0.0, 1.0),
+                        ],
+                        [
+                            self.vu_peak[0].clamp(0.0, 1.0),
+                            self.vu_peak[1].clamp(0.0, 1.0),
+                        ],
+                    )
+                };
+                let low_cut = (segments as f32 * 0.6).ceil() as usize;
+                let high_cut = (segments as f32 * 0.85).ceil() as usize;
+                let color_for = |index: usize| {
+                    if index < low_cut {
+                        low
+                    } else if index < high_cut {
+                        mid
+                    } else {
+                        high
+                    }
+                };
+                let segment_color = |channel: usize, index: usize| -> Hsla {
+                    let lit = ((levels[channel] * segments as f32).round() as usize).min(segments);
+                    let peak_index = ((peaks[channel] * segments as f32).ceil() as usize)
+                        .saturating_sub(1)
+                        .min(segments - 1);
+                    if index < lit {
+                        color_for(index)
+                    } else if peak_hold && playing && peaks[channel] > 0.01 && index == peak_index {
+                        peak_color
+                    } else {
+                        off
+                    }
+                };
+                let mut rows: Vec<AnyElement> = Vec::new();
+                if horizontal {
+                    let row_height =
+                        ((rect[3] - gap * (channels as f32 - 1.0)) / channels as f32).max(1.0);
+                    let segment_width =
+                        ((rect[2] - gap * (segments as f32 - 1.0)) / segments as f32).max(1.0);
+                    let radius = (segment_width.min(row_height) * 0.24).min(2.5);
+                    for channel in 0..channels {
+                        let cells: Vec<AnyElement> = (0..segments)
+                            .map(|index| {
+                                div()
+                                    .flex_1()
+                                    .h_full()
+                                    .rounded(px(radius))
+                                    .bg(segment_color(channel, index))
+                                    .into_any_element()
+                            })
+                            .collect();
+                        rows.push(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap(px(gap))
+                                .flex_1()
+                                .min_h(px(0.))
+                                .children(cells)
+                                .into_any_element(),
+                        );
+                    }
+                    Some(
+                        div()
+                            .absolute()
+                            .left(px(rect[0]))
+                            .top(px(rect[1]))
+                            .w(px(rect[2]))
+                            .h(px(rect[3]))
+                            .flex()
+                            .flex_col()
+                            .gap(px(gap))
+                            .children(rows)
+                            .into_any_element(),
+                    )
+                } else {
+                    let column_width =
+                        ((rect[2] - gap * (channels as f32 - 1.0)) / channels as f32).max(1.0);
+                    let segment_height =
+                        ((rect[3] - gap * (segments as f32 - 1.0)) / segments as f32).max(1.0);
+                    let radius = (column_width.min(segment_height) * 0.24).min(2.5);
+                    let mut columns: Vec<AnyElement> = Vec::new();
+                    for channel in 0..channels {
+                        let cells: Vec<AnyElement> = (0..segments)
+                            .map(|row| {
+                                let index = segments - 1 - row;
+                                div()
+                                    .w_full()
+                                    .flex_1()
+                                    .rounded(px(radius))
+                                    .bg(segment_color(channel, index))
+                                    .into_any_element()
+                            })
+                            .collect();
+                        columns.push(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(gap))
+                                .flex_1()
+                                .min_w(px(0.))
+                                .children(cells)
+                                .into_any_element(),
+                        );
+                    }
+                    Some(
+                        div()
+                            .absolute()
+                            .left(px(rect[0]))
+                            .top(px(rect[1]))
+                            .w(px(rect[2]))
+                            .h(px(rect[3]))
+                            .flex()
+                            .flex_row()
+                            .gap(px(gap))
+                            .children(columns)
+                            .into_any_element(),
+                    )
+                }
+            }
+            Element::Animator(item) => {
+                let rect = item.rect;
+                let image = self
+                    .skin
+                    .as_ref()
+                    .and_then(|loaded| loaded.images.get(&item.resource).cloned())?;
+                let frames = item.frames.clamp(2, 64);
+                let fps = item
+                    .fps
+                    .filter(|fps| fps.is_finite())
+                    .unwrap_or(12.0)
+                    .clamp(1.0, 60.0);
+                let should_loop = item.loop_animation.unwrap_or(true);
+                let running = item
+                    .play_when
+                    .as_deref()
+                    .map(|binding| {
+                        eval_bool_binding(
+                            binding,
+                            &self.state,
+                            self.library_hidden,
+                            self.playlist_hidden,
+                        )
+                    })
+                    .unwrap_or(true);
+                let frame = if running {
+                    let raw = (self.anim_clock.elapsed().as_secs_f32() * fps).floor() as u32;
+                    if should_loop {
+                        raw % frames
+                    } else {
+                        raw.min(frames - 1)
+                    }
+                } else {
+                    0
+                };
+                let strip_width = rect[2] * frames as f32;
+                let left = -(frame as f32) * rect[2];
+                Some(
+                    div()
+                        .absolute()
+                        .left(px(rect[0]))
+                        .top(px(rect[1]))
+                        .w(px(rect[2]))
+                        .h(px(rect[3]))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .absolute()
+                                .left(px(left))
+                                .top(px(0.))
+                                .w(px(strip_width))
+                                .h(px(rect[3]))
+                                .child(img(image).size_full().object_fit(ObjectFit::Fill)),
+                        )
+                        .into_any_element(),
+                )
+            }
         }
     }
 
@@ -2271,6 +3005,7 @@ impl Render for MomsoryApp {
         };
         v_flex()
             .size_full()
+            .relative()
             .bg(c(p.bg))
             .text_color(c(p.text))
             .font_family("Segoe UI")
@@ -2344,6 +3079,25 @@ impl Render for MomsoryApp {
                             }),
                     ),
             )
+            .when(self.knob_drag.is_some(), |el| {
+                el.child(
+                    div()
+                        .id("knob-drag-overlay")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .cursor(CursorStyle::ResizeUpDown)
+                        .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                            this.update_knob_drag(event.position.y.as_f32(), window, cx);
+                        }))
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(|this, _event: &MouseUpEvent, window, cx| {
+                                this.finish_knob_drag(window, cx);
+                            }),
+                        ),
+                )
+            })
     }
 }
 
@@ -6003,6 +6757,68 @@ fn absolute_rect_for(elements: &[Element], id: &str) -> Option<[f32; 4]> {
     walk(elements, id, [0.0, 0.0])
 }
 
+fn eval_number_binding(
+    binding: &str,
+    state: &PlayerState,
+    position_ms: u64,
+    duration_ms: u64,
+) -> f32 {
+    match binding {
+        "player.positionMs" => position_ms as f32,
+        "player.durationMs" => duration_ms as f32,
+        "player.volume" => state.volume,
+        "player.queueLength" => state.queue.len() as f32,
+        _ => 0.0,
+    }
+}
+
+fn contains_animator(elements: &[Element]) -> bool {
+    elements.iter().any(|element| {
+        matches!(element, Element::Animator(_)) || element.children().is_some_and(contains_animator)
+    })
+}
+
+fn viewbox_paths(bounds: Bounds<Pixels>, shapes: &[(Vec<(f32, f32)>, Hsla)]) -> Vec<(Path, Hsla)> {
+    let width = bounds.size.width.as_f32();
+    let height = bounds.size.height.as_f32();
+    let unit = width.min(height) / 100.0;
+    let offset_x = bounds.origin.x.as_f32() + (width - 100.0 * unit) / 2.0;
+    let offset_y = bounds.origin.y.as_f32() + (height - 100.0 * unit) / 2.0;
+    shapes
+        .iter()
+        .filter_map(|(points, color)| {
+            if points.len() < 3 {
+                return None;
+            }
+            let pixels: Vec<Point<Pixels>> = points
+                .iter()
+                .map(|(x, y)| point(px(offset_x + x * unit), px(offset_y + y * unit)))
+                .collect();
+            let mut builder = PathBuilder::fill();
+            builder.add_polygon(&pixels, true);
+            builder.build().ok().map(|path| (path, *color))
+        })
+        .collect()
+}
+
+fn canvas_shapes(shapes: Vec<(Vec<(f32, f32)>, Hsla)>) -> AnyElement {
+    div()
+        .absolute()
+        .inset_0()
+        .child(
+            canvas(
+                move |bounds, _window, _cx| viewbox_paths(bounds, &shapes),
+                |_bounds, paths, window, _cx| {
+                    for (path, color) in paths {
+                        window.paint_path(path, color);
+                    }
+                },
+            )
+            .size_full(),
+        )
+        .into_any_element()
+}
+
 /// Plans a track drag inside the folder-grouped playlist.
 ///
 /// `None` means the folder's tracks are contiguous in the flat queue, so one
@@ -6103,8 +6919,9 @@ pub fn run(core: AppCore, settings_root: PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::{
-        absolute_rect_for, cycle_name, element_type_name, find_element, find_element_mut,
-        flatten_editor_elements, group_reorder_swaps, unique_skin_copy_id, unique_skin_copy_name,
+        absolute_rect_for, contains_animator, cycle_name, element_type_name, find_element,
+        find_element_mut, flatten_editor_elements, group_reorder_swaps, unique_skin_copy_id,
+        unique_skin_copy_name,
     };
     use skin_core::{Element, Skin as SkinModel};
 
@@ -6191,6 +7008,41 @@ mod tests {
             items.swap(i, j);
         }
         assert_eq!(items, ["a2", "a0", "a1"]);
+    }
+
+    #[test]
+    fn animator_detection_walks_nested_elements() {
+        let skin = sample_skin();
+        assert!(!contains_animator(&skin.elements));
+        let nested: SkinModel = serde_json::from_str(
+            r#"{
+                "formatVersion": 1,
+                "id": "animated",
+                "name": "Animated",
+                "size": { "width": 200, "height": 100 },
+                "theme": { "colors": {}, "fonts": {} },
+                "elements": [
+                    {
+                        "type": "Container",
+                        "id": "box",
+                        "rect": [0, 0, 200, 100],
+                        "children": [
+                            {
+                                "type": "Animator",
+                                "id": "spin",
+                                "rect": [10, 10, 32, 32],
+                                "resource": "spin",
+                                "frames": 8,
+                                "fps": 12,
+                                "playWhen": "player.playing"
+                            }
+                        ]
+                    }
+                ]
+            }"#,
+        )
+        .expect("animated skin");
+        assert!(contains_animator(&nested.elements));
     }
 
     #[test]

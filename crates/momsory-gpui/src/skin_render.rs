@@ -212,6 +212,75 @@ pub fn data_url_format(url: &str, bytes: &[u8]) -> Option<ImageFormat> {
 }
 
 /// Parses `#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb(...)` and `rgba(...)`.
+/// Polygon (in the knob's 0..100 viewBox space, centered at 50,50) for a thick
+/// round-capped circular arc: an annular sector swept from `start_deg` through
+/// `sweep_deg` (positive = clockwise on screen). The GPUI knob painter fills it
+/// and adds end-cap circles to match the web `SkinKnob` SVG stroke.
+pub fn knob_ring_polygon(
+    radius: f32,
+    width: f32,
+    start_deg: f32,
+    sweep_deg: f32,
+) -> Vec<(f32, f32)> {
+    let half = width / 2.0;
+    let outer = (radius + half).max(0.1);
+    let inner = (radius - half).max(0.05);
+    let steps = ((sweep_deg.abs() / 3.0).ceil() as usize).max(2);
+    let mut points = Vec::with_capacity(steps * 2 + 2);
+    for step in 0..=steps {
+        let angle = (start_deg + sweep_deg * step as f32 / steps as f32).to_radians();
+        points.push((50.0 + outer * angle.cos(), 50.0 + outer * angle.sin()));
+    }
+    for step in (0..=steps).rev() {
+        let angle = (start_deg + sweep_deg * step as f32 / steps as f32).to_radians();
+        points.push((50.0 + inner * angle.cos(), 50.0 + inner * angle.sin()));
+    }
+    points
+}
+
+/// Points of a filled circle in the knob viewBox space.
+pub fn knob_circle_polygon(cx: f32, cy: f32, radius: f32) -> Vec<(f32, f32)> {
+    let segments = 28usize;
+    (0..segments)
+        .map(|index| {
+            let angle = std::f32::consts::TAU * index as f32 / segments as f32;
+            (cx + radius * angle.cos(), cy + radius * angle.sin())
+        })
+        .collect()
+}
+
+/// Quad of a line segment with the given width; round end caps are added as
+/// circles by the caller.
+pub fn knob_line_quad(x1: f32, y1: f32, x2: f32, y2: f32, width: f32) -> [(f32, f32); 4] {
+    let dx = x2 - x1;
+    let dy = y2 - y1;
+    let length = (dx * dx + dy * dy).sqrt().max(0.0001);
+    let nx = -dy / length * width / 2.0;
+    let ny = dx / length * width / 2.0;
+    [
+        (x1 + nx, y1 + ny),
+        (x2 + nx, y2 + ny),
+        (x2 - nx, y2 - ny),
+        (x1 - nx, y1 - ny),
+    ]
+}
+
+/// Distance between two knob viewBox points.
+#[cfg(test)]
+pub fn knob_distance(a: (f32, f32), b: (f32, f32)) -> f32 {
+    ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt()
+}
+
+/// Angle (degrees, screen clockwise from +x) of a knob viewBox point around
+/// the center (50,50); handy for tests.
+#[cfg(test)]
+pub fn knob_point_angle(point: (f32, f32)) -> f32 {
+    (point.1 - 50.0)
+        .atan2(point.0 - 50.0)
+        .to_degrees()
+        .rem_euclid(360.0)
+}
+
 pub fn parse_css_color(value: &str) -> Option<Hsla> {
     let trimmed = value.trim();
     if let Some(hex) = trimmed.strip_prefix('#') {
@@ -505,5 +574,40 @@ mod tests {
         assert_eq!(format_time(61_000), "1:01");
         assert_eq!(format_time(0), "0:00");
         assert_eq!(format_time(3_599_000), "59:59");
+    }
+    #[test]
+    fn knob_polygons_match_the_web_knob_geometry() {
+        // Full 270-degree track ring: outer radius = radius + width/2,
+        // inner = radius - width/2, swept from 135deg clockwise.
+        let ring = knob_ring_polygon(30.0, 6.0, 135.0, 270.0);
+        assert_eq!(ring.len() % 2, 0);
+        let first = ring[0];
+        assert!((knob_distance(first, (50.0, 50.0)) - 33.0).abs() < 0.01);
+        assert!((knob_point_angle(first) - 135.0).abs() < 0.6);
+        let mid = ring[ring.len() / 4];
+        assert!((knob_distance(mid, (50.0, 50.0)) - 33.0).abs() < 0.01);
+        assert!((knob_point_angle(mid) - 270.0).abs() < 0.6);
+        let last_outer = ring[ring.len() / 2 - 1];
+        assert!((knob_point_angle(last_outer) - 45.0).abs() < 0.6);
+        let last_inner = *ring.last().unwrap();
+        assert!((knob_distance(last_inner, (50.0, 50.0)) - 27.0).abs() < 0.01);
+        // Partial fill arcs never produce an inner radius below zero.
+        let tiny = knob_ring_polygon(2.0, 10.0, 135.0, 1.0);
+        assert!(tiny.iter().all(|(x, y)| x.is_finite() && y.is_finite()));
+
+        let circle = knob_circle_polygon(50.0, 50.0, 12.0);
+        assert_eq!(circle.len(), 28);
+        for point in circle {
+            assert!((knob_distance(point, (50.0, 50.0)) - 12.0).abs() < 0.01);
+        }
+
+        // Indicator line quad keeps the requested width at both ends.
+        let quad = knob_line_quad(50.0, 40.0, 50.0, 60.0, 4.0);
+        assert_eq!(
+            quad,
+            [(48.0, 40.0), (48.0, 60.0), (52.0, 60.0), (52.0, 40.0)]
+        );
+        assert!((knob_distance(quad[0], quad[3]) - 4.0).abs() < 0.001);
+        assert!((knob_distance(quad[1], quad[2]) - 4.0).abs() < 0.001);
     }
 }
