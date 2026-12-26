@@ -29,9 +29,17 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
 - Live 32-band spectrum from `TickResult`, cover thumbnails via
   `read_cover_thumb_bytes` + `gpui::Image`
 - Library sidebar with `Input` search (ASCII and Korean paste verified),
-  folder grouping and counts, plus a `SKIN` row that cycles `default`
-  (Modern template) → `odyssey` → user skins via `AppCore::set_skin` (persisted)
-- Queue panel with click-to-play
+  folder grouping/counts, cached folder cover thumbnails, and the same 3 views
+  as the Tauri app (`AppCore::set_library_view`, persisted):
+  - **list**: collapsible folder headers + track rows, click to play
+  - **grid**: square cover tiles with count badges; click plays the folder's
+    first track; current folder highlighted
+  - **thumbnail tracks**: wide cover cards; clicking a card expands/collapses
+    its track list below (current track highlighted)
+  - `SKIN` row cycles `default` (Modern template) → `odyssey` → user skins via
+    `AppCore::set_skin` (persisted)
+- Queue panel grouped by folder with collapsible headers, per-folder
+  count/duration and click-to-play
 - **Declarative `SkinRenderer` in GPUI** (`src/skin_render.rs` + `skin_element`
   in `src/ui.rs`): loads the active `SkinBundle` through `app-core`/`skin-core`
   (Modern template when `active_skin == "default"`, built-in Odyssey, user
@@ -84,8 +92,9 @@ cover-heavy libraries.
 - Skin Maker in GPUI; `Knob`, `VuMeter` and `Animator` skin elements; text
   `letterSpacing`; bitmap 9-slice (the built-in Modern/Odyssey skins use none
   of these except their 9-sliced `module.svg`, which works)
-- Library views beyond the simple list (grid, thumbnail tracks, drag reorder)
-- Playlist views (gallery, thumbnail list, masonry, drag reorder, M3U menu)
+- Library folder/track drag reorder and drag-to-playlist
+- Playlist extra views (gallery, thumbnail list, masonry), drag reorder and the
+  M3U title menu
 - Options dialog, equalizer UI, analog VU meter rendering, visualizer plugin host
 - Tray, single instance, autostart, native dialogs, auto-updater, SMTC
 - GitHub Pages remote theme gallery, theme mix-and-match, VS Code/terminal
@@ -198,7 +207,8 @@ permissions and screenshots before install.
 
 1. Port Skin Maker + remaining skin elements (`Knob`, `VuMeter`, `Animator`,
    letter spacing) and real VU meter skins.
-2. Port library views + playlist views + drag reorder.
+2. Playlist extra views + drag reorder/drag-to-playlist + M3U menu; library
+   drag reorder.
 3. Port options, equalizer UI, visualizer plugin host and tray/updater
    integrations.
 4. Theme JSON GitHub Pages gallery + mix/import/share.

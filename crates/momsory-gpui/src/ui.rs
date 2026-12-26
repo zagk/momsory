@@ -6,14 +6,15 @@
 //! controls, seek/volume sliders, live spectrum, cover thumbnails, and a
 //! Glint-style theme / plugin market surface.
 
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use app_core::{
-    AppCore, PlaybackStatus, PlayerState, PluginInfo, RepeatMode, ReplayGainMode, Track,
-    read_cover_thumb_bytes,
+    AppCore, LibraryView, PlaybackStatus, PlayerState, PluginInfo, RepeatMode, ReplayGainMode,
+    Track, read_cover_thumb_bytes,
 };
 use gpui_kit::assets::{AllAssets, IconName};
 use gpui_kit::component::button::*;
@@ -51,6 +52,9 @@ pub struct MomsoryApp {
     skin: Option<LoadedSkin>,
     library_hidden: bool,
     playlist_hidden: bool,
+    library_covers: HashMap<String, Option<Arc<Image>>>,
+    collapsed_library: BTreeSet<String>,
+    collapsed_queue: BTreeSet<String>,
     themes: Vec<Palette>,
     theme_idx: usize,
     saved_theme_idx: usize,
@@ -178,6 +182,9 @@ impl MomsoryApp {
             skin: None,
             library_hidden: false,
             playlist_hidden: false,
+            library_covers: HashMap::new(),
+            collapsed_library: BTreeSet::new(),
+            collapsed_queue: BTreeSet::new(),
             themes,
             theme_idx,
             saved_theme_idx,
@@ -201,6 +208,7 @@ impl MomsoryApp {
             _subscriptions: subscriptions,
         };
         app.reload_skin(cx);
+        app.ensure_library_covers();
         app.sync_from_state(window, cx);
         app.ensure_cover(cx);
 
@@ -250,6 +258,7 @@ impl MomsoryApp {
             }
         });
         self.sync_seek_slider(window, cx);
+        self.ensure_library_covers();
     }
 
     fn sync_seek_slider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -272,6 +281,35 @@ impl MomsoryApp {
         });
     }
 
+    fn ensure_library_covers(&mut self) {
+        let mut paths: Vec<String> = self
+            .state
+            .library_tracks
+            .iter()
+            .filter_map(|track| track.cover_path.clone())
+            .collect();
+        if let Some(path) = self
+            .state
+            .current_track
+            .as_ref()
+            .and_then(|track| track.cover_path.clone())
+        {
+            paths.push(path);
+        }
+        paths.sort();
+        paths.dedup();
+        for path in paths {
+            if !self.library_covers.contains_key(&path) {
+                let image = load_cover_image(&path);
+                self.library_covers.insert(path, image);
+            }
+        }
+    }
+
+    fn cover_for_path(&self, path: Option<&str>) -> Option<Arc<Image>> {
+        path.and_then(|path| self.library_covers.get(path).cloned().flatten())
+    }
+
     fn ensure_cover(&mut self, cx: &mut Context<Self>) {
         let key = self
             .state
@@ -283,16 +321,53 @@ impl MomsoryApp {
             return;
         }
         self.cover_key = key.clone();
+        if !key.is_empty() && !self.library_covers.contains_key(&key) {
+            let image = load_cover_image(&key);
+            self.library_covers.insert(key.clone(), image);
+        }
         self.cover = if key.is_empty() {
             None
         } else {
-            match read_cover_thumb_bytes(&key, 512) {
-                Ok(bytes) => image_format_for(&bytes)
-                    .and_then(|format| Some(Arc::new(Image::from_bytes(format, bytes)))),
-                Err(_) => None,
-            }
+            self.library_covers.get(&key).cloned().flatten()
         };
         cx.notify();
+    }
+
+    fn set_library_view(&mut self, view: LibraryView, cx: &mut Context<Self>) {
+        if self.state.library_view == view {
+            return;
+        }
+        match self.core.set_library_view(view) {
+            Ok(()) => self.state = self.core.state(),
+            Err(error) => self.notice = Some(error),
+        }
+        cx.notify();
+    }
+
+    fn toggle_library_folder(&mut self, key: &str, cx: &mut Context<Self>) {
+        if !self.collapsed_library.remove(key) {
+            self.collapsed_library.insert(key.to_string());
+        }
+        cx.notify();
+    }
+
+    fn toggle_queue_folder(&mut self, key: &str, cx: &mut Context<Self>) {
+        if !self.collapsed_queue.remove(key) {
+            self.collapsed_queue.insert(key.to_string());
+        }
+        cx.notify();
+    }
+
+    fn play_folder(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let first = self
+            .state
+            .library_tracks
+            .iter()
+            .find(|track| track.folder_key == key)
+            .map(|track| track.path.clone());
+        if let Some(path) = first {
+            self.play_library_path(&path, window, cx);
+        }
     }
 
     fn on_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1170,6 +1245,7 @@ impl MomsoryApp {
             .current_track
             .as_ref()
             .map(|track| track.path.to_lowercase());
+        let view = self.state.library_view;
         let skin_name = self
             .state
             .skins
@@ -1178,153 +1254,60 @@ impl MomsoryApp {
             .map(|skin| format!("{} · {}", skin.name, skin.id))
             .unwrap_or_else(|| self.state.active_skin.clone());
 
-        let mut rows: Vec<AnyElement> = Vec::new();
-        let mut row_id = 0usize;
-        if self.state.library_tracks.is_empty() {
-            rows.push(
-                v_flex()
-                    .p(px(14.))
-                    .gap(px(6.))
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c(p.text))
-                            .child("라이브러리가 비어 있습니다"),
-                    )
-                    .child(
-                        div().text_size(px(11.5)).text_color(c(p.muted)).child(
-                            "실행 파일에 음악 폴더를 인자로 넘기면 라이브러리를 스캔합니다.",
-                        ),
-                    )
-                    .child(
-                        div()
-                            .mt(px(4.))
-                            .p(px(8.))
-                            .rounded(px(8.))
-                            .bg(c(p.cover_bg))
-                            .font_family("Cascadia Mono")
-                            .text_size(px(10.5))
-                            .text_color(c(p.accent))
-                            .child("momsory-gpui.exe \"C:\\Music\""),
-                    )
-                    .into_any_element(),
-            );
+        let content: AnyElement = if self.state.library_tracks.is_empty() {
+            v_flex()
+                .flex_1()
+                .min_h(px(0.))
+                .p(px(14.))
+                .gap(px(6.))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c(p.text))
+                        .child("라이브러리가 비어 있습니다"),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(c(p.muted))
+                        .child("실행 파일에 음악 폴더를 인자로 넘기면 라이브러리를 스캔합니다."),
+                )
+                .child(
+                    div()
+                        .mt(px(4.))
+                        .p(px(8.))
+                        .rounded(px(8.))
+                        .bg(c(p.cover_bg))
+                        .font_family("Cascadia Mono")
+                        .text_size(px(10.5))
+                        .text_color(c(p.accent))
+                        .child("momsory-gpui.exe \"C:\\Music\""),
+                )
+                .into_any_element()
         } else if groups.is_empty() {
-            rows.push(
-                div()
-                    .p(px(14.))
-                    .text_size(px(12.))
-                    .text_color(c(p.muted))
-                    .child(format!(
-                        "“{}” 검색 결과가 없습니다.",
-                        self.search_query.trim()
-                    ))
-                    .into_any_element(),
-            );
-        }
-        for (_key, label, tracks) in groups {
-            let count = tracks.len();
-            rows.push(
-                h_flex()
-                    .mt(px(6.))
-                    .px(px(8.))
-                    .py(px(5.))
-                    .gap(px(6.))
-                    .items_center()
-                    .child(
-                        Icon::new(IconName::Folder)
-                            .size(px(12.))
-                            .text_color(c(p.accent)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .truncate()
-                            .text_size(px(11.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c(p.text))
-                            .child(label),
-                    )
-                    .child(
-                        div()
-                            .font_family("Cascadia Mono")
-                            .text_size(px(10.))
-                            .text_color(c(p.dim))
-                            .child(format!("{count}곡")),
-                    )
-                    .into_any_element(),
-            );
-            for track in tracks {
-                let path = track.path.clone();
-                let active = current_path
-                    .as_deref()
-                    .is_some_and(|current| current == track.path.to_lowercase());
-                row_id += 1;
-                let time = format_time(track.duration_ms);
-                rows.push(
-                    h_flex()
-                        .id(SharedString::from(format!("lib-track-{row_id}")))
-                        .mx(px(2.))
-                        .px(px(8.))
-                        .py(px(5.))
-                        .gap(px(8.))
-                        .items_center()
-                        .rounded(px(7.))
-                        .cursor_pointer()
-                        .when(active, |el| el.bg(c(p.panel_alt)))
-                        .when(!active, |el| el.hover(|style| style.bg(c(p.panel_alt))))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.play_library_path(&path, window, cx);
-                        }))
-                        .child(
-                            div()
-                                .w(px(15.))
-                                .flex_none()
-                                .font_family("Cascadia Mono")
-                                .text_size(px(9.5))
-                                .text_color(c(p.dim))
-                                .child(if active { "▶" } else { "♪" }),
-                        )
-                        .child(
-                            div().flex_1().min_w(px(0.)).child(
-                                v_flex()
-                                    .gap(px(1.))
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_size(px(12.))
-                                            .text_color(if active {
-                                                c(p.accent)
-                                            } else {
-                                                c(p.text)
-                                            })
-                                            .child(track.title.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_size(px(10.))
-                                            .text_color(c(p.muted))
-                                            .child(track.artist.clone().unwrap_or_else(|| {
-                                                "알 수 없는 아티스트".to_string()
-                                            })),
-                                    ),
-                            ),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .font_family("Cascadia Mono")
-                                .text_size(px(9.5))
-                                .text_color(c(p.dim))
-                                .child(time),
-                        )
-                        .into_any_element(),
-                );
+            div()
+                .flex_1()
+                .min_h(px(0.))
+                .p(px(14.))
+                .text_size(px(12.))
+                .text_color(c(p.muted))
+                .child(format!(
+                    "“{}” 검색 결과가 없습니다.",
+                    self.search_query.trim()
+                ))
+                .into_any_element()
+        } else {
+            match view {
+                LibraryView::List => {
+                    self.library_list_view(&groups, searching, current_path.as_deref(), cx)
+                }
+                LibraryView::Grid => self.library_grid_view(&groups, current_path.as_deref(), cx),
+                LibraryView::ThumbnailTracks => {
+                    self.library_thumb_view(&groups, searching, current_path.as_deref(), cx)
+                }
             }
-        }
+        };
 
         let counts = if searching {
             format!("{}/{}곡 · {}폴더", shown_tracks, track_count, group_count)
@@ -1343,7 +1326,7 @@ impl MomsoryApp {
                 h_flex()
                     .px(px(16.))
                     .pt(px(14.))
-                    .pb(px(10.))
+                    .pb(px(8.))
                     .gap(px(10.))
                     .items_center()
                     .child(
@@ -1382,9 +1365,9 @@ impl MomsoryApp {
             )
             .child(
                 h_flex()
-                    .px(px(16.))
+                    .px(px(12.))
                     .pb(px(6.))
-                    .gap(px(8.))
+                    .gap(px(5.))
                     .items_center()
                     .child(
                         div()
@@ -1395,11 +1378,35 @@ impl MomsoryApp {
                     )
                     .child(
                         div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
                             .font_family("Cascadia Mono")
-                            .text_size(px(10.))
+                            .text_size(px(9.5))
                             .text_color(c(p.dim))
                             .child(counts),
-                    ),
+                    )
+                    .child(self.library_view_button(
+                        LibraryView::List,
+                        IconName::List,
+                        "리스트형",
+                        view,
+                        cx,
+                    ))
+                    .child(self.library_view_button(
+                        LibraryView::Grid,
+                        IconName::LayoutGrid,
+                        "섬네일 그리드",
+                        view,
+                        cx,
+                    ))
+                    .child(self.library_view_button(
+                        LibraryView::ThumbnailTracks,
+                        IconName::GalleryThumbnails,
+                        "섬네일 트랙",
+                        view,
+                        cx,
+                    )),
             )
             .child(
                 div()
@@ -1407,16 +1414,7 @@ impl MomsoryApp {
                     .pb(px(8.))
                     .child(Input::new(&self.search).cleanable(true)),
             )
-            .child(
-                div()
-                    .id("library-scroll")
-                    .flex_1()
-                    .min_h(px(0.))
-                    .overflow_y_scroll()
-                    .px(px(6.))
-                    .pb(px(8.))
-                    .children(rows),
-            )
+            .child(content)
             .child(
                 v_flex()
                     .flex_none()
@@ -1490,6 +1488,468 @@ impl MomsoryApp {
                         cx,
                     )),
             )
+    }
+
+    fn library_view_button(
+        &self,
+        target: LibraryView,
+        icon: IconName,
+        label: &'static str,
+        current: LibraryView,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = *self.palette();
+        let active = target == current;
+        div()
+            .id(SharedString::from(format!("lib-view-{label}")))
+            .size(px(23.))
+            .flex_none()
+            .rounded(px(7.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .when(active, |el| el.bg(c(p.panel_alt)))
+            .when(!active, |el| el.hover(|style| style.bg(c(p.panel_alt))))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                this.set_library_view(target, cx);
+            }))
+            .child(Icon::new(icon).size(px(14.)).text_color(if active {
+                c(p.accent)
+            } else {
+                c(p.muted)
+            }))
+            .into_any_element()
+    }
+
+    fn folder_is_current(tracks: &[Track], current_path: Option<&str>) -> bool {
+        current_path.is_some_and(|current| {
+            tracks
+                .iter()
+                .any(|track| track.path.to_lowercase() == current)
+        })
+    }
+
+    fn library_track_row(
+        &self,
+        row_id: usize,
+        track: &Track,
+        active: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = *self.palette();
+        let path = track.path.clone();
+        let time = format_time(track.duration_ms);
+        h_flex()
+            .id(SharedString::from(format!("lib-track-{row_id}")))
+            .mx(px(2.))
+            .px(px(8.))
+            .py(px(5.))
+            .gap(px(8.))
+            .items_center()
+            .rounded(px(7.))
+            .cursor_pointer()
+            .when(active, |el| el.bg(c(p.panel_alt)))
+            .when(!active, |el| el.hover(|style| style.bg(c(p.panel_alt))))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.play_library_path(&path, window, cx);
+            }))
+            .child(
+                div()
+                    .w(px(15.))
+                    .flex_none()
+                    .font_family("Cascadia Mono")
+                    .text_size(px(9.5))
+                    .text_color(c(p.dim))
+                    .child(if active { "▶" } else { "♪" }),
+            )
+            .child(
+                div().flex_1().min_w(px(0.)).child(
+                    v_flex()
+                        .gap(px(1.))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(if active { c(p.accent) } else { c(p.text) })
+                                .child(track.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(10.))
+                                .text_color(c(p.muted))
+                                .child(
+                                    track
+                                        .artist
+                                        .clone()
+                                        .unwrap_or_else(|| "알 수 없는 아티스트".to_string()),
+                                ),
+                        ),
+                ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .font_family("Cascadia Mono")
+                    .text_size(px(9.5))
+                    .text_color(c(p.dim))
+                    .child(time),
+            )
+            .into_any_element()
+    }
+
+    fn library_list_view(
+        &self,
+        groups: &[(String, String, Vec<Track>)],
+        searching: bool,
+        current_path: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = *self.palette();
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let mut row_id = 0usize;
+        for (key, label, tracks) in groups {
+            let count = tracks.len();
+            let collapsed = !searching && self.collapsed_library.contains(key);
+            let folder_current = Self::folder_is_current(tracks, current_path);
+            let key_click = key.clone();
+            rows.push(
+                h_flex()
+                    .id(SharedString::from(format!("lib-folder-{key}")))
+                    .mt(px(4.))
+                    .px(px(8.))
+                    .py(px(5.))
+                    .gap(px(6.))
+                    .items_center()
+                    .rounded(px(7.))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(c(p.panel_alt)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        this.toggle_library_folder(&key_click, cx);
+                    }))
+                    .child(
+                        div()
+                            .w(px(10.))
+                            .text_size(px(10.))
+                            .text_color(c(p.dim))
+                            .child(if collapsed { "▸" } else { "▾" }),
+                    )
+                    .child(
+                        Icon::new(if collapsed {
+                            IconName::Folder
+                        } else {
+                            IconName::FolderOpen
+                        })
+                        .size(px(12.))
+                        .text_color(if folder_current {
+                            c(p.accent)
+                        } else {
+                            c(p.muted)
+                        }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if folder_current {
+                                c(p.accent)
+                            } else {
+                                c(p.text)
+                            })
+                            .child(label.clone()),
+                    )
+                    .child(
+                        div()
+                            .font_family("Cascadia Mono")
+                            .text_size(px(10.))
+                            .text_color(c(p.dim))
+                            .child(format!("{count}곡")),
+                    )
+                    .into_any_element(),
+            );
+            if collapsed {
+                continue;
+            }
+            for track in tracks {
+                row_id += 1;
+                let active =
+                    current_path.is_some_and(|current| current == track.path.to_lowercase());
+                rows.push(self.library_track_row(row_id, track, active, cx));
+            }
+        }
+        div()
+            .id("library-scroll")
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .px(px(6.))
+            .pb(px(8.))
+            .children(rows)
+            .into_any_element()
+    }
+
+    fn library_grid_view(
+        &self,
+        groups: &[(String, String, Vec<Track>)],
+        current_path: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = *self.palette();
+        let mut tiles: Vec<AnyElement> = Vec::new();
+        for (key, label, tracks) in groups {
+            let cover = tracks.iter().find_map(|track| track.cover_path.clone());
+            let image = self.cover_for_path(cover.as_deref());
+            let total_ms: u64 = tracks.iter().map(|track| track.duration_ms).sum();
+            let folder_current = Self::folder_is_current(tracks, current_path);
+            let key_click = key.clone();
+            let cover_el: AnyElement = match image {
+                Some(image) => div()
+                    .size_full()
+                    .child(img(image).size_full().object_fit(ObjectFit::Cover))
+                    .into_any_element(),
+                None => div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(c(p.cover_bg))
+                    .child(
+                        Icon::new(IconName::Music2)
+                            .size(px(28.))
+                            .text_color(c(p.dim)),
+                    )
+                    .into_any_element(),
+            };
+            tiles.push(
+                v_flex()
+                    .id(SharedString::from(format!("lib-tile-{key}")))
+                    .w(px(124.))
+                    .flex_none()
+                    .gap(px(4.))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.play_folder(&key_click, window, cx);
+                    }))
+                    .child(
+                        div()
+                            .relative()
+                            .w(px(124.))
+                            .h(px(124.))
+                            .rounded(px(10.))
+                            .overflow_hidden()
+                            .border_1()
+                            .border_color(if folder_current {
+                                c(p.accent)
+                            } else {
+                                c(p.border)
+                            })
+                            .hover(|style| style.border_color(c(p.accent)))
+                            .child(cover_el)
+                            .child(
+                                div()
+                                    .absolute()
+                                    .right(px(6.))
+                                    .bottom(px(6.))
+                                    .px(px(6.))
+                                    .py(px(2.))
+                                    .rounded(px(5.))
+                                    .bg(c(p.bg).opacity(0.82))
+                                    .text_size(px(9.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(c(p.text))
+                                    .child(format!("{}곡", tracks.len())),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if folder_current {
+                                c(p.accent)
+                            } else {
+                                c(p.text)
+                            })
+                            .child(label.clone()),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .font_family("Cascadia Mono")
+                            .text_size(px(9.5))
+                            .text_color(c(p.dim))
+                            .child(format!("{} · {}곡", format_time(total_ms), tracks.len())),
+                    )
+                    .into_any_element(),
+            );
+        }
+        div()
+            .id("library-grid-scroll")
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .p(px(8.))
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .items_start()
+                    .children(tiles),
+            )
+            .into_any_element()
+    }
+
+    fn library_thumb_view(
+        &self,
+        groups: &[(String, String, Vec<Track>)],
+        searching: bool,
+        current_path: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = *self.palette();
+        let mut cards: Vec<AnyElement> = Vec::new();
+        let mut row_id = 1000usize;
+        for (key, label, tracks) in groups {
+            let collapsed = !searching && self.collapsed_library.contains(key);
+            let cover = tracks.iter().find_map(|track| track.cover_path.clone());
+            let image = self.cover_for_path(cover.as_deref());
+            let total_ms: u64 = tracks.iter().map(|track| track.duration_ms).sum();
+            let folder_current = Self::folder_is_current(tracks, current_path);
+            let key_click = key.clone();
+            let bg: AnyElement = match image {
+                Some(image) => img(image)
+                    .size_full()
+                    .object_fit(ObjectFit::Cover)
+                    .into_any_element(),
+                None => div().size_full().bg(c(p.cover_bg)).into_any_element(),
+            };
+            let header = div()
+                .id(SharedString::from(format!("lib-thumb-{key}")))
+                .relative()
+                .w_full()
+                .h(px(70.))
+                .flex_none()
+                .rounded(px(10.))
+                .overflow_hidden()
+                .border_1()
+                .border_color(if folder_current {
+                    c(p.accent)
+                } else {
+                    c(p.border)
+                })
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                    this.toggle_library_folder(&key_click, cx);
+                }))
+                .child(bg)
+                .child(div().absolute().inset_0().bg(c(p.bg).opacity(0.45)))
+                .child(
+                    v_flex()
+                        .absolute()
+                        .left(px(12.))
+                        .right(px(26.))
+                        .bottom(px(8.))
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(c(p.text))
+                                .child(label.clone()),
+                        )
+                        .child(
+                            div()
+                                .font_family("Cascadia Mono")
+                                .text_size(px(9.5))
+                                .text_color(c(p.muted))
+                                .child(format!("{}곡 · {}", tracks.len(), format_time(total_ms))),
+                        ),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .right(px(9.))
+                        .top(px(7.))
+                        .text_size(px(11.))
+                        .text_color(c(p.text))
+                        .child(if collapsed { "▸" } else { "▾" }),
+                )
+                .into_any_element();
+
+            let mut children: Vec<AnyElement> = vec![header];
+            if !collapsed {
+                for track in tracks {
+                    row_id += 1;
+                    let path = track.path.clone();
+                    let active =
+                        current_path.is_some_and(|current| current == track.path.to_lowercase());
+                    children.push(
+                        h_flex()
+                            .id(SharedString::from(format!("lib-thumb-track-{row_id}")))
+                            .px(px(9.))
+                            .py(px(4.))
+                            .gap(px(8.))
+                            .items_center()
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .when(active, |el| el.bg(c(p.panel_alt)))
+                            .when(!active, |el| el.hover(|style| style.bg(c(p.panel_alt))))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.play_library_path(&path, window, cx);
+                            }))
+                            .child(
+                                div()
+                                    .w(px(13.))
+                                    .flex_none()
+                                    .font_family("Cascadia Mono")
+                                    .text_size(px(9.))
+                                    .text_color(c(p.dim))
+                                    .child(if active { "▶" } else { "♪" }),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .truncate()
+                                    .text_size(px(11.5))
+                                    .text_color(if active { c(p.accent) } else { c(p.text) })
+                                    .child(track.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .font_family("Cascadia Mono")
+                                    .text_size(px(9.5))
+                                    .text_color(c(p.dim))
+                                    .child(format_time(track.duration_ms)),
+                            )
+                            .into_any_element(),
+                    );
+                }
+            }
+            cards.push(
+                v_flex()
+                    .w_full()
+                    .gap(px(3.))
+                    .mb(px(6.))
+                    .children(children)
+                    .into_any_element(),
+            );
+        }
+        div()
+            .id("library-thumb-scroll")
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .px(px(8.))
+            .pb(px(8.))
+            .children(cards)
+            .into_any_element()
     }
 
     fn nav_item(
@@ -1921,6 +2381,26 @@ impl MomsoryApp {
         let p = *self.palette();
         let queue = self.state.queue.clone();
         let current_index = self.state.current_index;
+        let mut groups: Vec<(String, String, Vec<(usize, Track)>)> = Vec::new();
+        for (index, track) in queue.iter().enumerate() {
+            let label = if track.folder_label == "." {
+                leaf_name(&track.folder_key)
+            } else {
+                track.folder_label.clone()
+            };
+            match groups
+                .iter_mut()
+                .find(|(key, _, _)| *key == track.folder_key)
+            {
+                Some((_, _, items)) => items.push((index, track.clone())),
+                None => groups.push((
+                    track.folder_key.clone(),
+                    label,
+                    vec![(index, track.clone())],
+                )),
+            }
+        }
+        let folder_count = groups.len();
         let mut rows: Vec<AnyElement> = Vec::new();
         if queue.is_empty() {
             rows.push(
@@ -1934,30 +2414,35 @@ impl MomsoryApp {
                     .into_any_element(),
             );
         }
-        for (index, track) in queue.iter().take(200).enumerate() {
-            let active = current_index == Some(index);
-            let time = format_time(track.duration_ms);
+        for (key, label, items) in &groups {
+            let collapsed = self.collapsed_queue.contains(key);
+            let total_ms: u64 = items.iter().map(|(_, track)| track.duration_ms).sum();
+            let key_click = key.clone();
             rows.push(
                 h_flex()
-                    .id(SharedString::from(format!("queue-row-{index}")))
-                    .px(px(12.))
-                    .py(px(6.))
-                    .gap(px(10.))
+                    .id(SharedString::from(format!("queue-folder-{key}")))
+                    .mx(px(4.))
+                    .px(px(10.))
+                    .py(px(7.))
+                    .gap(px(7.))
                     .items_center()
+                    .rounded(px(7.))
                     .cursor_pointer()
-                    .when(active, |el| el.bg(c(p.panel_alt)))
-                    .when(!active, |el| el.hover(|style| style.bg(c(p.panel_alt))))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.play_queue_index(index, window, cx);
+                    .hover(|style| style.bg(c(p.panel_alt)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        this.toggle_queue_folder(&key_click, cx);
                     }))
                     .child(
                         div()
-                            .w(px(24.))
-                            .flex_none()
-                            .font_family("Cascadia Mono")
+                            .w(px(10.))
                             .text_size(px(10.))
                             .text_color(c(p.dim))
-                            .child(format!("{:02}", index + 1)),
+                            .child(if collapsed { "▸" } else { "▾" }),
+                    )
+                    .child(
+                        Icon::new(IconName::Folder)
+                            .size(px(12.))
+                            .text_color(c(p.accent)),
                     )
                     .child(
                         div()
@@ -1965,27 +2450,77 @@ impl MomsoryApp {
                             .min_w(px(0.))
                             .truncate()
                             .text_size(px(12.))
-                            .text_color(if active { c(p.accent) } else { c(p.text) })
-                            .child(track.title.clone()),
-                    )
-                    .child(
-                        div()
-                            .w(px(180.))
-                            .flex_none()
-                            .truncate()
-                            .text_size(px(11.))
-                            .text_color(c(p.muted))
-                            .child(track.artist.clone().unwrap_or_else(|| "—".to_string())),
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(p.text))
+                            .child(label.clone()),
                     )
                     .child(
                         div()
                             .font_family("Cascadia Mono")
                             .text_size(px(10.))
                             .text_color(c(p.dim))
-                            .child(time),
+                            .child(format!("{}곡 · {}", items.len(), format_time(total_ms))),
                     )
                     .into_any_element(),
             );
+            if collapsed {
+                continue;
+            }
+            for (index, track) in items {
+                let active = current_index == Some(*index);
+                let time = format_time(track.duration_ms);
+                let index_value = *index;
+                rows.push(
+                    h_flex()
+                        .id(SharedString::from(format!("queue-row-{index_value}")))
+                        .px(px(12.))
+                        .py(px(6.))
+                        .gap(px(10.))
+                        .items_center()
+                        .cursor_pointer()
+                        .when(active, |el| el.bg(c(p.panel_alt)))
+                        .when(!active, |el| el.hover(|style| style.bg(c(p.panel_alt))))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.play_queue_index(index_value, window, cx);
+                        }))
+                        .child(
+                            div()
+                                .w(px(24.))
+                                .flex_none()
+                                .font_family("Cascadia Mono")
+                                .text_size(px(10.))
+                                .text_color(c(p.dim))
+                                .child(format!("{:02}", index_value + 1)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(if active { c(p.accent) } else { c(p.text) })
+                                .child(track.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .w(px(180.))
+                                .flex_none()
+                                .truncate()
+                                .text_size(px(11.))
+                                .text_color(c(p.muted))
+                                .child(track.artist.clone().unwrap_or_else(|| "—".to_string())),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .font_family("Cascadia Mono")
+                                .text_size(px(10.))
+                                .text_color(c(p.dim))
+                                .child(time),
+                        )
+                        .into_any_element(),
+                );
+            }
         }
         v_flex()
             .flex_1()
@@ -2026,7 +2561,7 @@ impl MomsoryApp {
                             .font_family("Cascadia Mono")
                             .text_size(px(10.))
                             .text_color(c(p.dim))
-                            .child(format!("{}곡", queue.len())),
+                            .child(format!("{}곡 · {}폴더", queue.len(), folder_count)),
                     ),
             )
             .child(
@@ -2736,6 +3271,15 @@ fn theme_preview(p: &Palette) -> impl IntoElement + 'static {
                 .child(div().w(px(100.)).h(px(4.)).rounded_full().bg(c(p.muted)))
                 .child(div().w(px(28.)).h(px(4.)).rounded_full().bg(c(p.dim))),
         )
+}
+
+fn load_cover_image(path: &str) -> Option<Arc<Image>> {
+    if path.is_empty() {
+        return None;
+    }
+    read_cover_thumb_bytes(path, 512).ok().and_then(|bytes| {
+        image_format_for(&bytes).map(|format| Arc::new(Image::from_bytes(format, bytes)))
+    })
 }
 
 fn leaf_name(path: &str) -> String {
