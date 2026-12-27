@@ -290,6 +290,17 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
       slider metrics and text font sizes scaled) while inspector coordinates
       and drag/resize deltas stay in authoring pixels (pointer deltas are
       divided by the zoom, so dragging at 150% moves the element 2/3 as far)
+    - **테마 색상** editor at the bottom of the inspector (also shown when no
+      element is selected): compact token chips (color swatch + token name,
+      scrollable list), the selected token shows a preview swatch, how many
+      element slots reference it, and a free-form color input
+      (`#rgb`/`#rrggbb`/`#rrggbbaa`/`rgb()`/`rgba()`, Enter or `색상 적용`).
+      Invalid values show an error banner and leave the draft untouched; valid
+      edits update the live skin preview immediately and are one undo step.
+      `+ 색상` adds `color-N` (`#ffa42b`) and selects it; `색상 삭제` removes
+      unused tokens only (tokens referenced by any Image/Text/Slider/Spectrum/
+      VU meter color slot are refused with the usage count). Saved skin JSON
+      and the undo/redo stack cover all token edits
     - **"복사본으로 저장"** validates the draft with `skin_core`, writes it to
       `<config dir>/skins/<id>/` via `AppCore::save_user_skin` (new id/name or
       the edited name/id, e.g. `my-test-skin` / `My Test Skin`), activates it
@@ -309,10 +320,11 @@ cover-heavy libraries.
 
 ## Not ported yet
 
-- Skin Maker extras: free-form color pickers, adding/replacing non-selected
-  resources and deleting resources, multi-select and canvas pan; text/id input
-  edits (skin name/id, element id, text/fallback) are not part of the undo
-  stack (canvas/stepper/toolbar edits are)
+- Skin Maker extras: adding/deleting resources (only replacing the selected
+  element's resource is supported), multi-select and canvas pan, per-element
+  literal color entry (element colors pick theme tokens); skin name/id, element
+  id and text/fallback input edits are not part of the undo stack, while
+  canvas/stepper/toolbar/theme-color edits are
 - Text `letterSpacing` (GPUI 0.3 has no letter-spacing style) and bitmap
   9-slice (the built-in Modern/Odyssey skins use none of these except their
   9-sliced `module.svg`, which works)
@@ -446,8 +458,8 @@ permissions and screenshots before install.
 
 ## Next milestones
 
-1. Skin Maker polish (free-form color pickers, resource list add/delete,
-   multi-select/canvas pan) and optional Knob keyboard focus.
+1. Skin Maker polish (resource list add/delete, multi-select/canvas pan,
+   per-element literal color entry) and optional Knob keyboard focus.
 2. Smart-playlist rename prompt and remaining playlist/queue polish.
 3. Visualizer plugin host, update dialog and tray/single-instance/auto-updater/
    SMTC integrations.

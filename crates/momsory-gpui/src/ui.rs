@@ -57,6 +57,7 @@ enum MarketView {
 struct SkinEditorState {
     draft: SkinModel,
     selected_id: Option<String>,
+    selected_color: Option<String>,
     assets: BTreeMap<String, String>,
     preview_skin: LoadedSkin,
     zoom: f32,
@@ -212,6 +213,7 @@ pub struct MomsoryApp {
     editor_fallback_input: Entity<InputState>,
     editor_element_id_input: Entity<InputState>,
     editor_resource_path_input: Entity<InputState>,
+    editor_color_input: Entity<InputState>,
     editor_syncing_inputs: bool,
     editor_canvas_drag: Option<EditorCanvasDrag>,
     track_menu: Option<TrackMenuState>,
@@ -401,6 +403,17 @@ impl MomsoryApp {
         let editor_resource_path_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("이미지 파일 경로 (PNG/JPG/SVG/WEBP/GIF/BMP)")
         });
+        let editor_color_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("#rrggbb · rgb() · rgba()"));
+        subscriptions.push(cx.subscribe_in(
+            &editor_color_input,
+            window,
+            |this: &mut Self, _input, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.editor_apply_color_token(window, cx);
+                }
+            },
+        ));
         subscriptions.push(cx.subscribe_in(
             &editor_element_id_input,
             window,
@@ -577,6 +590,7 @@ impl MomsoryApp {
             editor_fallback_input,
             editor_element_id_input,
             editor_resource_path_input,
+            editor_color_input,
             editor_syncing_inputs: false,
             editor_canvas_drag: None,
             track_menu: None,
@@ -1313,9 +1327,11 @@ impl MomsoryApp {
             skin: draft.clone(),
             assets: assets.clone(),
         };
+        let selected_color = draft.theme.colors.keys().next().cloned();
         self.editor = Some(SkinEditorState {
             draft,
             selected_id,
+            selected_color,
             assets,
             preview_skin: LoadedSkin::from_bundle(preview_bundle),
             zoom: 1.0,
@@ -1366,6 +1382,17 @@ impl MomsoryApp {
             .as_deref()
             .unwrap_or_default()
             .to_string();
+        let color_selected = editor
+            .selected_color
+            .as_deref()
+            .filter(|token| editor.draft.theme.colors.contains_key(*token))
+            .map(str::to_string)
+            .or_else(|| editor.draft.theme.colors.keys().next().cloned());
+        let color_value = color_selected
+            .as_deref()
+            .and_then(|token| editor.draft.theme.colors.get(token))
+            .cloned()
+            .unwrap_or_default();
         self.editor_syncing_inputs = true;
         self.editor_name_input
             .update(cx, |input, cx| input.set_value(name, window, cx));
@@ -1377,7 +1404,12 @@ impl MomsoryApp {
             .update(cx, |input, cx| input.set_value(text, window, cx));
         self.editor_fallback_input
             .update(cx, |input, cx| input.set_value(fallback, window, cx));
+        self.editor_color_input
+            .update(cx, |input, cx| input.set_value(color_value, window, cx));
         self.editor_syncing_inputs = false;
+        if let Some(editor) = self.editor.as_mut() {
+            editor.selected_color = color_selected;
+        }
     }
 
     fn editor_set_text_field(&mut self, value: String, is_text: bool, cx: &mut Context<Self>) {
@@ -2014,6 +2046,306 @@ impl MomsoryApp {
             }
         }
         cx.notify();
+    }
+
+    fn editor_select_color(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editor) = self.editor.as_mut() {
+            if editor.draft.theme.colors.contains_key(&name) {
+                editor.selected_color = Some(name);
+                editor.error = None;
+            }
+        }
+        self.sync_editor_inputs(window, cx);
+        cx.notify();
+    }
+
+    fn editor_apply_color_token(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let value = self.editor_color_input.read(cx).value().trim().to_string();
+        let Some(editor) = self.editor.as_ref() else {
+            return;
+        };
+        let Some(token) = editor.selected_color.clone() else {
+            if let Some(editor) = self.editor.as_mut() {
+                editor.error =
+                    Some("먼저 편집할 색상 토큰을 선택하거나 + 색상으로 추가하세요".to_string());
+            }
+            cx.notify();
+            return;
+        };
+        if !valid_skin_color(&value) {
+            if let Some(editor) = self.editor.as_mut() {
+                editor.error = Some(format!(
+                    "색상 값이 올바르지 않습니다: '{value}' — #rgb, #rrggbb, #rrggbbaa, rgb(), rgba()"
+                ));
+            }
+            cx.notify();
+            return;
+        }
+        if editor.draft.theme.colors.get(&token).map(String::as_str) == Some(value.as_str()) {
+            if let Some(editor) = self.editor.as_mut() {
+                editor.error = None;
+            }
+            cx.notify();
+            return;
+        }
+        self.editor_push_undo();
+        if let Some(editor) = self.editor.as_mut() {
+            editor
+                .draft
+                .theme
+                .colors
+                .insert(token.clone(), value.clone());
+            editor.error = None;
+        }
+        self.sync_editor_inputs(window, cx);
+        self.notice = Some(format!("테마 색상 변경: {token} = {value}"));
+        cx.notify();
+    }
+
+    fn editor_add_color_token(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.as_ref() else {
+            return;
+        };
+        let mut index = 1usize;
+        let name = loop {
+            let candidate = format!("color-{index}");
+            if !editor.draft.theme.colors.contains_key(&candidate) {
+                break candidate;
+            }
+            index += 1;
+            if index > 9_999 {
+                return;
+            }
+        };
+        self.editor_push_undo();
+        if let Some(editor) = self.editor.as_mut() {
+            editor
+                .draft
+                .theme
+                .colors
+                .insert(name.clone(), "#ffa42b".to_string());
+            editor.selected_color = Some(name.clone());
+            editor.error = None;
+        }
+        self.sync_editor_inputs(window, cx);
+        self.notice = Some(format!("테마 색상 추가: {name}"));
+        cx.notify();
+    }
+
+    fn editor_delete_color_token(
+        &mut self,
+        token: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.editor.as_ref() else {
+            return;
+        };
+        if !editor.draft.theme.colors.contains_key(token) {
+            return;
+        }
+        let usage = color_token_usage_count(&editor.draft.elements, token);
+        if usage > 0 {
+            if let Some(editor) = self.editor.as_mut() {
+                editor.error = Some(format!(
+                    "'{token}' 색상은 요소 {usage}개에서 사용 중이라 삭제할 수 없습니다"
+                ));
+            }
+            cx.notify();
+            return;
+        }
+        self.editor_push_undo();
+        if let Some(editor) = self.editor.as_mut() {
+            editor.draft.theme.colors.remove(token);
+            if editor.selected_color.as_deref() == Some(token) {
+                editor.selected_color = None;
+            }
+            editor.error = None;
+        }
+        self.sync_editor_inputs(window, cx);
+        self.notice = Some(format!("테마 색상 삭제: {token}"));
+        cx.notify();
+    }
+
+    fn editor_theme_colors_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = *self.palette();
+        let Some(editor) = self.editor.as_ref() else {
+            return div().into_any_element();
+        };
+        let draft = &editor.draft;
+        let selected = editor.selected_color.clone();
+        let tokens: Vec<(String, String)> = draft
+            .theme
+            .colors
+            .iter()
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect();
+        let mut chips: Vec<AnyElement> = Vec::new();
+        for (name, _) in &tokens {
+            let active = selected.as_deref() == Some(name.as_str());
+            let swatch = resolve_color(draft, Some(name.as_str()), c(p.panel_alt));
+            let name_click = name.clone();
+            chips.push(
+                h_flex()
+                    .id(SharedString::from(format!("ed-color-token-{name}")))
+                    .gap(px(4.))
+                    .items_center()
+                    .px(px(5.))
+                    .py(px(3.))
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .bg(if active { c(p.border) } else { c(p.panel_alt) })
+                    .border_1()
+                    .border_color(if active {
+                        c(p.accent)
+                    } else {
+                        c(p.border_soft)
+                    })
+                    .hover(|style| style.border_color(c(p.accent)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.editor_select_color(name_click.clone(), window, cx);
+                    }))
+                    .child(
+                        div()
+                            .size(px(10.))
+                            .flex_none()
+                            .rounded(px(3.))
+                            .bg(swatch)
+                            .border_1()
+                            .border_color(c(p.border)),
+                    )
+                    .child(
+                        div()
+                            .font_family("Cascadia Mono")
+                            .text_size(px(9.))
+                            .text_color(if active { c(p.text) } else { c(p.muted) })
+                            .child(name.clone()),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let editor_row: AnyElement = match selected.as_deref().and_then(|name| {
+            draft
+                .theme
+                .colors
+                .get(name)
+                .map(|value| (name.to_string(), value.clone()))
+        }) {
+            Some((token, value)) => {
+                let usage = color_token_usage_count(&draft.elements, &token);
+                let preview = parse_css_color(&value).unwrap_or(c(p.panel_alt));
+                let token_delete = token.clone();
+                v_flex()
+                    .gap(px(4.))
+                    .child(
+                        h_flex()
+                            .gap(px(6.))
+                            .items_center()
+                            .child(
+                                div()
+                                    .size(px(22.))
+                                    .flex_none()
+                                    .rounded(px(6.))
+                                    .bg(preview)
+                                    .border_1()
+                                    .border_color(c(p.border)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .truncate()
+                                    .font_family("Cascadia Mono")
+                                    .text_size(px(10.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(c(p.text))
+                                    .child(token.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(9.))
+                            .text_color(c(p.dim))
+                            .child(if usage > 0 {
+                                format!("{token} · 요소 {usage}개에서 사용 중")
+                            } else {
+                                format!("{token} · 사용 중인 요소 없음 (삭제 가능)")
+                            }),
+                    )
+                    .child(
+                        div()
+                            .rounded(px(7.))
+                            .bg(c(p.panel_alt))
+                            .border_1()
+                            .border_color(c(p.border_soft))
+                            .child(Input::new(&self.editor_color_input).cleanable(true)),
+                    )
+                    .child(
+                        h_flex()
+                            .gap(px(4.))
+                            .child(self.editor_action_button_window(
+                                "ed-color-apply".to_string(),
+                                "색상 적용",
+                                true,
+                                cx,
+                                |this, window, cx| this.editor_apply_color_token(window, cx),
+                            ))
+                            .child(self.editor_action_button_window(
+                                "ed-color-delete".to_string(),
+                                "색상 삭제",
+                                false,
+                                cx,
+                                move |this, window, cx| {
+                                    this.editor_delete_color_token(&token_delete, window, cx)
+                                },
+                            )),
+                    )
+                    .into_any_element()
+            }
+            None => div()
+                .text_size(px(10.))
+                .text_color(c(p.dim))
+                .child("색상 토큰을 선택하거나 + 색상으로 새 토큰을 추가하세요.")
+                .into_any_element(),
+        };
+        v_flex()
+            .w_full()
+            .gap(px(6.))
+            .pt(px(8.))
+            .border_t_1()
+            .border_color(c(p.border_soft))
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(c(p.text))
+                            .child("테마 색상"),
+                    )
+                    .child(div().flex_1())
+                    .child(self.editor_action_button_window(
+                        "ed-color-add".to_string(),
+                        "+ 색상",
+                        false,
+                        cx,
+                        |this, window, cx| this.editor_add_color_token(window, cx),
+                    )),
+            )
+            .child(editor_row)
+            .when(!chips.is_empty(), |el| {
+                el.child(
+                    div()
+                        .id("editor-color-list")
+                        .w_full()
+                        .max_h(px(150.))
+                        .overflow_y_scroll()
+                        .child(h_flex().flex_wrap().gap(px(4.)).children(chips)),
+                )
+            })
+            .into_any_element()
     }
 
     fn editor_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2902,10 +3234,15 @@ impl MomsoryApp {
     fn editor_inspector(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = *self.palette();
         let Some(element) = self.editor_selected() else {
-            return div()
-                .text_size(px(11.5))
-                .text_color(c(p.muted))
-                .child("왼쪽 레이어 목록에서 요소를 선택하세요.")
+            return v_flex()
+                .gap(px(9.))
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(c(p.muted))
+                        .child("왼쪽 레이어 목록에서 요소를 선택하세요."),
+                )
+                .child(self.editor_theme_colors_section(cx))
                 .into_any_element();
         };
         let kind = element_type_name(element);
@@ -3312,6 +3649,7 @@ impl MomsoryApp {
                 .child("변경은 초안에만 적용됩니다. '복사본으로 저장'을 누르면 검증 후 새 사용자 스킨으로 저장하고 활성화합니다.")
                 .into_any_element(),
         );
+        rows.push(self.editor_theme_colors_section(cx));
         v_flex().gap(px(9.)).children(rows).into_any_element()
     }
 
@@ -11850,6 +12188,65 @@ fn reorder_path_order(order: &[String], dragged: &str, target: &str) -> Option<V
     Some(next)
 }
 
+fn valid_skin_color(value: &str) -> bool {
+    let trimmed = value.trim();
+    !trimmed.is_empty() && parse_css_color(trimmed).is_some()
+}
+
+/// Number of element color slots that reference `token` (Image color tokens,
+/// text color, slider track/fill/thumb colors, spectrum/VU meter colors).
+fn color_token_usage_count(elements: &[Element], token: &str) -> usize {
+    let is_token = |value: Option<&str>| value.is_some_and(|value| value == token);
+    elements
+        .iter()
+        .map(|element| match element {
+            Element::Image(item) => {
+                usize::from(item.color.as_deref() == Some(token))
+                    + usize::from(item.color_playing.as_deref() == Some(token))
+                    + usize::from(item.color_paused.as_deref() == Some(token))
+            }
+            Element::Text(item) => usize::from(is_token(
+                item.style.as_ref().and_then(|style| style.color.as_deref()),
+            )),
+            Element::Slider(item) | Element::SeekBar(item) | Element::Knob(item) => item
+                .style
+                .as_ref()
+                .map(|style| {
+                    usize::from(is_token(style.track_color.as_deref()))
+                        + usize::from(is_token(style.fill_color.as_deref()))
+                        + usize::from(is_token(style.thumb_color.as_deref()))
+                })
+                .unwrap_or(0),
+            Element::Spectrum(item) => item
+                .style
+                .as_ref()
+                .map(|style| {
+                    usize::from(is_token(style.low_color.as_deref()))
+                        + usize::from(is_token(style.high_color.as_deref()))
+                })
+                .unwrap_or(0),
+            Element::VuMeter(item) => item
+                .style
+                .as_ref()
+                .map(|style| {
+                    [
+                        style.low_color.as_deref(),
+                        style.mid_color.as_deref(),
+                        style.high_color.as_deref(),
+                        style.off_color.as_deref(),
+                        style.peak_color.as_deref(),
+                    ]
+                    .into_iter()
+                    .filter(|value| is_token(*value))
+                    .count()
+                })
+                .unwrap_or(0),
+            Element::Container(item) => color_token_usage_count(&item.children, token),
+            _ => 0,
+        })
+        .sum()
+}
+
 fn unique_element_id(elements: &[Element], prefix: &str) -> String {
     for index in 1..10_000 {
         let candidate = format!("{prefix}-{index}");
@@ -12111,14 +12508,15 @@ pub fn run(core: AppCore, settings_root: PathBuf, default_dir: PathBuf) {
 mod tests {
     use super::{
         AppearanceScope, AppearanceSettings, EQ_PRESETS, TRACK_COLOR_PRESETS, absolute_rect_for,
-        appearance_color_key, appearance_target, clamp_menu_position, contains_animator,
-        create_default_element, custom_track_color_luminance, cycle_name, duplicate_element,
-        editor_parent_size, element_type_name, eq_preset_for, explorer_select_arg, find_element,
-        find_element_mut, flatten_editor_elements, format_appearance_size, format_gain,
-        format_param_value, group_reorder_swaps, move_element_in_z, normalize_hex_input,
-        parse_css_color, remove_element, rename_element, reorder_folder_order, reorder_path_order,
-        replacement_asset_src, scale_skin_preview, unique_element_id, unique_skin_copy_id,
-        unique_skin_copy_name, valid_element_id,
+        appearance_color_key, appearance_target, clamp_menu_position, color_token_usage_count,
+        contains_animator, create_default_element, custom_track_color_luminance, cycle_name,
+        duplicate_element, editor_parent_size, element_type_name, eq_preset_for,
+        explorer_select_arg, find_element, find_element_mut, flatten_editor_elements,
+        format_appearance_size, format_gain, format_param_value, group_reorder_swaps,
+        move_element_in_z, normalize_hex_input, parse_css_color, remove_element, rename_element,
+        reorder_folder_order, reorder_path_order, replacement_asset_src, scale_skin_preview,
+        unique_element_id, unique_skin_copy_id, unique_skin_copy_name, valid_element_id,
+        valid_skin_color,
     };
     use skin_core::{Element, Skin as SkinModel};
 
@@ -12656,5 +13054,52 @@ mod tests {
         assert_eq!(reorder_path_order(&order, "A", "A"), None);
         assert_eq!(reorder_path_order(&order, "A", "Z"), None);
         assert_eq!(reorder_path_order(&order, "Z", "A"), None);
+    }
+    #[test]
+    fn skin_theme_color_helpers_validate_and_count_usage() {
+        assert!(valid_skin_color("#abc"));
+        assert!(valid_skin_color("#A1B2C3"));
+        assert!(valid_skin_color("#11223344"));
+        assert!(valid_skin_color("rgb(255, 0, 128)"));
+        assert!(valid_skin_color("rgba(10, 20, 30, 0.5)"));
+        assert!(!valid_skin_color(""));
+        assert!(!valid_skin_color("red"));
+        assert!(!valid_skin_color("#12"));
+        assert!(!valid_skin_color("rgb(nope)"));
+
+        let skin: SkinModel = serde_json::from_str(
+            r##"{
+                "formatVersion": 1,
+                "id": "usage-sample",
+                "name": "Usage Sample",
+                "size": { "width": 200, "height": 100 },
+                "theme": { "colors": { "accent": "#ff8800", "hot": "#112233" }, "fonts": {} },
+                "elements": [
+                    { "type": "Image", "id": "img", "rect": [0, 0, 20, 20], "color": "accent", "colorPlaying": "accent", "colorPaused": "hot" },
+                    {
+                        "type": "Container", "id": "box", "rect": [0, 0, 200, 100],
+                        "children": [
+                            { "type": "Text", "id": "t", "rect": [0, 0, 50, 20], "style": { "color": "accent" } },
+                            { "type": "Text", "id": "literal", "rect": [0, 20, 50, 20], "style": { "color": "#ffffff" } },
+                            { "type": "Slider", "id": "s", "rect": [0, 40, 80, 12], "bind": "player.volume", "action": "player.setVolume", "style": { "trackColor": "accent", "fillColor": "hot", "thumbColor": "#fff" } },
+                            { "type": "Spectrum", "id": "sp", "rect": [0, 50, 80, 20], "style": { "lowColor": "accent", "highColor": "hot" } }
+                        ]
+                    },
+                    { "type": "VuMeter", "id": "vu", "rect": [0, 70, 80, 10], "style": { "lowColor": "accent", "midColor": "hot", "highColor": "accent", "offColor": "off", "peakColor": "accent" } }
+                ]
+            }"##,
+        )
+        .expect("usage skin");
+        // img color + colorPlaying (2), text (1), slider track (1),
+        // spectrum low (1), VU low + high + peak (3)
+        assert_eq!(color_token_usage_count(&skin.elements, "accent"), 8);
+        // img colorPaused (1), slider fill (1), spectrum high (1), VU mid (1)
+        assert_eq!(color_token_usage_count(&skin.elements, "hot"), 4);
+        assert_eq!(color_token_usage_count(&skin.elements, "off"), 1);
+        assert_eq!(color_token_usage_count(&skin.elements, "unused"), 0);
+        // Raw string equality is used: token names are kebab-case, so literal
+        // colors never collide with a token name.
+        assert_eq!(color_token_usage_count(&skin.elements, "#fff"), 1);
+        assert_eq!(color_token_usage_count(&skin.elements, "#ffffff"), 1);
     }
 }
