@@ -1564,6 +1564,79 @@ fn search_queue_and_sort_queue_work_together() {
 }
 
 #[test]
+fn smart_playlist_rename_validates_collisions_and_persists() {
+    let root = std::env::temp_dir().join(format!(
+        "momsory-smart-rename-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    ));
+    let config = root.join("config").join("settings.json");
+    let mut core = AppCore::new(Some(config.clone())).expect("audio device is required");
+    core.save_smart_playlist("Rock 90s", "folder:rock")
+        .expect("save rock");
+    core.save_smart_playlist("Chill", "folder:chill")
+        .expect("save chill");
+
+    // Unknown old name, empty/too long new names and collisions are rejected.
+    assert!(core.rename_smart_playlist("Missing", "New").is_err());
+    assert!(core.rename_smart_playlist("Rock 90s", "   ").is_err());
+    assert!(core
+        .rename_smart_playlist("Rock 90s", &"x".repeat(41))
+        .is_err());
+    assert!(core.rename_smart_playlist("Rock 90s", "chill").is_err());
+    assert_eq!(core.state().smart_playlists.len(), 2);
+
+    // Renaming keeps the query and position; only the name changes.
+    let renamed = core
+        .rename_smart_playlist("Rock 90s", "  Classic Rock  ")
+        .expect("rename");
+    assert_eq!(
+        renamed,
+        vec![
+            SmartPlaylist {
+                name: "Classic Rock".to_string(),
+                query: "folder:rock".to_string(),
+            },
+            SmartPlaylist {
+                name: "Chill".to_string(),
+                query: "folder:chill".to_string(),
+            },
+        ]
+    );
+    assert_eq!(core.state().smart_playlists, renamed);
+    // Case-only rename updates the stored casing.
+    let recased = core
+        .rename_smart_playlist("classic rock", "classic rock")
+        .expect("recase");
+    assert_eq!(recased[0].name, "classic rock");
+    // Saving with an existing name still overwrites its query.
+    let overwritten = core
+        .save_smart_playlist("CHILL", "artist:chill -ext:mid")
+        .expect("overwrite");
+    assert_eq!(overwritten[1].query, "artist:chill -ext:mid");
+
+    // Persisted names/queries survive a restart.
+    let reopened = AppCore::new(Some(config)).expect("reopen");
+    assert_eq!(
+        reopened.state().smart_playlists,
+        vec![
+            SmartPlaylist {
+                name: "classic rock".to_string(),
+                query: "folder:rock".to_string(),
+            },
+            SmartPlaylist {
+                name: "CHILL".to_string(),
+                query: "artist:chill -ext:mid".to_string(),
+            },
+        ]
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn smart_playlists_save_overwrite_delete_and_persist() {
     let root = std::env::temp_dir().join(format!(
         "momsory-smart-playlist-test-{}-{}",

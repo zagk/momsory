@@ -3215,6 +3215,49 @@ impl AppCore {
         Ok(self.settings.smart_playlists.clone())
     }
 
+    /// Renames a smart playlist (case-insensitive lookup). The new name must be
+    /// non-empty, at most 40 characters and not collide with another saved name;
+    /// the query and list position are preserved.
+    pub fn rename_smart_playlist(
+        &mut self,
+        old_name: &str,
+        new_name: &str,
+    ) -> Result<Vec<SmartPlaylist>, String> {
+        let new_name = new_name.trim();
+        if new_name.is_empty() {
+            return Err("스마트 재생목록 이름을 입력하세요".to_string());
+        }
+        if new_name.chars().count() > 40 {
+            return Err("스마트 재생목록 이름은 40자 이하여야 합니다".to_string());
+        }
+        let Some(index) = self
+            .settings
+            .smart_playlists
+            .iter()
+            .position(|item| item.name.eq_ignore_ascii_case(old_name))
+        else {
+            return Err(format!("스마트 재생목록을 찾을 수 없습니다: {old_name}"));
+        };
+        if self
+            .settings
+            .smart_playlists
+            .iter()
+            .enumerate()
+            .any(|(other, item)| other != index && item.name.eq_ignore_ascii_case(new_name))
+        {
+            return Err(format!(
+                "같은 이름의 스마트 재생목록이 이미 있습니다: {new_name}"
+            ));
+        }
+        if self.settings.smart_playlists[index].name == new_name {
+            return Ok(self.settings.smart_playlists.clone());
+        }
+        self.settings.smart_playlists[index].name = new_name.to_string();
+        self.state_dirty = true;
+        self.save_settings();
+        Ok(self.settings.smart_playlists.clone())
+    }
+
     /// Deletes the smart playlist with this name (case-insensitive; missing = no-op).
     pub fn delete_smart_playlist(&mut self, name: &str) -> Result<(), String> {
         let before = self.settings.smart_playlists.len();

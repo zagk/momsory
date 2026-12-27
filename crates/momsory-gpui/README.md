@@ -84,8 +84,14 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     name is overwritten), lists saved queries with an active highlight, click
     to apply (fills the search box), `⟳` on a row whose query differs from the
     current search overwrites that playlist with the current query
-    (`overwrite_smart_playlist`), `✕` deletes (`delete_smart_playlist`);
-    persisted in `smartPlaylists`
+    (`overwrite_smart_playlist`), the pen button starts **rename mode**
+    (`이름 변경 중: <old>` + input prefilled with the old name, `이름 저장`
+    (`smart-rename-save`) / `취소`; Enter also saves): `rename_smart_playlist`
+    validates empty/over-40-char names and case-insensitive collisions, keeps
+    the query and list position, updates casing on a case-only rename, persists
+    to `smartPlaylists` and shows `스마트 재생목록 이름 변경: old → new`;
+    closing the menu, applying a query or deleting the renamed entry cancels
+    rename mode, `✕` deletes (`delete_smart_playlist`)
   - **M3U menu** (`…` button): editable path input (defaults to
     `<config dir>/playlists/momsory.m3u`) with `M3U 저장` / `M3U 열기`
     (`AppCore::export_m3u` / `import_m3u`), Enter opens, plus the remembered
@@ -347,8 +353,7 @@ cover-heavy libraries.
   (reset when playback starts) instead of a per-element timer
 - Library grid view is folder-only (track reorder applies to the list and
   thumbnail-track views); playlist search results are always shown as a flat
-  list, and smart playlists have no separate rename prompt (save under a new
-  name + delete, or overwrite the query with `⟳`)
+  list
 - M3U pick/save through a native file dialog (the M3U menu uses an editable
   path input today)
 - Options extras: update dialog; music folders are added through a path input
@@ -475,9 +480,8 @@ permissions and screenshots before install.
 
 1. Skin Maker polish (multi-select/canvas pan, per-element literal color entry,
    token/resource rename) and optional Knob keyboard focus.
-2. Smart-playlist rename prompt and remaining playlist/queue polish.
-3. Visualizer plugin host, update dialog and tray/single-instance/auto-updater/
+2. Visualizer plugin host, update dialog and tray/single-instance/auto-updater/
    SMTC integrations.
-4. Theme JSON GitHub Pages gallery (single-slot overrides and font mixing are
+3. Theme JSON GitHub Pages gallery (single-slot overrides and font mixing are
    optional follow-ups).
-5. Plugin market (index, install, update, permissions).
+4. Plugin market (index, install, update, permissions).

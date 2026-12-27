@@ -235,6 +235,7 @@ pub struct MomsoryApp {
     smart_name_input: Entity<InputState>,
     queue_sort_open: bool,
     smart_menu_open: bool,
+    smart_rename_target: Option<String>,
     queue_sort_descending: bool,
     queue_sort_key: Option<SortKey>,
     eq_open: bool,
@@ -625,6 +626,7 @@ impl MomsoryApp {
             smart_name_input,
             queue_sort_open: false,
             smart_menu_open: false,
+            smart_rename_target: None,
             queue_sort_descending: false,
             queue_sort_key: None,
             eq_open: false,
@@ -9016,6 +9018,8 @@ impl MomsoryApp {
             self.queue_menu_open = false;
             self.queue_sort_open = false;
             self.state = self.core.state();
+        } else {
+            self.smart_rename_target = None;
         }
         cx.notify();
     }
@@ -9052,11 +9056,47 @@ impl MomsoryApp {
         });
         self.queue_query = query;
         self.smart_menu_open = false;
+        self.smart_rename_target = None;
+        cx.notify();
+    }
+
+    fn begin_rename_smart_playlist(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.smart_rename_target = Some(name.to_string());
+        self.smart_menu_open = true;
+        self.smart_name_input.update(cx, |input, cx| {
+            input.set_value(name.to_string(), window, cx)
+        });
+        cx.notify();
+    }
+
+    fn cancel_smart_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.smart_rename_target = None;
+        self.smart_name_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
         cx.notify();
     }
 
     fn save_smart_playlist(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.smart_name_input.read(cx).value().trim().to_string();
+        if let Some(old_name) = self.smart_rename_target.clone() {
+            match self.core.rename_smart_playlist(&old_name, &name) {
+                Ok(_) => {
+                    self.state = self.core.state();
+                    self.smart_rename_target = None;
+                    self.smart_name_input
+                        .update(cx, |input, cx| input.set_value("", window, cx));
+                    self.notice = Some(format!("스마트 재생목록 이름 변경: {old_name} → {name}"));
+                }
+                Err(error) => self.notice = Some(error),
+            }
+            cx.notify();
+            return;
+        }
         let query = self.queue_query.trim().to_string();
         match self.core.save_smart_playlist(&name, &query) {
             Ok(_) => {
@@ -9074,6 +9114,13 @@ impl MomsoryApp {
         match self.core.delete_smart_playlist(name) {
             Ok(()) => {
                 self.state = self.core.state();
+                if self
+                    .smart_rename_target
+                    .as_deref()
+                    .is_some_and(|target| target.eq_ignore_ascii_case(name))
+                {
+                    self.smart_rename_target = None;
+                }
                 self.notice = Some(format!("스마트 재생목록 삭제: {name}"));
             }
             Err(error) => self.notice = Some(error),
@@ -9240,10 +9287,16 @@ impl MomsoryApp {
                     .into_any_element(),
             );
         }
+        let rename_target = self.smart_rename_target.clone();
         for (index, item) in items.iter().enumerate() {
             let query_apply = item.query.clone();
             let name_delete = item.name.clone();
-            let active = !active_query.is_empty() && item.query.trim() == active_query;
+            let name_rename = item.name.clone();
+            let renaming = rename_target
+                .as_deref()
+                .is_some_and(|target| target.eq_ignore_ascii_case(&item.name));
+            let active =
+                renaming || (!active_query.is_empty() && item.query.trim() == active_query);
             rows.push(
                 h_flex()
                     .w_full()
@@ -9296,6 +9349,26 @@ impl MomsoryApp {
                                 el.child(div().size(px(6.)).rounded_full().bg(c(p.accent)))
                             }),
                     )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("smart-rename-{index}")))
+                            .size(px(22.))
+                            .flex_none()
+                            .rounded(px(6.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|style| style.bg(c(p.cover_bg)))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.begin_rename_smart_playlist(&name_rename, window, cx);
+                            }))
+                            .child(
+                                Icon::new(IconName::FilePenLine)
+                                    .size(px(11.))
+                                    .text_color(c(p.muted)),
+                            ),
+                    )
                     .when(
                         !active_query.is_empty() && item.query.trim() != active_query.as_str(),
                         |el| {
@@ -9343,7 +9416,46 @@ impl MomsoryApp {
                     .into_any_element(),
             );
         }
-        let save_area: AnyElement = if active_query.is_empty() {
+        let save_area: AnyElement = if let Some(old_name) = self.smart_rename_target.clone() {
+            v_flex()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .px(px(2.))
+                        .text_size(px(10.))
+                        .text_color(c(p.muted))
+                        .child(format!("이름 변경 중: {old_name}")),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap(px(6.))
+                        .items_center()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .rounded(px(8.))
+                                .bg(c(p.panel))
+                                .child(Input::new(&self.smart_name_input).cleanable(true)),
+                        )
+                        .child(self.editor_action_button_window(
+                            "smart-rename-save".to_string(),
+                            "이름 저장",
+                            true,
+                            cx,
+                            |this, window, cx| this.save_smart_playlist(window, cx),
+                        ))
+                        .child(self.editor_action_button_window(
+                            "smart-rename-cancel".to_string(),
+                            "취소",
+                            false,
+                            cx,
+                            |this, window, cx| this.cancel_smart_rename(window, cx),
+                        )),
+                )
+                .into_any_element()
+        } else if active_query.is_empty() {
             div()
                 .px(px(2.))
                 .text_size(px(10.))
