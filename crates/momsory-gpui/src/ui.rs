@@ -216,6 +216,8 @@ pub struct MomsoryApp {
     editor_resource_path_input: Entity<InputState>,
     editor_color_input: Entity<InputState>,
     editor_new_resource_input: Entity<InputState>,
+    editor_color_name_input: Entity<InputState>,
+    editor_resource_name_input: Entity<InputState>,
     editor_syncing_inputs: bool,
     editor_canvas_drag: Option<EditorCanvasDrag>,
     track_menu: Option<TrackMenuState>,
@@ -429,6 +431,28 @@ impl MomsoryApp {
                 }
             },
         ));
+        let editor_color_name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("색상 토큰 이름"));
+        subscriptions.push(cx.subscribe_in(
+            &editor_color_name_input,
+            window,
+            |this: &mut Self, _input, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.editor_rename_color_token(window, cx);
+                }
+            },
+        ));
+        let editor_resource_name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("리소스 키 이름"));
+        subscriptions.push(cx.subscribe_in(
+            &editor_resource_name_input,
+            window,
+            |this: &mut Self, _input, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.editor_rename_resource(window, cx);
+                }
+            },
+        ));
         subscriptions.push(cx.subscribe_in(
             &editor_element_id_input,
             window,
@@ -607,6 +631,8 @@ impl MomsoryApp {
             editor_resource_path_input,
             editor_color_input,
             editor_new_resource_input,
+            editor_color_name_input,
+            editor_resource_name_input,
             editor_syncing_inputs: false,
             editor_canvas_drag: None,
             track_menu: None,
@@ -1418,6 +1444,8 @@ impl MomsoryApp {
             .filter(|key| editor.draft.resources.contains_key(*key))
             .map(str::to_string)
             .or_else(|| editor.draft.resources.keys().next().cloned());
+        let color_name_value = color_selected.clone().unwrap_or_default();
+        let resource_name_value = resource_selected.clone().unwrap_or_default();
         self.editor_syncing_inputs = true;
         self.editor_name_input
             .update(cx, |input, cx| input.set_value(name, window, cx));
@@ -1431,6 +1459,12 @@ impl MomsoryApp {
             .update(cx, |input, cx| input.set_value(fallback, window, cx));
         self.editor_color_input
             .update(cx, |input, cx| input.set_value(color_value, window, cx));
+        self.editor_color_name_input.update(cx, |input, cx| {
+            input.set_value(color_name_value, window, cx)
+        });
+        self.editor_resource_name_input.update(cx, |input, cx| {
+            input.set_value(resource_name_value, window, cx)
+        });
         self.editor_syncing_inputs = false;
         if let Some(editor) = self.editor.as_mut() {
             editor.selected_color = color_selected;
@@ -2299,6 +2333,30 @@ impl MomsoryApp {
                             }),
                     )
                     .child(
+                        h_flex()
+                            .gap(px(4.))
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .rounded(px(7.))
+                                    .bg(c(p.panel_alt))
+                                    .border_1()
+                                    .border_color(c(p.border_soft))
+                                    .child(
+                                        Input::new(&self.editor_color_name_input).cleanable(false),
+                                    ),
+                            )
+                            .child(self.editor_action_button_window(
+                                "ed-color-rename".to_string(),
+                                "이름",
+                                false,
+                                cx,
+                                |this, window, cx| this.editor_rename_color_token(window, cx),
+                            )),
+                    )
+                    .child(
                         div()
                             .rounded(px(7.))
                             .bg(c(p.panel_alt))
@@ -2591,6 +2649,31 @@ impl MomsoryApp {
                                 "사용 중인 요소 없음 (삭제 가능)".to_string()
                             }),
                     )
+                    .child(
+                        h_flex()
+                            .gap(px(4.))
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .rounded(px(7.))
+                                    .bg(c(p.panel_alt))
+                                    .border_1()
+                                    .border_color(c(p.border_soft))
+                                    .child(
+                                        Input::new(&self.editor_resource_name_input)
+                                            .cleanable(false),
+                                    ),
+                            )
+                            .child(self.editor_action_button_window(
+                                "ed-resource-rename".to_string(),
+                                "이름",
+                                false,
+                                cx,
+                                |this, window, cx| this.editor_rename_resource(window, cx),
+                            )),
+                    )
                     .child(self.editor_action_button_window(
                         "ed-resource-delete".to_string(),
                         "리소스 삭제",
@@ -2661,6 +2744,122 @@ impl MomsoryApp {
             .child(selected_info)
             .child(chips_box)
             .into_any_element()
+    }
+
+    fn editor_rename_color_token(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self
+            .editor_color_name_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let Some(editor) = self.editor.as_ref() else {
+            return;
+        };
+        let Some(old) = editor.selected_color.clone() else {
+            if let Some(editor) = self.editor.as_mut() {
+                editor.error = Some("이름을 변경할 색상 토큰을 먼저 선택하세요".to_string());
+            }
+            cx.notify();
+            return;
+        };
+        if raw == old {
+            if let Some(editor) = self.editor.as_mut() {
+                editor.error = None;
+            }
+            cx.notify();
+            return;
+        }
+        if !valid_element_id(&raw) {
+            if let Some(editor) = self.editor.as_mut() {
+                editor.error = Some(format!(
+                    "색상 토큰 이름이 올바르지 않습니다: '{raw}' — 소문자·숫자·- (1~64자, 앞뒤/연속 - 불가)"
+                ));
+            }
+            cx.notify();
+            return;
+        }
+        if editor.draft.theme.colors.contains_key(&raw) {
+            if let Some(editor) = self.editor.as_mut() {
+                editor.error = Some(format!("이미 같은 색상 토큰이 있습니다: {raw}"));
+            }
+            cx.notify();
+            return;
+        }
+        self.editor_push_undo();
+        let mut updated = 0usize;
+        if let Some(editor) = self.editor.as_mut() {
+            let mut colors = std::mem::take(&mut editor.draft.theme.colors);
+            let value = colors.remove(&old).unwrap_or_default();
+            colors.insert(raw.clone(), value);
+            editor.draft.theme.colors = colors;
+            updated = rename_color_token_refs(&mut editor.draft.elements, &old, &raw);
+            editor.selected_color = Some(raw.clone());
+            editor.error = None;
+        }
+        self.sync_editor_inputs(window, cx);
+        self.notice = Some(format!(
+            "테마 색상 이름 변경: {old} → {raw} (요소 참조 {updated}곳)"
+        ));
+        cx.notify();
+    }
+
+    fn editor_rename_resource(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self
+            .editor_resource_name_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let Some(editor) = self.editor.as_ref() else {
+            return;
+        };
+        let Some(old) = editor.selected_resource.clone() else {
+            if let Some(editor) = self.editor.as_mut() {
+                editor.error = Some("이름을 변경할 리소스를 먼저 선택하세요".to_string());
+            }
+            cx.notify();
+            return;
+        };
+        if raw == old {
+            if let Some(editor) = self.editor.as_mut() {
+                editor.error = None;
+            }
+            cx.notify();
+            return;
+        }
+        if !valid_element_id(&raw) {
+            if let Some(editor) = self.editor.as_mut() {
+                editor.error = Some(format!(
+                    "리소스 키 이름이 올바르지 않습니다: '{raw}' — 소문자·숫자·- (1~64자, 앞뒤/연속 - 불가)"
+                ));
+            }
+            cx.notify();
+            return;
+        }
+        if editor.draft.resources.contains_key(&raw) {
+            if let Some(editor) = self.editor.as_mut() {
+                editor.error = Some(format!("이미 같은 리소스 키가 있습니다: {raw}"));
+            }
+            cx.notify();
+            return;
+        }
+        self.editor_push_undo();
+        let mut updated = 0usize;
+        if let Some(editor) = self.editor.as_mut() {
+            if let Some(resource) = editor.draft.resources.remove(&old) {
+                editor.draft.resources.insert(raw.clone(), resource);
+            }
+            updated = rename_resource_refs(&mut editor.draft.elements, &old, &raw);
+            editor.selected_resource = Some(raw.clone());
+            editor.error = None;
+        }
+        self.rebuild_editor_preview();
+        self.sync_editor_inputs(window, cx);
+        self.notice = Some(format!(
+            "리소스 이름 변경: {old} → {raw} (요소 참조 {updated}곳)"
+        ));
+        cx.notify();
     }
 
     fn editor_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -12750,6 +12949,116 @@ fn resource_usage_count(elements: &[Element], key: &str) -> usize {
         .sum()
 }
 
+/// Renames every element color slot that references `old` to `new` and
+/// returns how many slots changed.
+fn rename_color_token_refs(elements: &mut [Element], old: &str, new: &str) -> usize {
+    fn rename(slot: &mut Option<String>, old: &str, new: &str) -> usize {
+        if slot.as_deref() == Some(old) {
+            *slot = Some(new.to_string());
+            1
+        } else {
+            0
+        }
+    }
+    let mut updated = 0usize;
+    for element in elements {
+        match element {
+            Element::Image(item) => {
+                updated += rename(&mut item.color, old, new);
+                updated += rename(&mut item.color_playing, old, new);
+                updated += rename(&mut item.color_paused, old, new);
+            }
+            Element::Text(item) => {
+                if let Some(style) = item.style.as_mut() {
+                    updated += rename(&mut style.color, old, new);
+                }
+            }
+            Element::Slider(item) | Element::SeekBar(item) | Element::Knob(item) => {
+                if let Some(style) = item.style.as_mut() {
+                    updated += rename(&mut style.track_color, old, new);
+                    updated += rename(&mut style.fill_color, old, new);
+                    updated += rename(&mut style.thumb_color, old, new);
+                }
+            }
+            Element::Spectrum(item) => {
+                if let Some(style) = item.style.as_mut() {
+                    updated += rename(&mut style.low_color, old, new);
+                    updated += rename(&mut style.high_color, old, new);
+                }
+            }
+            Element::VuMeter(item) => {
+                if let Some(style) = item.style.as_mut() {
+                    updated += rename(&mut style.low_color, old, new);
+                    updated += rename(&mut style.mid_color, old, new);
+                    updated += rename(&mut style.high_color, old, new);
+                    updated += rename(&mut style.off_color, old, new);
+                    updated += rename(&mut style.peak_color, old, new);
+                }
+            }
+            Element::Container(item) => {
+                updated += rename_color_token_refs(&mut item.children, old, new);
+            }
+            _ => {}
+        }
+    }
+    updated
+}
+
+/// Renames every element resource reference from `old` to `new` and returns
+/// how many slots changed.
+fn rename_resource_refs(elements: &mut [Element], old: &str, new: &str) -> usize {
+    fn rename(slot: &mut Option<String>, old: &str, new: &str) -> usize {
+        if slot.as_deref() == Some(old) {
+            *slot = Some(new.to_string());
+            1
+        } else {
+            0
+        }
+    }
+    let mut updated = 0usize;
+    for element in elements {
+        match element {
+            Element::Image(item) => {
+                updated += rename(&mut item.resource, old, new);
+            }
+            Element::Button(item) => {
+                if item.resource == old {
+                    item.resource = new.to_string();
+                    updated += 1;
+                }
+                updated += rename(&mut item.hover_resource, old, new);
+                updated += rename(&mut item.pressed_resource, old, new);
+                updated += rename(&mut item.disabled_resource, old, new);
+                if let Some(alternate) = item.alternate.as_mut() {
+                    if alternate.resource == old {
+                        alternate.resource = new.to_string();
+                        updated += 1;
+                    }
+                }
+            }
+            Element::Slider(item) | Element::SeekBar(item) | Element::Knob(item) => {
+                if let Some(style) = item.style.as_mut() {
+                    updated += rename(&mut style.track_resource, old, new);
+                    updated += rename(&mut style.fill_resource, old, new);
+                    updated += rename(&mut style.thumb_resource, old, new);
+                    updated += rename(&mut style.cap_resource, old, new);
+                }
+            }
+            Element::Animator(item) => {
+                if item.resource == old {
+                    item.resource = new.to_string();
+                    updated += 1;
+                }
+            }
+            Element::Container(item) => {
+                updated += rename_resource_refs(&mut item.children, old, new);
+            }
+            _ => {}
+        }
+    }
+    updated
+}
+
 fn unique_element_id(elements: &[Element], prefix: &str) -> String {
     for index in 1..10_000 {
         let candidate = format!("{prefix}-{index}");
@@ -13016,10 +13325,11 @@ mod tests {
         duplicate_element, editor_parent_size, element_type_name, eq_preset_for,
         explorer_select_arg, find_element, find_element_mut, flatten_editor_elements,
         format_appearance_size, format_gain, format_param_value, group_reorder_swaps,
-        move_element_in_z, normalize_hex_input, parse_css_color, remove_element, rename_element,
-        reorder_folder_order, reorder_path_order, replacement_asset_src, resource_key_slug,
-        resource_usage_count, scale_skin_preview, unique_element_id, unique_resource_key,
-        unique_skin_copy_id, unique_skin_copy_name, valid_element_id, valid_skin_color,
+        move_element_in_z, normalize_hex_input, parse_css_color, remove_element,
+        rename_color_token_refs, rename_element, rename_resource_refs, reorder_folder_order,
+        reorder_path_order, replacement_asset_src, resource_key_slug, resource_usage_count,
+        scale_skin_preview, unique_element_id, unique_resource_key, unique_skin_copy_id,
+        unique_skin_copy_name, valid_element_id, valid_skin_color,
     };
     use skin_core::{Element, Skin as SkinModel};
 
@@ -13670,5 +13980,70 @@ mod tests {
         assert_eq!(resource_usage_count(&skin.elements, "track"), 1);
         assert_eq!(resource_usage_count(&skin.elements, "strip"), 1);
         assert_eq!(resource_usage_count(&skin.elements, "unused"), 0);
+    }
+    #[test]
+    fn renaming_tokens_and_resources_rewrites_all_element_refs() {
+        let mut skin: SkinModel = serde_json::from_str(
+            r##"{
+                "formatVersion": 1, "id": "rename-sample", "name": "Rename Sample",
+                "size": { "width": 200, "height": 100 },
+                "theme": { "colors": { "accent": "#ff8800", "hot": "#112233" }, "fonts": {} },
+                "resources": {
+                    "logo": { "src": "assets/logo.png" },
+                    "btn": { "src": "assets/btn.svg" },
+                    "btn-hover": { "src": "assets/btn-hover.svg" },
+                    "track": { "src": "assets/track.svg" },
+                    "strip": { "src": "assets/strip.png" }
+                },
+                "elements": [
+                    { "type": "Image", "id": "img", "rect": [0, 0, 20, 20], "resource": "logo", "color": "accent", "colorPlaying": "accent", "colorPaused": "hot" },
+                    {
+                        "type": "Button", "id": "b", "rect": [20, 0, 20, 20],
+                        "resource": "btn", "action": "player.togglePlay", "hoverResource": "btn-hover",
+                        "alternate": { "when": "player.playing", "resource": "logo" }
+                    },
+                    {
+                        "type": "Container", "id": "box", "rect": [0, 0, 200, 100],
+                        "children": [
+                            { "type": "Text", "id": "t", "rect": [0, 0, 50, 20], "style": { "color": "accent" } },
+                            { "type": "Text", "id": "literal", "rect": [0, 20, 50, 20], "style": { "color": "#ffffff" } },
+                            { "type": "Slider", "id": "s", "rect": [0, 40, 80, 12], "bind": "player.volume", "action": "player.setVolume", "style": { "trackColor": "accent", "fillColor": "hot", "thumbColor": "#fff" } },
+                            { "type": "Spectrum", "id": "sp", "rect": [0, 50, 80, 20], "style": { "lowColor": "accent", "highColor": "hot" } },
+                            { "type": "Knob", "id": "k", "rect": [0, 60, 30, 30], "bind": "player.volume", "action": "player.setVolume", "style": { "trackResource": "track", "capResource": "logo" } }
+                        ]
+                    },
+                    { "type": "VuMeter", "id": "vu", "rect": [0, 70, 80, 10], "style": { "lowColor": "accent", "midColor": "hot", "highColor": "accent", "offColor": "off", "peakColor": "accent" } },
+                    { "type": "Animator", "id": "a", "rect": [80, 70, 30, 30], "resource": "strip", "frames": 4 }
+                ]
+            }"##,
+        )
+        .expect("rename skin");
+        let accent_uses = color_token_usage_count(&skin.elements, "accent");
+        assert_eq!(accent_uses, 8);
+        let changed = rename_color_token_refs(&mut skin.elements, "accent", "brand");
+        assert_eq!(changed, accent_uses);
+        assert_eq!(color_token_usage_count(&skin.elements, "accent"), 0);
+        assert_eq!(
+            color_token_usage_count(&skin.elements, "brand"),
+            accent_uses
+        );
+        assert_eq!(color_token_usage_count(&skin.elements, "hot"), 4);
+        assert_eq!(color_token_usage_count(&skin.elements, "#fff"), 1);
+        assert_eq!(color_token_usage_count(&skin.elements, "#ffffff"), 1);
+
+        let logo_uses = resource_usage_count(&skin.elements, "logo");
+        assert_eq!(logo_uses, 3);
+        let changed = rename_resource_refs(&mut skin.elements, "logo", "hero");
+        assert_eq!(changed, logo_uses);
+        assert_eq!(resource_usage_count(&skin.elements, "logo"), 0);
+        assert_eq!(resource_usage_count(&skin.elements, "hero"), logo_uses);
+        assert_eq!(resource_usage_count(&skin.elements, "btn"), 1);
+        assert_eq!(resource_usage_count(&skin.elements, "track"), 1);
+        // No-op / missing renames change nothing.
+        assert_eq!(
+            rename_color_token_refs(&mut skin.elements, "accent", "brand"),
+            0
+        );
+        assert_eq!(rename_resource_refs(&mut skin.elements, "missing", "x"), 0);
     }
 }

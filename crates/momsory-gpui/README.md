@@ -305,8 +305,15 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
       edits update the live skin preview immediately and are one undo step.
       `+ 색상` adds `color-N` (`#ffa42b`) and selects it; `색상 삭제` removes
       unused tokens only (tokens referenced by any Image/Text/Slider/Spectrum/
-      VU meter color slot are refused with the usage count). Saved skin JSON
-      and the undo/redo stack cover all token edits
+      VU meter color slot are refused with the usage count). A rename row
+      under the selected token (input prefilled with the token name + `이름`
+      button, Enter also applies) renames the token: kebab-case validation
+      (1–64 chars), duplicate names rejected, the value and selection follow
+      the new name and every element color reference (`Image` color tokens,
+      `Text` color, `Slider`/`Spectrum`/`VuMeter` style colors) is rewritten
+      with the updated count in the toast (`테마 색상 이름 변경: old → new
+      (요소 참조 N곳)`); one undo step. Saved skin JSON and the undo/redo stack
+      cover all token edits
     - **리소스** manager below the theme colors: paste a new image path
       (`svg/png/jpg/jpeg/webp/gif/bmp`) and press `추가` (or Enter) to add a
       resource — the key is slugged from the file stem (`My Logo.png` →
@@ -319,8 +326,14 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
       unused resources only (references from Image, Button
       default/hover/pressed/disabled/alternate, Slider/SeekBar/Knob
       track/fill/thumb/cap and Animator are counted; used ones show an error
-      banner with the count). Invalid/empty/missing files show the same error
-      handling as replace. Saving writes every resource asset (including
+      banner with the count). A rename row (input prefilled with the selected
+      resource key + `이름` button, Enter also applies) renames the key
+      (`my-key`, kebab-case 1–64 chars, duplicates rejected), rewrites every
+      element reference — Image, Button default/hover/pressed/disabled/
+      alternate, Slider/SeekBar/Knob track/fill/thumb/cap and Animator — and
+      keeps the existing `src`/asset (toast `리소스 이름 변경: old → new (요소
+      참조 N곳)`); one undo step. Invalid/empty/missing files show the same
+      error handling as replace. Saving writes every resource asset (including
       newly added ones) into the user skin folder
     - **"복사본으로 저장"** validates the draft with `skin_core`, writes it to
       `<config dir>/skins/<id>/` via `AppCore::save_user_skin` (new id/name or
@@ -342,8 +355,8 @@ cover-heavy libraries.
 ## Not ported yet
 
 - Skin Maker extras: multi-select and canvas pan, per-element literal color
-  entry (element colors pick theme tokens), renaming color tokens/resources and
-  editing a resource's `src` directly; skin name/id, element id and
+  entry (element colors pick theme tokens) and editing a resource's `src`
+  directly; skin name/id, element id and
   text/fallback input edits are not part of the undo stack, while
   canvas/stepper/toolbar/theme-color/resource edits are
 - Text `letterSpacing` (GPUI 0.3 has no letter-spacing style) and bitmap
@@ -478,8 +491,8 @@ permissions and screenshots before install.
 
 ## Next milestones
 
-1. Skin Maker polish (multi-select/canvas pan, per-element literal color entry,
-   token/resource rename) and optional Knob keyboard focus.
+1. Skin Maker polish (multi-select/canvas pan, per-element literal color entry)
+   and optional Knob keyboard focus.
 2. Visualizer plugin host, update dialog and tray/single-instance/auto-updater/
    SMTC integrations.
 3. Theme JSON GitHub Pages gallery (single-slot overrides and font mixing are
