@@ -150,11 +150,24 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     remove (`remove_source`), and a two-step `모두 제거` (`remove_all_sources`)
   - **환경 설정**: switches for 종료 시 트레이 (`set_close_to_tray`),
     삭제 시 확인 (`set_confirm_delete`), 삭제 시 휴지통 (`set_delete_to_trash`),
-    폴더 변경 감시 (`set_watch_folders`)
+    폴더 변경 감시 (`set_watch_folders`), **Windows 시작 시 자동 실행**
+    (HKCU `Run` value `com.momsory.gpui` pointing at the exe, written/removed
+    with `reg.exe` — the Tauri app's own `com.momsory.desktop` value is never
+    touched; state is queried from the OS when the app starts) and **휴대용
+    저장소** (`set_portable_storage`: copies `settings.json` +
+    `library-index.sqlite3` next to the executable, shows the live storage
+    folder, and removes the exe-folder copies when switched off; `main.rs`
+    resolves `MOMSORY_GPUI_CONFIG` → `<exe dir>/settings.json` (portable) →
+    `%LOCALAPPDATA%\momsory-gpui\settings.json`, keeping user skins in the
+    app-data folder)
   - **화면 설정** (`AppCore::set_appearance`): two cards (라이브러리 /
     재생목록) with `−/+` steppers for 썸네일 크기 (60–160%, step 5), 앨범 제목
     크기 (10–24 px, step 0.5) and 노래 목록 크기 (9–22 px, step 0.5), plus
-    8 color swatches each for 제목 색 and 곡 목록 색 and a `기본값` reset.
+    8 color swatches and a **custom hex input** (`#RGB`/`#RRGGBB`, with or
+    without `#`, Enter or `적용`; normalized to lowercase `#rrggbb`; invalid
+    input shows an error banner and leaves the setting unchanged) for both
+    제목 색 and 곡 목록 색, with a live preview dot; inputs are re-seeded from
+    the saved colors on open/restart and after swatch clicks or `기본값` reset.
     The values apply live to all library and playlist views: list rows/folder
     labels use the title/track sizes + colors, grid tiles and thumbnail cards
     scale with the thumbnail percentage, playlist gallery/masonry column
@@ -272,13 +285,12 @@ cover-heavy libraries.
   (no rename/overwrite prompt)
 - M3U pick/save through a native file dialog (the M3U menu uses an editable
   path input today)
-- Options extras: sign-in autostart, portable storage toggle and the update
-  dialog; music folders are added through a path input (no native folder
-  picker yet). Appearance colors are chosen from swatches (no free-form color
-  picker) and thumbnail scale changes layout sizes but not the sidebar width
+- Options extras: update dialog; music folders are added through a path input
+  (no native folder picker yet), and thumbnail scale changes layout sizes but
+  not the sidebar width
 - Analog VU meter rendering (VU meter plugin skins) and the visualizer plugin
   host
-- Tray, single instance, autostart, native dialogs, auto-updater, SMTC
+- Tray, single instance, native dialogs, auto-updater, SMTC
 - GitHub Pages remote theme gallery and VS Code/terminal palette import (local
   theme JSON files, clipboard copy/import and Mix & Match work); Mix blends
   color slots only (no per-slot parts or font mixing) and import/export uses
@@ -398,8 +410,8 @@ permissions and screenshots before install.
    multi-select/canvas pan) and optional Knob keyboard focus.
 2. Library track drag reorder within a folder and smart-playlist rename /
    overwrite polish (edit/delete prompts).
-3. Port the remaining options (autostart/portable storage, free-form color
-   picker), visualizer plugin host and tray/updater integrations.
+3. Visualizer plugin host, update dialog and tray/single-instance/auto-updater/
+   SMTC integrations.
 4. Theme JSON GitHub Pages gallery, per-slot theme mixing and VS Code/terminal
    palette import.
 5. Plugin market (index, install, update, permissions).

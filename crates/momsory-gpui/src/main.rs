@@ -6,8 +6,10 @@
 //!   MOMSORY_GPUI_CONFIG="C:\temp\settings.json" momsory-gpui
 //!
 //! The prototype keeps its settings in `%LOCALAPPDATA%\momsory-gpui\settings.json`
-//! so it never touches the real Tauri app's `%APPDATA%\com.momsory.desktop` data.
+//! (or next to the executable when portable storage is on) so it never touches
+//! the real Tauri app's `%APPDATA%\com.momsory.desktop` data.
 
+mod autostart;
 mod palette;
 mod skin_render;
 mod ui;
@@ -27,14 +29,36 @@ fn main() {
         return;
     }
 
-    let config_path = env::var_os("MOMSORY_GPUI_CONFIG")
+    let app_data_dir = env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            let base = env::var_os("LOCALAPPDATA")
-                .map(PathBuf::from)
-                .unwrap_or_else(env::temp_dir);
-            base.join("momsory-gpui").join("settings.json")
-        });
+        .unwrap_or_else(env::temp_dir)
+        .join("momsory-gpui");
+    let exe_dir = env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_path_buf));
+
+    // Resolution order: explicit MOMSORY_GPUI_CONFIG (tests/fixtures), then a
+    // `settings.json` next to the executable (portable storage), then the
+    // per-user app-data folder. Skins stay in the app-data folder either way.
+    let (config_path, default_dir, portable) =
+        if let Some(explicit) = env::var_os("MOMSORY_GPUI_CONFIG").map(PathBuf::from) {
+            let parent = explicit
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| app_data_dir.clone());
+            (explicit, parent, false)
+        } else if let Some(exe_dir) = exe_dir
+            .as_ref()
+            .filter(|dir| dir.join("settings.json").is_file())
+        {
+            (exe_dir.join("settings.json"), app_data_dir.clone(), true)
+        } else {
+            (
+                app_data_dir.join("settings.json"),
+                app_data_dir.clone(),
+                false,
+            )
+        };
     if let Some(parent) = config_path.parent() {
         if let Err(error) = fs::create_dir_all(parent) {
             eprintln!(
@@ -49,10 +73,14 @@ fn main() {
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("."));
-    let mut core = match AppCore::new(Some(config_path.clone())) {
+    let mut core = match AppCore::new_with_storage(
+        Some(config_path.clone()),
+        Some(default_dir.clone()),
+        portable,
+    ) {
         Ok(core) => core,
         Err(error) => {
-            eprintln!("momsory-gpui: 오디오/설정 초기화 실패: {error}");
+            eprintln!("momsory-gpui: 미디어 설정 초기화 실패: {error}");
             std::process::exit(1);
         }
     };
@@ -76,5 +104,5 @@ fn main() {
         }
     }
 
-    ui::run(core, settings_root);
+    ui::run(core, settings_root, default_dir);
 }

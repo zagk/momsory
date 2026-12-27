@@ -210,6 +210,11 @@ pub struct MomsoryApp {
     track_menu: Option<TrackMenuState>,
     track_color_input: Entity<InputState>,
     pending_delete: Option<PendingDelete>,
+    autostart_enabled: bool,
+    portable_dir: PathBuf,
+    default_dir: PathBuf,
+    appearance_color_inputs: BTreeMap<&'static str, Entity<InputState>>,
+    options_color_error: Option<String>,
     library_hidden: bool,
     playlist_hidden: bool,
     queue_menu_open: bool,
@@ -274,6 +279,8 @@ impl MomsoryApp {
         cx: &mut Context<Self>,
         themes_dir: PathBuf,
         state_path: PathBuf,
+        portable_dir: PathBuf,
+        default_dir: PathBuf,
     ) -> Self {
         let state = core.state();
         core.set_spectrum_active(true);
@@ -531,6 +538,26 @@ impl MomsoryApp {
             },
         ));
 
+        let mut appearance_color_inputs: BTreeMap<&'static str, Entity<InputState>> =
+            BTreeMap::new();
+        for key in [
+            "library-title",
+            "library-track",
+            "playlist-title",
+            "playlist-track",
+        ] {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("#rrggbb"));
+            subscriptions.push(cx.subscribe_in(
+                &input,
+                window,
+                move |this: &mut Self, _input, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.apply_appearance_custom_color(key, window, cx);
+                    }
+                },
+            ));
+            appearance_color_inputs.insert(key, input);
+        }
         let mut app = Self {
             core,
             state,
@@ -547,6 +574,11 @@ impl MomsoryApp {
             track_menu: None,
             track_color_input,
             pending_delete: None,
+            autostart_enabled: crate::autostart::is_enabled(),
+            portable_dir,
+            default_dir,
+            appearance_color_inputs,
+            options_color_error: None,
             library_hidden: false,
             playlist_hidden: false,
             queue_menu_open: false,
@@ -3627,10 +3659,99 @@ impl MomsoryApp {
             )
     }
 
-    fn open_options(&mut self, cx: &mut Context<Self>) {
+    fn sync_appearance_color_inputs(&self, window: &mut Window, cx: &mut Context<Self>) {
+        for (key, input) in &self.appearance_color_inputs {
+            let Some((scope, is_title)) = appearance_target(key) else {
+                continue;
+            };
+            let look = self.state.appearance.for_scope(scope);
+            let value = if is_title {
+                look.title_color.clone()
+            } else {
+                look.track_color.clone()
+            };
+            input.update(cx, |input, cx| input.set_value(value, window, cx));
+        }
+    }
+
+    fn apply_appearance_custom_color(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((scope, is_title)) = appearance_target(key) else {
+            return;
+        };
+        let raw = self
+            .appearance_color_inputs
+            .get(key)
+            .map(|input| input.read(cx).value().trim().to_string())
+            .unwrap_or_default();
+        let Some(normalized) = normalize_hex_input(&raw) else {
+            self.options_color_error = Some(format!(
+                "색상 값이 올바르지 않습니다: '{raw}' — #rrggbb 형식으로 입력하세요"
+            ));
+            cx.notify();
+            return;
+        };
+        self.options_color_error = None;
+        self.set_appearance_color(scope, is_title, &normalized, window, cx);
+    }
+
+    fn toggle_portable_storage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let enabled = !self.state.portable;
+        let portable_dir = self.portable_dir.clone();
+        let default_dir = self.default_dir.clone();
+        match self
+            .core
+            .set_portable_storage(enabled, &portable_dir, &default_dir)
+        {
+            Ok(()) => {
+                self.notice = Some(if enabled {
+                    format!("휴대용 저장소 켜짐: {}", portable_dir.display())
+                } else {
+                    format!("휴대용 저장소 꺼짐: {}", default_dir.display())
+                });
+                self.sync_from_state(window, cx);
+            }
+            Err(error) => self.notice = Some(format!("저장 위치 전환 실패: {error}")),
+        }
+        cx.notify();
+    }
+
+    fn toggle_autostart(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let target = !self.autostart_enabled;
+        let exe = match std::env::current_exe() {
+            Ok(path) => path,
+            Err(error) => {
+                self.notice = Some(format!(
+                    "자동 시작: 실행 파일 경로를 찾을 수 없습니다: {error}"
+                ));
+                cx.notify();
+                return;
+            }
+        };
+        match crate::autostart::set_enabled(target, &exe) {
+            Ok(enabled) => {
+                self.autostart_enabled = enabled;
+                self.notice = Some(if enabled {
+                    format!("자동 시작 켜짐: {}", exe.display())
+                } else {
+                    "자동 시작 꺼짐".to_string()
+                });
+            }
+            Err(error) => self.notice = Some(format!("자동 시작 설정 실패: {error}")),
+        }
+        cx.notify();
+    }
+
+    fn open_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.options_open = true;
         self.options_confirm_clear = false;
         self.options_confirm_delete_skin = None;
+        self.options_color_error = None;
+        self.sync_appearance_color_inputs(window, cx);
         cx.notify();
     }
 
@@ -3704,6 +3825,14 @@ impl MomsoryApp {
     }
 
     fn toggle_option_bool(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if key == "autostart" {
+            self.toggle_autostart(window, cx);
+            return;
+        }
+        if key == "portable" {
+            self.toggle_portable_storage(window, cx);
+            return;
+        }
         let result = match key {
             "close-to-tray" => self.core.set_close_to_tray(!self.state.close_to_tray),
             "confirm-delete" => self.core.set_confirm_delete(!self.state.confirm_delete),
@@ -3768,7 +3897,7 @@ impl MomsoryApp {
             .cursor_pointer()
             .when(active, |el| el.bg(c(p.panel_alt)))
             .when(!active, |el| el.hover(|style| style.bg(c(p.panel_alt))))
-            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| this.open_options(cx)))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_options(window, cx)))
             .child(
                 Icon::new(IconName::Settings)
                     .size(px(15.))
@@ -3829,6 +3958,7 @@ impl MomsoryApp {
             Ok(()) => self.sync_from_state(window, cx),
             Err(error) => self.notice = Some(error),
         }
+        self.sync_appearance_color_inputs(window, cx);
         cx.notify();
     }
 
@@ -3842,6 +3972,8 @@ impl MomsoryApp {
             }
         }
         self.sync_from_state(window, cx);
+        self.options_color_error = None;
+        self.sync_appearance_color_inputs(window, cx);
         cx.notify();
     }
 
@@ -3894,6 +4026,7 @@ impl MomsoryApp {
     ) -> AnyElement {
         let p = *self.palette();
         let is_title = kind == "title";
+        let key = appearance_color_key(scope, is_title);
         let mut items: Vec<AnyElement> = Vec::new();
         for (index, hex) in swatches.iter().enumerate() {
             let selected = current.eq_ignore_ascii_case(hex);
@@ -3917,12 +4050,13 @@ impl MomsoryApp {
                     .cursor_pointer()
                     .hover(|style| style.border_color(c(p.accent)))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.options_color_error = None;
                         this.set_appearance_color(scope, is_title, &hex_owned, window, cx);
                     }))
                     .into_any_element(),
             );
         }
-        h_flex()
+        let swatch_line = h_flex()
             .w_full()
             .gap(px(5.))
             .items_center()
@@ -3946,7 +4080,40 @@ impl MomsoryApp {
                     .items_center()
                     .flex_wrap()
                     .children(items),
+            );
+        let preview_color = parse_css_color(current).unwrap_or(c(p.text));
+        let custom_line = h_flex()
+            .w_full()
+            .gap(px(5.))
+            .items_center()
+            .child(
+                div()
+                    .w(px(86.))
+                    .flex_none()
+                    .child(div().size(px(16.)).rounded_full().bg(preview_color)),
             )
+            .when_some(self.appearance_color_inputs.get(key), |el, input| {
+                el.child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .rounded(px(6.))
+                        .bg(c(p.panel_alt))
+                        .child(Input::new(input).cleanable(true)),
+                )
+                .child(self.editor_action_button_window(
+                    format!("appr-{scope_id}-{kind}-apply"),
+                    "적용",
+                    false,
+                    cx,
+                    move |this, window, cx| this.apply_appearance_custom_color(key, window, cx),
+                ))
+            });
+        v_flex()
+            .w_full()
+            .gap(px(4.))
+            .child(swatch_line)
+            .child(custom_line)
             .into_any_element()
     }
 
@@ -4055,7 +4222,7 @@ impl MomsoryApp {
                                     .text_size(px(10.5))
                                     .text_color(c(p.muted))
                                     .child(
-                                        "앨범 제목·노래 목록의 크기(px)와 색, 썸네일 크기(%)를 라이브러리와 재생목록 각각 조절합니다.",
+                                        "앨범 제목·노래 목록의 크기(px)와 색(스와치 또는 #rrggbb 직접 입력), 썸네일 크기(%)를 라이브러리와 재생목록 각각 조절합니다.",
                                     ),
                             ),
                     )
@@ -4067,6 +4234,21 @@ impl MomsoryApp {
                         |this, window, cx| this.reset_appearance(window, cx),
                     )),
             )
+            .when_some(self.options_color_error.clone(), |el, error| {
+                el.child(
+                    div()
+                        .w_full()
+                        .px(px(10.))
+                        .py(px(6.))
+                        .rounded(px(8.))
+                        .bg(c(p.panel))
+                        .border_1()
+                        .border_color(c(p.accent_alt))
+                        .text_size(px(10.5))
+                        .text_color(c(p.text))
+                        .child(error),
+                )
+            })
             .child(
                 h_flex()
                     .w_full()
@@ -4116,7 +4298,7 @@ impl MomsoryApp {
         &self,
         key: &'static str,
         name: &'static str,
-        sub: &'static str,
+        sub: impl Into<SharedString>,
         on: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -4138,7 +4320,12 @@ impl MomsoryApp {
                             .text_color(c(p.text))
                             .child(name),
                     )
-                    .child(div().text_size(px(10.)).text_color(c(p.muted)).child(sub)),
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .text_color(c(p.muted))
+                            .child(sub.into()),
+                    ),
             )
             .child(
                 div()
@@ -4314,6 +4501,26 @@ impl MomsoryApp {
                 "폴더 변경 감시",
                 "음악 폴더의 파일 추가·삭제·변경을 감지해 자동으로 반영합니다",
                 self.state.watch_folders,
+                cx,
+            ),
+            self.options_toggle_row(
+                "autostart",
+                "Windows 시작 시 자동 실행",
+                "로그인하면 momsory-gpui를 자동으로 시작합니다 (HKCU Run 항목)",
+                self.autostart_enabled,
+                cx,
+            ),
+            self.options_toggle_row(
+                "portable",
+                "휴대용 저장소",
+                format!(
+                    "설정과 라이브러리 인덱스를 실행 파일 옆에 저장합니다 · 현재: {}",
+                    self.state
+                        .storage_dir
+                        .clone()
+                        .unwrap_or_else(|| self.default_dir.display().to_string())
+                ),
+                self.state.portable,
                 cx,
             ),
         ];
@@ -4610,7 +4817,7 @@ impl MomsoryApp {
                 self.playlist_hidden = !self.playlist_hidden;
                 cx.notify();
             }
-            "ui.openOptions" => self.open_options(cx),
+            "ui.openOptions" => self.open_options(window, cx),
             "ui.openLayout" => {
                 self.notice = Some("화면 레이아웃 메뉴는 다음 단계입니다".to_string());
                 cx.notify();
@@ -11330,6 +11537,40 @@ fn explorer_select_arg(path: &str) -> String {
     format!("/select,\"{}\"", path.replace('"', ""))
 }
 
+fn appearance_target(key: &str) -> Option<(AppearanceScope, bool)> {
+    match key {
+        "library-title" => Some((AppearanceScope::Library, true)),
+        "library-track" => Some((AppearanceScope::Library, false)),
+        "playlist-title" => Some((AppearanceScope::Playlist, true)),
+        "playlist-track" => Some((AppearanceScope::Playlist, false)),
+        _ => None,
+    }
+}
+
+fn appearance_color_key(scope: AppearanceScope, is_title: bool) -> &'static str {
+    match (scope, is_title) {
+        (AppearanceScope::Library, true) => "library-title",
+        (AppearanceScope::Library, false) => "library-track",
+        (AppearanceScope::Playlist, true) => "playlist-title",
+        (AppearanceScope::Playlist, false) => "playlist-track",
+    }
+}
+
+/// Normalizes user-typed hex colors: `#RGB`, `RGB`, `#RRGGBB` or `RRGGBB`
+/// (case-insensitive) become lowercase `#rrggbb`.
+fn normalize_hex_input(value: &str) -> Option<String> {
+    let raw = value.trim().trim_start_matches('#');
+    let hex = match raw.len() {
+        3 => raw.chars().flat_map(|ch| [ch, ch]).collect::<String>(),
+        6 => raw.to_string(),
+        _ => return None,
+    };
+    if !hex.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("#{}", hex.to_ascii_lowercase()))
+}
+
 fn unique_element_id(elements: &[Element], prefix: &str) -> String {
     for index in 1..10_000 {
         let candidate = format!("{prefix}-{index}");
@@ -11543,7 +11784,11 @@ fn image_format_for(bytes: &[u8]) -> Option<ImageFormat> {
     None
 }
 
-pub fn run(core: AppCore, settings_root: PathBuf) {
+pub fn run(core: AppCore, settings_root: PathBuf, default_dir: PathBuf) {
+    let portable_dir = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(std::path::Path::to_path_buf))
+        .unwrap_or_else(|| settings_root.clone());
     let themes_dir = settings_root.join("themes");
     let state_path = settings_root.join("gpui-state.json");
     let app = gpui_kit::application().with_assets(AllAssets);
@@ -11557,6 +11802,8 @@ pub fn run(core: AppCore, settings_root: PathBuf) {
         let core_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(core)));
         let themes_dir = themes_dir.clone();
         let state_path = state_path.clone();
+        let portable_dir = portable_dir.clone();
+        let default_dir = default_dir.clone();
         gpui_kit::open_window(window_options, cx, move |window, cx| {
             window.set_window_title("momsory");
             Theme::change(ThemeMode::Dark, Some(window), cx);
@@ -11565,7 +11812,17 @@ pub fn run(core: AppCore, settings_root: PathBuf) {
                 .expect("core slot")
                 .take()
                 .expect("core is created once");
-            cx.new(|cx| MomsoryApp::new(core, window, cx, themes_dir, state_path))
+            cx.new(|cx| {
+                MomsoryApp::new(
+                    core,
+                    window,
+                    cx,
+                    themes_dir,
+                    state_path,
+                    portable_dir,
+                    default_dir,
+                )
+            })
         })
         .detach_and_log_err(cx);
     });
@@ -11574,14 +11831,15 @@ pub fn run(core: AppCore, settings_root: PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::{
-        AppearanceSettings, EQ_PRESETS, TRACK_COLOR_PRESETS, absolute_rect_for,
-        clamp_menu_position, contains_animator, create_default_element,
-        custom_track_color_luminance, cycle_name, duplicate_element, editor_parent_size,
-        element_type_name, eq_preset_for, explorer_select_arg, find_element, find_element_mut,
-        flatten_editor_elements, format_appearance_size, format_gain, format_param_value,
-        group_reorder_swaps, move_element_in_z, parse_css_color, remove_element, rename_element,
-        reorder_folder_order, replacement_asset_src, scale_skin_preview, unique_element_id,
-        unique_skin_copy_id, unique_skin_copy_name, valid_element_id,
+        AppearanceScope, AppearanceSettings, EQ_PRESETS, TRACK_COLOR_PRESETS, absolute_rect_for,
+        appearance_color_key, appearance_target, clamp_menu_position, contains_animator,
+        create_default_element, custom_track_color_luminance, cycle_name, duplicate_element,
+        editor_parent_size, element_type_name, eq_preset_for, explorer_select_arg, find_element,
+        find_element_mut, flatten_editor_elements, format_appearance_size, format_gain,
+        format_param_value, group_reorder_swaps, move_element_in_z, normalize_hex_input,
+        parse_css_color, remove_element, rename_element, reorder_folder_order,
+        replacement_asset_src, scale_skin_preview, unique_element_id, unique_skin_copy_id,
+        unique_skin_copy_name, valid_element_id,
     };
     use skin_core::{Element, Skin as SkinModel};
 
@@ -12059,5 +12317,42 @@ mod tests {
         assert_eq!(custom_track_color_luminance("red"), None);
         assert_eq!(custom_track_color_luminance("#12345"), None);
         assert_eq!(custom_track_color_luminance("#zzzzzz"), None);
+    }
+    #[test]
+    fn appearance_custom_color_helpers_normalize_and_map_keys() {
+        assert_eq!(normalize_hex_input("#A1B2C3"), Some("#a1b2c3".to_string()));
+        assert_eq!(normalize_hex_input("ffd966"), Some("#ffd966".to_string()));
+        assert_eq!(normalize_hex_input(" #abc "), Some("#aabbcc".to_string()));
+        assert_eq!(normalize_hex_input(""), None);
+        assert_eq!(normalize_hex_input("#12"), None);
+        assert_eq!(normalize_hex_input("#12345"), None);
+        assert_eq!(normalize_hex_input("#gggggg"), None);
+        assert_eq!(normalize_hex_input("red"), None);
+        assert_eq!(
+            appearance_color_key(AppearanceScope::Library, true),
+            "library-title"
+        );
+        assert_eq!(
+            appearance_color_key(AppearanceScope::Playlist, false),
+            "playlist-track"
+        );
+        assert_eq!(
+            appearance_target("library-track"),
+            Some((AppearanceScope::Library, false))
+        );
+        assert_eq!(
+            appearance_target("playlist-title"),
+            Some((AppearanceScope::Playlist, true))
+        );
+        assert_eq!(appearance_target("other"), None);
+        for key in [
+            "library-title",
+            "library-track",
+            "playlist-title",
+            "playlist-track",
+        ] {
+            let (scope, is_title) = appearance_target(key).expect("target");
+            assert_eq!(appearance_color_key(scope, is_title), key);
+        }
     }
 }
