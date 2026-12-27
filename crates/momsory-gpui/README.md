@@ -375,9 +375,16 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
       slot override and re-blends. Invalid hex input shows a notice and
       changes nothing
     - **JSON** button on every card copies that theme as portable Glint-style
-      JSON (all 14 colors) to the clipboard; **JSON 가져오기** in the header
-      validates the clipboard JSON (schema, kebab file id from the name with
-      `-2`, `-3`… dedupe, or `imported-theme` fallback for non-ASCII names),
+      JSON (all 14 colors) to the clipboard; header **파일 가져오기** opens the
+      native file picker, reads the chosen `.json` and runs the exact same
+      import/validation path; **JSON 저장** opens the native save dialog
+      (suggested `<theme-id>.json`, `.json` appended when missing) and writes
+      the currently shown theme — including a Mix Try-on preview — as theme
+      JSON (verified: exported `midnight-studio` JSON with 14 colors, file
+      import created `file-imported-theme.json` and started Try on);
+      **JSON 가져오기** in the header validates the clipboard JSON (schema,
+      kebab file id from the name with `-2`, `-3`… dedupe, or
+      `imported-theme` fallback for non-ASCII names),
       writes it to `<config dir>/themes/<id>.json` and starts a Try on;
       invalid JSON shows the parse error and creates nothing. External palettes
       are accepted too and converted into Momsory theme JSON before saving:
@@ -581,10 +588,9 @@ cover-heavy libraries.
   thumbnail-track views); playlist search results are always shown as a flat
   list
 - Native dialogs are generic open/save dialogs from GPUI's Windows platform
-  (no file-type filters yet, e.g. `.m3u` / image extensions are not pre-filtered
-  in the dialog; validation happens after picking)
-- Theme JSON import/export still uses the clipboard rather than a file dialog;
-  thumbnail scale changes layout sizes but not the sidebar width
+  (no file-type filters yet, e.g. `.m3u` / image / `.json` extensions are not
+  pre-filtered in the dialog; validation happens after picking); thumbnail
+  scale changes layout sizes but not the sidebar width
 - Analog VU meter rendering (VU meter plugin skins are not selectable); the
   visualizer host has no Web Worker `postMessage` protocol, timers or DOM/Web
   APIs (plugins that only define `onFrame` work). Timed-out workers are
@@ -603,8 +609,7 @@ cover-heavy libraries.
   one index/theme request runs at a time (WinHTTP timeouts 2.5–6 s; there is
   no cancel button), and previews depend on the index's optional `preview`
   colors (the theme file itself is only parsed after download). Theme files
-  are color-only (no font tokens), so Mix has no font mixing yet, and
-  import/export uses the clipboard rather than a native file picker
+  are color-only (no font tokens), so Mix has no font mixing yet
 - Real remote plugin installation; only the local catalog, toggles and DSP
   parameter controls exist (VU-meter skins are not selectable yet)
 

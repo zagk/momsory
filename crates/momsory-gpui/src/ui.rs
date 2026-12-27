@@ -1933,7 +1933,12 @@ impl MomsoryApp {
             cx.notify();
             return;
         };
-        match import_theme_json(&text, &self.themes_dir) {
+        self.import_theme_text(&text, cx);
+    }
+
+    /// Shared import path for clipboard JSON and picked `.json` files.
+    fn import_theme_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        match import_theme_json(text, &self.themes_dir) {
             Ok(theme) => {
                 let id = theme.id.to_string();
                 let name = theme.name.to_string();
@@ -1951,6 +1956,81 @@ impl MomsoryApp {
             Err(error) => self.notice = Some(format!("테마 가져오기 실패: {error}")),
         }
         cx.notify();
+    }
+
+    /// Native open dialog → reads the chosen theme JSON file and imports it
+    /// through the same validator as clipboard import (dedupes the file id).
+    fn import_theme_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.prompt_paths(
+            window,
+            PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("테마 JSON 파일 열기".into()),
+            },
+            cx,
+            |app, paths, _window, cx| {
+                let Some(path) = paths.first() else {
+                    return;
+                };
+                match std::fs::read_to_string(path) {
+                    Ok(text) => app.import_theme_text(&text, cx),
+                    Err(error) => {
+                        app.notice = Some(format!(
+                            "테마 파일을 읽을 수 없습니다 ({}): {error}",
+                            path.display()
+                        ));
+                        cx.notify();
+                    }
+                }
+            },
+        );
+    }
+
+    /// Native save dialog → writes the currently shown theme (preview mixed
+    /// theme, remote Try-on, ...) as portable theme JSON.
+    fn export_theme_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let active = *self.palette();
+        let json = theme_to_json(&active);
+        let directory = self.themes_dir.clone();
+        let suggested = format!("{}.json", active.id);
+        let receiver = cx.prompt_for_new_path(&directory, Some(&suggested));
+        cx.spawn_in(window, async move |this, cx| {
+            let result = receiver.await;
+            let _ = this.update_in(cx, |app, _window, cx| match result {
+                Ok(Ok(Some(path))) => {
+                    let path = if path
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+                    {
+                        path
+                    } else {
+                        path.with_extension("json")
+                    };
+                    match std::fs::write(&path, json) {
+                        Ok(()) => {
+                            app.notice = Some(format!("테마 JSON 파일 저장: {}", path.display()));
+                        }
+                        Err(error) => {
+                            app.notice = Some(format!("테마 JSON 파일 저장 실패: {error}"));
+                        }
+                    }
+                    cx.notify();
+                }
+                Ok(Ok(None)) => {}
+                Ok(Err(error)) => {
+                    app.notice = Some(format!("저장 대화상자 오류: {error}"));
+                    cx.notify();
+                }
+                Err(_) => {
+                    app.notice = Some("저장 대화상자가 취소되었습니다".to_string());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn delete_theme(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -13578,6 +13658,30 @@ impl MomsoryApp {
                                     )
                                     .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
                                         this.import_theme_clipboard(cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("theme-import-file")
+                                    .secondary()
+                                    .icon(IconName::FolderOpen)
+                                    .label("파일 가져오기")
+                                    .tooltip(
+                                        "테마 JSON 파일(Momsory · VS Code 색 테마 · Windows Terminal 색상 구성표)을 골라 검증·추가하고 바로 입어봅니다",
+                                    )
+                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                        this.import_theme_file(window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("theme-export-file")
+                                    .secondary()
+                                    .icon(IconName::FileDown)
+                                    .label("JSON 저장")
+                                    .tooltip(
+                                        "현재 화면의 테마(미리보기 중인 Mix Try on 포함)를 테마 JSON 파일로 저장합니다",
+                                    )
+                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                        this.export_theme_file(window, cx);
                                     })),
                             )
                             .child(
