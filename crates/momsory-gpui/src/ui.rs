@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use app_core::{
     AppCore, LibraryView, PlaybackStatus, PlayerState, PlaylistView, PluginInfo, RepeatMode,
-    ReplayGainMode, Track, read_cover_thumb_bytes,
+    ReplayGainMode, SortKey, Track, read_cover_thumb_bytes,
 };
 use gpui_kit::assets::{AllAssets, IconName};
 use gpui_kit::component::button::*;
@@ -87,6 +87,12 @@ struct LibraryDrag {
     label: String,
 }
 
+#[derive(Clone)]
+struct LibraryFolderDrag {
+    key: String,
+    label: String,
+}
+
 struct DragPreview {
     label: SharedString,
     bg: Hsla,
@@ -137,6 +143,13 @@ pub struct MomsoryApp {
     playlist_hidden: bool,
     queue_menu_open: bool,
     m3u_input: Entity<InputState>,
+    queue_query: String,
+    queue_search: Entity<InputState>,
+    smart_name_input: Entity<InputState>,
+    queue_sort_open: bool,
+    smart_menu_open: bool,
+    queue_sort_descending: bool,
+    queue_sort_key: Option<SortKey>,
     eq_open: bool,
     eq_sliders: Vec<Entity<SliderState>>,
     options_open: bool,
@@ -276,6 +289,30 @@ impl MomsoryApp {
             },
         ));
 
+        let queue_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("검색 · artist:값 -제외"));
+        subscriptions.push(cx.subscribe_in(
+            &queue_search,
+            window,
+            |this: &mut Self, input, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.queue_query = input.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        ));
+        let smart_name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("이름 (예: Rock 90s)"));
+        subscriptions.push(cx.subscribe_in(
+            &smart_name_input,
+            window,
+            |this: &mut Self, _input, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.save_smart_playlist(window, cx);
+                }
+            },
+        ));
+
         let eq_sliders: Vec<Entity<SliderState>> = state
             .eq_gains
             .iter()
@@ -343,6 +380,13 @@ impl MomsoryApp {
             playlist_hidden: false,
             queue_menu_open: false,
             m3u_input,
+            queue_query: String::new(),
+            queue_search,
+            smart_name_input,
+            queue_sort_open: false,
+            smart_menu_open: false,
+            queue_sort_descending: false,
+            queue_sort_key: None,
             eq_open: false,
             eq_sliders,
             options_open: false,
@@ -3874,6 +3918,18 @@ impl MomsoryApp {
                 None => groups.push((track.folder_key.clone(), label, vec![track.clone()])),
             }
         }
+        let order: Vec<String> = self
+            .state
+            .library_folder_order
+            .iter()
+            .map(|key| key.to_lowercase())
+            .collect();
+        groups.sort_by_key(|(key, _, _)| {
+            order
+                .iter()
+                .position(|ordered| ordered == &key.to_lowercase())
+                .unwrap_or(usize::MAX)
+        });
         groups
     }
 
@@ -4396,6 +4452,92 @@ impl MomsoryApp {
             .into_any_element()
     }
 
+    fn library_folder_order_keys(&self) -> Vec<String> {
+        let mut keys: Vec<String> = Vec::new();
+        for track in &self.state.library_tracks {
+            if !keys
+                .iter()
+                .any(|key| key.eq_ignore_ascii_case(&track.folder_key))
+            {
+                keys.push(track.folder_key.clone());
+            }
+        }
+        let order: Vec<String> = self
+            .state
+            .library_folder_order
+            .iter()
+            .map(|key| key.to_lowercase())
+            .collect();
+        keys.sort_by_key(|key| {
+            order
+                .iter()
+                .position(|ordered| ordered == &key.to_lowercase())
+                .unwrap_or(usize::MAX)
+        });
+        keys
+    }
+
+    fn move_library_folder(
+        &mut self,
+        folder_key: &str,
+        target_key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let order = self.library_folder_order_keys();
+        let Some(next) = reorder_folder_order(&order, folder_key, target_key) else {
+            return;
+        };
+        match self.core.set_library_folder_order(next) {
+            Ok(()) => self.after_core_change(window, cx),
+            Err(error) => {
+                self.notice = Some(format!("폴더 순서 변경 실패: {error}"));
+                cx.notify();
+            }
+        }
+    }
+
+    fn library_folder_grip(&self, key: &str, label: &str, cx: &mut Context<Self>) -> AnyElement {
+        let p = *self.palette();
+        div()
+            .id(SharedString::from(format!("lib-folder-grip-{key}")))
+            .size(px(18.))
+            .flex_none()
+            .rounded(px(5.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(CursorStyle::OpenHand)
+            .hover(|style| style.bg(c(p.cover_bg)))
+            .on_click(
+                cx.listener(|_this: &mut Self, _: &ClickEvent, _window, cx| {
+                    cx.stop_propagation();
+                }),
+            )
+            .on_drag(
+                LibraryFolderDrag {
+                    key: key.to_string(),
+                    label: label.to_string(),
+                },
+                move |drag, _position, _window, cx| {
+                    cx.new(|_| {
+                        DragPreview::new(
+                            format!("▸ {}", drag.label),
+                            c(p.panel_alt),
+                            c(p.accent),
+                            c(p.text),
+                        )
+                    })
+                },
+            )
+            .child(
+                Icon::new(IconName::GripVertical)
+                    .size(px(12.))
+                    .text_color(c(p.dim)),
+            )
+            .into_any_element()
+    }
+
     fn library_list_view(
         &self,
         groups: &[(String, String, Vec<Track>)],
@@ -4404,6 +4546,7 @@ impl MomsoryApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = *self.palette();
+        let drop_bg = c(p.accent).opacity(0.16);
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut row_id = 0usize;
         for (key, label, tracks) in groups {
@@ -4411,6 +4554,7 @@ impl MomsoryApp {
             let collapsed = !searching && self.collapsed_library.contains(key);
             let folder_current = Self::folder_is_current(tracks, current_path);
             let key_click = key.clone();
+            let key_drop = key.clone();
             let drag_paths: Vec<String> = tracks.iter().map(|track| track.path.clone()).collect();
             let drag_label = format!("{} ({}곡)", label, count);
             rows.push(
@@ -4443,6 +4587,14 @@ impl MomsoryApp {
                             })
                         },
                     )
+                    .on_drop::<LibraryFolderDrag>(cx.listener(
+                        move |this, drag: &LibraryFolderDrag, window, cx| {
+                            this.move_library_folder(&drag.key, &key_drop, window, cx);
+                        },
+                    ))
+                    .drag_over::<LibraryFolderDrag>(move |style, _drag, _window, _cx| {
+                        style.bg(drop_bg)
+                    })
                     .child(
                         div()
                             .w(px(10.))
@@ -4484,6 +4636,7 @@ impl MomsoryApp {
                             .text_color(c(p.dim))
                             .child(format!("{count}곡")),
                     )
+                    .child(self.library_folder_grip(key, label, cx))
                     .into_any_element(),
             );
             if collapsed {
@@ -4514,6 +4667,7 @@ impl MomsoryApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = *self.palette();
+        let drop_bg = c(p.accent).opacity(0.16);
         let mut tiles: Vec<AnyElement> = Vec::new();
         for (key, label, tracks) in groups {
             let cover = tracks.iter().find_map(|track| track.cover_path.clone());
@@ -4521,6 +4675,7 @@ impl MomsoryApp {
             let total_ms: u64 = tracks.iter().map(|track| track.duration_ms).sum();
             let folder_current = Self::folder_is_current(tracks, current_path);
             let key_click = key.clone();
+            let key_drop = key.clone();
             let drag_paths: Vec<String> = tracks.iter().map(|track| track.path.clone()).collect();
             let drag_label = format!("{} ({}곡)", label, tracks.len());
             let cover_el: AnyElement = match image {
@@ -4567,6 +4722,14 @@ impl MomsoryApp {
                             })
                         },
                     )
+                    .on_drop::<LibraryFolderDrag>(cx.listener(
+                        move |this, drag: &LibraryFolderDrag, window, cx| {
+                            this.move_library_folder(&drag.key, &key_drop, window, cx);
+                        },
+                    ))
+                    .drag_over::<LibraryFolderDrag>(move |style, _drag, _window, _cx| {
+                        style.bg(drop_bg)
+                    })
                     .child(
                         div()
                             .relative()
@@ -4595,6 +4758,13 @@ impl MomsoryApp {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(c(p.text))
                                     .child(format!("{}곡", tracks.len())),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .right(px(4.))
+                                    .top(px(4.))
+                                    .child(self.library_folder_grip(key, label, cx)),
                             ),
                     )
                     .child(
@@ -4644,6 +4814,7 @@ impl MomsoryApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = *self.palette();
+        let drop_bg = c(p.accent).opacity(0.16);
         let mut cards: Vec<AnyElement> = Vec::new();
         let mut row_id = 1000usize;
         for (key, label, tracks) in groups {
@@ -4653,6 +4824,7 @@ impl MomsoryApp {
             let total_ms: u64 = tracks.iter().map(|track| track.duration_ms).sum();
             let folder_current = Self::folder_is_current(tracks, current_path);
             let key_click = key.clone();
+            let key_drop = key.clone();
             let drag_paths: Vec<String> = tracks.iter().map(|track| track.path.clone()).collect();
             let drag_label = format!("{} ({}곡)", label, tracks.len());
             let bg: AnyElement = match image {
@@ -4696,6 +4868,12 @@ impl MomsoryApp {
                         })
                     },
                 )
+                .on_drop::<LibraryFolderDrag>(cx.listener(
+                    move |this, drag: &LibraryFolderDrag, window, cx| {
+                        this.move_library_folder(&drag.key, &key_drop, window, cx);
+                    },
+                ))
+                .drag_over::<LibraryFolderDrag>(move |style, _drag, _window, _cx| style.bg(drop_bg))
                 .child(bg)
                 .child(div().absolute().inset_0().bg(c(p.bg).opacity(0.45)))
                 .child(
@@ -4729,6 +4907,13 @@ impl MomsoryApp {
                         .text_size(px(11.))
                         .text_color(c(p.text))
                         .child(if collapsed { "▸" } else { "▾" }),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .right(px(28.))
+                        .top(px(5.))
+                        .child(self.library_folder_grip(key, label, cx)),
                 )
                 .into_any_element();
 
@@ -5322,6 +5507,8 @@ impl MomsoryApp {
             Err(error) => self.notice = Some(error),
         }
         self.queue_menu_open = false;
+        self.queue_sort_open = false;
+        self.smart_menu_open = false;
         cx.notify();
     }
 
@@ -5491,9 +5678,443 @@ impl MomsoryApp {
         }
     }
 
+    fn toggle_queue_sort_menu(&mut self, cx: &mut Context<Self>) {
+        self.queue_sort_open = !self.queue_sort_open;
+        if self.queue_sort_open {
+            self.queue_menu_open = false;
+            self.smart_menu_open = false;
+        }
+        cx.notify();
+    }
+
+    fn toggle_smart_menu(&mut self, cx: &mut Context<Self>) {
+        self.smart_menu_open = !self.smart_menu_open;
+        if self.smart_menu_open {
+            self.queue_menu_open = false;
+            self.queue_sort_open = false;
+            self.state = self.core.state();
+        }
+        cx.notify();
+    }
+
+    fn sort_queue(&mut self, key: SortKey, window: &mut Window, cx: &mut Context<Self>) {
+        match self.core.sort_queue(key, self.queue_sort_descending) {
+            Ok(()) => {
+                self.queue_sort_key = Some(key);
+                self.queue_sort_open = false;
+                self.after_core_change(window, cx);
+            }
+            Err(error) => {
+                self.notice = Some(format!("정렬 실패: {error}"));
+                cx.notify();
+            }
+        }
+    }
+
+    fn toggle_sort_direction(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.queue_sort_descending = !self.queue_sort_descending;
+        if let Some(key) = self.queue_sort_key {
+            match self.core.sort_queue(key, self.queue_sort_descending) {
+                Ok(()) => self.after_core_change(window, cx),
+                Err(error) => self.notice = Some(error),
+            }
+        }
+        cx.notify();
+    }
+
+    fn apply_smart_query(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let query = query.to_string();
+        self.queue_search.update(cx, |input, cx| {
+            input.set_value(query.clone(), window, cx);
+        });
+        self.queue_query = query;
+        self.smart_menu_open = false;
+        cx.notify();
+    }
+
+    fn save_smart_playlist(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.smart_name_input.read(cx).value().trim().to_string();
+        let query = self.queue_query.trim().to_string();
+        match self.core.save_smart_playlist(&name, &query) {
+            Ok(_) => {
+                self.state = self.core.state();
+                self.smart_name_input
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+                self.notice = Some(format!("스마트 재생목록 저장: {name}"));
+            }
+            Err(error) => self.notice = Some(error),
+        }
+        cx.notify();
+    }
+
+    fn delete_smart_playlist(&mut self, name: &str, cx: &mut Context<Self>) {
+        match self.core.delete_smart_playlist(name) {
+            Ok(()) => {
+                self.state = self.core.state();
+                self.notice = Some(format!("스마트 재생목록 삭제: {name}"));
+            }
+            Err(error) => self.notice = Some(error),
+        }
+        cx.notify();
+    }
+
+    fn queue_icon_button(
+        &self,
+        id: &'static str,
+        icon: IconName,
+        active: bool,
+        cx: &mut Context<Self>,
+        action: impl Fn(&mut MomsoryApp, &mut Window, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let p = *self.palette();
+        div()
+            .id(SharedString::from(id))
+            .size(px(23.))
+            .flex_none()
+            .rounded(px(7.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .when(active, |el| el.bg(c(p.panel_alt)))
+            .when(!active, |el| el.hover(|style| style.bg(c(p.panel_alt))))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                action(this, window, cx);
+            }))
+            .child(Icon::new(icon).size(px(14.)).text_color(if active {
+                c(p.accent)
+            } else {
+                c(p.muted)
+            }))
+            .into_any_element()
+    }
+
+    fn render_queue_sort_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = *self.palette();
+        let entries: [(&'static str, &'static str, SortKey); 6] = [
+            ("title", "제목순", SortKey::Title),
+            ("artist", "아티스트순", SortKey::Artist),
+            ("album", "앨범순", SortKey::Album),
+            ("duration", "시간순", SortKey::Duration),
+            ("file-name", "파일명순", SortKey::FileName),
+            ("folder", "폴더순", SortKey::Folder),
+        ];
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for (id, label, key) in entries {
+            let active = self.queue_sort_key == Some(key);
+            rows.push(
+                h_flex()
+                    .id(SharedString::from(format!("sort-{id}")))
+                    .w_full()
+                    .px(px(8.))
+                    .py(px(6.))
+                    .rounded(px(7.))
+                    .cursor_pointer()
+                    .when(active, |el| el.bg(c(p.panel)))
+                    .when(!active, |el| el.hover(|style| style.bg(c(p.panel))))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.sort_queue(key, window, cx);
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(11.5))
+                            .font_weight(if active {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(if active { c(p.accent) } else { c(p.text) })
+                            .child(label),
+                    )
+                    .when(active, |el| {
+                        el.child(
+                            Icon::new(IconName::Check)
+                                .size(px(12.))
+                                .text_color(c(p.accent)),
+                        )
+                    })
+                    .into_any_element(),
+            );
+        }
+        v_flex()
+            .absolute()
+            .top(px(42.))
+            .right(px(8.))
+            .w(px(220.))
+            .p(px(10.))
+            .gap(px(4.))
+            .rounded(px(12.))
+            .bg(c(p.panel_alt))
+            .border_1()
+            .border_color(c(p.accent))
+            .occlude()
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        Icon::new(IconName::ArrowUpDown)
+                            .size(px(13.))
+                            .text_color(c(p.accent)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(c(p.text))
+                            .child("재생목록 정렬"),
+                    )
+                    .child(
+                        div()
+                            .id("sort-menu-close")
+                            .size(px(20.))
+                            .rounded(px(6.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|style| style.bg(c(p.panel)))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                this.queue_sort_open = false;
+                                cx.notify();
+                            }))
+                            .child(Icon::new(IconName::X).size(px(12.)).text_color(c(p.muted))),
+                    ),
+            )
+            .child(self.editor_action_button_window(
+                "sort-direction".to_string(),
+                format!(
+                    "방향: {}",
+                    if self.queue_sort_descending {
+                        "내림차순 ↓"
+                    } else {
+                        "오름차순 ↑"
+                    }
+                ),
+                false,
+                cx,
+                |this, window, cx| this.toggle_sort_direction(window, cx),
+            ))
+            .children(rows)
+            .into_any_element()
+    }
+
+    fn render_smart_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = *self.palette();
+        let items = self.state.smart_playlists.clone();
+        let active_query = self.queue_query.trim().to_string();
+        let mut rows: Vec<AnyElement> = Vec::new();
+        if items.is_empty() {
+            rows.push(
+                div()
+                    .px(px(2.))
+                    .py(px(4.))
+                    .text_size(px(10.5))
+                    .text_color(c(p.dim))
+                    .child("저장된 스마트 재생목록이 없습니다.")
+                    .into_any_element(),
+            );
+        }
+        for (index, item) in items.iter().enumerate() {
+            let query_apply = item.query.clone();
+            let name_delete = item.name.clone();
+            let active = !active_query.is_empty() && item.query.trim() == active_query;
+            rows.push(
+                h_flex()
+                    .w_full()
+                    .gap(px(4.))
+                    .items_center()
+                    .rounded(px(7.))
+                    .when(active, |el| el.bg(c(p.panel)))
+                    .child(
+                        h_flex()
+                            .id(SharedString::from(format!("smart-apply-{index}")))
+                            .flex_1()
+                            .min_w(px(0.))
+                            .gap(px(6.))
+                            .items_center()
+                            .px(px(8.))
+                            .py(px(6.))
+                            .rounded(px(7.))
+                            .cursor_pointer()
+                            .when(!active, |el| el.hover(|style| style.bg(c(p.panel))))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.apply_smart_query(&query_apply, window, cx);
+                            }))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .gap(px(1.))
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(11.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(if active {
+                                                c(p.accent)
+                                            } else {
+                                                c(p.text)
+                                            })
+                                            .child(item.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .font_family("Cascadia Mono")
+                                            .text_size(px(9.))
+                                            .text_color(c(p.dim))
+                                            .child(item.query.clone()),
+                                    ),
+                            )
+                            .when(active, |el| {
+                                el.child(div().size(px(6.)).rounded_full().bg(c(p.accent)))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("smart-delete-{index}")))
+                            .size(px(22.))
+                            .flex_none()
+                            .rounded(px(6.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|style| style.bg(c(p.cover_bg)))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                this.delete_smart_playlist(&name_delete, cx);
+                            }))
+                            .child(Icon::new(IconName::X).size(px(11.)).text_color(c(p.muted))),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let save_area: AnyElement = if active_query.is_empty() {
+            div()
+                .px(px(2.))
+                .text_size(px(10.))
+                .text_color(c(p.dim))
+                .child("검색식을 입력하면 현재 검색을 스마트 재생목록으로 저장할 수 있습니다.")
+                .into_any_element()
+        } else {
+            h_flex()
+                .w_full()
+                .gap(px(6.))
+                .items_center()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .rounded(px(8.))
+                        .bg(c(p.panel))
+                        .child(Input::new(&self.smart_name_input).cleanable(true)),
+                )
+                .child(self.editor_action_button_window(
+                    "smart-save".to_string(),
+                    "저장",
+                    true,
+                    cx,
+                    |this, window, cx| this.save_smart_playlist(window, cx),
+                ))
+                .into_any_element()
+        };
+        v_flex()
+            .absolute()
+            .top(px(42.))
+            .right(px(8.))
+            .w(px(330.))
+            .p(px(10.))
+            .gap(px(8.))
+            .rounded(px(12.))
+            .bg(c(p.panel_alt))
+            .border_1()
+            .border_color(c(p.accent))
+            .occlude()
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        Icon::new(IconName::Bookmark)
+                            .size(px(13.))
+                            .text_color(c(p.accent)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(c(p.text))
+                            .child("스마트 재생목록"),
+                    )
+                    .child(
+                        div()
+                            .id("smart-menu-close")
+                            .size(px(20.))
+                            .rounded(px(6.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|style| style.bg(c(p.panel)))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                this.smart_menu_open = false;
+                                cx.notify();
+                            }))
+                            .child(Icon::new(IconName::X).size(px(12.)).text_color(c(p.muted))),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .id("smart-list-scroll")
+                    .gap(px(1.))
+                    .when(items.len() > 5, |el| el.max_h(px(170.)).overflow_y_scroll())
+                    .children(rows),
+            )
+            .child(div().h(px(1.)).w_full().bg(c(p.border_soft)))
+            .child(
+                v_flex()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(9.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(p.muted))
+                            .child("현재 검색 저장"),
+                    )
+                    .child(save_area),
+            )
+            .into_any_element()
+    }
+
+    fn queue_search_results_view(&self, indices: &[usize], cx: &mut Context<Self>) -> AnyElement {
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for &index in indices {
+            let Some(track) = self.state.queue.get(index) else {
+                continue;
+            };
+            let active = self.state.current_index == Some(index);
+            rows.push(self.queue_list_row(index, track, active, cx));
+        }
+        div()
+            .id("queue-search-scroll")
+            .flex_1()
+            .min_h(px(0.))
+            .min_w(px(0.))
+            .overflow_y_scroll()
+            .py(px(5.))
+            .children(rows)
+            .into_any_element()
+    }
+
     fn toggle_queue_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.queue_menu_open = !self.queue_menu_open;
         if self.queue_menu_open {
+            self.queue_sort_open = false;
+            self.smart_menu_open = false;
             let _ = self.core.sync_m3u_paths();
             self.state = self.core.state();
             if self.m3u_input.read(cx).value().trim().is_empty() {
@@ -5567,6 +6188,12 @@ impl MomsoryApp {
         let queue_len = self.state.queue.len();
         let folder_count = groups.len();
         let view = self.state.playlist_view;
+        let searching = !self.queue_query.trim().is_empty();
+        let matches: Vec<usize> = if searching {
+            self.core.search_queue(self.queue_query.trim())
+        } else {
+            Vec::new()
+        };
         let available = (panel_width - 26.0).max(240.0);
         let gallery_cols = (((available + 12.0) / (168.0 + 12.0)).floor() as usize).max(1);
         let gallery_tile =
@@ -5574,11 +6201,15 @@ impl MomsoryApp {
         let masonry_cols = (((available + 12.0) / (236.0 + 12.0)).floor() as usize).max(1);
         let masonry_col =
             ((available - 12.0 * (masonry_cols as f32 - 1.0)) / masonry_cols as f32).max(160.0);
-        let counts = match view {
-            PlaylistView::List => format!("{queue_len}곡 · {folder_count}폴더"),
-            PlaylistView::Gallery => format!("{folder_count}개 폴더 · {gallery_cols}열"),
-            PlaylistView::Thumbnail => format!("{queue_len}곡 · {folder_count}앨범"),
-            PlaylistView::Masonry => format!("{folder_count}개 폴더 · {masonry_cols}열"),
+        let counts = if searching {
+            format!("{} / {}곡 · 검색", matches.len(), queue_len)
+        } else {
+            match view {
+                PlaylistView::List => format!("{queue_len}곡 · {folder_count}폴더"),
+                PlaylistView::Gallery => format!("{folder_count}개 폴더 · {gallery_cols}열"),
+                PlaylistView::Thumbnail => format!("{queue_len}곡 · {folder_count}앨범"),
+                PlaylistView::Masonry => format!("{folder_count}개 폴더 · {masonry_cols}열"),
+            }
         };
         let content: AnyElement = if queue_len == 0 {
             div()
@@ -5591,6 +6222,22 @@ impl MomsoryApp {
                     "재생목록이 비어 있습니다. 라이브러리에서 곡을 클릭하거나 끌어다 놓아 추가하세요.",
                 )
                 .into_any_element()
+        } else if searching {
+            if matches.is_empty() {
+                div()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .p(px(14.))
+                    .text_size(px(12.))
+                    .text_color(c(p.muted))
+                    .child(format!(
+                        "“{}” 검색 결과가 없습니다.",
+                        self.queue_query.trim()
+                    ))
+                    .into_any_element()
+            } else {
+                self.queue_search_results_view(&matches, cx)
+            }
         } else {
             match view {
                 PlaylistView::List => self.queue_list_view(&groups, cx),
@@ -5611,7 +6258,6 @@ impl MomsoryApp {
             .bg(c(p.panel))
             .border_1()
             .border_color(c(p.border))
-            .overflow_hidden()
             .on_drop(cx.listener(|this, drag: &LibraryDrag, window, cx| {
                 this.add_library_drag_to_playlist(drag, window, cx);
             }))
@@ -5644,6 +6290,34 @@ impl MomsoryApp {
                             .child(counts),
                     )
                     .child(div().flex_1())
+                    .child(
+                        div()
+                            .w(px(188.))
+                            .flex_none()
+                            .rounded(px(8.))
+                            .bg(c(p.cover_bg))
+                            .border_1()
+                            .border_color(if searching {
+                                c(p.accent)
+                            } else {
+                                c(p.border_soft)
+                            })
+                            .child(Input::new(&self.queue_search).cleanable(true)),
+                    )
+                    .child(self.queue_icon_button(
+                        "queue-sort-btn",
+                        IconName::ArrowUpDown,
+                        self.queue_sort_open,
+                        cx,
+                        |this, _window, cx| this.toggle_queue_sort_menu(cx),
+                    ))
+                    .child(self.queue_icon_button(
+                        "smart-btn",
+                        IconName::Bookmark,
+                        self.smart_menu_open,
+                        cx,
+                        |this, _window, cx| this.toggle_smart_menu(cx),
+                    ))
                     .child(self.playlist_view_button(
                         PlaylistView::List,
                         IconName::List,
@@ -5672,35 +6346,23 @@ impl MomsoryApp {
                         view,
                         cx,
                     ))
-                    .child(
-                        div()
-                            .id("queue-menu-btn")
-                            .size(px(23.))
-                            .flex_none()
-                            .rounded(px(7.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .when(self.queue_menu_open, |el| el.bg(c(p.panel_alt)))
-                            .when(!self.queue_menu_open, |el| {
-                                el.hover(|style| style.bg(c(p.panel_alt)))
-                            })
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.toggle_queue_menu(window, cx);
-                            }))
-                            .child(Icon::new(IconName::Ellipsis).size(px(14.)).text_color(
-                                if self.queue_menu_open {
-                                    c(p.accent)
-                                } else {
-                                    c(p.muted)
-                                },
-                            )),
-                    ),
+                    .child(self.queue_icon_button(
+                        "queue-menu-btn",
+                        IconName::Ellipsis,
+                        self.queue_menu_open,
+                        cx,
+                        |this, window, cx| this.toggle_queue_menu(window, cx),
+                    )),
             )
             .child(content)
             .when(self.queue_menu_open, |el| {
                 el.child(self.render_queue_menu(cx))
+            })
+            .when(self.queue_sort_open, |el| {
+                el.child(self.render_queue_sort_menu(cx))
+            })
+            .when(self.smart_menu_open, |el| {
+                el.child(self.render_smart_menu(cx))
             })
     }
 
@@ -7798,6 +8460,30 @@ fn eq_preset_for(gains: &[f32; 10]) -> Option<&'static str> {
         .map(|(id, _, _)| *id)
 }
 
+/// Reorders the library folder list when `folder_key` is dropped onto
+/// `target_key`: dragging downwards lands after the target, dragging upwards
+/// lands before it (the same rule as the playlist folder drag).
+fn reorder_folder_order(
+    order: &[String],
+    folder_key: &str,
+    target_key: &str,
+) -> Option<Vec<String>> {
+    if folder_key.eq_ignore_ascii_case(target_key) {
+        return None;
+    }
+    let from = order
+        .iter()
+        .position(|key| key.eq_ignore_ascii_case(folder_key))?;
+    let to = order
+        .iter()
+        .position(|key| key.eq_ignore_ascii_case(target_key))?;
+    let mut next = order.to_vec();
+    let moved = next.remove(from);
+    let insert_at = to.min(next.len());
+    next.insert(insert_at, moved);
+    Some(next)
+}
+
 /// Plans a track drag inside the folder-grouped playlist.
 ///
 /// `None` means the folder's tracks are contiguous in the flat queue, so one
@@ -7900,9 +8586,41 @@ mod tests {
     use super::{
         EQ_PRESETS, absolute_rect_for, contains_animator, cycle_name, element_type_name,
         eq_preset_for, find_element, find_element_mut, flatten_editor_elements, format_gain,
-        group_reorder_swaps, unique_skin_copy_id, unique_skin_copy_name,
+        group_reorder_swaps, reorder_folder_order, unique_skin_copy_id, unique_skin_copy_name,
     };
     use skin_core::{Element, Skin as SkinModel};
+
+    fn strings(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| value.to_string()).collect()
+    }
+
+    #[test]
+    fn library_folder_reorder_moves_dragged_folder_like_the_playlist() {
+        let order = strings(&["a", "b", "c", "d"]);
+        assert_eq!(
+            reorder_folder_order(&order, "a", "c"),
+            Some(strings(&["b", "c", "a", "d"]))
+        );
+        assert_eq!(
+            reorder_folder_order(&order, "d", "b"),
+            Some(strings(&["a", "d", "b", "c"]))
+        );
+        assert_eq!(
+            reorder_folder_order(&order, "b", "a"),
+            Some(strings(&["b", "a", "c", "d"]))
+        );
+        assert_eq!(
+            reorder_folder_order(&order, "c", "d"),
+            Some(strings(&["a", "b", "d", "c"]))
+        );
+        assert_eq!(
+            reorder_folder_order(&order, "B", "A"),
+            Some(strings(&["b", "a", "c", "d"]))
+        );
+        assert_eq!(reorder_folder_order(&order, "a", "a"), None);
+        assert_eq!(reorder_folder_order(&order, "a", "zzz"), None);
+        assert_eq!(reorder_folder_order(&order, "zzz", "a"), None);
+    }
 
     fn sample_skin() -> SkinModel {
         serde_json::from_str(

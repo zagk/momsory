@@ -36,6 +36,11 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     first track; current folder highlighted
   - **thumbnail tracks**: wide cover cards; clicking a card expands/collapses
     its track list below (current track highlighted)
+  - **folder reorder**: the grip handle (⋮⋮) on folder headers, grid tiles and
+    thumbnail cards drags a folder onto another folder
+    (`AppCore::set_library_folder_order`, persisted as `libraryFolderOrder`);
+    the order applies to all three library views and leaves the playlist
+    untouched
   - `SKIN` row cycles `default` (Modern template) → `odyssey` → user skins via
     `AppCore::set_skin` (persisted)
 - Playlist panel (queue) grouped by folder with the same 4 views as the Tauri
@@ -57,6 +62,19 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
   - **drag from the library**: drag a library track, folder header, grid tile or
     thumbnail card onto the playlist to append it
     (`add_library_paths_to_playlist`, duplicate-safe, with a drag chip preview)
+  - **search** (`검색 · artist:값 -제외` input in the header): uses
+    `AppCore::search_queue` advanced syntax (words, `"phrase"`, `-exclude`,
+    `title:/artist:/album:/file:/folder:/ext:`); while a query is active the
+    panel shows a flat result list with `N / M곡 · 검색` counts regardless of
+    the selected view (`forest`, `forest -canopy`, `title:tail` and empty-result
+    states verified)
+  - **sort menu** (`↕` button): 제목/아티스트/앨범/시간/파일명/폴더 sort via
+    `AppCore::sort_queue` plus an ascending/descending button that re-sorts
+    immediately; the active key gets a check mark and the order persists
+  - **smart playlists** (bookmark button): saves the current query under a name
+    (`save_smart_playlist`; Enter in the name field also saves), lists saved
+    queries with an active highlight, click to apply (fills the search box),
+    `✕` deletes (`delete_smart_playlist`); persisted in `smartPlaylists`
   - **M3U menu** (`…` button): editable path input (defaults to
     `<config dir>/playlists/momsory.m3u`) with `M3U 저장` / `M3U 열기`
     (`AppCore::export_m3u` / `import_m3u`), Enter opens, plus the remembered
@@ -168,10 +186,12 @@ cover-heavy libraries.
   9-sliced `module.svg`, which works)
 - Knob keyboard arrows/focus ring and value tooltips; Animator shares one clock
   (reset when playback starts) instead of a per-element timer
-- Library folder/track drag reorder (drag-to-playlist is done) and folder
-  reorder in the library sidebar
-- Playlist search, sort presets and smart playlists; M3U pick/save through a
-  native file dialog (the M3U menu uses an editable path input today)
+- Library track drag reorder within a folder (folder reorder and
+  drag-to-playlist are done); playlist search results are always shown as a
+  flat list, and smart-playlist names are saved through the small input
+  (no rename/overwrite prompt)
+- M3U pick/save through a native file dialog (the M3U menu uses an editable
+  path input today)
 - Options extras: 화면 설정 (thumbnail scale, title/track sizes and colors),
   sign-in autostart, portable storage toggle and the update dialog; music
   folders are added through a path input (no native folder picker yet)
@@ -288,7 +308,8 @@ permissions and screenshots before install.
 
 1. Expand Skin Maker editing (text inputs, overlay add/delete/reorder, drag on
    canvas) and optional Knob keyboard focus.
-2. Playlist search / sort presets / smart playlists and library drag reorder.
+2. Library track drag reorder, playlist context menus (track colors, delete
+   confirmations) and smart-playlist management polish.
 3. Port the remaining options (appearance sizes/colors, autostart/portable
    storage), visualizer plugin host and tray/updater integrations.
 4. Theme JSON GitHub Pages gallery + mix/import/share.
