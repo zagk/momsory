@@ -168,12 +168,16 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
   - **음악 폴더**: library/source counts, path input + `경로 추가`
     (`AppCore::add_paths`, rescans and refreshes the library), source rows with
     remove (`remove_source`), and a two-step `모두 제거` (`remove_all_sources`)
-  - **환경 설정**: switches for 종료 시 트레이 (`set_close_to_tray`),
+  - **환경 설정**: switches for 종료 시 트레이 (`set_close_to_tray` — now also
+    creates/removes the Win32 tray icon live and switches title-bar close
+    between hide-to-tray and exit),
     삭제 시 확인 (`set_confirm_delete`), 삭제 시 휴지통 (`set_delete_to_trash`),
     폴더 변경 감시 (`set_watch_folders`), **Windows 시작 시 자동 실행**
-    (HKCU `Run` value `com.momsory.gpui` pointing at the exe, written/removed
-    with `reg.exe` — the Tauri app's own `com.momsory.desktop` value is never
-    touched; state is queried from the OS when the app starts) and **휴대용
+    (HKCU `Run` value `com.momsory.gpui` pointing at `"<exe>" --hidden`,
+    written/removed with `reg.exe` — the Tauri app's own
+    `com.momsory.desktop` value is never touched; state is queried from the OS
+    when the app starts; `--hidden` starts minimized to the tray when
+    close-to-tray is on and shows normally otherwise) and **휴대용
     저장소** (`set_portable_storage`: copies `settings.json` +
     `library-index.sqlite3` next to the executable, shows the live storage
     folder, and removes the exe-folder copies when switched off; `main.rs`
@@ -198,6 +202,48 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
   - **플러그인 · 테마**: shortcuts to Plugin Market / Theme Gallery
   - All changes persist immediately to the prototype `settings.json` and are
     restored on restart
+- **Win32 tray icon, close-to-tray and single instance** (`src/tray.rs`,
+  `src/single_instance.rs`, wired in `src/ui.rs` + `src/main.rs`):
+  - **Tray icon**: when `closeToTray` is on (default from `AppCore`) a
+    dedicated `momsory-tray` thread registers the `MomsoryGpuiTrayWindow`
+    window class, creates a hidden top-level message window and adds the icon
+    with `Shell_NotifyIconW(NIM_ADD)`. The icon is a 32×32 programmatically
+    painted amber rounded badge with a dark music note (premultiplied BGRA
+    DIB → `CreateDIBSection` → `CreateIconIndirect`, no icon resource).
+    `TaskbarCreated` re-adds the icon after an Explorer restart. Left
+    click/double click queues `Show`; right click opens a `TrackPopupMenu`
+    with `momsory 열기` (default), `재생 / 일시정지`, `다음 곡`, `이전 곡`,
+    `종료`; `WM_COMMAND` menu ids are accepted too. The GPUI 30 Hz tick drains
+    the action queue (`Show` → `ShowWindowAsync` + `BringWindowToTop` +
+    `SetForegroundWindow`; play/pause & next/prev call the same handlers as
+    the player buttons; `종료` sets the quitting flag and calls `cx.quit()`).
+  - **Close to tray**: `window.on_window_should_close` returns `false` and
+    hides the HWND (`ShowWindowAsync(SW_HIDE)`) while `closeToTray` is on and
+    the tray icon is active, so the title-bar X leaves the app running in the
+    tray; with the option off the tray icon is removed (`TrayHandle::drop`
+    posts `WM_CLOSE`, joins the message-loop thread, `NIM_DELETE` +
+    `DestroyIcon`) and closing exits normally. Turning the option off in
+    Options removes the icon immediately; turning it on starts it.
+  - **Single instance**: each config folder owns a Win32 named mutex
+    `Local\momsory-gpui-<fnv1a64(normalized config dir)>` (so different
+    portable/test profiles can coexist) acquired before `AppCore` is created.
+    The first instance writes `{"pid":…,"hwnd":…}` to
+    `<config dir>/gpui-instance.lock` once its window exists and removes it
+    on exit. A second launch with the same config folder reads that file
+    (waiting up to 2.5 s for the first window to appear, falling back to an
+    `EnumWindows` search by pid), restores/shows and foregrounds the existing
+    window and exits with code 0 without creating a window or opening the
+    library index. The OS releases the mutex on crash, so a stale lock file
+    never blocks the next launch.
+  - Verified via Win32 automation: tray window present, `WM_CLOSE` hides and
+    keeps the process alive, tray left-click callback shows/foregrounds it,
+    tray menu toggle starts playback, a second process exits 0 and
+    foregrounds the hidden first window, tray `종료` exits and removes the
+    lock file + tray window; with `closeToTray=false` no tray window exists
+    and closing exits; `--hidden` launches hidden with the tray available
+  - Not covered yet: tray icon is not re-added after an Explorer crash beyond
+    `TaskbarCreated`, there is no tray balloon/now-playing tooltip, and the
+    single-instance mutex is per config folder rather than per user session
 - Glint-style market surfaces:
   - **Theme Gallery**: `themes/*.json` files (5 embedded built-ins, embedded with
     `include_str!`) plus user themes in `<config dir>/themes/*.json` and
@@ -436,7 +482,7 @@ cover-heavy libraries.
   APIs (plugins that only define `onFrame` work), no wall-clock timeout on a
   pathological non-looping script, and visualizer plugins only replace the
   skin's `Spectrum` element (the skin-less card keeps its built-in bars)
-- Tray, single instance, native dialogs, auto-updater, SMTC
+- Native dialogs, auto-updater, SMTC
 - GitHub Pages remote theme gallery: the **prototype is implemented** (below),
   but the `momsory-themes` repository / GitHub Pages `index.json` is not
   published yet, so the default URL is a placeholder and the gallery is tested
@@ -584,10 +630,11 @@ permissions and screenshots before install.
 ## Next milestones
 
 1. Visualizer host follow-ups (worker-style timeout/off-main-thread eval,
-   now-playing spectrum rect in the skinless card) and tray/single-instance
-   Win32 integration.
+   now-playing spectrum rect in the skinless card) and tray polish (balloon
+   notifications, now-playing tooltip).
 2. Publish the `momsory-themes` GitHub Pages index and point the remote
    gallery default URL at it (async fetch, previews in remote cards).
-3. Update dialog, auto-updater and SMTC integrations.
+3. Update dialog, auto-updater and SMTC integrations (native file/folder
+   dialogs).
 4. Theme Mix single-slot overrides/font mixing, then the plugin market (remote
    index, install, update, permissions).

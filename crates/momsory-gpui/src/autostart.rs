@@ -9,9 +9,11 @@ use std::path::Path;
 pub const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 pub const VALUE_NAME: &str = "com.momsory.gpui";
 
-/// Command line stored in the Run value (quoted executable path).
+/// Command line stored in the Run value (quoted executable path + `--hidden`).
+/// The prototype hides to the tray on launch when `closeToTray` is on and
+/// shows normally (or stays hidden if the user never enables the tray).
 pub fn command_value(exe: &Path) -> String {
-    format!("\"{}\"", exe.display())
+    format!("\"{}\" --hidden", exe.display())
 }
 
 /// Returns whether the prototype's autostart value is currently registered.
@@ -81,7 +83,10 @@ mod tests {
     #[test]
     fn autostart_command_value_quotes_the_executable_path() {
         let value = command_value(Path::new(r"C:\Program Files\momsory\momsory-gpui.exe"));
-        assert_eq!(value, "\"C:\\Program Files\\momsory\\momsory-gpui.exe\"");
+        assert_eq!(
+            value,
+            "\"C:\\Program Files\\momsory\\momsory-gpui.exe\" --hidden"
+        );
         assert!(RUN_KEY.ends_with(r"CurrentVersion\Run"));
         assert_eq!(VALUE_NAME, "com.momsory.gpui");
         assert_ne!(VALUE_NAME, "com.momsory.desktop");

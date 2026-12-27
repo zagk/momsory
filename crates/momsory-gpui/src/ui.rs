@@ -10,7 +10,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::time::{Duration, Instant};
+
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use app_core::{
     AppCore, AppearanceScope, AppearanceSettings, LibraryView, PlaybackStatus, PlayerState,
@@ -29,11 +32,13 @@ use crate::palette::{
     is_builtin_theme, load_themes, mix_palettes_with_parts, relative_luminance, theme_to_json,
 };
 use crate::remote_themes::{self, RemoteThemeEntry, ThemeIndex};
+use crate::single_instance::{self, SingleInstanceGuard};
 use crate::skin_render::{
     LoadedSkin, eval_bool_binding, eval_text_binding, knob_circle_polygon, knob_line_quad,
     knob_ring_polygon, lerp_color, load_skin, parse_css_color, parse_font, resolve_color,
     text_align_of,
 };
+use crate::tray::{TrayAction, TrayHandle};
 use crate::visualizer::{
     DESIGN_HEIGHT, DESIGN_WIDTH, VisualizerCommand, VisualizerFrame, VisualizerHost,
     paint_visualizer,
@@ -119,6 +124,16 @@ struct RemoteGalleryState {
     from_cache: bool,
     status: Option<String>,
     error: Option<String>,
+}
+
+/// Shared Win32 window-shell state: the main HWND plus the close-to-tray /
+/// tray-availability / explicit-quit flags read by the `on_window_should_close`
+/// callback (which only gets `&mut Window, &mut App`, not the entity).
+struct UiShellFlags {
+    hwnd: AtomicIsize,
+    close_to_tray: AtomicBool,
+    tray_active: AtomicBool,
+    quitting: AtomicBool,
 }
 
 const TRACK_COLOR_PRESETS: &[(&str, &str)] = &[
@@ -314,6 +329,10 @@ pub struct MomsoryApp {
     theme_confirm_delete: Option<String>,
     themes_dir: PathBuf,
     remote_gallery: RemoteGalleryState,
+    flags: Arc<UiShellFlags>,
+    tray: Option<TrayHandle>,
+    instance_guard: SingleInstanceGuard,
+    start_hidden: bool,
     state_path: PathBuf,
     theme_warnings: Vec<String>,
     view: MarketView,
@@ -341,9 +360,17 @@ impl MomsoryApp {
         state_path: PathBuf,
         portable_dir: PathBuf,
         default_dir: PathBuf,
+        start_hidden: bool,
+        instance_guard: SingleInstanceGuard,
     ) -> Self {
         let state = core.state();
         core.set_spectrum_active(true);
+        let flags = Arc::new(UiShellFlags {
+            hwnd: AtomicIsize::new(0),
+            close_to_tray: AtomicBool::new(core.close_to_tray()),
+            tray_active: AtomicBool::new(false),
+            quitting: AtomicBool::new(false),
+        });
         let _ = fs::create_dir_all(&themes_dir);
         let crate::palette::ThemeLibrary {
             themes,
@@ -771,6 +798,10 @@ impl MomsoryApp {
             collapsed_queue: BTreeSet::new(),
             themes,
             remote_gallery,
+            flags,
+            tray: None,
+            instance_guard,
+            start_hidden,
             theme_idx,
             saved_theme_idx,
             saved_theme_id,
@@ -802,6 +833,7 @@ impl MomsoryApp {
         app.ensure_library_covers();
         app.sync_from_state(window, cx);
         app.ensure_cover(cx);
+        app.init_window_shell(window, cx);
 
         // Plays the role of Tauri's 30 Hz host loop: pump the audio engine and
         // push fresh state into the GPUI view.
@@ -967,6 +999,26 @@ impl MomsoryApp {
     }
 
     fn on_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tray_actions = self
+            .tray
+            .as_ref()
+            .map(TrayHandle::take_actions)
+            .unwrap_or_default();
+        for action in tray_actions {
+            match action {
+                TrayAction::Show => {
+                    let hwnd = self.flags.hwnd.load(Ordering::SeqCst);
+                    single_instance::show_window(hwnd);
+                }
+                TrayAction::TogglePlay => self.toggle_play(window, cx),
+                TrayAction::Next => self.step_track(true, window, cx),
+                TrayAction::Prev => self.step_track(false, window, cx),
+                TrayAction::Quit => {
+                    self.quit_app(cx);
+                    return;
+                }
+            }
+        }
         let tick = self.core.tick();
         let mut dirty = false;
         if let Some(state) = tick.state {
@@ -1038,6 +1090,76 @@ impl MomsoryApp {
         if dirty || vu_dirty || visualizer_dirty || self.has_animator {
             cx.notify();
         }
+    }
+
+    /// Wires the Win32 window shell: publishes the HWND for single-instance
+    /// activation, intercepts the title-bar close button (hide to tray while
+    /// `closeToTray` is on and a tray icon exists), starts/removes the tray
+    /// icon and optionally hides the window on `--hidden` launches.
+    fn init_window_shell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let hwnd = window_hwnd(window);
+        if hwnd != 0 {
+            self.flags.hwnd.store(hwnd, Ordering::SeqCst);
+            self.instance_guard.publish_window(hwnd);
+        }
+        let flags = self.flags.clone();
+        window.on_window_should_close(cx, move |_window, _cx| {
+            if flags.quitting.load(Ordering::SeqCst)
+                || !flags.close_to_tray.load(Ordering::SeqCst)
+                || !flags.tray_active.load(Ordering::SeqCst)
+            {
+                return true;
+            }
+            let hwnd = flags.hwnd.load(Ordering::SeqCst);
+            if hwnd == 0 {
+                return true;
+            }
+            single_instance::hide_window(hwnd);
+            false
+        });
+        self.sync_tray(cx);
+        if self.start_hidden && self.core.close_to_tray() && hwnd != 0 {
+            cx.spawn_in(window, async move |_this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(200))
+                    .await;
+                single_instance::hide_window(hwnd);
+            })
+            .detach();
+        }
+    }
+
+    /// Creates the tray icon when `closeToTray` is on and removes it when the
+    /// option is turned off (with the option off the title-bar close exits).
+    fn sync_tray(&mut self, cx: &mut Context<Self>) {
+        let enabled = self.core.close_to_tray();
+        self.flags.close_to_tray.store(enabled, Ordering::SeqCst);
+        if enabled {
+            if self.tray.is_none() {
+                match TrayHandle::start() {
+                    Ok(tray) => {
+                        self.tray = Some(tray);
+                        self.flags.tray_active.store(true, Ordering::SeqCst);
+                        eprintln!("[tray] 트레이 아이콘 표시");
+                    }
+                    Err(error) => {
+                        self.flags.tray_active.store(false, Ordering::SeqCst);
+                        self.notice = Some(format!("트레이 아이콘 초기화 실패: {error}"));
+                        eprintln!("[tray] 초기화 실패: {error}");
+                    }
+                }
+            }
+        } else if self.tray.take().is_some() {
+            self.flags.tray_active.store(false, Ordering::SeqCst);
+            eprintln!("[tray] 트레이 아이콘 제거 (종료 시 트레이 꺼짐)");
+        }
+        cx.notify();
+    }
+
+    /// Fully exits the app even when close-to-tray is enabled.
+    fn quit_app(&mut self, cx: &mut Context<Self>) {
+        self.flags.quitting.store(true, Ordering::SeqCst);
+        cx.quit();
     }
 
     /// Loads the active visualizer plugin script into the native Boa host when
@@ -5729,6 +5851,17 @@ impl MomsoryApp {
             self.notice = Some(error);
         }
         self.sync_from_state(window, cx);
+        if key == "close-to-tray" {
+            self.sync_tray(cx);
+            let enabled = self.core.close_to_tray();
+            if enabled == self.flags.tray_active.load(Ordering::SeqCst) {
+                self.notice = Some(if enabled {
+                    "종료 시 트레이 켜짐 — 창을 닫으면 트레이에 남습니다".to_string()
+                } else {
+                    "종료 시 트레이 꺼짐 — 트레이 아이콘 제거됨".to_string()
+                });
+            }
+        }
         cx.notify();
     }
 
@@ -6363,7 +6496,7 @@ impl MomsoryApp {
             self.options_toggle_row(
                 "close-to-tray",
                 "종료 시 트레이",
-                "켜면 창을 닫아도 트레이에 남습니다 (트레이 아이콘은 다음 단계)",
+                "켜면 창을 닫아도 트레이에 남습니다 · 트레이 메뉴: 열기 / 재생·일시정지 / 다음 / 이전 / 종료",
                 self.state.close_to_tray,
                 cx,
             ),
@@ -6708,7 +6841,7 @@ impl MomsoryApp {
                 cx.notify();
             }
             "window.minimize" => window.minimize_window(),
-            "window.close" => cx.quit(),
+            "window.close" => self.quit_app(cx),
             _ => {}
         }
     }
@@ -13627,6 +13760,22 @@ fn viewbox_paths(bounds: Bounds<Pixels>, shapes: &[(Vec<(f32, f32)>, Hsla)]) -> 
         .collect()
 }
 
+#[cfg(windows)]
+fn window_hwnd(window: &Window) -> isize {
+    match <Window as HasWindowHandle>::window_handle(window) {
+        Ok(handle) => match handle.as_raw() {
+            RawWindowHandle::Win32(win32) => win32.hwnd.get() as isize,
+            _ => 0,
+        },
+        Err(_) => 0,
+    }
+}
+
+#[cfg(not(windows))]
+fn window_hwnd(_window: &Window) -> isize {
+    0
+}
+
 fn canvas_shapes(shapes: Vec<(Vec<(f32, f32)>, Hsla)>) -> AnyElement {
     div()
         .absolute()
@@ -14785,7 +14934,13 @@ fn image_format_for(bytes: &[u8]) -> Option<ImageFormat> {
     None
 }
 
-pub fn run(core: AppCore, settings_root: PathBuf, default_dir: PathBuf) {
+pub fn run(
+    core: AppCore,
+    settings_root: PathBuf,
+    default_dir: PathBuf,
+    start_hidden: bool,
+    instance_guard: SingleInstanceGuard,
+) {
     let portable_dir = std::env::current_exe()
         .ok()
         .and_then(|path| path.parent().map(std::path::Path::to_path_buf))
@@ -14822,6 +14977,8 @@ pub fn run(core: AppCore, settings_root: PathBuf, default_dir: PathBuf) {
                     state_path,
                     portable_dir,
                     default_dir,
+                    start_hidden,
+                    instance_guard,
                 )
             })
         })

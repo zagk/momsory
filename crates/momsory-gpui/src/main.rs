@@ -14,7 +14,9 @@
 mod autostart;
 mod palette;
 mod remote_themes;
+mod single_instance;
 mod skin_render;
+mod tray;
 mod ui;
 mod visualizer;
 
@@ -77,6 +79,24 @@ fn main() {
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("."));
+    // One running instance per config/storage folder. A second launch asks the
+    // first instance (via `gpui-instance.lock`) to show/restore its window and
+    // exits before touching the audio engine or the library index.
+    let instance_path = settings_root.join("gpui-instance.lock");
+    let instance_guard = single_instance::SingleInstanceGuard::acquire(&instance_path);
+    if instance_guard.already_running() {
+        let activated = single_instance::focus_existing(&instance_path);
+        eprintln!(
+            "momsory-gpui: 이미 실행 중인 인스턴스가 있습니다{}",
+            if activated {
+                " — 기존 창을 활성화했습니다"
+            } else {
+                ""
+            }
+        );
+        return;
+    }
+    let start_hidden = args.iter().any(|arg| arg == "--hidden");
     let mut core = match AppCore::new_with_storage(
         Some(config_path.clone()),
         Some(default_dir.clone()),
@@ -108,5 +128,11 @@ fn main() {
         }
     }
 
-    ui::run(core, settings_root, default_dir);
+    ui::run(
+        core,
+        settings_root,
+        default_dir,
+        start_hidden,
+        instance_guard,
+    );
 }
