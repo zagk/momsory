@@ -39,6 +39,7 @@ use crate::skin_render::{
     knob_ring_polygon, lerp_color, load_skin, parse_css_color, parse_font, resolve_color,
     text_align_of,
 };
+use crate::smtc::{self, SmtcAction, SmtcBridge, SmtcUpdate};
 use crate::tray::{TrayAction, TrayClient, TrayHandle};
 use crate::updater::{self, UpdateInfo};
 use crate::visualizer::{
@@ -369,6 +370,8 @@ pub struct MomsoryApp {
     flags: Arc<UiShellFlags>,
     tray: Option<TrayHandle>,
     tray_tooltip: String,
+    smtc: Option<SmtcBridge>,
+    smtc_last_key: String,
     instance_guard: SingleInstanceGuard,
     start_hidden: bool,
     state_path: PathBuf,
@@ -854,6 +857,8 @@ impl MomsoryApp {
             flags,
             tray: None,
             tray_tooltip: "momsory".to_string(),
+            smtc: None,
+            smtc_last_key: String::new(),
             instance_guard,
             start_hidden,
             theme_idx,
@@ -1091,6 +1096,14 @@ impl MomsoryApp {
                 }
             }
         }
+        let smtc_actions = self
+            .smtc
+            .as_ref()
+            .map(SmtcBridge::take_actions)
+            .unwrap_or_default();
+        for action in smtc_actions {
+            self.apply_smtc_action(action, window, cx);
+        }
         let tick = self.core.tick();
         let mut dirty = false;
         if let Some(state) = tick.state {
@@ -1176,6 +1189,7 @@ impl MomsoryApp {
             }
         }
         self.sync_tray_tooltip();
+        self.sync_smtc();
         let vu_dirty = self.update_vu_meters(tick.levels);
         self.ensure_cover(cx);
         self.sync_seek_slider(window, cx);
@@ -1193,6 +1207,9 @@ impl MomsoryApp {
         if hwnd != 0 {
             self.flags.hwnd.store(hwnd, Ordering::SeqCst);
             self.instance_guard.publish_window(hwnd);
+            // OS media controls (hardware media keys, Win+G / lock screen /
+            // quick settings overlay) for this window.
+            self.smtc = smtc::create(hwnd, smtc::prepare_fallback_cover());
         }
         let flags = self.flags.clone();
         window.on_window_should_close(cx, move |_window, _cx| {
@@ -1293,6 +1310,88 @@ impl MomsoryApp {
     fn quit_app(&mut self, cx: &mut Context<Self>) {
         self.flags.quitting.store(true, Ordering::SeqCst);
         cx.quit();
+    }
+
+    /// Applies a command requested from the OS media overlay / media keys.
+    fn apply_smtc_action(
+        &mut self,
+        action: SmtcAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            SmtcAction::ResumeIfNotPlaying => {
+                if self.state.status != PlaybackStatus::Playing {
+                    self.toggle_play(window, cx);
+                }
+            }
+            SmtcAction::PauseIfPlaying => {
+                if self.state.status == PlaybackStatus::Playing {
+                    self.toggle_play(window, cx);
+                }
+            }
+            SmtcAction::Stop => {
+                if self.state.status != PlaybackStatus::Stopped {
+                    self.stop(window, cx);
+                }
+            }
+            SmtcAction::Next => self.step_track(true, window, cx),
+            SmtcAction::Previous => self.step_track(false, window, cx),
+            SmtcAction::SeekRelative(delta_ms) => {
+                let target = (self.position_ms as i64 + delta_ms).max(0) as u64;
+                self.seek_from_smtc(target, window, cx);
+            }
+            SmtcAction::SeekTo(position_ms) => self.seek_from_smtc(position_ms, window, cx),
+        }
+        // Force the next tick to push the new state/position to the OS.
+        self.smtc_last_key.clear();
+    }
+
+    fn seek_from_smtc(&mut self, target_ms: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let duration = self.duration_ms.max(
+            self.state
+                .current_track
+                .as_ref()
+                .map(|track| track.duration_ms)
+                .unwrap_or(0),
+        );
+        let target = if duration > 0 {
+            target_ms.min(duration)
+        } else {
+            target_ms
+        };
+        self.seek_preview = None;
+        self.position_ms = target;
+        if let Err(error) = self.core.seek(target) {
+            self.notice = Some(error);
+        }
+        self.sync_from_state(window, cx);
+        cx.notify();
+    }
+
+    /// Pushes SMTC metadata/status whenever the status, track, repeat mode,
+    /// queue length or displayed second changes (≈1 push/second while playing).
+    fn sync_smtc(&mut self) -> bool {
+        let Some(bridge) = self.smtc.as_mut() else {
+            return false;
+        };
+        let track = self.state.current_track.as_ref();
+        let key = format!(
+            "{:?}\u{1f}{}\u{1f}{}\u{1f}{:?}\u{1f}{}\u{1f}{}",
+            self.state.status,
+            track.map(|track| track.path.as_str()).unwrap_or(""),
+            track.map(|track| track.title.as_str()).unwrap_or(""),
+            self.state.repeat_mode,
+            self.state.queue.len(),
+            self.position_ms / 1000,
+        );
+        if key == self.smtc_last_key {
+            return false;
+        }
+        self.smtc_last_key = key;
+        let update = SmtcUpdate::from_state(&self.state, self.position_ms);
+        bridge.apply_update(update);
+        true
     }
 
     /// Loads the active visualizer plugin script into the native Boa host when

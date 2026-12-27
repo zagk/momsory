@@ -306,6 +306,29 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `업데이트 서명 검증 실패: The signature verification failed` and leaves no
     file behind (unit tests cover the minisign vector, streaming byte cap and
     `/P /UPDATE` command args)
+- **SMTC (Windows OS media controls)** (`src/smtc.rs`, ported from
+  `src-tauri/src/smtc.rs`): the GPUI window registers a
+  `SystemMediaTransportControls` session through WinRT
+  (`ISystemMediaTransportControlsInterop::GetForWindow(hwnd)` using the same
+  `windows` 0.62 features as `src-tauri`). The tick pushes track metadata
+  (title/artist/album), artwork (folder cover when present, otherwise the
+  bundled app icon written to `<temp>/momsory-gpui-smtc-cover.png`; streams
+  are cached by cover identity path+mtime+size so tracks sharing a folder
+  cover do not reload), enabled transport buttons (play/pause/stop/next/
+  previous/seek based on status, queue length and repeat mode), playback
+  status and timeline position. Pushes happen when status/track/repeat/queue
+  or the displayed second change (≈1 Hz while playing). OS/media-key events
+  (`ButtonPressed`, `PlaybackPositionChangeRequested`) are queued as
+  `SmtcAction`s and applied on the GPUI tick: play (resume only when not
+  already playing), pause (only when playing), stop, next/previous,
+  fast-forward/rewind (±10 s) and absolute seek (clamped to the track
+  duration). Verified by launch/play/pause logs: session created, button
+  states pushed (`play=1 pause=0 stop=0 …` → `play=0 pause=1 stop=1 …`),
+  fallback cover loaded and track changes (`01 - One` → `02 - Two`) pushed;
+  unit tests cover button state, WinRT verbatim-path stripping and thumbnail
+  identity. Note: the session's WinRT event handlers can only be triggered by
+  the OS (media keys / overlay), so the action-queue → `AppCore` side is
+  covered by code review/compile rather than automated key injection.
 - Glint-style market surfaces:
   - **Theme Gallery**: `themes/*.json` files (5 embedded built-ins, embedded with
     `include_str!`) plus user themes in `<config dir>/themes/*.json` and
@@ -570,8 +593,8 @@ cover-heavy libraries.
   longer blocks the UI or the built-in bars)
 - Updater extras: minisign signed-version binding (rollback protection from
   the trusted comment), resumable downloads and a real NSIS end-to-end run
-  (launch is argument-tested only); SMTC (System Media Transport Controls) is
-  not ported yet
+  (launch is argument-tested only). SMTC hardware-key handling is exercised by
+  the OS only (see the SMTC section)
 - GitHub Pages remote theme gallery: the **prototype is implemented** (below),
   but the `momsory-themes` repository / GitHub Pages `index.json` is not
   published yet, so the default URL is a placeholder and the gallery is tested
@@ -731,7 +754,7 @@ permissions and screenshots before install.
 
 1. Publish the `momsory-themes` GitHub Pages index (with `preview` colors) and
    point the remote gallery default URL at it.
-2. SMTC integration and updater hardening (signed-version binding, resumable
-   downloads, real installer E2E).
+2. Updater hardening (signed-version binding, resumable downloads, real
+   installer E2E).
 3. Theme font tokens / font mixing, then the plugin market (remote index,
    install, update, permissions).

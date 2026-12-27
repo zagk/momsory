@@ -16,6 +16,7 @@ mod palette;
 mod remote_themes;
 mod single_instance;
 mod skin_render;
+mod smtc;
 mod tray;
 mod ui;
 mod updater;
