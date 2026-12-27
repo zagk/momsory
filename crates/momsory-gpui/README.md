@@ -72,10 +72,21 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     (`add_library_paths_to_playlist`, duplicate-safe, with a drag chip preview)
   - **search** (`검색 · artist:값 -제외` input in the header): uses
     `AppCore::search_queue` advanced syntax (words, `"phrase"`, `-exclude`,
-    `title:/artist:/album:/file:/folder:/ext:`); while a query is active the
-    panel shows a flat result list with `N / M곡 · 검색` counts regardless of
-    the selected view (`forest`, `forest -canopy`, `title:tail` and empty-result
-    states verified)
+    `title:/artist:/album:/file:/folder:/ext:`). Tauri parity: while a query is
+    active the selected view stays active and keeps the normal folder groups,
+    restricted to the matching tracks (`queue_groups_filtered`: queue order,
+    groups without matches are omitted, header shows `N / M곡 · 검색` and each
+    folder header/card shows only its match count). Every group with matches
+    is shown **expanded** while searching even if it was collapsed before
+    (`collapsed_queue` is ignored for display during search but still toggled
+    by header clicks and re-applied when the query is cleared), matching the
+    web `isGroupCollapsed`. Verified with two folders (Alpha: `01 - One`,
+    `02 - Two`; Beta: `03 - Three`, `04 - Two Too`): with Alpha collapsed,
+    `one` showed only the expanded Alpha group with `01 - One` (`1 / 4곡 ·
+    검색`), clearing re-collapsed Alpha; `two` in the thumbnail list showed
+    both thumbnail sections with one matching row each; `one` in the gallery
+    showed a single Alpha card (`1곡`, row `01 - One`); clearing restored the
+    full cards; `zzz` showed `0 / 4곡 · 검색` with the empty-result message
   - **sort menu** (`↕` button): 제목/아티스트/앨범/시간/파일명/폴더 sort via
     `AppCore::sort_queue` plus an ascending/descending button that re-sorts
     immediately; the active key gets a check mark and the order persists
@@ -756,8 +767,7 @@ cover-heavy libraries.
   9-slice (the built-in Modern/Odyssey skins use none of these except their
   9-sliced `module.svg`, which works)
 - Library grid view is folder-only (track reorder applies to the list and
-  thumbnail-track views); playlist search results are always shown as a flat
-  list
+  thumbnail-track views)
 - Native dialogs are generic open/save dialogs from GPUI's Windows platform
   (no file-type filters yet, e.g. `.m3u` / image / `.json` extensions are not
   pre-filtered in the dialog; validation happens after picking); thumbnail

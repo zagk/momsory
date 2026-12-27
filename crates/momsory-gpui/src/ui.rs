@@ -11589,26 +11589,18 @@ impl MomsoryApp {
     }
 
     fn queue_groups(&self) -> Vec<(String, String, Vec<(usize, Track)>)> {
-        let mut groups: Vec<(String, String, Vec<(usize, Track)>)> = Vec::new();
-        for (index, track) in self.state.queue.iter().enumerate() {
-            let label = if track.folder_label == "." {
-                leaf_name(&track.folder_key)
-            } else {
-                track.folder_label.clone()
-            };
-            match groups
-                .iter_mut()
-                .find(|(key, _, _)| *key == track.folder_key)
-            {
-                Some((_, _, items)) => items.push((index, track.clone())),
-                None => groups.push((
-                    track.folder_key.clone(),
-                    label,
-                    vec![(index, track.clone())],
-                )),
-            }
-        }
-        groups
+        group_queue_tracks(&self.state.queue, |_| true)
+    }
+
+    /// Folder groups of the queue in queue order, keeping only entries whose
+    /// queue index passes `include`. Search mode passes the match set, so the
+    /// result looks like the normal grouped views with every group restricted
+    /// to its matching tracks (groups without matches are omitted).
+    fn queue_groups_filtered(
+        &self,
+        include: impl Fn(usize) -> bool,
+    ) -> Vec<(String, String, Vec<(usize, Track)>)> {
+        group_queue_tracks(&self.state.queue, include)
     }
 
     fn playlist_view_button(
@@ -12864,26 +12856,6 @@ impl MomsoryApp {
             .into_any_element()
     }
 
-    fn queue_search_results_view(&self, indices: &[usize], cx: &mut Context<Self>) -> AnyElement {
-        let mut rows: Vec<AnyElement> = Vec::new();
-        for &index in indices {
-            let Some(track) = self.state.queue.get(index) else {
-                continue;
-            };
-            let active = self.state.current_index == Some(index);
-            rows.push(self.queue_list_row(index, track, active, cx));
-        }
-        div()
-            .id("queue-search-scroll")
-            .flex_1()
-            .min_h(px(0.))
-            .min_w(px(0.))
-            .overflow_y_scroll()
-            .py(px(5.))
-            .children(rows)
-            .into_any_element()
-    }
-
     fn toggle_queue_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.queue_menu_open = !self.queue_menu_open;
         if self.queue_menu_open {
@@ -13004,27 +12976,38 @@ impl MomsoryApp {
                     "재생목록이 비어 있습니다. 라이브러리에서 곡을 클릭하거나 끌어다 놓아 추가하세요.",
                 )
                 .into_any_element()
+        } else if searching && matches.is_empty() {
+            div()
+                .flex_1()
+                .min_h(px(0.))
+                .p(px(14.))
+                .text_size(px(12.))
+                .text_color(c(p.muted))
+                .child(format!(
+                    "“{}” 검색 결과가 없습니다.",
+                    self.queue_query.trim()
+                ))
+                .into_any_element()
         } else if searching {
-            if matches.is_empty() {
-                div()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .p(px(14.))
-                    .text_size(px(12.))
-                    .text_color(c(p.muted))
-                    .child(format!(
-                        "“{}” 검색 결과가 없습니다.",
-                        self.queue_query.trim()
-                    ))
-                    .into_any_element()
-            } else {
-                self.queue_search_results_view(&matches, cx)
+            // Tauri parity: while a query is active the selected view stays
+            // active with the same folder groups, restricted to matching
+            // tracks, and every group is shown expanded (`isGroupCollapsed`
+            // ignores the collapse state while filtering).
+            let wanted: BTreeSet<usize> = matches.iter().copied().collect();
+            let search_groups = self.queue_groups_filtered(|index| wanted.contains(&index));
+            match view {
+                PlaylistView::List => self.queue_list_view(&search_groups, true, cx),
+                PlaylistView::Gallery => self.queue_gallery_view(&search_groups, gallery_tile, cx),
+                PlaylistView::Thumbnail => self.queue_thumb_view(&search_groups, true, cx),
+                PlaylistView::Masonry => {
+                    self.queue_masonry_view(&search_groups, masonry_cols, masonry_col, cx)
+                }
             }
         } else {
             match view {
-                PlaylistView::List => self.queue_list_view(&groups, cx),
+                PlaylistView::List => self.queue_list_view(&groups, false, cx),
                 PlaylistView::Gallery => self.queue_gallery_view(&groups, gallery_tile, cx),
-                PlaylistView::Thumbnail => self.queue_thumb_view(&groups, cx),
+                PlaylistView::Thumbnail => self.queue_thumb_view(&groups, false, cx),
                 PlaylistView::Masonry => {
                     self.queue_masonry_view(&groups, masonry_cols, masonry_col, cx)
                 }
@@ -13330,6 +13313,7 @@ impl MomsoryApp {
     fn queue_list_view(
         &self,
         groups: &[(String, String, Vec<(usize, Track)>)],
+        searching: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = *self.palette();
@@ -13343,7 +13327,10 @@ impl MomsoryApp {
         let drop_bg = c(p.accent).opacity(0.16);
         let mut rows: Vec<AnyElement> = Vec::new();
         for (key, label, items) in groups {
-            let collapsed = self.collapsed_queue.contains(key);
+            // Search results always expand every matching folder (Tauri's
+            // `isGroupCollapsed` ignores the collapse state while filtering);
+            // clicking a header still toggles the stored state for later.
+            let collapsed = !searching && self.collapsed_queue.contains(key);
             let total_ms: u64 = items.iter().map(|(_, track)| track.duration_ms).sum();
             let has_current = self
                 .state
@@ -14052,6 +14039,7 @@ impl MomsoryApp {
     fn queue_thumb_view(
         &self,
         groups: &[(String, String, Vec<(usize, Track)>)],
+        searching: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = *self.palette();
@@ -14069,7 +14057,8 @@ impl MomsoryApp {
         let drop_bg = c(p.accent).opacity(0.16);
         let mut sections: Vec<AnyElement> = Vec::new();
         for (key, label, items) in groups {
-            let collapsed = self.collapsed_queue.contains(key);
+            // Matching folders stay expanded while searching (Tauri parity).
+            let collapsed = !searching && self.collapsed_queue.contains(key);
             let total_ms: u64 = items.iter().map(|(_, track)| track.duration_ms).sum();
             let has_current = self
                 .state
@@ -16011,6 +16000,41 @@ fn leaf_name(path: &str) -> String {
         .to_string()
 }
 
+/// Folder groups of a playlist queue in queue order (`(folder_key, label,
+/// [(queue_index, track)])`), keeping only entries whose index passes
+/// `include` and dropping groups without included tracks. A `.` folder label
+/// is shown as the leaf name of the folder key. Used for the normal playlist
+/// views (`include` accepts everything) and for search results (the match
+/// indices), so both keep the same groups and order.
+fn group_queue_tracks(
+    queue: &[Track],
+    include: impl Fn(usize) -> bool,
+) -> Vec<(String, String, Vec<(usize, Track)>)> {
+    let mut groups: Vec<(String, String, Vec<(usize, Track)>)> = Vec::new();
+    for (index, track) in queue.iter().enumerate() {
+        if !include(index) {
+            continue;
+        }
+        let label = if track.folder_label == "." {
+            leaf_name(&track.folder_key)
+        } else {
+            track.folder_label.clone()
+        };
+        match groups
+            .iter_mut()
+            .find(|(key, _, _)| *key == track.folder_key)
+        {
+            Some((_, _, items)) => items.push((index, track.clone())),
+            None => groups.push((
+                track.folder_key.clone(),
+                label,
+                vec![(index, track.clone())],
+            )),
+        }
+    }
+    groups
+}
+
 fn slider_value(value: SliderValue) -> f32 {
     match value {
         SliderValue::Single(value) => value,
@@ -17575,13 +17599,13 @@ mod tests {
         element_ancestor_ids, element_color_slot_value, element_color_slots, element_type_name,
         eq_preset_for, explorer_select_arg, find_element, find_element_mut,
         flatten_editor_elements, format_appearance_size, format_control_tooltip, format_gain,
-        format_param_value, group_reorder_swaps, move_element_in_z, next_color_token_name,
-        normalize_element_color, normalize_hex_input, parse_css_color, remove_element,
-        rename_color_token_refs, rename_element, rename_resource_refs, reorder_folder_order,
-        reorder_path_order, replacement_asset_src, resource_key_slug, resource_usage_count,
-        scale_skin_preview, selected_root_ids, set_element_color_slot, tray_tooltip_text,
-        unique_element_id, unique_resource_key, unique_skin_copy_id, unique_skin_copy_name,
-        valid_element_id, valid_skin_asset_path, valid_skin_color,
+        format_param_value, group_queue_tracks, group_reorder_swaps, move_element_in_z,
+        next_color_token_name, normalize_element_color, normalize_hex_input, parse_css_color,
+        remove_element, rename_color_token_refs, rename_element, rename_resource_refs,
+        reorder_folder_order, reorder_path_order, replacement_asset_src, resource_key_slug,
+        resource_usage_count, scale_skin_preview, selected_root_ids, set_element_color_slot,
+        tray_tooltip_text, unique_element_id, unique_resource_key, unique_skin_copy_id,
+        unique_skin_copy_name, valid_element_id, valid_skin_asset_path, valid_skin_color,
     };
     use skin_core::{Element, Skin as SkinModel};
 
@@ -18655,5 +18679,84 @@ mod tests {
         assert!(contains_animator(&skin.elements));
         drop(core);
         let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn queue_groups_filtered_keeps_folder_order_and_only_included_tracks() {
+        let track = |idx: usize, folder_key: &str, folder_label: &str, title: &str| super::Track {
+            id: format!("t{idx}"),
+            path: format!("C:/music/{folder_key}/{title}.wav"),
+            file_name: format!("{title}.wav"),
+            relative_path: format!("{folder_key}/{title}.wav"),
+            folder_key: folder_key.to_string(),
+            folder_label: folder_label.to_string(),
+            cover_path: None,
+            title: title.to_string(),
+            artist: None,
+            album: None,
+            duration_ms: 1000,
+            track_number: None,
+            replaygain_track_gain: None,
+            replaygain_track_peak: None,
+            replaygain_album_gain: None,
+            replaygain_album_peak: None,
+        };
+        let queue = vec![
+            track(0, "C:/music/Alpha", ".", "One"),
+            track(1, "C:/music/Alpha", ".", "Two"),
+            track(2, "C:/music/Beta", "Beta", "Three"),
+            track(3, "C:/music/Beta", "Beta", "Two Too"),
+            track(4, "C:/music/Gamma", ".", "Four"),
+        ];
+        // No filter: queue-order groups; "." labels use the folder leaf name.
+        let all = super::group_queue_tracks(&queue, |_| true);
+        let shape: Vec<(&str, &str, Vec<usize>)> = all
+            .iter()
+            .map(|(key, label, items)| {
+                (
+                    key.as_str(),
+                    label.as_str(),
+                    items.iter().map(|(index, _)| *index).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            vec![
+                ("C:/music/Alpha", "Alpha", vec![0, 1]),
+                ("C:/music/Beta", "Beta", vec![2, 3]),
+                ("C:/music/Gamma", "Gamma", vec![4]),
+            ]
+        );
+        // Search matches: groups keep only their matched tracks, groups with
+        // no match disappear, and queue indices stay the original positions.
+        let matched: Vec<(String, Vec<(usize, String)>)> =
+            super::group_queue_tracks(&queue, |index| index == 1 || index == 3 || index == 4)
+                .into_iter()
+                .map(|(key, _, items)| {
+                    (
+                        key,
+                        items
+                            .into_iter()
+                            .map(|(index, track)| (index, track.title))
+                            .collect(),
+                    )
+                })
+                .collect();
+        assert_eq!(
+            matched,
+            vec![
+                ("C:/music/Alpha".to_string(), vec![(1, "Two".to_string())]),
+                (
+                    "C:/music/Beta".to_string(),
+                    vec![(3, "Two Too".to_string())]
+                ),
+                ("C:/music/Gamma".to_string(), vec![(4, "Four".to_string())]),
+            ]
+        );
+        let only_beta = super::group_queue_tracks(&queue, |index| index == 2);
+        assert_eq!(only_beta.len(), 1);
+        assert_eq!(only_beta[0].1, "Beta");
+        assert!(super::group_queue_tracks(&queue, |_| false).is_empty());
     }
 }
