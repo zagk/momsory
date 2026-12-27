@@ -22,6 +22,46 @@ pub struct LoadedSkin {
 }
 
 impl LoadedSkin {
+    /// Decodes every referenced resource of a bundle into GPUI images.
+    /// Used both for the active skin and the Skin Maker preview (draft +
+    /// editor-owned assets, so replaced resources show up live).
+    pub fn from_bundle(bundle: app_core::SkinBundle) -> LoadedSkin {
+        let mut images = HashMap::new();
+        let mut svg_sources = HashMap::new();
+        for (key, resource) in &bundle.skin.resources {
+            let Some(url) = bundle.assets.get(&resource.src) else {
+                continue;
+            };
+            let Ok(bytes) = skin_core::decode_data_url(url) else {
+                continue;
+            };
+            let Some(format) = data_url_format(url, &bytes) else {
+                continue;
+            };
+            if format == ImageFormat::Svg {
+                svg_sources.insert(key.clone(), bytes.clone());
+                // Rasterize SVGs at 2x so skins stay crisp when the stage is wider
+                // than the authored size (GPUI's own SVG path is fixed at 1x).
+                if let Some(pixmap) = svg_pixmap(&bytes, 2.0) {
+                    if let Ok(png) = pixmap.encode_png() {
+                        images.insert(
+                            key.clone(),
+                            Arc::new(Image::from_bytes(ImageFormat::Png, png)),
+                        );
+                        continue;
+                    }
+                }
+            }
+            images.insert(key.clone(), Arc::new(Image::from_bytes(format, bytes)));
+        }
+        LoadedSkin {
+            bundle,
+            images,
+            svg_sources,
+            generated: RefCell::new(HashMap::new()),
+        }
+    }
+
     /// Builds (and caches) a crisp 9-slice composite for `Image.inset`
     /// resources: corners keep their source pixel size, edges/center stretch.
     pub fn nine_slice_image(
@@ -151,40 +191,7 @@ pub fn load_skin(core: &AppCore) -> Result<LoadedSkin, String> {
         }
     };
 
-    let mut images = HashMap::new();
-    let mut svg_sources = HashMap::new();
-    for (key, resource) in &bundle.skin.resources {
-        let Some(url) = bundle.assets.get(&resource.src) else {
-            continue;
-        };
-        let Ok(bytes) = skin_core::decode_data_url(url) else {
-            continue;
-        };
-        let Some(format) = data_url_format(url, &bytes) else {
-            continue;
-        };
-        if format == ImageFormat::Svg {
-            svg_sources.insert(key.clone(), bytes.clone());
-            // Rasterize SVGs at 2x so skins stay crisp when the stage is wider
-            // than the authored size (GPUI's own SVG path is fixed at 1x).
-            if let Some(pixmap) = svg_pixmap(&bytes, 2.0) {
-                if let Ok(png) = pixmap.encode_png() {
-                    images.insert(
-                        key.clone(),
-                        Arc::new(Image::from_bytes(ImageFormat::Png, png)),
-                    );
-                    continue;
-                }
-            }
-        }
-        images.insert(key.clone(), Arc::new(Image::from_bytes(format, bytes)));
-    }
-    Ok(LoadedSkin {
-        bundle,
-        images,
-        svg_sources,
-        generated: RefCell::new(HashMap::new()),
-    })
+    Ok(LoadedSkin::from_bundle(bundle))
 }
 
 pub fn data_url_format(url: &str, bytes: &[u8]) -> Option<ImageFormat> {

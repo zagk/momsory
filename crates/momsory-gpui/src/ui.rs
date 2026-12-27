@@ -58,6 +58,8 @@ struct SkinEditorState {
     draft: SkinModel,
     selected_id: Option<String>,
     assets: BTreeMap<String, String>,
+    preview_skin: LoadedSkin,
+    zoom: f32,
     undo: Vec<SkinModel>,
     redo: Vec<SkinModel>,
     error: Option<String>,
@@ -77,6 +79,7 @@ struct EditorCanvasDrag {
     start_y: f32,
     start_rect: [f32; 4],
     parent_size: [f32; 2],
+    zoom: f32,
 }
 
 #[derive(Clone)]
@@ -165,6 +168,8 @@ pub struct MomsoryApp {
     editor_id_input: Entity<InputState>,
     editor_text_input: Entity<InputState>,
     editor_fallback_input: Entity<InputState>,
+    editor_element_id_input: Entity<InputState>,
+    editor_resource_path_input: Entity<InputState>,
     editor_syncing_inputs: bool,
     editor_canvas_drag: Option<EditorCanvasDrag>,
     library_hidden: bool,
@@ -328,6 +333,21 @@ impl MomsoryApp {
             cx.new(|cx| InputState::new(window, cx).placeholder("표시할 텍스트"));
         let editor_fallback_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("바인딩이 비었을 때 표시"));
+        let editor_element_id_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("element-id"));
+        let editor_resource_path_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("이미지 파일 경로 (PNG/JPG/SVG/WEBP/GIF/BMP)")
+        });
+        subscriptions.push(cx.subscribe_in(
+            &editor_element_id_input,
+            window,
+            |this: &mut Self, input, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) && !this.editor_syncing_inputs {
+                    let value = input.read(cx).value().to_string();
+                    this.editor_set_element_id(value, cx);
+                }
+            },
+        ));
         subscriptions.push(cx.subscribe_in(
             &editor_name_input,
             window,
@@ -472,6 +492,8 @@ impl MomsoryApp {
             editor_id_input,
             editor_text_input,
             editor_fallback_input,
+            editor_element_id_input,
+            editor_resource_path_input,
             editor_syncing_inputs: false,
             editor_canvas_drag: None,
             library_hidden: false,
@@ -1175,16 +1197,35 @@ impl MomsoryApp {
             .elements
             .first()
             .map(|element| element.id().to_string());
+        let assets = loaded.bundle.assets.clone();
+        let preview_bundle = app_core::SkinBundle {
+            id: draft.id.clone(),
+            skin: draft.clone(),
+            assets: assets.clone(),
+        };
         self.editor = Some(SkinEditorState {
             draft,
             selected_id,
-            assets: loaded.bundle.assets.clone(),
+            assets,
+            preview_skin: LoadedSkin::from_bundle(preview_bundle),
+            zoom: 1.0,
             undo: Vec::new(),
             redo: Vec::new(),
             error: None,
         });
         self.sync_editor_inputs(window, cx);
         cx.notify();
+    }
+
+    fn rebuild_editor_preview(&mut self) {
+        if let Some(editor) = self.editor.as_mut() {
+            let bundle = app_core::SkinBundle {
+                id: editor.draft.id.clone(),
+                skin: editor.draft.clone(),
+                assets: editor.assets.clone(),
+            };
+            editor.preview_skin = LoadedSkin::from_bundle(bundle);
+        }
     }
 
     fn editor_reset_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1210,11 +1251,18 @@ impl MomsoryApp {
             ),
             _ => (String::new(), String::new()),
         };
+        let element_id = editor
+            .selected_id
+            .as_deref()
+            .unwrap_or_default()
+            .to_string();
         self.editor_syncing_inputs = true;
         self.editor_name_input
             .update(cx, |input, cx| input.set_value(name, window, cx));
         self.editor_id_input
             .update(cx, |input, cx| input.set_value(id, window, cx));
+        self.editor_element_id_input
+            .update(cx, |input, cx| input.set_value(element_id, window, cx));
         self.editor_text_input
             .update(cx, |input, cx| input.set_value(text, window, cx));
         self.editor_fallback_input
@@ -1243,6 +1291,170 @@ impl MomsoryApp {
             editor.error = None;
             cx.notify();
         }
+    }
+
+    fn editor_set_element_id(&mut self, value: String, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.as_mut() else {
+            return;
+        };
+        let Some(old_id) = editor.selected_id.clone() else {
+            return;
+        };
+        if value == old_id {
+            return;
+        }
+        if !valid_element_id(&value) || find_element(&editor.draft.elements, &value).is_some() {
+            return;
+        }
+        if !rename_element(&mut editor.draft.elements, &old_id, &value) {
+            return;
+        }
+        editor.selected_id = Some(value);
+        editor.error = None;
+        cx.notify();
+    }
+
+    fn editor_duplicate_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.as_ref() else {
+            return;
+        };
+        let Some(id) = editor.selected_id.clone() else {
+            return;
+        };
+        let parent_size = editor_parent_size(
+            &editor.draft.elements,
+            &id,
+            [editor.draft.size.width, editor.draft.size.height],
+        );
+        self.editor_push_undo();
+        let duplicated = self.editor.as_mut().and_then(|editor| {
+            let new_id = duplicate_element(&mut editor.draft.elements, &id, parent_size)?;
+            editor.selected_id = Some(new_id.clone());
+            editor.error = None;
+            Some(new_id)
+        });
+        match duplicated {
+            Some(new_id) => self.notice = Some(format!("요소 복제: {new_id}")),
+            None => {
+                if let Some(editor) = self.editor.as_mut() {
+                    editor.undo.pop();
+                }
+            }
+        }
+        self.sync_editor_inputs(window, cx);
+        cx.notify();
+    }
+
+    fn editor_zoom_step(&mut self, direction: i32, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.as_mut() else {
+            return;
+        };
+        let current = editor.zoom;
+        let mut index = 0usize;
+        let mut best = f32::MAX;
+        for (candidate, step) in EDITOR_ZOOM_STEPS.iter().enumerate() {
+            let distance = (step - current).abs();
+            if distance < best {
+                best = distance;
+                index = candidate;
+            }
+        }
+        let next = (index as i32 + direction).clamp(0, EDITOR_ZOOM_STEPS.len() as i32 - 1) as usize;
+        editor.zoom = EDITOR_ZOOM_STEPS[next];
+        cx.notify();
+    }
+
+    fn editor_zoom_reset(&mut self, cx: &mut Context<Self>) {
+        if let Some(editor) = self.editor.as_mut() {
+            editor.zoom = 1.0;
+            cx.notify();
+        }
+    }
+
+    fn editor_replace_resource(&mut self, resource_key: &str, cx: &mut Context<Self>) {
+        let raw = self
+            .editor_resource_path_input
+            .read(cx)
+            .value()
+            .trim()
+            .trim_matches('"')
+            .to_string();
+        if raw.is_empty() {
+            if let Some(editor) = self.editor.as_mut() {
+                editor.error = Some("교체할 이미지 파일 경로를 입력하세요".to_string());
+            }
+            cx.notify();
+            return;
+        }
+        let path = std::path::Path::new(&raw);
+        let Some(ext) = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| ext.to_ascii_lowercase())
+        else {
+            if let Some(editor) = self.editor.as_mut() {
+                editor.error = Some(format!("파일 확장자를 찾을 수 없습니다: {raw}"));
+            }
+            cx.notify();
+            return;
+        };
+        if !matches!(
+            ext.as_str(),
+            "svg" | "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp"
+        ) {
+            if let Some(editor) = self.editor.as_mut() {
+                editor.error = Some(format!(
+                    "지원하지 않는 이미지 형식 '.{ext}' (svg/png/jpg/jpeg/webp/gif/bmp)"
+                ));
+            }
+            cx.notify();
+            return;
+        }
+        let bytes = match fs::read(path) {
+            Ok(bytes) if !bytes.is_empty() => bytes,
+            Ok(_) => {
+                if let Some(editor) = self.editor.as_mut() {
+                    editor.error = Some(format!("빈 파일입니다: {raw}"));
+                }
+                cx.notify();
+                return;
+            }
+            Err(error) => {
+                if let Some(editor) = self.editor.as_mut() {
+                    editor.error = Some(format!("이미지 파일을 읽을 수 없습니다: {error}"));
+                }
+                cx.notify();
+                return;
+            }
+        };
+        let Some(old_src) = self
+            .editor
+            .as_ref()
+            .and_then(|editor| editor.draft.resources.get(resource_key))
+            .map(|resource| resource.src.clone())
+        else {
+            return;
+        };
+        let new_src = replacement_asset_src(&old_src, &ext);
+        let data_url = skin_core::data_url(&new_src, &bytes);
+        self.editor_push_undo();
+        if let Some(editor) = self.editor.as_mut() {
+            if let Some(resource) = editor.draft.resources.get_mut(resource_key) {
+                resource.src = new_src.clone();
+            }
+            editor.assets.insert(new_src.clone(), data_url);
+            editor.error = None;
+        }
+        self.rebuild_editor_preview();
+        let file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(&raw)
+            .to_string();
+        self.notice = Some(format!(
+            "리소스 교체: {resource_key} → {file_name} ({new_src})"
+        ));
+        cx.notify();
     }
 
     fn editor_add_element(&mut self, kind: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1361,6 +1573,7 @@ impl MomsoryApp {
         y: f32,
         start_rect: [f32; 4],
         parent_size: [f32; 2],
+        zoom: f32,
         cx: &mut Context<Self>,
     ) {
         let Some(editor) = self.editor.as_ref() else {
@@ -1377,6 +1590,7 @@ impl MomsoryApp {
             start_y: y,
             start_rect,
             parent_size,
+            zoom,
         });
         cx.notify();
     }
@@ -1385,8 +1599,9 @@ impl MomsoryApp {
         let Some(drag) = self.editor_canvas_drag.clone() else {
             return;
         };
-        let dx = x - drag.start_x;
-        let dy = y - drag.start_y;
+        let zoom = drag.zoom.max(0.1);
+        let dx = (x - drag.start_x) / zoom;
+        let dy = (y - drag.start_y) / zoom;
         let mut rect = drag.start_rect;
         match drag.mode {
             EditorDragMode::Move => {
@@ -1445,6 +1660,7 @@ impl MomsoryApp {
                 editor.error = None;
             }
         }
+        self.rebuild_editor_preview();
         self.sync_editor_inputs(window, cx);
         cx.notify();
     }
@@ -1457,6 +1673,7 @@ impl MomsoryApp {
                 editor.error = None;
             }
         }
+        self.rebuild_editor_preview();
         self.sync_editor_inputs(window, cx);
         cx.notify();
     }
@@ -2057,6 +2274,8 @@ impl MomsoryApp {
                 .into_any_element();
         };
         let draft = &editor.draft;
+        let zoom = editor.zoom;
+        let preview_draft = scale_skin_preview(draft, zoom);
         let layers = flatten_editor_elements(&draft.elements);
         let selected_id = editor.selected_id.clone();
         let layer_rows: Vec<AnyElement> = layers
@@ -2102,9 +2321,9 @@ impl MomsoryApp {
             })
             .collect();
 
-        let preview_elements = self.skin_elements(&draft.elements, draft, cx);
+        let preview_elements = self.skin_elements(&preview_draft.elements, &preview_draft, cx);
         let selection_overlay = selected_id.as_deref().and_then(|id| {
-            let rect = absolute_rect_for(&draft.elements, id)?;
+            let rect = absolute_rect_for(&preview_draft.elements, id)?;
             let start_rect = find_element(&draft.elements, id)?.rect();
             let parent_size =
                 editor_parent_size(&draft.elements, id, [draft.size.width, draft.size.height]);
@@ -2133,6 +2352,7 @@ impl MomsoryApp {
                                 event.position.y.as_f32(),
                                 start_rect,
                                 parent_size,
+                                zoom,
                                 cx,
                             );
                         }),
@@ -2160,6 +2380,7 @@ impl MomsoryApp {
                                         event.position.y.as_f32(),
                                         start_rect,
                                         parent_size,
+                                        zoom,
                                         cx,
                                     );
                                 }),
@@ -2394,6 +2615,33 @@ impl MomsoryApp {
                                             ),
                                     ),
                             )
+                            .child(
+                                h_flex()
+                                    .flex_none()
+                                    .gap(px(2.))
+                                    .items_center()
+                                    .child(self.editor_action_button(
+                                        "editor-zoom-out".to_string(),
+                                        "−",
+                                        false,
+                                        cx,
+                                        |this, cx| this.editor_zoom_step(-1, cx),
+                                    ))
+                                    .child(self.editor_action_button(
+                                        "editor-zoom-reset".to_string(),
+                                        format!("{:.0}%", zoom * 100.0),
+                                        false,
+                                        cx,
+                                        |this, cx| this.editor_zoom_reset(cx),
+                                    ))
+                                    .child(self.editor_action_button(
+                                        "editor-zoom-in".to_string(),
+                                        "+",
+                                        false,
+                                        cx,
+                                        |this, cx| this.editor_zoom_step(1, cx),
+                                    )),
+                            )
                             .child(self.editor_action_button(
                                 "editor-cancel".to_string(),
                                 "닫기",
@@ -2427,8 +2675,8 @@ impl MomsoryApp {
                                 div()
                                     .relative()
                                     .flex_none()
-                                    .w(px(draft.size.width))
-                                    .h(px(draft.size.height))
+                                    .w(px(draft.size.width * zoom))
+                                    .h(px(draft.size.height * zoom))
                                     .bg(c(p.bg))
                                     .overflow_hidden()
                                     .children(preview_elements)
@@ -2510,7 +2758,26 @@ impl MomsoryApp {
                 .into_any_element(),
         );
         rows.push(
+            v_flex()
+                .gap(px(3.))
+                .child(
+                    div()
+                        .text_size(px(9.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c(p.muted))
+                        .child("요소 ID (소문자·숫자·-, 전체에서 유일)"),
+                )
+                .child(
+                    div()
+                        .rounded(px(7.))
+                        .bg(c(p.panel_alt))
+                        .child(Input::new(&self.editor_element_id_input).cleanable(false)),
+                )
+                .into_any_element(),
+        );
+        rows.push(
             h_flex()
+                .flex_wrap()
                 .gap(px(4.))
                 .items_center()
                 .child(self.editor_action_button(
@@ -2533,6 +2800,13 @@ impl MomsoryApp {
                     false,
                     cx,
                     |this, window, cx| this.editor_delete_selected(window, cx),
+                ))
+                .child(self.editor_action_button_window(
+                    "ed-duplicate".to_string(),
+                    "복제",
+                    false,
+                    cx,
+                    |this, window, cx| this.editor_duplicate_selected(window, cx),
                 ))
                 .into_any_element(),
         );
@@ -2800,6 +3074,53 @@ impl MomsoryApp {
                 );
             }
             _ => {}
+        }
+        let resource_key = self.editor_selected().and_then(|element| match element {
+            Element::Image(item) => item.resource.clone(),
+            Element::Button(item) => Some(item.resource.clone()),
+            Element::Animator(item) => Some(item.resource.clone()),
+            _ => None,
+        });
+        if let Some(key) = resource_key {
+            let src = self
+                .editor
+                .as_ref()
+                .and_then(|editor| editor.draft.resources.get(&key))
+                .map(|resource| resource.src.clone())
+                .unwrap_or_default();
+            let key_click = key.clone();
+            rows.push(
+                v_flex()
+                    .gap(px(3.))
+                    .child(
+                        div()
+                            .text_size(px(9.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(p.muted))
+                            .child("리소스 교체 (로컬 이미지 파일)"),
+                    )
+                    .child(
+                        div()
+                            .font_family("Cascadia Mono")
+                            .text_size(px(9.5))
+                            .text_color(c(p.dim))
+                            .child(format!("{key} · {src}")),
+                    )
+                    .child(
+                        div()
+                            .rounded(px(7.))
+                            .bg(c(p.panel_alt))
+                            .child(Input::new(&self.editor_resource_path_input).cleanable(true)),
+                    )
+                    .child(self.editor_action_button(
+                        "ed-resource-replace".to_string(),
+                        "파일로 교체",
+                        false,
+                        cx,
+                        move |this, cx| this.editor_replace_resource(&key_click, cx),
+                    ))
+                    .into_any_element(),
+            );
         }
         rows.push(
             div()
@@ -4303,7 +4624,11 @@ impl MomsoryApp {
                     node = node.rounded(px(radius)).overflow_hidden();
                 }
                 if let Some(resource) = &item.resource {
-                    let loaded = self.skin.as_ref()?;
+                    let loaded = self
+                        .editor
+                        .as_ref()
+                        .map(|editor| &editor.preview_skin)
+                        .or(self.skin.as_ref())?;
                     let image = if let Some(inset) = item.inset {
                         loaded.nine_slice_image(resource, inset, rect[2], rect[3])
                     } else {
@@ -4660,7 +4985,11 @@ impl MomsoryApp {
                 };
                 let arc_radius = 44.0 - ring / 2.0;
                 let cap_radius = (arc_radius - ring * 1.05).max(4.0);
-                let loaded = self.skin.as_ref();
+                let loaded = self
+                    .editor
+                    .as_ref()
+                    .map(|editor| &editor.preview_skin)
+                    .or(self.skin.as_ref());
                 let track_image = style
                     .and_then(|style| style.track_resource.as_deref())
                     .and_then(|key| loaded.and_then(|skin| skin.images.get(key).cloned()));
@@ -10053,6 +10382,252 @@ fn reorder_folder_order(
     Some(next)
 }
 
+const EDITOR_ZOOM_STEPS: &[f32] = &[0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+
+fn valid_element_id(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.is_empty() || bytes.len() > 64 {
+        return false;
+    }
+    let first = bytes[0];
+    let last = bytes[bytes.len() - 1];
+    if !(first.is_ascii_lowercase() || first.is_ascii_digit())
+        || last == b'-'
+        || value.contains("--")
+    {
+        return false;
+    }
+    bytes
+        .iter()
+        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
+}
+
+fn collect_element_ids(elements: &[Element], out: &mut Vec<String>) {
+    for element in elements {
+        out.push(element.id().to_string());
+        if let Some(children) = element.children() {
+            collect_element_ids(children, out);
+        }
+    }
+}
+
+fn set_element_id(element: &mut Element, id: String) {
+    match element {
+        Element::Image(item) => item.id = id,
+        Element::Text(item) => item.id = id,
+        Element::Button(item) => item.id = id,
+        Element::Slider(item) | Element::SeekBar(item) | Element::Knob(item) => item.id = id,
+        Element::CoverArt(item) => item.id = id,
+        Element::Spectrum(item) => item.id = id,
+        Element::VuMeter(item) => item.id = id,
+        Element::Animator(item) => item.id = id,
+        Element::Container(item) => item.id = id,
+    }
+}
+
+fn next_copy_id(used: &[String], base: &str) -> String {
+    let mut head: String = base.chars().take(44).collect();
+    while head.ends_with('-') {
+        head.pop();
+    }
+    if head.is_empty() {
+        head = "element".to_string();
+    }
+    let prefix = format!("{head}-copy");
+    for index in 1..10_000 {
+        let candidate = format!("{prefix}-{index}");
+        if !used.iter().any(|id| id == &candidate) {
+            return candidate;
+        }
+    }
+    format!("{prefix}-{}", used.len() + 1)
+}
+
+fn refresh_subtree_ids(element: &mut Element, used: &mut Vec<String>) {
+    let Some(children) = element.children_mut() else {
+        return;
+    };
+    for child in children {
+        let fresh = next_copy_id(used, child.id());
+        used.push(fresh.clone());
+        set_element_id(child, fresh);
+        refresh_subtree_ids(child, used);
+    }
+}
+
+/// Inserts `copy` right after the element with `id` (same parent / z slot).
+/// Returns `Some(copy)` while the target has not been found yet.
+fn insert_sibling_after(elements: &mut Vec<Element>, id: &str, copy: Element) -> Option<Element> {
+    if let Some(index) = elements.iter().position(|element| element.id() == id) {
+        elements.insert(index + 1, copy);
+        return None;
+    }
+    let mut pending = Some(copy);
+    for element in elements.iter_mut() {
+        let Some(current) = pending.take() else {
+            break;
+        };
+        if let Some(children) = element.children_mut() {
+            pending = insert_sibling_after(children, id, current);
+        } else {
+            pending = Some(current);
+        }
+    }
+    pending
+}
+
+/// Clones an element (with its subtree for containers) into the same parent
+/// right after the original, giving every copy a fresh unique id, nudging it
+/// +8/+8 px inside the parent and returning the new root id.
+fn duplicate_element(
+    elements: &mut Vec<Element>,
+    id: &str,
+    parent_size: [f32; 2],
+) -> Option<String> {
+    let original = find_element(elements, id)?.clone();
+    let mut used = Vec::new();
+    collect_element_ids(elements, &mut used);
+    let mut copy = original;
+    let new_id = next_copy_id(&used, id);
+    used.push(new_id.clone());
+    let mut rect = copy.rect();
+    rect[0] = (rect[0] + 8.0)
+        .min((parent_size[0] - rect[2]).max(0.0))
+        .max(0.0);
+    rect[1] = (rect[1] + 8.0)
+        .min((parent_size[1] - rect[3]).max(0.0))
+        .max(0.0);
+    copy.set_rect(rect);
+    set_element_id(&mut copy, new_id.clone());
+    refresh_subtree_ids(&mut copy, &mut used);
+    insert_sibling_after(elements, id, copy);
+    Some(new_id)
+}
+
+fn rename_element(elements: &mut [Element], old_id: &str, new_id: &str) -> bool {
+    if old_id == new_id || !valid_element_id(new_id) || find_element(elements, new_id).is_some() {
+        return false;
+    }
+    let Some(element) = find_element_mut(elements, old_id) else {
+        return false;
+    };
+    set_element_id(element, new_id.to_string());
+    true
+}
+
+/// Keeps the resource's folder/stem and swaps the extension, e.g.
+/// `assets/bg.svg` + `png` -> `assets/bg.png`.
+fn replacement_asset_src(old_src: &str, new_ext: &str) -> String {
+    let ext = new_ext.trim_start_matches('.').to_ascii_lowercase();
+    let path = std::path::Path::new(old_src);
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty());
+    let stem = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or("asset");
+    match parent {
+        Some(parent) => format!(
+            "{}/{}.{ext}",
+            parent.to_string_lossy().replace('\\', "/"),
+            stem
+        ),
+        None => format!("{stem}.{ext}"),
+    }
+}
+
+/// Builds a zoomed copy of the draft for the Skin Maker preview: rects, radii,
+/// gaps, slider metrics and text font sizes are multiplied by `zoom` so the
+/// canvas can zoom without touching the edited coordinates.
+fn scale_skin_preview(skin: &SkinModel, zoom: f32) -> SkinModel {
+    let zoom = zoom.clamp(0.25, 4.0);
+    let mut scaled = skin.clone();
+    scaled.size.width = scaled_value(scaled.size.width, zoom);
+    scaled.size.height = scaled_value(scaled.size.height, zoom);
+    let fonts = skin.theme.fonts.clone();
+    for element in &mut scaled.elements {
+        scale_element_for_preview(element, zoom, &fonts);
+    }
+    scaled
+}
+
+fn scaled_value(value: f32, zoom: f32) -> f32 {
+    (value * zoom * 100.0).round() / 100.0
+}
+
+fn scale_element_for_preview(element: &mut Element, zoom: f32, fonts: &BTreeMap<String, String>) {
+    let rect = element.rect();
+    element.set_rect([
+        scaled_value(rect[0], zoom),
+        scaled_value(rect[1], zoom),
+        scaled_value(rect[2], zoom),
+        scaled_value(rect[3], zoom),
+    ]);
+    match element {
+        Element::Image(item) => {
+            if let Some(radius) = &mut item.radius {
+                *radius = scaled_value(*radius, zoom);
+            }
+            if let Some(inset) = &mut item.inset {
+                for value in inset.iter_mut() {
+                    *value = scaled_value(*value, zoom);
+                }
+            }
+        }
+        Element::Text(item) => {
+            let style = item.style.get_or_insert_with(Default::default);
+            let token_size = style
+                .font
+                .as_deref()
+                .and_then(|token| fonts.get(token))
+                .map(|raw| parse_font(Some(raw)).size)
+                .unwrap_or_else(|| parse_font(None).size);
+            let size = style.font_size.unwrap_or(token_size);
+            style.font_size = Some(scaled_value(size, zoom).clamp(4.0, 400.0));
+        }
+        Element::Slider(item) | Element::SeekBar(item) | Element::Knob(item) => {
+            if let Some(style) = item.style.as_mut() {
+                if let Some(value) = &mut style.thumb_size {
+                    *value = scaled_value(*value, zoom);
+                }
+                if let Some(value) = &mut style.track_height {
+                    *value = scaled_value(*value, zoom);
+                }
+            }
+        }
+        Element::CoverArt(item) => {
+            if let Some(radius) = &mut item.radius {
+                *radius = scaled_value(*radius, zoom);
+            }
+        }
+        Element::Spectrum(item) => {
+            if let Some(style) = item.style.as_mut() {
+                if let Some(gap) = &mut style.gap {
+                    *gap = scaled_value(*gap, zoom);
+                }
+            }
+        }
+        Element::VuMeter(item) => {
+            if let Some(style) = item.style.as_mut() {
+                if let Some(gap) = &mut style.gap {
+                    *gap = scaled_value(*gap, zoom);
+                }
+            }
+        }
+        Element::Container(item) => {
+            if let Some(radius) = &mut item.radius {
+                *radius = scaled_value(*radius, zoom);
+            }
+            for child in &mut item.children {
+                scale_element_for_preview(child, zoom, fonts);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn unique_element_id(elements: &[Element], prefix: &str) -> String {
     for index in 1..10_000 {
         let candidate = format!("{prefix}-{index}");
@@ -10298,11 +10873,12 @@ pub fn run(core: AppCore, settings_root: PathBuf) {
 mod tests {
     use super::{
         AppearanceSettings, EQ_PRESETS, absolute_rect_for, contains_animator,
-        create_default_element, cycle_name, editor_parent_size, element_type_name, eq_preset_for,
-        find_element, find_element_mut, flatten_editor_elements, format_appearance_size,
-        format_gain, format_param_value, group_reorder_swaps, move_element_in_z, parse_css_color,
-        remove_element, reorder_folder_order, unique_element_id, unique_skin_copy_id,
-        unique_skin_copy_name,
+        create_default_element, cycle_name, duplicate_element, editor_parent_size,
+        element_type_name, eq_preset_for, find_element, find_element_mut, flatten_editor_elements,
+        format_appearance_size, format_gain, format_param_value, group_reorder_swaps,
+        move_element_in_z, parse_css_color, remove_element, rename_element, reorder_folder_order,
+        replacement_asset_src, scale_skin_preview, unique_element_id, unique_skin_copy_id,
+        unique_skin_copy_name, valid_element_id,
     };
     use skin_core::{Element, Skin as SkinModel};
 
@@ -10592,5 +11168,154 @@ mod tests {
                 (1, "Text", "label".to_string()),
             ]
         );
+    }
+    #[test]
+    fn editor_duplicate_and_rename_helpers() {
+        let mut skin = sample_skin();
+        assert!(!valid_element_id(""));
+        assert!(!valid_element_id("Bad"));
+        assert!(!valid_element_id("-lead"));
+        assert!(!valid_element_id("trail-"));
+        assert!(!valid_element_id("double--dash"));
+        assert!(valid_element_id("a"));
+        assert!(valid_element_id("label-copy-1"));
+
+        // top-level duplicate: fresh id, +8/+8 offset clamped in the skin,
+        // inserted right after the original.
+        let new_id = duplicate_element(&mut skin.elements, "bg", [200.0, 100.0]).expect("dup bg");
+        assert_eq!(new_id, "bg-copy-1");
+        // a full-size element cannot move, so the offset clamps back to 0/0
+        assert_eq!(
+            find_element(&skin.elements, "bg-copy-1").unwrap().rect(),
+            [0.0, 0.0, 200.0, 100.0]
+        );
+        assert_eq!(skin.elements[0].id(), "bg");
+        assert_eq!(skin.elements[1].id(), "bg-copy-1");
+        let again = duplicate_element(&mut skin.elements, "bg", [200.0, 100.0]).expect("dup 2");
+        assert_eq!(again, "bg-copy-2");
+
+        // nested duplicate: same parent, after the original; a second copy gets
+        // a fresh suffix instead of colliding.
+        let label =
+            duplicate_element(&mut skin.elements, "label", [100.0, 50.0]).expect("dup label");
+        assert_eq!(label, "label-copy-1");
+        assert_eq!(
+            find_element(&skin.elements, "label-copy-1").unwrap().rect(),
+            [13.0, 14.0, 80.0, 20.0]
+        );
+        assert_eq!(
+            absolute_rect_for(&skin.elements, "label-copy-1"),
+            Some([23.0, 34.0, 80.0, 20.0])
+        );
+        let container_children = find_element(&skin.elements, "box")
+            .unwrap()
+            .children()
+            .unwrap();
+        assert_eq!(
+            container_children
+                .iter()
+                .map(|e| e.id())
+                .collect::<Vec<_>>(),
+            vec!["label", "label-copy-1"]
+        );
+
+        // container duplicate: whole subtree cloned with fresh ids everywhere.
+        let box_copy =
+            duplicate_element(&mut skin.elements, "box", [200.0, 100.0]).expect("dup box");
+        assert_eq!(box_copy, "box-copy-1");
+        let copied = find_element(&skin.elements, "box-copy-1").unwrap();
+        let copied_children = copied.children().unwrap();
+        assert_eq!(copied_children.len(), 2);
+        assert_eq!(copied_children[0].id(), "label-copy-2");
+        assert_eq!(copied_children[1].id(), "label-copy-1-copy-1");
+        assert!(skin.elements.iter().any(|e| e.id() == "box"));
+        assert_eq!(
+            duplicate_element(&mut skin.elements, "missing", [200.0, 100.0]),
+            None
+        );
+
+        // rename: valid + unique only; old id disappears, new id resolves.
+        assert!(!rename_element(&mut skin.elements, "label", "bg"));
+        assert!(!rename_element(&mut skin.elements, "label", "Bad Id"));
+        assert!(!rename_element(&mut skin.elements, "missing", "fresh-id"));
+        assert!(rename_element(&mut skin.elements, "label", "track-title"));
+        assert!(find_element(&skin.elements, "label").is_none());
+        assert_eq!(
+            absolute_rect_for(&skin.elements, "track-title"),
+            Some([15.0, 26.0, 80.0, 20.0])
+        );
+        assert!(
+            flatten_editor_elements(&skin.elements)
+                .iter()
+                .any(|(_, _, id)| id == "track-title")
+        );
+    }
+
+    #[test]
+    fn editor_preview_scaling_and_asset_src_helpers() {
+        assert_eq!(replacement_asset_src("cover.svg", "png"), "cover.png");
+        assert_eq!(
+            replacement_asset_src("assets/bg.svg", ".JPG"),
+            "assets/bg.jpg"
+        );
+        assert_eq!(
+            replacement_asset_src("deep/nested/art.webp", "gif"),
+            "deep/nested/art.gif"
+        );
+        assert_eq!(replacement_asset_src("", "png"), "asset.png");
+
+        let mut skin = sample_skin();
+        skin.theme.fonts.insert(
+            "title".to_string(),
+            "700 22px 'Segoe UI', sans-serif".to_string(),
+        );
+        if let Some(Element::Text(text)) = find_element_mut(&mut skin.elements, "label") {
+            let style = text.style.get_or_insert_with(Default::default);
+            style.font = Some("title".to_string());
+        }
+        if let Some(Element::Container(container)) = find_element_mut(&mut skin.elements, "box") {
+            container.radius = Some(8.0);
+        }
+        let preview = scale_skin_preview(&skin, 0.5);
+        assert_eq!(preview.size.width, 100.0);
+        assert_eq!(preview.size.height, 50.0);
+        assert_eq!(preview.elements[0].rect(), [0.0, 0.0, 100.0, 50.0]);
+        let box_preview = &preview.elements[1];
+        assert_eq!(box_preview.rect(), [5.0, 10.0, 50.0, 25.0]);
+        match box_preview {
+            Element::Container(container) => {
+                assert_eq!(container.radius, Some(4.0));
+                assert_eq!(container.children[0].rect(), [2.5, 3.0, 40.0, 10.0]);
+                match &container.children[0] {
+                    Element::Text(text) => {
+                        let style = text.style.as_ref().expect("style");
+                        assert_eq!(style.font_size, Some(11.0));
+                    }
+                    other => panic!("unexpected child {other:?}"),
+                }
+            }
+            other => panic!("unexpected box {other:?}"),
+        }
+        // the original draft is untouched
+        assert_eq!(skin.size.width, 200.0);
+        assert_eq!(
+            find_element(&skin.elements, "label").unwrap().rect(),
+            [5.0, 6.0, 80.0, 20.0]
+        );
+
+        // explicit font sizes override token sizes before scaling
+        if let Some(Element::Text(text)) = find_element_mut(&mut skin.elements, "label") {
+            text.style.as_mut().unwrap().font_size = Some(30.0);
+        }
+        let preview = scale_skin_preview(&skin, 2.0);
+        match &preview.elements[1] {
+            Element::Container(container) => match &container.children[0] {
+                Element::Text(text) => {
+                    assert_eq!(text.style.as_ref().unwrap().font_size, Some(60.0));
+                }
+                other => panic!("unexpected child {other:?}"),
+            },
+            other => panic!("unexpected box {other:?}"),
+        }
     }
 }

@@ -194,12 +194,31 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
       and drag the bottom-right handle to **resize** it (clamped to the parent
       bounds, 1 px steps, each gesture is one undo step); a full-window drag
       overlay captures the pointer while dragging
-    - right inspector: `▲ 앞으로` / `▼ 뒤로` layer order buttons and `삭제`
-      (layer tree order = paint order); `X/Y/W/H` ±1 px nudges; for `Text`
-      free-form `표시 텍스트` (`text`) and `대체 텍스트` (`fallback`) inputs plus
-      text binding, font token, per-element font size (±1 px, clears back to
-      token), color token, text-align cycle and uppercase toggle; button
-      action/resource cycles; image resource cycle and flat color token cycle
+    - right inspector: an **요소 ID** input (validates lowercase/digits/hyphen,
+      unique across the skin, live-renames the selected element),
+      `▲ 앞으로` / `▼ 뒤로` layer order buttons, `삭제` and `복제` (clones the
+      element — or a whole container subtree with fresh unique child ids — right
+      after the original, nudged +8/+8 px inside its parent); `X/Y/W/H` ±1 px
+      nudges; for `Text` free-form `표시 텍스트` (`text`) and `대체 텍스트`
+      (`fallback`) inputs plus text binding, font token, per-element font size
+      (±1 px, clears back to token), color token, text-align cycle and
+      uppercase toggle; button action/resource cycles; image resource cycle and
+      flat color token cycle
+    - **리소스 교체** (for Image/Button/Animator elements with a resource):
+      paste a local image path (`svg/png/jpg/jpeg/webp/gif/bmp`) and press
+      `파일로 교체`; the file is read, stored as a `data:` URL under
+      `<old stem>.<new ext>` (keeping the resource's folder), the draft's
+      `resources.<key>.src` is updated, the preview is rebuilt from the draft's
+      own assets so the new image shows immediately, and the edit is one undo
+      step. Invalid extension / missing / empty files show an error banner and
+      leave the draft untouched. Saving writes the new asset into the user
+      skin folder (`assets/card-bg.png` etc.)
+    - **Canvas zoom**: header `−` / `150%` / `+` buttons step through
+      50/75/100/125/150/175/200% (clicking the percentage resets to 100%); the
+      preview is drawn from a zoomed copy of the draft (rects, radii, gaps,
+      slider metrics and text font sizes scaled) while inspector coordinates
+      and drag/resize deltas stay in authoring pixels (pointer deltas are
+      divided by the zoom, so dragging at 150% moves the element 2/3 as far)
     - **"복사본으로 저장"** validates the draft with `skin_core`, writes it to
       `<config dir>/skins/<id>/` via `AppCore::save_user_skin` (new id/name or
       the edited name/id, e.g. `my-test-skin` / `My Test Skin`), activates it
@@ -219,9 +238,10 @@ cover-heavy libraries.
 
 ## Not ported yet
 
-- Skin Maker extras: color pickers, per-resource image replacement/upload,
-  element rename/duplicate, multi-select and canvas zoom/pan; text/id input
-  edits are not part of the undo stack (canvas/stepper edits are)
+- Skin Maker extras: free-form color pickers, adding/replacing non-selected
+  resources and deleting resources, multi-select and canvas pan; text/id input
+  edits (skin name/id, element id, text/fallback) are not part of the undo
+  stack (canvas/stepper/toolbar edits are)
 - Text `letterSpacing` (GPUI 0.3 has no letter-spacing style) and bitmap
   9-slice (the built-in Modern/Odyssey skins use none of these except their
   9-sliced `module.svg`, which works)
@@ -355,8 +375,8 @@ permissions and screenshots before install.
 
 ## Next milestones
 
-1. Skin Maker polish (color pickers, resource replace/upload, duplicate/rename,
-   canvas zoom) and optional Knob keyboard focus.
+1. Skin Maker polish (free-form color pickers, resource list add/delete,
+   multi-select/canvas pan) and optional Knob keyboard focus.
 2. Library track drag reorder, playlist context menus (track colors, delete
    confirmations) and smart-playlist management polish.
 3. Port the remaining options (autostart/portable storage, free-form color
