@@ -21,6 +21,12 @@ pub const TRAY_WINDOW_CLASS: &str = "MomsoryGpuiTrayWindow";
 
 const TRAY_ICON_ID: u32 = 1;
 const WM_TRAY_CALLBACK: u32 = 0x8000 + 0x51;
+const WM_TRAY_UPDATE: u32 = 0x8000 + 0x52;
+/// Maximum UTF-16 units (without the terminator) for NOTIFYICONDATAW.szTip.
+pub const TOOLTIP_MAX_UNITS: usize = 127;
+/// Maximum UTF-16 units for NOTIFYICONDATAW.szInfoTitle / szInfo.
+pub const INFO_TITLE_MAX_UNITS: usize = 63;
+pub const INFO_MAX_UNITS: usize = 255;
 
 const CMD_SHOW: u32 = 1;
 const CMD_TOGGLE_PLAY: u32 = 2;
@@ -39,9 +45,19 @@ pub enum TrayAction {
 
 struct Shared {
     actions: Mutex<VecDeque<TrayAction>>,
+    tooltip: Mutex<String>,
+    balloon: Mutex<Option<(String, String)>>,
 }
 
 impl Shared {
+    fn new() -> Self {
+        Self {
+            actions: Mutex::new(VecDeque::new()),
+            tooltip: Mutex::new("momsory".to_string()),
+            balloon: Mutex::new(None),
+        }
+    }
+
     fn push(&self, action: TrayAction) {
         if let Ok(mut queue) = self.actions.lock() {
             if queue.len() < 32 {
@@ -57,6 +73,52 @@ impl Shared {
             .unwrap_or_default()
     }
 }
+
+/// Clone-able handle for updating the tray while it is running (tooltip,
+/// balloon). Obtained from [`TrayHandle::client`]; posting is non-blocking.
+#[derive(Clone)]
+pub struct TrayClient {
+    shared: Arc<Shared>,
+    hwnd: isize,
+}
+
+impl TrayClient {
+    /// Sets the hover tooltip (truncated to the 127 UTF-16 unit shell limit).
+    pub fn set_tooltip(&self, text: &str) {
+        if let Ok(mut tooltip) = self.shared.tooltip.lock() {
+            if *tooltip == text {
+                return;
+            }
+            *tooltip = text.to_string();
+        }
+        post_tray_update(self.hwnd);
+    }
+
+    /// Queues a tray balloon notification (title + body).
+    pub fn notify(&self, title: &str, body: &str) {
+        if let Ok(mut balloon) = self.shared.balloon.lock() {
+            *balloon = Some((title.to_string(), body.to_string()));
+        }
+        post_tray_update(self.hwnd);
+    }
+}
+
+#[cfg(windows)]
+fn post_tray_update(hwnd: isize) {
+    if hwnd != 0 {
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
+                hwnd as _,
+                WM_TRAY_UPDATE,
+                0,
+                0,
+            );
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn post_tray_update(_hwnd: isize) {}
 
 pub struct TrayHandle {
     shared: Arc<Shared>,
@@ -74,9 +136,7 @@ impl TrayHandle {
         #[cfg(windows)]
         {
             use std::sync::mpsc;
-            let shared = Arc::new(Shared {
-                actions: Mutex::new(VecDeque::new()),
-            });
+            let shared = Arc::new(Shared::new());
             let thread_shared = shared.clone();
             let (ready_tx, ready_rx) = mpsc::channel::<Result<isize, String>>();
             let thread = std::thread::Builder::new()
@@ -106,6 +166,14 @@ impl TrayHandle {
     #[allow(dead_code)]
     pub fn hwnd(&self) -> isize {
         self.hwnd
+    }
+
+    /// Clone-able client for tooltip/balloon updates.
+    pub fn client(&self) -> TrayClient {
+        TrayClient {
+            shared: self.shared.clone(),
+            hwnd: self.hwnd,
+        }
     }
 
     /// Drains queued tray actions in order (called by the GPUI tick).
@@ -169,6 +237,32 @@ fn action_for_command(command: u32) -> Option<TrayAction> {
     }
 }
 
+/// Copies `text` into a NUL-padded UTF-16 shell buffer, keeping at most
+/// `buffer.len() - 1` units (127 for szTip, 63 for szInfoTitle, 255 for szInfo).
+fn copy_wide_units(text: &str, buffer: &mut [u16]) {
+    let max_units = buffer.len().saturating_sub(1);
+    let mut written = 0usize;
+    for unit in text.encode_utf16() {
+        if written >= max_units {
+            break;
+        }
+        buffer[written] = unit;
+        written += 1;
+    }
+    if written < buffer.len() {
+        buffer[written] = 0;
+    }
+}
+
+#[cfg(windows)]
+fn current_tooltip(shared: &Shared) -> String {
+    shared
+        .tooltip
+        .lock()
+        .map(|tip| tip.clone())
+        .unwrap_or_else(|_| "momsory".to_string())
+}
+
 #[cfg(windows)]
 fn make_notify_icon_data(
     hwnd: isize,
@@ -182,11 +276,46 @@ fn make_notify_icon_data(
     data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     data.uCallbackMessage = WM_TRAY_CALLBACK;
     data.hIcon = hicon;
-    let tip = wide("momsory");
-    for (slot, unit) in data.szTip.iter_mut().zip(tip.iter()) {
-        *slot = *unit;
-    }
+    debug_assert_eq!(data.szTip.len() - 1, TOOLTIP_MAX_UNITS);
+    debug_assert_eq!(data.szInfoTitle.len() - 1, INFO_TITLE_MAX_UNITS);
+    debug_assert_eq!(data.szInfo.len() - 1, INFO_MAX_UNITS);
     data
+}
+
+/// Rebuilds the icon data with the current tooltip (and an optional queued
+/// balloon) and pushes it with `NIM_MODIFY`.
+#[cfg(windows)]
+fn apply_tray_update(hwnd: windows_sys::Win32::Foundation::HWND) {
+    use windows_sys::Win32::UI::Shell::{
+        NIF_INFO, NIF_TIP, NIIF_INFO, NIM_MODIFY, Shell_NotifyIconW,
+    };
+    // Copy what we need out of the thread-local state before calling into the
+    // shell, so a re-entrant message can never hit a borrowed RefCell.
+    let Some((hicon, tooltip, balloon)) = TRAY_STATE.with(|state| {
+        let borrow = state.borrow();
+        let state = borrow.as_ref()?;
+        let balloon = state
+            .shared
+            .balloon
+            .lock()
+            .ok()
+            .and_then(|mut balloon| balloon.take());
+        Some((state.hicon, current_tooltip(&state.shared), balloon))
+    }) else {
+        return;
+    };
+    let mut data = make_notify_icon_data(hwnd as isize, hicon);
+    copy_wide_units(&tooltip, &mut data.szTip);
+    data.uFlags = NIF_TIP;
+    if let Some((title, body)) = balloon {
+        data.uFlags |= NIF_INFO;
+        data.dwInfoFlags = NIIF_INFO;
+        copy_wide_units(&title, &mut data.szInfoTitle);
+        copy_wide_units(&body, &mut data.szInfo);
+    }
+    unsafe {
+        Shell_NotifyIconW(NIM_MODIFY, &data);
+    }
 }
 
 #[cfg(windows)]
@@ -240,6 +369,7 @@ fn run_tray_thread(
             return Err("트레이 아이콘 이미지를 만들지 못했습니다".to_string());
         };
         let taskbar_created_message = RegisterWindowMessageW(taskbar_created.as_ptr());
+        let initial_tip = current_tooltip(&shared);
         TRAY_STATE.with(|state| {
             *state.borrow_mut() = Some(ThreadState {
                 shared,
@@ -247,7 +377,8 @@ fn run_tray_thread(
                 taskbar_created_message,
             });
         });
-        let data = make_notify_icon_data(hwnd as isize, hicon);
+        let mut data = make_notify_icon_data(hwnd as isize, hicon);
+        copy_wide_units(&initial_tip, &mut data.szTip);
         if Shell_NotifyIconW(NIM_ADD, &data) == 0 {
             TRAY_STATE.with(|state| {
                 *state.borrow_mut() = None;
@@ -303,16 +434,21 @@ unsafe extern "system" fn tray_wndproc(
             .unwrap_or(0)
     });
     if taskbar_created != 0 && msg == taskbar_created {
-        // Explorer restarted: register the icon again.
+        // Explorer restarted: register the icon again with the current tip.
         TRAY_STATE.with(|state| {
             if let Some(state) = state.borrow().as_ref() {
-                let data = make_notify_icon_data(hwnd as isize, state.hicon);
+                let mut data = make_notify_icon_data(hwnd as isize, state.hicon);
+                copy_wide_units(&current_tooltip(&state.shared), &mut data.szTip);
                 unsafe { Shell_NotifyIconW(NIM_ADD, &data) };
             }
         });
         return 0;
     }
     match msg {
+        WM_TRAY_UPDATE => {
+            apply_tray_update(hwnd);
+            0
+        }
         WM_TRAY_CALLBACK => {
             let event = (lparam & 0xFFFF) as u32;
             match event {
@@ -545,7 +681,9 @@ fn create_tray_icon() -> Option<windows_sys::Win32::UI::WindowsAndMessaging::HIC
 
 #[cfg(test)]
 mod tests {
-    use super::{TrayAction, action_for_command, in_note, in_rounded_rect, tray_icon_pixels};
+    use super::{
+        TrayAction, action_for_command, copy_wide_units, in_note, in_rounded_rect, tray_icon_pixels,
+    };
 
     #[test]
     fn icon_pixels_are_premultiplied_bgra_with_a_transparent_corner() {
@@ -577,6 +715,39 @@ mod tests {
         assert!(in_note(11.6, 22.6)); // head
         assert!(in_note(14.8, 15.0)); // stem
         assert!(in_note(20.0, 12.5)); // flag
+    }
+
+    #[test]
+    fn shell_text_is_truncated_and_nul_terminated() {
+        let long = "가".repeat(300);
+        let mut tip = [1u16; super::TOOLTIP_MAX_UNITS + 1];
+        copy_wide_units(&long, &mut tip);
+        assert_eq!(tip[0], '가' as u16);
+        assert_eq!(tip[super::TOOLTIP_MAX_UNITS - 1], '가' as u16);
+        assert_eq!(tip[super::TOOLTIP_MAX_UNITS], 0);
+        let mut title = [2u16; super::INFO_TITLE_MAX_UNITS + 1];
+        copy_wide_units(&long, &mut title);
+        assert_eq!(title[super::INFO_TITLE_MAX_UNITS - 1], '가' as u16);
+        assert_eq!(title[super::INFO_TITLE_MAX_UNITS], 0);
+        let mut info = [3u16; super::INFO_MAX_UNITS + 1];
+        copy_wide_units(&long, &mut info);
+        assert_eq!(info[super::INFO_MAX_UNITS - 1], '가' as u16);
+        assert_eq!(info[super::INFO_MAX_UNITS], 0);
+
+        let mut small = [1u16; 8];
+        copy_wide_units("ab", &mut small);
+        assert_eq!(&small[..4], &['a' as u16, 'b' as u16, 0, 1]);
+
+        let mut exact = [9u16; 4];
+        copy_wide_units("abc", &mut exact);
+        assert_eq!(exact, ['a' as u16, 'b' as u16, 'c' as u16, 0]);
+
+        // Surrogate pairs (emoji) count as two UTF-16 units and are clipped
+        // without overflowing the buffer.
+        let mut emoji = [7u16; 5];
+        copy_wide_units("😀😀😀", &mut emoji);
+        assert_eq!(emoji[4], 0);
+        assert!(emoji[..4].iter().any(|unit| *unit == 0xD83D));
     }
 
     #[test]

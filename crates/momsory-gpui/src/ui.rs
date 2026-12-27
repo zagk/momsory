@@ -38,7 +38,7 @@ use crate::skin_render::{
     knob_ring_polygon, lerp_color, load_skin, parse_css_color, parse_font, resolve_color,
     text_align_of,
 };
-use crate::tray::{TrayAction, TrayHandle};
+use crate::tray::{TrayAction, TrayClient, TrayHandle};
 use crate::visualizer::{
     DESIGN_HEIGHT, DESIGN_WIDTH, VisualizerCommand, VisualizerFrame, VisualizerWorker,
     WORKER_FRAME_TIMEOUT, paint_visualizer,
@@ -136,6 +136,10 @@ struct UiShellFlags {
     close_to_tray: AtomicBool,
     tray_active: AtomicBool,
     quitting: AtomicBool,
+    /// Client for tooltip/balloon updates; `None` while no tray icon exists.
+    tray_client: std::sync::Mutex<Option<TrayClient>>,
+    /// The "still running in the tray" balloon is shown only once per run.
+    hide_balloon_shown: AtomicBool,
 }
 
 const TRACK_COLOR_PRESETS: &[(&str, &str)] = &[
@@ -333,6 +337,7 @@ pub struct MomsoryApp {
     remote_gallery: RemoteGalleryState,
     flags: Arc<UiShellFlags>,
     tray: Option<TrayHandle>,
+    tray_tooltip: String,
     instance_guard: SingleInstanceGuard,
     start_hidden: bool,
     state_path: PathBuf,
@@ -372,6 +377,8 @@ impl MomsoryApp {
             close_to_tray: AtomicBool::new(core.close_to_tray()),
             tray_active: AtomicBool::new(false),
             quitting: AtomicBool::new(false),
+            tray_client: std::sync::Mutex::new(None),
+            hide_balloon_shown: AtomicBool::new(false),
         });
         let _ = fs::create_dir_all(&themes_dir);
         let crate::palette::ThemeLibrary {
@@ -802,6 +809,7 @@ impl MomsoryApp {
             remote_gallery,
             flags,
             tray: None,
+            tray_tooltip: "momsory".to_string(),
             instance_guard,
             start_hidden,
             theme_idx,
@@ -1105,6 +1113,7 @@ impl MomsoryApp {
                 visualizer_dirty = true;
             }
         }
+        self.sync_tray_tooltip();
         let vu_dirty = self.update_vu_meters(tick.levels);
         self.ensure_cover(cx);
         self.sync_seek_slider(window, cx);
@@ -1136,6 +1145,18 @@ impl MomsoryApp {
                 return true;
             }
             single_instance::hide_window(hwnd);
+            // First hide of this run: tell the user the app is still running
+            // in the notification area (tray balloon, not shown again).
+            if !flags.hide_balloon_shown.swap(true, Ordering::SeqCst) {
+                if let Ok(guard) = flags.tray_client.lock() {
+                    if let Some(client) = guard.as_ref() {
+                        client.notify(
+                            "momsory",
+                            "트레이에서 실행 중입니다 — 아이콘을 클릭해 다시 열기",
+                        );
+                    }
+                }
+            }
             false
         });
         self.sync_tray(cx);
@@ -1159,6 +1180,10 @@ impl MomsoryApp {
             if self.tray.is_none() {
                 match TrayHandle::start() {
                     Ok(tray) => {
+                        if let Ok(mut client) = self.flags.tray_client.lock() {
+                            *client = Some(tray.client());
+                        }
+                        self.tray_tooltip = "momsory".to_string();
                         self.tray = Some(tray);
                         self.flags.tray_active.store(true, Ordering::SeqCst);
                         eprintln!("[tray] 트레이 아이콘 표시");
@@ -1172,9 +1197,34 @@ impl MomsoryApp {
             }
         } else if self.tray.take().is_some() {
             self.flags.tray_active.store(false, Ordering::SeqCst);
+            if let Ok(mut client) = self.flags.tray_client.lock() {
+                *client = None;
+            }
+            self.tray_tooltip = "momsory".to_string();
             eprintln!("[tray] 트레이 아이콘 제거 (종료 시 트레이 꺼짐)");
         }
         cx.notify();
+    }
+
+    /// Keeps the tray tooltip in sync with the now-playing track and status,
+    /// e.g. `momsory — 재생 중: Title — Artist`. Pushes `NIM_MODIFY` only when
+    /// the text actually changes.
+    fn sync_tray_tooltip(&mut self) {
+        let track = self.state.current_track.as_ref();
+        let title = track.map(|track| track.title.as_str()).unwrap_or("");
+        let artist = track
+            .and_then(|track| track.artist.as_deref())
+            .unwrap_or("");
+        let tooltip = tray_tooltip_text(self.state.status, title, artist);
+        if tooltip == self.tray_tooltip {
+            return;
+        }
+        self.tray_tooltip = tooltip.clone();
+        if let Ok(guard) = self.flags.tray_client.lock() {
+            if let Some(client) = guard.as_ref() {
+                client.set_tooltip(&tooltip);
+            }
+        }
     }
 
     /// Fully exits the app even when close-to-tray is enabled.
@@ -13806,6 +13856,26 @@ fn viewbox_paths(bounds: Bounds<Pixels>, shapes: &[(Vec<(f32, f32)>, Hsla)]) -> 
         .collect()
 }
 
+/// Tray hover tooltip for the current playback state, e.g.
+/// `momsory — 재생 중: Title — Artist` (just `momsory` when nothing is loaded).
+fn tray_tooltip_text(status: PlaybackStatus, title: &str, artist: &str) -> String {
+    let title = title.trim();
+    let artist = artist.trim();
+    if title.is_empty() {
+        return "momsory".to_string();
+    }
+    let status = match status {
+        PlaybackStatus::Playing => "재생 중",
+        PlaybackStatus::Paused => "일시정지",
+        PlaybackStatus::Stopped => "정지",
+    };
+    if artist.is_empty() {
+        format!("momsory — {status}: {title}")
+    } else {
+        format!("momsory — {status}: {title} — {artist}")
+    }
+}
+
 #[cfg(windows)]
 fn window_hwnd(window: &Window) -> isize {
     match <Window as HasWindowHandle>::window_handle(window) {
@@ -15035,17 +15105,18 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::{
-        AppearanceScope, AppearanceSettings, EQ_PRESETS, TRACK_COLOR_PRESETS, absolute_rect_for,
-        appearance_color_key, appearance_target, clamp_menu_position, color_token_usage_count,
-        contains_animator, create_default_element, custom_track_color_luminance, cycle_name,
-        duplicate_element, editor_parent_size, element_color_slot_value, element_color_slots,
-        element_type_name, eq_preset_for, explorer_select_arg, find_element, find_element_mut,
-        flatten_editor_elements, format_appearance_size, format_gain, format_param_value,
-        group_reorder_swaps, move_element_in_z, next_color_token_name, normalize_element_color,
-        normalize_hex_input, parse_css_color, remove_element, rename_color_token_refs,
-        rename_element, rename_resource_refs, reorder_folder_order, reorder_path_order,
-        replacement_asset_src, resource_key_slug, resource_usage_count, scale_skin_preview,
-        set_element_color_slot, unique_element_id, unique_resource_key, unique_skin_copy_id,
+        AppearanceScope, AppearanceSettings, EQ_PRESETS, PlaybackStatus, TRACK_COLOR_PRESETS,
+        absolute_rect_for, appearance_color_key, appearance_target, clamp_menu_position,
+        color_token_usage_count, contains_animator, create_default_element,
+        custom_track_color_luminance, cycle_name, duplicate_element, editor_parent_size,
+        element_color_slot_value, element_color_slots, element_type_name, eq_preset_for,
+        explorer_select_arg, find_element, find_element_mut, flatten_editor_elements,
+        format_appearance_size, format_gain, format_param_value, group_reorder_swaps,
+        move_element_in_z, next_color_token_name, normalize_element_color, normalize_hex_input,
+        parse_css_color, remove_element, rename_color_token_refs, rename_element,
+        rename_resource_refs, reorder_folder_order, reorder_path_order, replacement_asset_src,
+        resource_key_slug, resource_usage_count, scale_skin_preview, set_element_color_slot,
+        tray_tooltip_text, unique_element_id, unique_resource_key, unique_skin_copy_id,
         unique_skin_copy_name, valid_element_id, valid_skin_asset_path, valid_skin_color,
     };
     use skin_core::{Element, Skin as SkinModel};
@@ -15878,6 +15949,26 @@ mod tests {
         assert_eq!(next_color_token_name(&colors), "color-3");
         colors.remove("color-1");
         assert_eq!(next_color_token_name(&colors), "color-1");
+    }
+
+    #[test]
+    fn tray_tooltip_reflects_track_and_status() {
+        assert_eq!(
+            tray_tooltip_text(PlaybackStatus::Playing, "  ", "Artist"),
+            "momsory"
+        );
+        assert_eq!(
+            tray_tooltip_text(PlaybackStatus::Playing, "02 - Two", "알 수 없는 아티스트"),
+            "momsory — 재생 중: 02 - Two — 알 수 없는 아티스트"
+        );
+        assert_eq!(
+            tray_tooltip_text(PlaybackStatus::Paused, "02 - Two", "  "),
+            "momsory — 일시정지: 02 - Two"
+        );
+        assert_eq!(
+            tray_tooltip_text(PlaybackStatus::Stopped, " One ", "Artist "),
+            "momsory — 정지: One — Artist"
+        );
     }
 
     #[test]

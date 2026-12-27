@@ -217,6 +217,13 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     the action queue (`Show` → `ShowWindowAsync` + `BringWindowToTop` +
     `SetForegroundWindow`; play/pause & next/prev call the same handlers as
     the player buttons; `종료` sets the quitting flag and calls `cx.quit()`).
+    The hover tooltip follows the player (`momsory — 재생 중: Title — Artist`,
+    `일시정지`, `정지`, or plain `momsory` when nothing is loaded) and is pushed
+    with `Shell_NotifyIconW(NIM_MODIFY)` only when it changes (truncated to the
+    127 UTF-16 unit shell limit). The first close-to-tray hide of a run also
+    queues one informational balloon (`NIF_INFO`/`NIIF_INFO`:
+    `momsory — 트레이에서 실행 중입니다 — 아이콘을 클릭해 다시 열기`), applied
+    through the same `WM_TRAY_UPDATE` → `NIM_MODIFY` path on the tray thread.
   - **Close to tray**: `window.on_window_should_close` returns `false` and
     hides the HWND (`ShowWindowAsync(SW_HIDE)`) while `closeToTray` is on and
     the tray icon is active, so the title-bar X leaves the app running in the
@@ -241,8 +248,9 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     foregrounds the hidden first window, tray `종료` exits and removes the
     lock file + tray window; with `closeToTray=false` no tray window exists
     and closing exits; `--hidden` launches hidden with the tray available
-  - Not covered yet: tray icon is not re-added after an Explorer crash beyond
-    `TaskbarCreated`, there is no tray balloon/now-playing tooltip, and the
+  - Not covered yet: tray has no context-menu check marks for the current
+    play state, the balloon is shown only for the first hide (Windows may
+    silence notifications via Focus Assist / notification settings), and the
     single-instance mutex is per config folder rather than per user session
 - Glint-style market surfaces:
   - **Theme Gallery**: `themes/*.json` files (5 embedded built-ins, embedded with
@@ -637,10 +645,10 @@ permissions and screenshots before install.
 
 ## Next milestones
 
-1. Tray polish (balloon notifications, now-playing tooltip).
-2. Publish the `momsory-themes` GitHub Pages index and point the remote
-   gallery default URL at it (async fetch, previews in remote cards).
-3. Update dialog, auto-updater and SMTC integrations (native file/folder
+1. Remote theme gallery: async index/theme fetch and color previews in remote
+   cards; publish the `momsory-themes` GitHub Pages index and point the default
+   URL at it.
+2. Update dialog, auto-updater and SMTC integrations (native file/folder
    dialogs).
-4. Theme Mix single-slot overrides/font mixing, then the plugin market (remote
+3. Theme Mix single-slot overrides/font mixing, then the plugin market (remote
    index, install, update, permissions).
