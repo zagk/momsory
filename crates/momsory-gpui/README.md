@@ -139,11 +139,21 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `capResource` clipped round); drag vertically (140 px = full range; volume
     applies live, `player.seek` previews then seeks on release) and mouse wheel
     (1% per notch for volume, 2% of range for seek). A full-window drag overlay
-    captures the pointer while dragging. Knobs are also keyboard-focusable:
+    captures the pointer while dragging. **Value tooltip**: a floating bubble
+    (`skin-knob-tooltip`, panelAlt fill, accent border, mono text) shows the
+    knob's value while dragging and briefly afterwards — 220 ms after a drag
+    release, 900 ms after a wheel notch, 850 ms after an arrow-key nudge
+    (`format_control_tooltip`: volume-style knobs show 0..100, seek knobs show
+    `m:ss` clamped to the duration; timed bubbles expire in `on_tick`). It sits
+    above the knob and drops below it when the knob is within 34 px of the skin
+    top, clamped to the skin width. Knobs are also keyboard-focusable:
     clicking a knob focuses it (accent focus ring), `←`/`↓` step −1% (volume)
     or −2% of range (seek), `→`/`↑` step +1%/+2%, Shift makes steps 5× larger
     (`0.05` for volume, 10% of range for seek), and the bound action is applied
-    live (seek previews none and commits immediately)
+    live (seek previews none and commits immediately). All knobs share one
+    focus handle, so `focus_knob` remembers the clicked knob's id, rect and
+    bindings and the key listener nudges that knob (in multi-knob skins the
+    arrows used to go to whichever knob rendered last)
   - `VuMeter`: LED segments (`segments` 4–32, mono/stereo, horizontal rows or
     vertical columns filling bottom-to-top) driven by `TickResult.levels` with
     the web runtime's fast-attack/slow-release ballistics, 650 ms peak hold and
@@ -573,7 +583,8 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
   - **Skin Maker**: the sidebar `Skin Maker` row opens a full-window editor
     (library sidebar hidden) that works on a copy of the active skin:
     - left layer tree (containers indented) + 50-step undo/redo and draft reset;
-      footer holds the skin **name** and **id** inputs, element add buttons
+      footer holds the skin **name** and **id** inputs (both edits are undoable,
+      see below), element add buttons
       (`+ Text`, `+ Image`, `+ Box`, `+ Button` when the skin has resources;
       added into the selected Container or at the root, with unique ids and
       defaults clamped inside the parent) and the save caption
@@ -592,6 +603,21 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
       (±1 px, clears back to token), color token, text-align cycle and
       uppercase toggle; button action/resource cycles; image resource cycle and
       flat color token cycle
+    - **Undoable text inputs**: the skin name, skin id, 요소 ID and Text
+      `text`/`fallback` inputs are part of the undo stack. Each typing session
+      is coalesced into **one** undo step (`EditorInputSession`: the first real
+      change pushes a draft snapshot, later keystrokes in the same field are
+      folded into it; blur, Enter, selecting another element, undo/redo or any
+      other undoable edit ends the session). Invalid/duplicate element ids and
+      unchanged values record nothing; undoing an element-id rename clears the
+      selection when the restored draft lacks the selected id (so the inspector
+      falls back to the theme/resource sections and the layer list shows the old
+      id again). Verified on Modern: typed `Hello` into `format-badge` fallback
+      (canvas badge showed `HELLO`) → Enter → one undo restored the empty
+      placeholder, redo brought `Hello` back; `Modern 복사본` → typed
+      `Modern Undo` → one undo restored the old name in header and input;
+      element id `format-badge` → typed `badge-two` → one undo showed
+      `format-badge` in the layer list again, redo showed `badge-two`
     - **리소스 교체** (for Image/Button/Animator elements with a resource):
       paste a local image path (`svg/png/jpg/jpeg/webp/gif/bmp`) and press
       `파일로 교체`; the file is read, stored as a `data:` URL under
@@ -710,14 +736,11 @@ cover-heavy libraries.
 
 ## Not ported yet
 
-- Skin Maker extras: skin name/id, element id and text/fallback input edits are
-  not part of the undo stack, while canvas/stepper/toolbar/theme-color/
-  resource/element-color edits and canvas drags are
 - Text `letterSpacing` (GPUI 0.3 has no letter-spacing style) and bitmap
   9-slice (the built-in Modern/Odyssey skins use none of these except their
   9-sliced `module.svg`, which works)
-- Knob value tooltips; Animator shares one clock
-  (reset when playback starts) instead of a per-element timer
+- Animator shares one clock (reset when playback starts) instead of a
+  per-element timer
 - Library grid view is folder-only (track reorder applies to the list and
   thumbnail-track views); playlist search results are always shown as a flat
   list

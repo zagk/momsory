@@ -82,7 +82,39 @@ struct SkinEditorState {
     pan: [f32; 2],
     undo: Vec<SkinModel>,
     redo: Vec<SkinModel>,
+    input_session: EditorInputSession,
     error: Option<String>,
+}
+
+/// Coalesces consecutive keystrokes in one Skin Maker inspector input into a
+/// single undo step: the first change of a typing session pushes an undo
+/// snapshot, later changes in the same field do not until the session ends
+/// (blur, Enter, selection change, any other undoable edit, undo/redo).
+#[derive(Default)]
+struct EditorInputSession {
+    field: Option<&'static str>,
+}
+
+impl EditorInputSession {
+    /// Records an edit in `field` and returns `true` when it starts a new
+    /// typing session (i.e. an undo snapshot should be pushed now).
+    fn begin(&mut self, field: &'static str) -> bool {
+        let starts = self.field != Some(field);
+        self.field = Some(field);
+        starts
+    }
+
+    /// Ends the current typing session (the next edit pushes a new snapshot).
+    fn end(&mut self) {
+        self.field = None;
+    }
+
+    /// Ends the session only when it belongs to `field` (blur / Enter).
+    fn end_field(&mut self, field: &'static str) {
+        if self.field == Some(field) {
+            self.field = None;
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -115,6 +147,11 @@ struct EditorPanDrag {
 #[derive(Clone)]
 struct KnobKeyboardState {
     id: String,
+    /// Knob rect in rendered skin pixels `[x, y, w, h]` (for the tooltip).
+    rect: [f32; 4],
+    bind: String,
+    max_bind: Option<String>,
+    action: String,
 }
 
 struct VisualizerRuntime {
@@ -224,12 +261,26 @@ enum PendingDelete {
 #[derive(Clone)]
 struct KnobDragState {
     id: String,
+    rect: [f32; 4],
     start_y: f32,
     start_value: f32,
     value: f32,
     max_value: f32,
     is_seek: bool,
     action: String,
+}
+
+/// Floating value bubble for a skin Knob. Shown while dragging and for a
+/// short time after a drag ends (220 ms), a wheel notch (900 ms) or an
+/// arrow-key nudge (850 ms), matching the web `SkinKnob` tooltip timing.
+#[derive(Clone)]
+struct KnobTooltip {
+    id: String,
+    text: String,
+    /// Knob rect in the rendered skin's pixels `[x, y, w, h]`.
+    rect: [f32; 4],
+    /// Auto-hide deadline; `None` while a drag is in progress.
+    hide_at: Option<Instant>,
 }
 
 #[derive(Clone)]
@@ -352,6 +403,7 @@ pub struct MomsoryApp {
     options_confirm_clear: bool,
     options_confirm_delete_skin: Option<String>,
     knob_drag: Option<KnobDragState>,
+    knob_tooltip: Option<KnobTooltip>,
     knob_focus: FocusHandle,
     knob_keyboard: Option<KnobKeyboardState>,
     knob_wheel_id: Option<String>,
@@ -684,6 +736,8 @@ impl MomsoryApp {
                 if matches!(event, InputEvent::Change) && !this.editor_syncing_inputs {
                     let value = input.read(cx).value().to_string();
                     this.editor_set_element_id(value, cx);
+                } else if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                    this.editor_end_input_edit("element-id");
                 }
             },
         ));
@@ -693,13 +747,20 @@ impl MomsoryApp {
             |this: &mut Self, input, event: &InputEvent, _window, cx| {
                 if matches!(event, InputEvent::Change) && !this.editor_syncing_inputs {
                     let value = input.read(cx).value().to_string();
-                    if let Some(editor) = this.editor.as_mut() {
-                        if editor.draft.name != value {
+                    let changed = this
+                        .editor
+                        .as_ref()
+                        .is_some_and(|editor| editor.draft.name != value);
+                    if changed {
+                        this.editor_begin_input_edit("skin-name");
+                        if let Some(editor) = this.editor.as_mut() {
                             editor.draft.name = value;
                             editor.error = None;
                             cx.notify();
                         }
                     }
+                } else if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                    this.editor_end_input_edit("skin-name");
                 }
             },
         ));
@@ -709,13 +770,20 @@ impl MomsoryApp {
             |this: &mut Self, input, event: &InputEvent, _window, cx| {
                 if matches!(event, InputEvent::Change) && !this.editor_syncing_inputs {
                     let value = input.read(cx).value().to_string();
-                    if let Some(editor) = this.editor.as_mut() {
-                        if editor.draft.id != value {
+                    let changed = this
+                        .editor
+                        .as_ref()
+                        .is_some_and(|editor| editor.draft.id != value);
+                    if changed {
+                        this.editor_begin_input_edit("skin-id");
+                        if let Some(editor) = this.editor.as_mut() {
                             editor.draft.id = value;
                             editor.error = None;
                             cx.notify();
                         }
                     }
+                } else if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                    this.editor_end_input_edit("skin-id");
                 }
             },
         ));
@@ -726,6 +794,8 @@ impl MomsoryApp {
                 if matches!(event, InputEvent::Change) && !this.editor_syncing_inputs {
                     let value = input.read(cx).value().to_string();
                     this.editor_set_text_field(value, true, cx);
+                } else if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                    this.editor_end_input_edit("text");
                 }
             },
         ));
@@ -736,6 +806,8 @@ impl MomsoryApp {
                 if matches!(event, InputEvent::Change) && !this.editor_syncing_inputs {
                     let value = input.read(cx).value().to_string();
                     this.editor_set_text_field(value, false, cx);
+                } else if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                    this.editor_end_input_edit("fallback");
                 }
             },
         ));
@@ -890,6 +962,7 @@ impl MomsoryApp {
             options_confirm_clear: false,
             options_confirm_delete_skin: None,
             knob_drag: None,
+            knob_tooltip: None,
             knob_keyboard: None,
             knob_wheel_id: None,
             visualizer: None,
@@ -1248,9 +1321,20 @@ impl MomsoryApp {
         self.sync_tray_tooltip();
         self.sync_smtc();
         let vu_dirty = self.update_vu_meters(tick.levels);
+        // Expire a timed knob value tooltip (wheel / keyboard / drag release).
+        let knob_tooltip_dirty = if self
+            .knob_tooltip
+            .as_ref()
+            .is_some_and(|tooltip| tooltip.hide_at.is_some_and(|until| Instant::now() >= until))
+        {
+            self.knob_tooltip = None;
+            true
+        } else {
+            false
+        };
         self.ensure_cover(cx);
         self.sync_seek_slider(window, cx);
-        if dirty || vu_dirty || visualizer_dirty || self.has_animator {
+        if dirty || vu_dirty || visualizer_dirty || knob_tooltip_dirty || self.has_animator {
             cx.notify();
         }
     }
@@ -2870,6 +2954,7 @@ impl MomsoryApp {
         if self.editor.is_some() {
             return;
         }
+        self.knob_tooltip = None;
         let loaded = match load_skin(&self.core) {
             Ok(loaded) => loaded,
             Err(error) => {
@@ -2919,6 +3004,7 @@ impl MomsoryApp {
             pan: [0.0, 0.0],
             undo: Vec::new(),
             redo: Vec::new(),
+            input_session: EditorInputSession::default(),
             error: None,
         });
         self.sync_editor_inputs(window, cx);
@@ -3109,27 +3195,45 @@ impl MomsoryApp {
         cx.notify();
     }
 
-    fn focus_knob(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.knob_keyboard = Some(KnobKeyboardState { id: id.to_string() });
-        window.focus(&self.knob_focus, cx);
-    }
-
-    fn nudge_knob_keyboard(
+    /// Focuses a clicked skin Knob for keyboard nudging (`←`/`↓` −1%,
+    /// `→`/`↑` +1%, Shift 5×; seek knobs step 2% / 10% of the duration) and
+    /// remembers its rendered rect and bindings so the shared focus handle
+    /// always nudges the knob that was clicked, not the last knob rendered.
+    fn focus_knob(
         &mut self,
         id: &str,
+        rect: [f32; 4],
         bind: &str,
         max_bind: Option<&str>,
         action: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.knob_keyboard = Some(KnobKeyboardState {
+            id: id.to_string(),
+            rect,
+            bind: bind.to_string(),
+            max_bind: max_bind.map(str::to_string),
+            action: action.to_string(),
+        });
+        window.focus(&self.knob_focus, cx);
+    }
+
+    /// Nudges the keyboard-focused knob (see [`Self::focus_knob`]).
+    fn nudge_knob_keyboard(
+        &mut self,
         direction: f32,
         coarse: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.knob_keyboard.as_ref().map(|state| state.id.as_str()) != Some(id) {
+        let Some(state) = self.knob_keyboard.clone() else {
             return;
-        }
-        let is_seek = action == "player.seek" || bind == "player.positionMs";
-        let max_value = max_bind
+        };
+        let is_seek = state.action == "player.seek" || state.bind == "player.positionMs";
+        let max_value = state
+            .max_bind
+            .as_deref()
             .map(|binding| {
                 eval_number_binding(binding, &self.state, self.position_ms, self.duration_ms)
             })
@@ -3138,8 +3242,9 @@ impl MomsoryApp {
         if is_seek && max_value <= 0.0 {
             return;
         }
-        let current = eval_number_binding(bind, &self.state, self.position_ms, self.duration_ms)
-            .clamp(0.0, max_value);
+        let current =
+            eval_number_binding(&state.bind, &self.state, self.position_ms, self.duration_ms)
+                .clamp(0.0, max_value);
         let step = if is_seek {
             max_value * if coarse { 0.10 } else { 0.02 }
         } else if coarse {
@@ -3148,6 +3253,14 @@ impl MomsoryApp {
             0.01
         };
         let next = (current + direction * step).clamp(0.0, max_value);
+        self.show_knob_tooltip(
+            &state.id,
+            state.rect,
+            is_seek,
+            next,
+            max_value,
+            Some(Instant::now() + Duration::from_millis(850)),
+        );
         if is_seek {
             let target = next.round().max(0.0) as u64;
             self.seek_preview = None;
@@ -3157,7 +3270,7 @@ impl MomsoryApp {
             }
             self.sync_from_state(window, cx);
         } else {
-            self.apply_knob_action(action, next, window, cx);
+            self.apply_knob_action(&state.action, next, window, cx);
         }
         cx.notify();
     }
@@ -3278,47 +3391,97 @@ impl MomsoryApp {
     }
 
     fn editor_set_text_field(&mut self, value: String, is_text: bool, cx: &mut Context<Self>) {
-        let Some(editor) = self.editor.as_mut() else {
+        let Some(editor) = self.editor.as_ref() else {
             return;
         };
         let Some(id) = editor.selected_id.clone() else {
             return;
         };
-        let Some(Element::Text(item)) = find_element_mut(&mut editor.draft.elements, &id) else {
+        let next = if value.is_empty() { None } else { Some(value) };
+        // Only real changes of a Text element's text/fallback are undoable.
+        let changed = match find_element(&editor.draft.elements, &id) {
+            Some(Element::Text(item)) => {
+                if is_text {
+                    item.text != next
+                } else {
+                    item.fallback != next
+                }
+            }
+            _ => return,
+        };
+        if !changed {
+            return;
+        }
+        let field = if is_text { "text" } else { "fallback" };
+        self.editor_begin_input_edit(field);
+        let Some(editor) = self.editor.as_mut() else {
             return;
         };
-        let next = if value.is_empty() { None } else { Some(value) };
-        let field = if is_text {
-            &mut item.text
-        } else {
-            &mut item.fallback
-        };
-        if *field != next {
-            *field = next;
+        if let Some(Element::Text(item)) = find_element_mut(&mut editor.draft.elements, &id) {
+            if is_text {
+                item.text = next;
+            } else {
+                item.fallback = next;
+            }
             editor.error = None;
             cx.notify();
         }
     }
 
     fn editor_set_element_id(&mut self, value: String, cx: &mut Context<Self>) {
+        let old_id = {
+            let Some(editor) = self.editor.as_ref() else {
+                return;
+            };
+            let Some(old_id) = editor.selected_id.clone() else {
+                return;
+            };
+            if value == old_id
+                || !valid_element_id(&value)
+                || find_element(&editor.draft.elements, &value).is_some()
+                || find_element(&editor.draft.elements, &old_id).is_none()
+            {
+                return;
+            }
+            old_id
+        };
+        self.editor_begin_input_edit("element-id");
         let Some(editor) = self.editor.as_mut() else {
             return;
         };
-        let Some(old_id) = editor.selected_id.clone() else {
-            return;
-        };
-        if value == old_id {
-            return;
-        }
-        if !valid_element_id(&value) || find_element(&editor.draft.elements, &value).is_some() {
-            return;
-        }
         if !rename_element(&mut editor.draft.elements, &old_id, &value) {
             return;
         }
         editor.selected_id = Some(value);
         editor.error = None;
         cx.notify();
+    }
+
+    /// Pushes one undo snapshot for the first change of a typing session in
+    /// the Skin Maker inspector `field` (`skin-name`, `skin-id`,
+    /// `element-id`, `text`, `fallback`); later keystrokes in the same field
+    /// are folded into that snapshot until the session ends.
+    fn editor_begin_input_edit(&mut self, field: &'static str) {
+        let starts = match self.editor.as_mut() {
+            Some(editor) => editor.input_session.begin(field),
+            None => return,
+        };
+        if !starts {
+            return;
+        }
+        // `editor_push_undo` ends the session so other edits break it; the
+        // snapshot just pushed belongs to `field`, so mark it again.
+        self.editor_push_undo();
+        if let Some(editor) = self.editor.as_mut() {
+            editor.input_session.field = Some(field);
+        }
+    }
+
+    /// Ends the typing session of `field` (input blur / Enter).
+    fn editor_end_input_edit(&mut self, field: &'static str) {
+        if let Some(editor) = self.editor.as_mut() {
+            editor.input_session.end_field(field);
+        }
     }
 
     fn editor_duplicate_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3713,15 +3876,24 @@ impl MomsoryApp {
                 editor.undo.remove(0);
             }
             editor.redo.clear();
+            editor.input_session.end();
             editor.error = None;
         }
     }
 
     fn editor_undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = &mut self.editor {
+            editor.input_session.end();
             if let Some(previous) = editor.undo.pop() {
                 let current = std::mem::replace(&mut editor.draft, previous);
                 editor.redo.push(current);
+                if editor
+                    .selected_id
+                    .as_deref()
+                    .is_some_and(|id| find_element(&editor.draft.elements, id).is_none())
+                {
+                    editor.selected_id = None;
+                }
                 editor.error = None;
             }
         }
@@ -3732,9 +3904,17 @@ impl MomsoryApp {
 
     fn editor_redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = &mut self.editor {
+            editor.input_session.end();
             if let Some(next) = editor.redo.pop() {
                 let current = std::mem::replace(&mut editor.draft, next);
                 editor.undo.push(current);
+                if editor
+                    .selected_id
+                    .as_deref()
+                    .is_some_and(|id| find_element(&editor.draft.elements, id).is_none())
+                {
+                    editor.selected_id = None;
+                }
                 editor.error = None;
             }
         }
@@ -3745,6 +3925,7 @@ impl MomsoryApp {
 
     fn editor_select(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = &mut self.editor {
+            editor.input_session.end();
             editor.selected_slot = find_element(&editor.draft.elements, &id).and_then(|element| {
                 element_color_slots(element)
                     .first()
@@ -6540,9 +6721,30 @@ impl MomsoryApp {
         v_flex().gap(px(9.)).children(rows).into_any_element()
     }
 
+    /// Shows or updates the floating value tooltip of a skin Knob (`rect` is
+    /// the knob rect in rendered skin pixels). `hide_at = None` keeps it
+    /// visible until the drag finishes.
+    fn show_knob_tooltip(
+        &mut self,
+        id: &str,
+        rect: [f32; 4],
+        is_seek: bool,
+        value: f32,
+        max_value: f32,
+        hide_at: Option<Instant>,
+    ) {
+        self.knob_tooltip = Some(KnobTooltip {
+            id: id.to_string(),
+            text: format_control_tooltip(is_seek, value, max_value),
+            rect,
+            hide_at,
+        });
+    }
+
     fn begin_knob_drag(
         &mut self,
         id: String,
+        rect: [f32; 4],
         bind: String,
         max_bind: Option<String>,
         action: String,
@@ -6565,8 +6767,10 @@ impl MomsoryApp {
         if is_seek {
             self.seek_preview = Some(current);
         }
+        self.show_knob_tooltip(&id, rect, is_seek, current, max_value, None);
         self.knob_drag = Some(KnobDragState {
             id,
+            rect,
             start_y: y,
             start_value: current,
             value: current,
@@ -6590,6 +6794,14 @@ impl MomsoryApp {
         if let Some(state) = self.knob_drag.as_mut() {
             state.value = next;
         }
+        self.show_knob_tooltip(
+            &drag.id,
+            drag.rect,
+            drag.is_seek,
+            next,
+            drag.max_value,
+            None,
+        );
         if drag.is_seek {
             self.seek_preview = Some(next);
             self.position_ms = next.round().max(0.0) as u64;
@@ -6604,6 +6816,12 @@ impl MomsoryApp {
         let Some(drag) = self.knob_drag.take() else {
             return;
         };
+        // Keep the last value visible for 220 ms after releasing the knob.
+        if let Some(tooltip) = self.knob_tooltip.as_mut() {
+            if tooltip.id == drag.id && tooltip.hide_at.is_none() {
+                tooltip.hide_at = Some(Instant::now() + Duration::from_millis(220));
+            }
+        }
         if drag.is_seek {
             let target = drag.value.clamp(0.0, drag.max_value.max(0.0)).round() as u64;
             self.seek_preview = None;
@@ -6620,6 +6838,7 @@ impl MomsoryApp {
     fn knob_wheel(
         &mut self,
         id: &str,
+        rect: [f32; 4],
         bind: &str,
         max_bind: Option<&str>,
         action: &str,
@@ -6650,6 +6869,14 @@ impl MomsoryApp {
         self.knob_wheel_accum -= steps * 100.0;
         let step = if is_seek { max_value * 0.02 } else { 0.01 };
         let next = (current - steps * step).clamp(0.0, max_value);
+        self.show_knob_tooltip(
+            id,
+            rect,
+            is_seek,
+            next,
+            max_value,
+            Some(Instant::now() + Duration::from_millis(900)),
+        );
         if is_seek {
             let target = next.round() as u64;
             self.seek_preview = None;
@@ -8887,10 +9114,9 @@ impl MomsoryApp {
                 let wheel_max_bind = item.max_bind.clone();
                 let wheel_action = item.action.clone();
                 let focus_id = item.id.clone();
-                let key_id = item.id.clone();
-                let key_bind = item.bind.clone();
-                let key_max_bind = item.max_bind.clone();
-                let key_action = item.action.clone();
+                let focus_bind = item.bind.clone();
+                let focus_max_bind = item.max_bind.clone();
+                let focus_action = item.action.clone();
                 let focused = self
                     .knob_keyboard
                     .as_ref()
@@ -8909,9 +9135,18 @@ impl MomsoryApp {
                         MouseButton::Left,
                         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                             if !inactive {
-                                this.focus_knob(&focus_id, window, cx);
+                                this.focus_knob(
+                                    &focus_id,
+                                    rect,
+                                    &focus_bind,
+                                    focus_max_bind.as_deref(),
+                                    &focus_action,
+                                    window,
+                                    cx,
+                                );
                                 this.begin_knob_drag(
                                     drag_id.clone(),
+                                    rect,
                                     drag_bind.clone(),
                                     drag_max_bind.clone(),
                                     drag_action.clone(),
@@ -8933,6 +9168,7 @@ impl MomsoryApp {
                         };
                         this.knob_wheel(
                             &wheel_id,
+                            rect,
                             &wheel_bind,
                             wheel_max_bind.as_deref(),
                             &wheel_action,
@@ -8941,8 +9177,11 @@ impl MomsoryApp {
                             cx,
                         );
                     }));
+                // All knobs share one focus handle; the listener nudges the
+                // knob remembered by `focus_knob` (the last clicked one), so
+                // every knob of a multi-knob skin responds to the arrow keys.
                 node = node.track_focus(&self.knob_focus).on_key_down(cx.listener(
-                    move |this, event: &KeyDownEvent, window, cx| {
+                    |this, event: &KeyDownEvent, window, cx| {
                         let direction = match event.keystroke.key.as_str() {
                             "up" | "right" => 1.0_f32,
                             "down" | "left" => -1.0_f32,
@@ -8950,10 +9189,6 @@ impl MomsoryApp {
                         };
                         cx.stop_propagation();
                         this.nudge_knob_keyboard(
-                            &key_id,
-                            &key_bind,
-                            key_max_bind.as_deref(),
-                            &key_action,
                             direction,
                             event.keystroke.modifiers.shift,
                             window,
@@ -8998,6 +9233,46 @@ impl MomsoryApp {
                             .rounded(px(8.))
                             .border_2()
                             .border_color(c(p.accent)),
+                    );
+                }
+                // Floating value bubble (drag / wheel / arrow keys), anchored
+                // above the knob (below when the knob sits near the top edge)
+                // and clamped to the skin width so it never leaves the stage.
+                if let Some(tooltip) = self
+                    .knob_tooltip
+                    .as_ref()
+                    .filter(|tooltip| tooltip.id == item.id)
+                {
+                    let bubble_w = ((tooltip.text.chars().count() as f32 * 7.5) + 22.0).max(44.0);
+                    let skin_w = skin.size.width.max(1.0);
+                    let bubble_left = (tooltip.rect[0] + tooltip.rect[2] / 2.0 - bubble_w / 2.0)
+                        .clamp(4.0, (skin_w - bubble_w - 4.0).max(4.0))
+                        - rect[0];
+                    let bubble_top = if tooltip.rect[1] >= 34.0 {
+                        -30.0
+                    } else {
+                        rect[3] + 8.0
+                    };
+                    node = node.child(
+                        div()
+                            .id("skin-knob-tooltip")
+                            .absolute()
+                            .left(px(bubble_left))
+                            .top(px(bubble_top))
+                            .w(px(bubble_w))
+                            .h(px(22.))
+                            .rounded(px(6.))
+                            .bg(c(p.panel_alt))
+                            .border_1()
+                            .border_color(c(p.accent))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .font_family(p.font_mono)
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(p.text))
+                            .child(tooltip.text.clone()),
                     );
                 }
                 Some(node.into_any_element())
@@ -17070,6 +17345,22 @@ fn format_time(ms: u64) -> String {
     format!("{minutes}:{seconds:02}")
 }
 
+/// Text of the floating skin-knob value tooltip: seek knobs show `m:ss`
+/// clamped to `max_value` milliseconds, other knobs show 0..100 (volume %),
+/// mirroring the web `formatControlTooltip`.
+fn format_control_tooltip(is_seek: bool, value: f32, max_value: f32) -> String {
+    if is_seek {
+        let clamped = if max_value > 0.0 {
+            value.clamp(0.0, max_value)
+        } else {
+            value.max(0.0)
+        };
+        format_time(clamped.round().max(0.0) as u64)
+    } else {
+        format!("{}", (value * 100.0).round() as i32)
+    }
+}
+
 fn image_format_for(bytes: &[u8]) -> Option<ImageFormat> {
     if bytes.len() >= 3 && bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff {
         return Some(ImageFormat::Jpeg);
@@ -17150,14 +17441,14 @@ mod tests {
         custom_track_color_luminance, cycle_name, duplicate_element, editor_parent_size,
         element_ancestor_ids, element_color_slot_value, element_color_slots, element_type_name,
         eq_preset_for, explorer_select_arg, find_element, find_element_mut,
-        flatten_editor_elements, format_appearance_size, format_gain, format_param_value,
-        group_reorder_swaps, move_element_in_z, next_color_token_name, normalize_element_color,
-        normalize_hex_input, parse_css_color, remove_element, rename_color_token_refs,
-        rename_element, rename_resource_refs, reorder_folder_order, reorder_path_order,
-        replacement_asset_src, resource_key_slug, resource_usage_count, scale_skin_preview,
-        selected_root_ids, set_element_color_slot, tray_tooltip_text, unique_element_id,
-        unique_resource_key, unique_skin_copy_id, unique_skin_copy_name, valid_element_id,
-        valid_skin_asset_path, valid_skin_color,
+        flatten_editor_elements, format_appearance_size, format_control_tooltip, format_gain,
+        format_param_value, group_reorder_swaps, move_element_in_z, next_color_token_name,
+        normalize_element_color, normalize_hex_input, parse_css_color, remove_element,
+        rename_color_token_refs, rename_element, rename_resource_refs, reorder_folder_order,
+        reorder_path_order, replacement_asset_src, resource_key_slug, resource_usage_count,
+        scale_skin_preview, selected_root_ids, set_element_color_slot, tray_tooltip_text,
+        unique_element_id, unique_resource_key, unique_skin_copy_id, unique_skin_copy_name,
+        valid_element_id, valid_skin_asset_path, valid_skin_color,
     };
     use skin_core::{Element, Skin as SkinModel};
 
@@ -17413,6 +17704,21 @@ mod tests {
         let mut near = EQ_PRESETS[2].2;
         near[0] += 0.25;
         assert_eq!(eq_preset_for(&near), Some("pop"));
+    }
+
+    #[test]
+    fn control_tooltip_formatting_matches_the_web_knob_labels() {
+        // Volume-style 0..1 knobs show 0..100 rounded like the web SkinKnob.
+        assert_eq!(format_control_tooltip(false, 0.0, 1.0), "0");
+        assert_eq!(format_control_tooltip(false, 0.704, 1.0), "70");
+        assert_eq!(format_control_tooltip(false, 0.705, 1.0), "71");
+        assert_eq!(format_control_tooltip(false, 1.0, 1.0), "100");
+        // Seek knobs show m:ss clamped to the duration in ms.
+        assert_eq!(format_control_tooltip(true, 0.0, 180_000.0), "0:00");
+        assert_eq!(format_control_tooltip(true, 83_400.0, 180_000.0), "1:23");
+        assert_eq!(format_control_tooltip(true, 999_999.0, 180_000.0), "3:00");
+        assert_eq!(format_control_tooltip(true, 5_000.0, 0.0), "0:05");
+        assert_eq!(format_control_tooltip(true, -50.0, 0.0), "0:00");
     }
 
     #[test]
@@ -18086,5 +18392,35 @@ mod tests {
         );
         assert!(element_ancestor_ids(&skin.elements, "solo").is_empty());
         assert!(element_ancestor_ids(&skin.elements, "missing").is_empty());
+    }
+
+    #[test]
+    fn editor_input_session_coalesces_keystrokes_per_field() {
+        use super::EditorInputSession;
+        let mut session = EditorInputSession::default();
+        // Typing in one field: only the first keystroke starts an undo step.
+        assert!(session.begin("skin-name"));
+        assert!(!session.begin("skin-name"));
+        assert!(!session.begin("skin-name"));
+        // Another field starts its own undo step even without a blur.
+        assert!(session.begin("text"));
+        assert!(!session.begin("text"));
+        // A different field's blur does not end this session.
+        session.end_field("skin-name");
+        assert!(!session.begin("text"));
+        // Blur / Enter of the active field ends it: next edit is a new step.
+        session.end_field("text");
+        assert!(session.begin("text"));
+        // Any other undoable edit (editor_push_undo calls end) also breaks it.
+        session.end();
+        assert!(session.begin("text"));
+        // Ending an idle session is harmless; switching back and forth in
+        // separate sessions records separate steps.
+        session.end();
+        session.end();
+        assert!(session.begin("fallback"));
+        assert!(!session.begin("fallback"));
+        session.end();
+        assert!(session.begin("fallback"));
     }
 }
