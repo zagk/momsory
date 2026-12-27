@@ -21,6 +21,7 @@ superui_boa_engine = { version = "=0.3.3", default-features = false }
 sha2 = "0.10"
 minisign-verify = "0.3"
 base64 = "0.21"
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

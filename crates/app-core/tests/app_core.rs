@@ -4319,3 +4319,140 @@ fn cover_thumbnails_downscale_large_raster_and_preserve_small_or_invalid_images(
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn user_plugin_package_install_update_and_remove() {
+    use std::collections::BTreeMap;
+
+    let root = std::env::temp_dir().join(format!(
+        "momsory-plugin-install-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    ));
+    let config = root.join("config").join("settings.json");
+    let manifest_v1 = r#"{
+      "abiVersion": 1,
+      "id": "pulse-lines",
+      "name": "Pulse Lines",
+      "version": "1.0.0",
+      "author": "tester",
+      "description": "remote visualizer fixture",
+      "kind": "visualizer",
+      "entry": "visualizer.js"
+    }"#;
+    let js_v1 = "function onFrame(data) { return [[\"circle\", 10, 10, 2, \"#fff\"]]; }";
+    let package = |manifest: &str, js: &str| -> BTreeMap<String, Vec<u8>> {
+        let mut files = BTreeMap::new();
+        files.insert("plugin.json".to_string(), manifest.as_bytes().to_vec());
+        files.insert("visualizer.js".to_string(), js.as_bytes().to_vec());
+        files
+    };
+
+    let mut core = AppCore::new(Some(config.clone())).expect("audio device is required for this test");
+
+    // Install a valid visualizer package from its "download" file map.
+    let manifest = core
+        .install_user_plugin("pulse-lines", &package(manifest_v1, js_v1))
+        .expect("valid package installs");
+    assert_eq!(manifest.id, "pulse-lines");
+    assert_eq!(manifest.version, "1.0.0");
+    let plugin_dir = root.join("config").join("plugins").join("pulse-lines");
+    assert!(plugin_dir.join("plugin.json").is_file());
+    assert!(plugin_dir.join("visualizer.js").is_file());
+    let state = core.state();
+    let installed = state
+        .plugins
+        .iter()
+        .find(|plugin| plugin.id == "pulse-lines")
+        .expect("installed plugin listed");
+    assert!(!installed.built_in);
+    assert_eq!(installed.kind, "visualizer");
+    assert_eq!(installed.author.as_deref(), Some("tester"));
+    assert!(!installed.enabled);
+    // Activating it makes the JS source available for the host.
+    core.set_plugin_enabled("pulse-lines", true).expect("enable visualizer");
+    assert_eq!(core.state().active_visualizer.as_deref(), Some("pulse-lines"));
+    assert_eq!(
+        core.get_visualizer_script("pulse-lines").expect("script"),
+        js_v1
+    );
+
+    // Re-installing with the same id replaces files and updates the version.
+    let manifest_v2 = manifest_v1.replace("\"1.0.0\"", "\"1.1.0\"");
+    let js_v2 = "function onFrame() { return []; }";
+    let updated = core
+        .install_user_plugin("pulse-lines", &package(&manifest_v2, js_v2))
+        .expect("update installs");
+    assert_eq!(updated.version, "1.1.0");
+    assert_eq!(
+        fs::read_to_string(plugin_dir.join("visualizer.js")).unwrap(),
+        js_v2
+    );
+    assert_eq!(core.get_visualizer_script("pulse-lines").unwrap(), js_v2);
+    // No staging/backup folders are left behind.
+    let leftovers: Vec<String> = fs::read_dir(root.join("config").join("plugins"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .filter(|name| name.starts_with('.'))
+        .collect();
+    assert!(leftovers.is_empty(), "leftovers: {leftovers:?}");
+
+    // Rejections leave the installed plugin and folder untouched.
+    let mut mismatch = package(manifest_v1, "tampered");
+    assert!(core
+        .install_user_plugin("other-id", &mismatch)
+        .unwrap_err()
+        .contains("다릅니다"));
+    assert_eq!(core.get_visualizer_script("pulse-lines").unwrap(), js_v2);
+    mismatch.insert("../evil.js".to_string(), b"x".to_vec());
+    assert!(core
+        .install_user_plugin("pulse-lines", &mismatch)
+        .unwrap_err()
+        .contains("안전하지 않은"));
+    assert!(!plugin_dir.join("../evil.js").exists());
+    let mut backslash = package(manifest_v1, "x");
+    backslash.insert("dir\\file.js".to_string(), b"x".to_vec());
+    assert!(core.install_user_plugin("pulse-lines", &backslash).is_err());
+    let mut hidden = package(manifest_v1, "x");
+    hidden.insert(".hidden.js".to_string(), b"x".to_vec());
+    assert!(core.install_user_plugin("pulse-lines", &hidden).is_err());
+    // Built-in ids and malformed ids are rejected even with a valid manifest.
+    let builtin_manifest = manifest_v1.replace("pulse-lines", "example-rings");
+    assert!(core
+        .install_user_plugin("example-rings", &package(&builtin_manifest, js_v1))
+        .unwrap_err()
+        .contains("내장"));
+    assert!(core.install_user_plugin("Bad_ID", &package(manifest_v1, js_v1)).is_err());
+    // Missing plugin.json / missing entry file / invalid manifest are rejected.
+    let mut no_manifest = package(manifest_v1, js_v1);
+    no_manifest.remove("plugin.json");
+    assert!(core.install_user_plugin("pulse-lines", &no_manifest).is_err());
+    let mut no_entry = package(manifest_v1, js_v1);
+    no_entry.remove("visualizer.js");
+    assert!(core
+        .install_user_plugin("pulse-lines", &no_entry)
+        .unwrap_err()
+        .contains("entry"));
+    let mut bad_manifest = package(manifest_v1, js_v1);
+    bad_manifest.insert("plugin.json".to_string(), b"{ not json".to_vec());
+    assert!(core.install_user_plugin("pulse-lines", &bad_manifest).is_err());
+    assert_eq!(core.get_visualizer_script("pulse-lines").unwrap(), js_v2);
+
+    // Removing the user plugin deletes its folder and prunes active state.
+    core.remove_user_plugin("pulse-lines").expect("remove user plugin");
+    assert!(!plugin_dir.exists());
+    let state = core.state();
+    assert!(!state.plugins.iter().any(|plugin| plugin.id == "pulse-lines"));
+    assert_eq!(state.active_visualizer, None);
+    let saved = fs::read_to_string(&config).expect("settings saved");
+    assert!(!saved.contains("pulse-lines"), "settings: {saved}");
+    assert!(core.remove_user_plugin("pulse-lines").is_err());
+    assert!(core.remove_user_plugin("example-rings").unwrap_err().contains("내장"));
+    assert!(core.remove_user_plugin("../escape").is_err());
+
+    let _ = fs::remove_dir_all(&root);
+}

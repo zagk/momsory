@@ -30,7 +30,7 @@ pub use layout::{
 mod recycle;
 mod search;
 mod plugins;
-pub use plugins::PluginInfo;
+pub use plugins::{builtin_plugin_ids, PluginInfo, PluginManifest};
 pub mod cover_finder;
 pub use cover_finder::{CoverQuery, CoverResult, DownloadedCover};
 mod vumeter;
@@ -1278,6 +1278,43 @@ impl AppCore {
                 plugins::plugin_info(&plugin, enabled, stored)
             })
             .collect()
+    }
+
+    /// Installs a downloaded user plugin package (`relative path -> bytes`)
+    /// into `<data>/plugins/<id>/`, replacing an existing user plugin with the
+    /// same id. Requires `expected_id` (the gallery index id) to match the
+    /// package's `plugin.json` id; built-in ids and unsafe paths are rejected.
+    pub fn install_user_plugin(
+        &self,
+        expected_id: &str,
+        files: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<PluginManifest, String> {
+        let dir = self
+            .plugins_dir()
+            .ok_or_else(|| "플러그인 폴더를 찾을 수 없습니다".to_string())?;
+        plugins::install_user_plugin_files(&dir, expected_id, files)
+    }
+
+    /// Removes an installed user plugin folder and prunes its persisted state
+    /// (DSP enabled list, active visualizer, action enable list, parameters),
+    /// rebuilding the DSP chain. Built-in plugins cannot be removed.
+    pub fn remove_user_plugin(&mut self, id: &str) -> Result<(), String> {
+        let dir = self
+            .plugins_dir()
+            .ok_or_else(|| "플러그인 폴더를 찾을 수 없습니다".to_string())?;
+        plugins::remove_user_plugin_dir(&dir, id)?;
+        self.settings.plugins_enabled.retain(|item| item != id);
+        if self.settings.active_visualizer.as_deref() == Some(id) {
+            self.settings.active_visualizer = None;
+        }
+        self.settings.action_plugins_enabled.retain(|item| item != id);
+        self.settings.plugin_params.remove(id);
+        if let Err(error) = self.rebuild_plugins() {
+            self.error = Some(error);
+        }
+        self.state_dirty = true;
+        self.save_settings();
+        Ok(())
     }
 
     fn rebuild_plugins(&mut self) -> Result<(), String> {

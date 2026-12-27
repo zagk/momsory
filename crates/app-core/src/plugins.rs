@@ -14,8 +14,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use plugin_host::{
-    PluginHost, PluginInstance, PluginManifest, BUILTIN_EXAMPLE_MANIFEST, BUILTIN_EXAMPLE_WASM,
+    PluginHost, PluginInstance, BUILTIN_EXAMPLE_MANIFEST, BUILTIN_EXAMPLE_WASM,
 };
+pub use plugin_host::PluginManifest;
 use serde::Serialize;
 
 pub const BUILTIN_VISUALIZER_MANIFEST: &str =
@@ -189,6 +190,202 @@ pub fn discover_plugins(plugins_dir: Option<&Path>) -> Vec<DiscoveredPlugin> {
     }
 
     plugins
+}
+
+/// Ids of the built-in plugins (remote/user plugins must not reuse them).
+pub fn builtin_plugin_ids() -> Vec<String> {
+    [
+        BUILTIN_EXAMPLE_MANIFEST,
+        BUILTIN_VISUALIZER_MANIFEST,
+        BUILTIN_COVER_FINDER_MANIFEST,
+        BUILTIN_VUMETER_MANIFEST,
+    ]
+    .iter()
+    .filter_map(|source| PluginManifest::parse(source).ok())
+    .map(|manifest| manifest.id)
+    .collect()
+}
+
+/// Kebab-case plugin folder/id rule (2–64 chars, lowercase/digits/`-`, no
+/// leading/trailing/double hyphens).
+pub fn is_valid_plugin_id(id: &str) -> bool {
+    (2..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        && !id.starts_with('-')
+        && !id.ends_with('-')
+        && !id.contains("--")
+}
+
+/// Safe relative path inside a plugin folder (forward slashes only, no drive /
+/// UNC / leading slash, no empty, `.` or `..` segments, no hidden segments, no
+/// Windows-reserved characters). Used for downloaded plugin packages.
+pub fn is_safe_plugin_path(path: &str) -> bool {
+    if path.is_empty()
+        || path.len() > 200
+        || path.starts_with('/')
+        || path.contains('\\')
+        || path.contains(':')
+    {
+        return false;
+    }
+    for segment in path.split('/') {
+        if segment.is_empty()
+            || segment == "."
+            || segment == ".."
+            || segment.starts_with('.')
+            || segment.ends_with('.')
+            || segment.ends_with(' ')
+        {
+            return false;
+        }
+        if segment
+            .chars()
+            .any(|ch| ch.is_control() || matches!(ch, '<' | '>' | '"' | '|' | '?' | '*'))
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// Validates a downloaded user plugin package (`relative path -> bytes`) and
+/// installs it into `<plugins_dir>/<manifest.id>/`, replacing an existing user
+/// plugin with the same id. `expected_id` (the gallery index id) must match
+/// the manifest id; built-in ids are rejected. Files are written into a
+/// staging folder first and swapped in, so a failed write keeps the old
+/// plugin intact. Returns the parsed manifest.
+pub fn install_user_plugin_files(
+    plugins_dir: &Path,
+    expected_id: &str,
+    files: &BTreeMap<String, Vec<u8>>,
+) -> Result<PluginManifest, String> {
+    if !is_valid_plugin_id(expected_id) {
+        return Err(format!("플러그인 id가 올바르지 않습니다: '{expected_id}'"));
+    }
+    if files.is_empty() || files.len() > 64 {
+        return Err("플러그인 패키지에 파일이 없거나 너무 많습니다 (최대 64개)".to_string());
+    }
+    let mut total = 0usize;
+    for (path, bytes) in files {
+        if !is_safe_plugin_path(path) {
+            return Err(format!(
+                "플러그인 패키지에 안전하지 않은 경로가 있습니다: '{path}'"
+            ));
+        }
+        if bytes.len() > 8 * 1024 * 1024 {
+            return Err(format!("플러그인 파일이 너무 큽니다 (최대 8 MiB): {path}"));
+        }
+        total += bytes.len();
+    }
+    if total > 16 * 1024 * 1024 {
+        return Err("플러그인 패키지가 너무 큽니다 (최대 16 MiB)".to_string());
+    }
+    let manifest_bytes = files
+        .get("plugin.json")
+        .ok_or_else(|| "플러그인 패키지에 plugin.json이 없습니다".to_string())?;
+    let manifest_source = std::str::from_utf8(manifest_bytes)
+        .map_err(|_| "plugin.json이 UTF-8 텍스트가 아닙니다".to_string())?;
+    let manifest = PluginManifest::parse(manifest_source).map_err(|error| error.0)?;
+    if builtin_plugin_ids().iter().any(|id| id == &manifest.id) {
+        return Err(format!(
+            "내장 플러그인 id로는 설치할 수 없습니다: {}",
+            manifest.id
+        ));
+    }
+    if manifest.id != expected_id {
+        return Err(format!(
+            "갤러리 id({expected_id})와 plugin.json id({})가 다릅니다",
+            manifest.id
+        ));
+    }
+    match manifest.kind.as_str() {
+        "dsp" => {
+            if !files.contains_key(&manifest.wasm) {
+                return Err(format!(
+                    "DSP 플러그인 패키지에 wasm 파일이 없습니다: {}",
+                    manifest.wasm
+                ));
+            }
+        }
+        "visualizer" => {
+            if !files.contains_key(&manifest.entry) {
+                return Err(format!(
+                    "시각화 플러그인 패키지에 entry 파일이 없습니다: {}",
+                    manifest.entry
+                ));
+            }
+        }
+        _ => {}
+    }
+
+    fs::create_dir_all(plugins_dir).map_err(|error| {
+        format!("플러그인 폴더를 만들 수 없습니다 ({}): {error}", plugins_dir.display())
+    })?;
+    let pid = std::process::id();
+    let staging = plugins_dir.join(format!(".{}.staging-{pid}", manifest.id));
+    let target = plugins_dir.join(&manifest.id);
+    let backup = plugins_dir.join(format!(".{}.old-{pid}", manifest.id));
+    if staging.exists() {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    if backup.exists() {
+        let _ = fs::remove_dir_all(&backup);
+    }
+    let write_files = || -> Result<(), String> {
+        fs::create_dir_all(&staging)
+            .map_err(|error| format!("플러그인 스테이징 폴더 생성 실패: {error}"))?;
+        for (path, bytes) in files {
+            let dest = staging.join(path);
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|error| format!("플러그인 하위 폴더 생성 실패: {error}"))?;
+            }
+            fs::write(&dest, bytes)
+                .map_err(|error| format!("플러그인 파일 쓰기 실패 ({path}): {error}"))?;
+        }
+        Ok(())
+    };
+    if let Err(error) = write_files() {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(error);
+    }
+    let had_old = target.exists();
+    if had_old {
+        if let Err(error) = fs::rename(&target, &backup) {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(format!("기존 플러그인 폴더를 옮기지 못했습니다: {error}"));
+        }
+    }
+    if let Err(error) = fs::rename(&staging, &target) {
+        let _ = fs::remove_dir_all(&staging);
+        if had_old {
+            let _ = fs::rename(&backup, &target);
+        }
+        return Err(format!("플러그인을 설치하지 못했습니다: {error}"));
+    }
+    if had_old {
+        let _ = fs::remove_dir_all(&backup);
+    }
+    Ok(manifest)
+}
+
+/// Removes an installed user plugin folder (`<plugins_dir>/<id>`). Built-in
+/// ids and malformed ids are rejected.
+pub fn remove_user_plugin_dir(plugins_dir: &Path, id: &str) -> Result<(), String> {
+    if builtin_plugin_ids().iter().any(|builtin| builtin == id) {
+        return Err(format!("내장 플러그인은 삭제할 수 없습니다: {id}"));
+    }
+    if !is_valid_plugin_id(id) {
+        return Err(format!("플러그인 id가 올바르지 않습니다: '{id}'"));
+    }
+    let target = plugins_dir.join(id);
+    if !target.is_dir() {
+        return Err(format!("설치된 사용자 플러그인을 찾을 수 없습니다: {id}"));
+    }
+    fs::remove_dir_all(&target)
+        .map_err(|error| format!("플러그인 폴더를 삭제하지 못했습니다 ({id}): {error}"))
 }
 
 pub fn plugin_info(

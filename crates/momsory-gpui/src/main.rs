@@ -13,6 +13,7 @@
 
 mod autostart;
 mod palette;
+mod remote_plugins;
 mod remote_themes;
 mod single_instance;
 mod skin_render;

@@ -416,8 +416,54 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     and range (`set_plugin_param`, persisted in `pluginParams`) plus a `↺`
     reset button (`default`); disabled DSP cards show a hint instead of the
     controls. Visualizer toggles set the active visualizer and start the
-    **native visualizer plugin host** (below); mock community-market cards
-    remain for the future remote index
+    **native visualizer plugin host** (below). The former mock
+    community-market cards are replaced by the **remote plugin market**
+    section at the top of the page (below)
+  - **Remote plugin market (prototype, `src/remote_plugins.rs` +
+    `AppCore::install_user_plugin`/`remove_user_plugin`)**: the Plugin Market
+    scroll area starts with a `원격 플러그인 마켓` section. The index URL comes
+    from `MOMSORY_GPUI_PLUGIN_INDEX` (full URL of `index.json`, e.g.
+    `http://127.0.0.1:8770/index.json`) or the placeholder
+    `https://zagk.github.io/momsory-plugins/index.json`. `원격 새로고침`
+    fetches the index asynchronously with WinHTTP (256 KiB cap), validates it
+    (version 1, plugin kebab ids, no built-in id collisions, no duplicates,
+    version token, kind in `dsp`/`visualizer`/`action`/`vumeter`, permission
+    tokens `[a-z0-9-]{2,24}` max 8, 64-hex `sha256`), and caches it at
+    `<config>/plugin-gallery/index.json` keyed by URL (shown immediately on
+    the next launch with a `캐시` badge; failed refreshes fall back to the
+    cache with `오프라인 캐시 사용 · N개 플러그인`). Each card shows kind
+    badge, name, version/id/author, description, **permission chips** (known
+    tokens are labeled in Korean: 스펙트럼 / 로컬 저장소 / 재생 제어 / 파일 접근 /
+    네트워크 / 오디오 처리, unknown tokens shown raw; `권한 없음` when empty)
+    and `file`, with an install button whose label follows the installed user
+    plugin version (`설치`, `업데이트` when the index version is newer via
+    numeric version compare, `재설치` otherwise) plus `제거` once installed.
+    Clicking install downloads the ZIP on the background executor
+    (`받는 중…`, one install at a time; 8 MiB download cap), verifies `sha256`
+    when listed (mismatch → `플러그인 ZIP 해시가 인덱스와 다릅니다…`), unpacks
+    it **in memory** (`zip` crate; ≤ 64 entries, ≤ 8 MiB/file, ≤ 16 MiB total,
+    forward-slash safe relative paths only, no `..`/absolute/drive/backslash,
+    hidden metadata like `__MACOSX/` and `.DS_Store` skipped, directories
+    skipped), and hands the `path → bytes` map to
+    `AppCore::install_user_plugin(expected_id, &files)` on the UI thread.
+    The core parses `plugin.json` with `plugin-host` (schema/kind/entry rules),
+    rejects built-in ids and id mismatches between the index and
+    `plugin.json`, requires the DSP `wasm` / visualizer `entry` file to be
+    present, and writes via a staging folder + swap into
+    `<config>/plugins/<id>/` (a failed validation leaves the old version
+    intact); the local catalog refreshes immediately and the user enables the
+    plugin with the normal local toggle. `제거` calls
+    `AppCore::remove_user_plugin`, which deletes the folder and prunes
+    `pluginsEnabled` / `activeVisualizer` / `actionPluginsEnabled` /
+    `pluginParams`, rebuilding the DSP chain. Verified end-to-end with a local
+    Node server: 5-card index with permissions, update of a pre-installed
+    `pulse-lines` 0.9.0 → 1.0.0, bad hash / wrong id / HTTP 404 rejected with
+    red section errors and no leftover folders, enabling the installed
+    visualizer rendered its green bars in the player (Boa worker → GPUI
+    canvas, `activeVisualizer: pulse-lines`), and `제거` removed the folder and
+    reset `activeVisualizer` (header back to `0 / 4 사용 중`, cached offline
+    index shown on the next start); unit tests cover index validation, ZIP
+    path/traversal limits, hash/offline cache and core install/update/remove
   - **Native visualizer plugin host** (`src/visualizer.rs`): activating a
     `kind: "visualizer"` plugin in the Plugin Market replaces the skin's first
     `Spectrum` element (and the inline spectrum of the skinless player card,
@@ -610,8 +656,14 @@ cover-heavy libraries.
   no cancel button), and previews depend on the index's optional `preview`
   colors (the theme file itself is only parsed after download). Theme files
   are color-only (no font tokens), so Mix has no font mixing yet
-- Real remote plugin installation; only the local catalog, toggles and DSP
-  parameter controls exist (VU-meter skins are not selectable yet)
+- Remote plugin market extras: the `momsory-plugins` GitHub Pages index is not
+  hosted yet (default URL is a placeholder; tested against a local server via
+  `MOMSORY_GPUI_PLUGIN_INDEX`); packages are verified by SHA-256 only (no
+  minisign signatures), there is no pagination/category filter/search, one
+  install runs at a time with no cancel button, and installed plugins are not
+  auto-enabled. DSP (`wasm` via wasmtime), action and visualizer user plugins
+  install and work through the existing core/host; VU-meter skins remain
+  selectable only where already supported (not in the GPUI skin picker)
 
 ## Marketplace design (Glint-style)
 
@@ -757,9 +809,9 @@ permissions and screenshots before install.
 
 ## Next milestones
 
-1. Publish the `momsory-themes` GitHub Pages index (with `preview` colors) and
-   point the remote gallery default URL at it.
+1. Publish the `momsory-themes` (with `preview` colors) and
+   `momsory-plugins` GitHub Pages indexes and point the gallery/market default
+   URLs at them; add minisign signatures for plugin packages.
 2. Updater hardening (signed-version binding, resumable downloads, real
    installer E2E).
-3. Theme font tokens / font mixing, then the plugin market (remote index,
-   install, update, permissions).
+3. Theme font tokens / font mixing.

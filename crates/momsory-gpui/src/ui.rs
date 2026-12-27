@@ -32,6 +32,7 @@ use crate::palette::{
     import_theme_json, is_builtin_theme, load_themes, mix_palettes_custom, mix_slot_get,
     relative_luminance, theme_to_json,
 };
+use crate::remote_plugins::{self, RemotePluginEntry};
 use crate::remote_themes::{self, RemoteThemeEntry, RemoteThemePreview, ThemeIndex};
 use crate::single_instance::{self, SingleInstanceGuard};
 use crate::skin_render::{
@@ -139,6 +140,17 @@ struct StagedUpdate {
     version: String,
     path: PathBuf,
     bytes: u64,
+}
+
+struct PluginGalleryState {
+    index_url: String,
+    entries: Vec<RemotePluginEntry>,
+    loaded: bool,
+    from_cache: bool,
+    loading: bool,
+    installing: Option<String>,
+    status: Option<String>,
+    error: Option<String>,
 }
 
 #[derive(Default)]
@@ -366,6 +378,7 @@ pub struct MomsoryApp {
     theme_confirm_delete: Option<String>,
     themes_dir: PathBuf,
     remote_gallery: RemoteGalleryState,
+    remote_plugins: PluginGalleryState,
     update_state: UpdateState,
     flags: Arc<UiShellFlags>,
     tray: Option<TrayHandle>,
@@ -435,6 +448,30 @@ impl MomsoryApp {
         if let Some(palette) = themes.get(theme_idx) {
             apply_to_gpui_kit(cx, palette);
         }
+        let remote_plugins = {
+            let plugins_dir = plugins_dir_for(&themes_dir);
+            let index_url = remote_plugins::resolve_index_url();
+            let mut gallery = PluginGalleryState {
+                index_url: index_url.clone(),
+                entries: Vec::new(),
+                loaded: false,
+                from_cache: false,
+                loading: false,
+                installing: None,
+                status: None,
+                error: None,
+            };
+            if let Ok((index, _fetched_at)) =
+                remote_plugins::load_cached_index(&plugins_dir, &index_url)
+            {
+                let count = index.plugins.len();
+                gallery.entries = index.plugins;
+                gallery.loaded = true;
+                gallery.from_cache = true;
+                gallery.status = Some(format!("오프라인 캐시 · {count}개 플러그인"));
+            }
+            gallery
+        };
         let remote_gallery = {
             let index_url = remote_themes::resolve_index_url();
             let mut gallery = RemoteGalleryState {
@@ -853,6 +890,7 @@ impl MomsoryApp {
             collapsed_queue: BTreeSet::new(),
             themes,
             remote_gallery,
+            remote_plugins,
             update_state: UpdateState::default(),
             flags,
             tray: None,
@@ -2554,6 +2592,159 @@ impl MomsoryApp {
                 cx.notify();
             }
         }
+    }
+
+    fn plugins_dir(&self) -> PathBuf {
+        plugins_dir_for(&self.themes_dir)
+    }
+
+    /// Fetches the remote plugin index on the background executor (same
+    /// offline-cache fallback as the theme gallery).
+    fn refresh_remote_plugins(&mut self, cx: &mut Context<Self>) {
+        if self.remote_plugins.loading {
+            return;
+        }
+        let url = remote_plugins::resolve_index_url();
+        self.remote_plugins.index_url = url.clone();
+        self.remote_plugins.loading = true;
+        self.remote_plugins.error = None;
+        self.remote_plugins.status = Some("원격 플러그인 인덱스를 불러오는 중…".to_string());
+        let plugins_dir = self.plugins_dir();
+        let task = cx
+            .background_executor()
+            .spawn(async move { remote_plugins::fetch_index(&url, &plugins_dir) });
+        cx.spawn(async move |this, cx| {
+            let outcome = task.await;
+            let _ = this.update(cx, |app, cx| app.finish_refresh_remote_plugins(outcome, cx));
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn finish_refresh_remote_plugins(
+        &mut self,
+        outcome: Result<remote_plugins::IndexFetch, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.remote_plugins.loading = false;
+        match outcome {
+            Ok(fetch) => {
+                let remote_plugins::IndexFetch {
+                    index,
+                    from_cache,
+                    warning,
+                } = fetch;
+                let remote_plugins::PluginIndex {
+                    name,
+                    plugins: entries,
+                    ..
+                } = index;
+                let count = entries.len();
+                self.remote_plugins.entries = entries;
+                self.remote_plugins.loaded = true;
+                self.remote_plugins.from_cache = from_cache;
+                self.remote_plugins.error = None;
+                self.remote_plugins.status = Some(if from_cache {
+                    format!(
+                        "오프라인 캐시 사용 · {count}개 플러그인{}",
+                        warning
+                            .map(|warning| format!(" ({warning})"))
+                            .unwrap_or_default()
+                    )
+                } else {
+                    format!("{name} · {count}개 플러그인")
+                });
+                self.notice = Some(format!(
+                    "원격 플러그인 인덱스 불러옴: {count}개{}",
+                    if from_cache { " (캐시)" } else { "" }
+                ));
+            }
+            Err(error) => {
+                self.remote_plugins.loaded = true;
+                self.remote_plugins.error = Some(error.clone());
+                self.notice = Some(format!("원격 플러그인 인덱스 실패: {error}"));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Downloads, hash-checks and unpacks a remote plugin package on the
+    /// background executor; the UI thread validates/writes it through
+    /// `AppCore::install_user_plugin` in `finish_install_remote_plugin`.
+    fn install_remote_plugin(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.remote_plugins.installing.is_some() || self.remote_plugins.loading {
+            return;
+        }
+        let Some(entry) = self
+            .remote_plugins
+            .entries
+            .iter()
+            .find(|entry| entry.id == id)
+            .cloned()
+        else {
+            return;
+        };
+        let index_url = self.remote_plugins.index_url.clone();
+        let id_owned = entry.id.clone();
+        self.remote_plugins.installing = Some(id_owned.clone());
+        self.remote_plugins.error = None;
+        let task = cx
+            .background_executor()
+            .spawn(async move { remote_plugins::fetch_plugin_package(&index_url, &entry) });
+        cx.spawn(async move |this, cx| {
+            let outcome = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.finish_install_remote_plugin(id_owned, outcome, cx)
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn finish_install_remote_plugin(
+        &mut self,
+        id: String,
+        outcome: Result<BTreeMap<String, Vec<u8>>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.remote_plugins.installing = None;
+        let result = outcome.and_then(|files| {
+            let manifest = self.core.install_user_plugin(&id, &files)?;
+            Ok((manifest.id, manifest.name, manifest.version, manifest.kind))
+        });
+        match result {
+            Ok((plugin_id, name, version, kind)) => {
+                self.remote_plugins.error = None;
+                self.state = self.core.state();
+                self.notice = Some(format!(
+                    "원격 플러그인 설치됨: {name} v{version} ({kind}) · 아래 로컬 카탈로그에서 켜고 끌 수 있습니다"
+                ));
+                eprintln!("[plugins] 설치: {plugin_id} v{version} ({kind})");
+            }
+            Err(error) => {
+                self.remote_plugins.error = Some(error.clone());
+                self.notice = Some(format!("원격 플러그인 설치 실패: {id}: {error}"));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Deletes an installed user plugin (folder + persisted state) through
+    /// `AppCore::remove_user_plugin` and refreshes the local catalog.
+    fn remove_user_plugin(&mut self, id: &str, cx: &mut Context<Self>) {
+        match self.core.remove_user_plugin(id) {
+            Ok(()) => {
+                self.state = self.core.state();
+                self.remote_plugins.error = None;
+                self.notice = Some(format!("사용자 플러그인 삭제됨: {id}"));
+                eprintln!("[plugins] 삭제: {id}");
+            }
+            Err(error) => {
+                self.remote_plugins.error = Some(error.clone());
+                self.notice = Some(format!("플러그인 삭제 실패: {error}"));
+            }
+        }
+        cx.notify();
     }
 
     fn reload_skin(&mut self, cx: &mut Context<Self>) {
@@ -14302,11 +14493,6 @@ impl MomsoryApp {
             .iter()
             .map(|plugin| self.plugin_card(plugin.clone(), cx).into_any_element())
             .collect::<Vec<_>>();
-        let planned = [
-            ("Scrobbler", "DSP", "재생 기록을 Last.fm 등으로 전송"),
-            ("Lyrics Overlay", "VIS", "가사 패널과 동기화 스크롤"),
-            ("Web Radio", "ACTION", "인터넷 라디오 스트림 추가"),
-        ];
         v_flex()
             .flex_1()
             .min_w(px(0.))
@@ -14356,81 +14542,22 @@ impl MomsoryApp {
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_y_scroll()
-                    .child(v_flex().gap(px(10.)).child(
-                        h_flex().gap(px(8.)).items_center().child(
-                            div()
-                                .text_size(px(11.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(c(p.muted))
-                                .child("설치된 플러그인 (로컬 카탈로그)"),
-                        ),
-                    ).children(cards).child(
+                    .child(
                         v_flex()
-                            .mt(px(8.))
+                            .w_full()
                             .gap(px(10.))
+                            .child(self.remote_plugins_section(cx))
                             .child(
-                                h_flex()
-                                    .gap(px(8.))
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .text_size(px(11.))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(c(p.muted))
-                                            .child("커뮤니티 마켓 (다음 단계 · 목업)"),
-                                    ),
+                                h_flex().gap(px(8.)).items_center().child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(c(p.muted))
+                                        .child("설치된 플러그인 (로컬 카탈로그)"),
+                                ),
                             )
-                            .children(planned.iter().map(|(name, kind, about)| {
-                                v_flex()
-                                    .p(px(12.))
-                                    .gap(px(4.))
-                                    .rounded(px(12.))
-                                    .bg(c(p.panel))
-                                    .border_1()
-                                    .border_color(c(p.border_soft))
-                                    .opacity(0.72)
-                                    .child(
-                                        h_flex()
-                                            .gap(px(8.))
-                                            .items_center()
-                                            .child(
-                                                div()
-                                                    .px(px(6.))
-                                                    .py(px(2.))
-                                                    .rounded(px(5.))
-                                                    .bg(c(p.panel_alt))
-                                                    .font_family("Cascadia Mono")
-                                                    .text_size(px(9.))
-                                                    .text_color(c(p.dim))
-                                                    .child(*kind),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(13.))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(c(p.text))
-                                                    .child(*name),
-                                            )
-                                            .child(
-                                                div()
-                                                    .px(px(7.))
-                                                    .py(px(2.))
-                                                    .rounded(px(999.))
-                                                    .border_1()
-                                                    .border_color(c(p.border))
-                                                    .text_size(px(9.5))
-                                                    .text_color(c(p.dim))
-                                                    .child("coming soon"),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(11.5))
-                                            .text_color(c(p.muted))
-                                            .child(*about),
-                                    )
-                            })),
-                    )),
+                            .children(cards),
+                    ),
             )
             .child(
                 h_flex()
@@ -14447,11 +14574,347 @@ impl MomsoryApp {
                         div()
                             .text_size(px(11.))
                             .text_color(c(p.dim))
+                            .child(format!(
+                                "원격 플러그인 마켓: {} 환경 변수로 인덱스 URL 변경 · plugin.json + plugin ZIP을 받아 검증(SHA-256·경로·manifest·id 일치) 후 <config>/plugins/<id>/에 설치하고, 권한은 인덱스에 명시된 토큰으로 표시합니다.",
+                                remote_plugins::PLUGIN_INDEX_ENV
+                            )),
+                    ),
+            )
+    }
+
+    fn remote_plugins_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = *self.palette();
+        let gallery = &self.remote_plugins;
+        let cards: Vec<AnyElement> = gallery
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| self.remote_plugin_card(index, entry, cx))
+            .collect();
+        let body: AnyElement = if !cards.is_empty() {
+            h_flex()
+                .flex_wrap()
+                .gap(px(10.))
+                .items_start()
+                .children(cards)
+                .into_any_element()
+        } else {
+            div()
+                .text_size(px(11.))
+                .text_color(c(p.muted))
+                .child(if gallery.loaded && gallery.error.is_none() {
+                    "원격 인덱스에 등록된 플러그인이 없습니다."
+                } else {
+                    "‘원격 새로고침’을 누르면 인덱스를 받아오고, 성공한 인덱스는 캐시되어 오프라인에서도 표시됩니다."
+                })
+                .into_any_element()
+        };
+        let status_line: AnyElement = if let Some(error) = gallery.error.as_ref() {
+            h_flex()
+                .gap(px(6.))
+                .items_start()
+                .child(
+                    Icon::new(IconName::CircleAlert)
+                        .size(px(13.))
+                        .text_color(c(p.accent_alt)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .text_size(px(10.5))
+                        .text_color(c(p.accent_alt))
+                        .child(error.clone()),
+                )
+                .into_any_element()
+        } else if let Some(status) = gallery.status.as_ref() {
+            div()
+                .text_size(px(10.5))
+                .text_color(c(p.muted))
+                .child(status.clone())
+                .into_any_element()
+        } else {
+            div()
+                .text_size(px(10.5))
+                .text_color(c(p.dim))
+                .child(format!(
+                    "인덱스 URL: {} · 다른 서버를 쓰려면 {} 환경 변수를 설정하세요",
+                    gallery.index_url,
+                    remote_plugins::PLUGIN_INDEX_ENV
+                ))
+                .into_any_element()
+        };
+        v_flex()
+            .w_full()
+            .flex_none()
+            .gap(px(8.))
+            .p(px(12.))
+            .rounded(px(12.))
+            .bg(c(p.panel))
+            .border_1()
+            .border_color(c(p.border))
+            .child(
+                h_flex()
+                    .gap(px(8.))
+                    .items_center()
+                    .child(
+                        Icon::new(IconName::Store)
+                            .size(px(15.))
+                            .text_color(c(p.accent)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(p.text))
+                            .child("원격 플러그인 마켓"),
+                    )
+                    .when(gallery.from_cache, |el| {
+                        el.child(
+                            div()
+                                .px(px(6.))
+                                .py(px(2.))
+                                .rounded(px(999.))
+                                .bg(c(p.accent_alt))
+                                .text_size(px(9.))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(c(p.bg))
+                                .child("캐시"),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .font_family("Cascadia Mono")
+                            .text_size(px(9.5))
+                            .text_color(c(p.dim))
+                            .child(gallery.index_url.clone()),
+                    )
+                    .child(
+                        Button::new("remote-plugins-refresh")
+                            .secondary()
+                            .compact()
+                            .icon(IconName::RefreshCw)
+                            .loading(gallery.loading)
+                            .label(if gallery.loading {
+                                "불러오는 중…"
+                            } else {
+                                "원격 새로고침"
+                            })
+                            .tooltip(format!(
+                                "{} (또는 기본 GitHub Pages 주소)에서 index.json을 받아 플러그인 목록을 갱신합니다",
+                                remote_plugins::PLUGIN_INDEX_ENV
+                            ))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                this.refresh_remote_plugins(cx);
+                            })),
+                    ),
+            )
+            .child(status_line)
+            .child(body)
+            .into_any_element()
+    }
+
+    fn remote_plugin_card(
+        &self,
+        index: usize,
+        entry: &RemotePluginEntry,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = *self.palette();
+        let installed_version = self
+            .state
+            .plugins
+            .iter()
+            .find(|plugin| !plugin.built_in && plugin.id == entry.id)
+            .map(|plugin| plugin.version.clone());
+        let installing = self.remote_plugins.installing.as_deref() == Some(entry.id.as_str());
+        let id_install = entry.id.clone();
+        let id_remove = entry.id.clone();
+        let (action_label, action_primary) = match installed_version.as_deref() {
+            Some(version)
+                if updater::compare_versions(&entry.version, version)
+                    == std::cmp::Ordering::Greater =>
+            {
+                ("업데이트", true)
+            }
+            Some(_) => ("재설치", false),
+            None => ("설치", true),
+        };
+        let meta = if entry.author.is_empty() {
+            format!("v{} · {}", entry.version, entry.id)
+        } else {
+            format!("v{} · {} · {}", entry.version, entry.id, entry.author)
+        };
+        let permission_chips: Vec<AnyElement> = if entry.permissions.is_empty() {
+            vec![
+                div()
+                    .text_size(px(9.5))
+                    .text_color(c(p.dim))
+                    .child("권한 없음")
+                    .into_any_element(),
+            ]
+        } else {
+            entry
+                .permissions
+                .iter()
+                .map(|token| {
+                    div()
+                        .px(px(5.))
+                        .py(px(1.))
+                        .rounded(px(4.))
+                        .bg(c(p.control))
+                        .text_size(px(9.))
+                        .text_color(c(p.muted))
+                        .child(plugin_permission_label(token))
+                        .into_any_element()
+                })
+                .collect()
+        };
+        v_flex()
+            .w(px(268.))
+            .flex_none()
+            .gap(px(4.))
+            .p(px(10.))
+            .rounded(px(10.))
+            .bg(c(p.panel_alt))
+            .border_1()
+            .border_color(if installed_version.is_some() {
+                c(p.accent)
+            } else {
+                c(p.border_soft)
+            })
+            .child(
+                h_flex()
+                    .gap(px(6.))
+                    .items_center()
+                    .child(
+                        div()
+                            .px(px(5.))
+                            .py(px(1.))
+                            .rounded(px(4.))
+                            .bg(c(p.control))
+                            .font_family("Cascadia Mono")
+                            .text_size(px(8.5))
+                            .text_color(c(p.accent_alt))
+                            .child(plugin_kind_badge(&entry.kind)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(p.text))
+                            .child(entry.name.clone()),
+                    )
+                    .when(installed_version.is_some(), |el| {
+                        el.child(
+                            div()
+                                .px(px(6.))
+                                .py(px(1.))
+                                .rounded(px(999.))
+                                .bg(c(p.accent))
+                                .text_size(px(8.5))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(c(p.bg))
+                                .child("설치됨"),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .truncate()
+                    .font_family("Cascadia Mono")
+                    .text_size(px(9.5))
+                    .text_color(c(p.dim))
+                    .child(meta),
+            )
+            .child(
+                div()
+                    .truncate()
+                    .text_size(px(10.5))
+                    .text_color(c(p.muted))
+                    .child(if entry.about.is_empty() {
+                        entry.name.clone()
+                    } else {
+                        entry.about.clone()
+                    }),
+            )
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap(px(4.))
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(px(9.))
+                            .text_color(c(p.dim))
+                            .child("권한"),
+                    )
+                    .children(permission_chips),
+            )
+            .child(
+                h_flex()
+                    .gap(px(5.))
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .font_family("Cascadia Mono")
+                            .text_size(px(9.))
+                            .text_color(c(p.dim))
+                            .child(entry.file.clone()),
+                    )
+                    .child(
+                        h_flex()
+                            .gap(px(4.))
+                            .items_center()
+                            .when(installed_version.is_some(), |el| {
+                                el.child(
+                                    Button::new(SharedString::from(format!(
+                                        "remote-plugin-remove-{index}"
+                                    )))
+                                    .compact()
+                                    .secondary()
+                                    .label("제거")
+                                    .tooltip(
+                                        "설치된 사용자 플러그인 폴더와 관련 설정을 삭제합니다",
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _: &ClickEvent, _window, cx| {
+                                            this.remove_user_plugin(&id_remove, cx);
+                                        },
+                                    )),
+                                )
+                            })
                             .child(
-                                "마켓 설계: zagk/momsory-plugins 저장소의 plugin.json + release 자산을 앱에서 목록/설치/업데이트하고, WASM DSP·시각화·액션을 권한과 함께 명시합니다.",
+                                Button::new(SharedString::from(format!(
+                                    "remote-plugin-install-{index}"
+                                )))
+                                .compact()
+                                .loading(installing)
+                                .when(action_primary, |button| button.primary())
+                                .when(!action_primary, |button| button.secondary())
+                                .label(if installing { "받는 중…" } else { action_label })
+                                .tooltip(
+                                    "플러그인 ZIP을 받아 SHA-256·경로·manifest·id 일치를 검증한 뒤 <config>/plugins/<id>/에 설치합니다",
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _: &ClickEvent, _window, cx| {
+                                        this.install_remote_plugin(&id_install, cx);
+                                    },
+                                )),
                             ),
                     ),
             )
+            .into_any_element()
     }
 
     fn plugin_card(
@@ -15058,6 +15521,40 @@ fn viewbox_paths(bounds: Bounds<Pixels>, shapes: &[(Vec<(f32, f32)>, Hsla)]) -> 
             builder.build().ok().map(|path| (path, *color))
         })
         .collect()
+}
+
+/// User plugin folder (`<config>/plugins`) derived from `<config>/themes`.
+fn plugins_dir_for(themes_dir: &std::path::Path) -> PathBuf {
+    themes_dir
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(|parent| parent.join("plugins"))
+        .unwrap_or_else(|| themes_dir.join("plugins"))
+}
+
+/// Human-readable plugin kind badge label.
+fn plugin_kind_badge(kind: &str) -> &'static str {
+    match kind {
+        "dsp" => "DSP · WASM",
+        "visualizer" => "VIS · JS",
+        "action" => "ACTION",
+        "vumeter" => "VU",
+        _ => "PLUGIN",
+    }
+}
+
+/// Human-readable permission label with the raw token in parentheses for
+/// unknown tokens (shown in the remote plugin card chips).
+fn plugin_permission_label(token: &str) -> String {
+    match token {
+        "spectrum" => "스펙트럼".to_string(),
+        "storage" => "로컬 저장소".to_string(),
+        "playback" => "재생 제어".to_string(),
+        "files" => "파일 접근".to_string(),
+        "network" => "네트워크".to_string(),
+        "audio" => "오디오 처리".to_string(),
+        other => format!("{other}"),
+    }
 }
 
 /// Human-readable byte size for the updater progress / verified lines.
