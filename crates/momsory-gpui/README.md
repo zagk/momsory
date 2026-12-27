@@ -132,6 +132,14 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
   - **환경 설정**: switches for 종료 시 트레이 (`set_close_to_tray`),
     삭제 시 확인 (`set_confirm_delete`), 삭제 시 휴지통 (`set_delete_to_trash`),
     폴더 변경 감시 (`set_watch_folders`)
+  - **화면 설정** (`AppCore::set_appearance`): two cards (라이브러리 /
+    재생목록) with `−/+` steppers for 썸네일 크기 (60–160%, step 5), 앨범 제목
+    크기 (10–24 px, step 0.5) and 노래 목록 크기 (9–22 px, step 0.5), plus
+    8 color swatches each for 제목 색 and 곡 목록 색 and a `기본값` reset.
+    The values apply live to all library and playlist views: list rows/folder
+    labels use the title/track sizes + colors, grid tiles and thumbnail cards
+    scale with the thumbnail percentage, playlist gallery/masonry column
+    counts and card widths follow the playlist thumbnail scale
   - **스킨**: every skin from `AppCore` with click-to-apply (`set_skin` +
     renderer reload), 내장/사용자 badge, two-step 사용자 스킨 삭제
     (`delete_user_skin`), and `Skin Maker 열기`
@@ -201,9 +209,10 @@ cover-heavy libraries.
   (no rename/overwrite prompt)
 - M3U pick/save through a native file dialog (the M3U menu uses an editable
   path input today)
-- Options extras: 화면 설정 (thumbnail scale, title/track sizes and colors),
-  sign-in autostart, portable storage toggle and the update dialog; music
-  folders are added through a path input (no native folder picker yet)
+- Options extras: sign-in autostart, portable storage toggle and the update
+  dialog; music folders are added through a path input (no native folder
+  picker yet). Appearance colors are chosen from swatches (no free-form color
+  picker) and thumbnail scale changes layout sizes but not the sidebar width
 - Analog VU meter rendering (VU meter plugin skins) and the visualizer plugin
   host
 - Tray, single instance, autostart, native dialogs, auto-updater, SMTC
@@ -319,7 +328,7 @@ permissions and screenshots before install.
    canvas zoom) and optional Knob keyboard focus.
 2. Library track drag reorder, playlist context menus (track colors, delete
    confirmations) and smart-playlist management polish.
-3. Port the remaining options (appearance sizes/colors, autostart/portable
-   storage), visualizer plugin host and tray/updater integrations.
+3. Port the remaining options (autostart/portable storage, free-form color
+   picker), visualizer plugin host and tray/updater integrations.
 4. Theme JSON GitHub Pages gallery + mix/import/share.
 5. Plugin market (index, install, update, permissions).

@@ -13,8 +13,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use app_core::{
-    AppCore, LibraryView, PlaybackStatus, PlayerState, PlaylistView, PluginInfo, RepeatMode,
-    ReplayGainMode, SortKey, Track, read_cover_thumb_bytes,
+    AppCore, AppearanceScope, AppearanceSettings, LibraryView, PlaybackStatus, PlayerState,
+    PlaylistView, PluginInfo, RepeatMode, ReplayGainMode, SortKey, Track, read_cover_thumb_bytes,
 };
 use gpui_kit::assets::{AllAssets, IconName};
 use gpui_kit::component::button::*;
@@ -3017,6 +3017,300 @@ impl MomsoryApp {
             )
     }
 
+    fn adjust_appearance(
+        &mut self,
+        scope: AppearanceScope,
+        field: &'static str,
+        delta: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut settings = self.state.appearance.for_scope(scope).clone();
+        match field {
+            "thumbnail" => {
+                settings.thumbnail_scale = (settings.thumbnail_scale + delta).clamp(60.0, 160.0);
+            }
+            "title" => {
+                settings.title_size = (settings.title_size + delta).clamp(10.0, 24.0);
+            }
+            "track" => {
+                settings.track_size = (settings.track_size + delta).clamp(9.0, 22.0);
+            }
+            _ => return,
+        }
+        match self.core.set_appearance(scope, settings) {
+            Ok(()) => self.sync_from_state(window, cx),
+            Err(error) => self.notice = Some(error),
+        }
+        cx.notify();
+    }
+
+    fn set_appearance_color(
+        &mut self,
+        scope: AppearanceScope,
+        title: bool,
+        color: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut settings = self.state.appearance.for_scope(scope).clone();
+        if title {
+            settings.title_color = color.to_string();
+        } else {
+            settings.track_color = color.to_string();
+        }
+        match self.core.set_appearance(scope, settings) {
+            Ok(()) => self.sync_from_state(window, cx),
+            Err(error) => self.notice = Some(error),
+        }
+        cx.notify();
+    }
+
+    fn reset_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for scope in [AppearanceScope::Library, AppearanceScope::Playlist] {
+            if let Err(error) = self
+                .core
+                .set_appearance(scope, AppearanceSettings::default())
+            {
+                self.notice = Some(error);
+            }
+        }
+        self.sync_from_state(window, cx);
+        cx.notify();
+    }
+
+    fn options_stepper_row(
+        &self,
+        label: &'static str,
+        value: String,
+        id: String,
+        cx: &mut Context<Self>,
+        minus: impl Fn(&mut MomsoryApp, &mut Window, &mut Context<Self>) + 'static,
+        plus: impl Fn(&mut MomsoryApp, &mut Window, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let p = *self.palette();
+        h_flex()
+            .w_full()
+            .gap(px(5.))
+            .items_center()
+            .child(
+                div()
+                    .w(px(86.))
+                    .flex_none()
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c(p.text))
+                    .child(label),
+            )
+            .child(self.editor_action_button_window(format!("{id}-minus"), "−", false, cx, minus))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .text_align(gpui_kit::TextAlign::Center)
+                    .font_family("Cascadia Mono")
+                    .text_size(px(10.5))
+                    .text_color(c(p.accent))
+                    .child(value),
+            )
+            .child(self.editor_action_button_window(format!("{id}-plus"), "+", false, cx, plus))
+            .into_any_element()
+    }
+
+    fn options_swatch_row(
+        &self,
+        scope: AppearanceScope,
+        scope_id: &'static str,
+        kind: &'static str,
+        current: &str,
+        swatches: &[&'static str],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = *self.palette();
+        let is_title = kind == "title";
+        let mut items: Vec<AnyElement> = Vec::new();
+        for (index, hex) in swatches.iter().enumerate() {
+            let selected = current.eq_ignore_ascii_case(hex);
+            let color = parse_css_color(hex).unwrap_or(c(p.text));
+            let hex_owned = hex.to_string();
+            items.push(
+                div()
+                    .id(SharedString::from(format!(
+                        "appr-{scope_id}-{kind}-swatch-{index}"
+                    )))
+                    .size(px(18.))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(color)
+                    .border_2()
+                    .border_color(if selected {
+                        c(p.accent)
+                    } else {
+                        c(p.panel_alt)
+                    })
+                    .cursor_pointer()
+                    .hover(|style| style.border_color(c(p.accent)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.set_appearance_color(scope, is_title, &hex_owned, window, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        h_flex()
+            .w_full()
+            .gap(px(5.))
+            .items_center()
+            .child(
+                div()
+                    .w(px(86.))
+                    .flex_none()
+                    .text_size(px(10.))
+                    .text_color(c(p.muted))
+                    .child(if is_title {
+                        "제목 색"
+                    } else {
+                        "곡 목록 색"
+                    }),
+            )
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .gap(px(5.))
+                    .items_center()
+                    .flex_wrap()
+                    .children(items),
+            )
+            .into_any_element()
+    }
+
+    fn options_appearance_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        const SWATCHES: [&str; 8] = [
+            "#e3eaf2", "#c6d2e0", "#ffffff", "#ffc46b", "#7fb5ff", "#8be28b", "#ff8fb1", "#8795a7",
+        ];
+        let p = *self.palette();
+        let scopes = [
+            (AppearanceScope::Library, "library", "라이브러리"),
+            (AppearanceScope::Playlist, "playlist", "재생목록"),
+        ];
+        let mut cards: Vec<AnyElement> = Vec::new();
+        for (scope, scope_id, scope_label) in scopes {
+            let look = self.state.appearance.for_scope(scope).clone();
+            let mut rows: Vec<AnyElement> = Vec::new();
+            rows.push(self.options_stepper_row(
+                "썸네일 크기",
+                format!("{:.0}%", look.thumbnail_scale.round()),
+                format!("appr-{scope_id}-thumb"),
+                cx,
+                move |this, window, cx| {
+                    this.adjust_appearance(scope, "thumbnail", -5.0, window, cx)
+                },
+                move |this, window, cx| this.adjust_appearance(scope, "thumbnail", 5.0, window, cx),
+            ));
+            rows.push(self.options_stepper_row(
+                "앨범 제목",
+                format_appearance_size(look.title_size),
+                format!("appr-{scope_id}-title"),
+                cx,
+                move |this, window, cx| this.adjust_appearance(scope, "title", -0.5, window, cx),
+                move |this, window, cx| this.adjust_appearance(scope, "title", 0.5, window, cx),
+            ));
+            rows.push(self.options_swatch_row(
+                scope,
+                scope_id,
+                "title",
+                &look.title_color,
+                &SWATCHES,
+                cx,
+            ));
+            rows.push(self.options_stepper_row(
+                "노래 목록",
+                format_appearance_size(look.track_size),
+                format!("appr-{scope_id}-track"),
+                cx,
+                move |this, window, cx| this.adjust_appearance(scope, "track", -0.5, window, cx),
+                move |this, window, cx| this.adjust_appearance(scope, "track", 0.5, window, cx),
+            ));
+            rows.push(self.options_swatch_row(
+                scope,
+                scope_id,
+                "track",
+                &look.track_color,
+                &SWATCHES,
+                cx,
+            ));
+            cards.push(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .gap(px(6.))
+                    .p(px(10.))
+                    .rounded(px(10.))
+                    .bg(c(p.panel))
+                    .border_1()
+                    .border_color(c(p.border))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(c(p.text))
+                            .child(scope_label),
+                    )
+                    .children(rows)
+                    .into_any_element(),
+            );
+        }
+        v_flex()
+            .w_full()
+            .gap(px(8.))
+            .p(px(12.))
+            .rounded(px(12.))
+            .bg(c(p.panel_alt))
+            .border_1()
+            .border_color(c(p.border))
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(c(p.text))
+                                    .child("화면 설정"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(c(p.muted))
+                                    .child(
+                                        "앨범 제목·노래 목록의 크기(px)와 색, 썸네일 크기(%)를 라이브러리와 재생목록 각각 조절합니다.",
+                                    ),
+                            ),
+                    )
+                    .child(self.editor_action_button_window(
+                        "appr-reset".to_string(),
+                        "기본값",
+                        false,
+                        cx,
+                        |this, window, cx| this.reset_appearance(window, cx),
+                    )),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(10.))
+                    .items_start()
+                    .children(cards),
+            )
+            .into_any_element()
+    }
+
     fn options_section(
         &self,
         title: &'static str,
@@ -3258,6 +3552,7 @@ impl MomsoryApp {
             ),
         ];
         body.push(self.options_section("환경 설정", None, env_children));
+        body.push(self.options_appearance_section(cx));
 
         // ---- skins ----
         let mut skin_children: Vec<AnyElement> = Vec::new();
@@ -4898,6 +5193,13 @@ impl MomsoryApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = *self.palette();
+        let look = self
+            .state
+            .appearance
+            .for_scope(AppearanceScope::Library)
+            .clone();
+        let track_color = parse_css_color(&look.track_color).unwrap_or(c(p.text));
+        let track_size = look.track_size;
         let path = track.path.clone();
         let drag_path = track.path.clone();
         let drag_label = track.title.clone();
@@ -4948,14 +5250,14 @@ impl MomsoryApp {
                         .child(
                             div()
                                 .truncate()
-                                .text_size(px(12.))
-                                .text_color(if active { c(p.accent) } else { c(p.text) })
+                                .text_size(px(track_size))
+                                .text_color(if active { c(p.accent) } else { track_color })
                                 .child(track.title.clone()),
                         )
                         .child(
                             div()
                                 .truncate()
-                                .text_size(px(10.))
+                                .text_size(px((track_size - 2.0).max(8.0)))
                                 .text_color(c(p.muted))
                                 .child(
                                     track
@@ -5071,6 +5373,13 @@ impl MomsoryApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = *self.palette();
+        let look = self
+            .state
+            .appearance
+            .for_scope(AppearanceScope::Library)
+            .clone();
+        let title_color = parse_css_color(&look.title_color).unwrap_or(c(p.text));
+        let title_size = look.title_size;
         let drop_bg = c(p.accent).opacity(0.16);
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut row_id = 0usize;
@@ -5145,12 +5454,12 @@ impl MomsoryApp {
                             .flex_1()
                             .min_w(px(0.))
                             .truncate()
-                            .text_size(px(11.5))
+                            .text_size(px(title_size))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(if folder_current {
                                 c(p.accent)
                             } else {
-                                c(p.text)
+                                title_color
                             })
                             .child(label.clone()),
                     )
@@ -5192,6 +5501,15 @@ impl MomsoryApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = *self.palette();
+        let look = self
+            .state
+            .appearance
+            .for_scope(AppearanceScope::Library)
+            .clone();
+        let title_color = parse_css_color(&look.title_color).unwrap_or(c(p.text));
+        let title_size = look.title_size;
+        let sub_size = (look.track_size - 3.0).max(8.0);
+        let tile = (124.0 * (look.thumbnail_scale / 100.0).clamp(0.6, 1.6)).round();
         let drop_bg = c(p.accent).opacity(0.16);
         let mut tiles: Vec<AnyElement> = Vec::new();
         for (key, label, tracks) in groups {
@@ -5224,7 +5542,7 @@ impl MomsoryApp {
             tiles.push(
                 v_flex()
                     .id(SharedString::from(format!("lib-tile-{key}")))
-                    .w(px(124.))
+                    .w(px(tile))
                     .flex_none()
                     .gap(px(4.))
                     .cursor_pointer()
@@ -5258,8 +5576,8 @@ impl MomsoryApp {
                     .child(
                         div()
                             .relative()
-                            .w(px(124.))
-                            .h(px(124.))
+                            .w(px(tile))
+                            .h(px(tile))
                             .rounded(px(10.))
                             .overflow_hidden()
                             .border_1()
@@ -5295,12 +5613,12 @@ impl MomsoryApp {
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(11.5))
+                            .text_size(px(title_size))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(if folder_current {
                                 c(p.accent)
                             } else {
-                                c(p.text)
+                                title_color
                             })
                             .child(label.clone()),
                     )
@@ -5308,7 +5626,7 @@ impl MomsoryApp {
                         div()
                             .truncate()
                             .font_family("Cascadia Mono")
-                            .text_size(px(9.5))
+                            .text_size(px(sub_size))
                             .text_color(c(p.dim))
                             .child(format!("{} · {}곡", format_time(total_ms), tracks.len())),
                     )
@@ -5339,6 +5657,18 @@ impl MomsoryApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = *self.palette();
+        let look = self
+            .state
+            .appearance
+            .for_scope(AppearanceScope::Library)
+            .clone();
+        let title_color = parse_css_color(&look.title_color).unwrap_or(c(p.text));
+        let track_color = parse_css_color(&look.track_color).unwrap_or(c(p.text));
+        let title_size = look.title_size;
+        let track_size = look.track_size;
+        let card_height = (70.0 * (look.thumbnail_scale / 100.0))
+            .clamp(46.0, 112.0)
+            .round();
         let drop_bg = c(p.accent).opacity(0.16);
         let mut cards: Vec<AnyElement> = Vec::new();
         let mut row_id = 1000usize;
@@ -5363,7 +5693,7 @@ impl MomsoryApp {
                 .id(SharedString::from(format!("lib-thumb-{key}")))
                 .relative()
                 .w_full()
-                .h(px(70.))
+                .h(px(card_height))
                 .flex_none()
                 .rounded(px(10.))
                 .overflow_hidden()
@@ -5411,15 +5741,15 @@ impl MomsoryApp {
                         .child(
                             div()
                                 .truncate()
-                                .text_size(px(13.))
+                                .text_size(px(title_size))
                                 .font_weight(FontWeight::BOLD)
-                                .text_color(c(p.text))
+                                .text_color(title_color)
                                 .child(label.clone()),
                         )
                         .child(
                             div()
                                 .font_family("Cascadia Mono")
-                                .text_size(px(9.5))
+                                .text_size(px((track_size - 3.0).max(8.0)))
                                 .text_color(c(p.muted))
                                 .child(format!("{}곡 · {}", tracks.len(), format_time(total_ms))),
                         ),
@@ -5495,8 +5825,8 @@ impl MomsoryApp {
                                     .flex_1()
                                     .min_w(px(0.))
                                     .truncate()
-                                    .text_size(px(11.5))
-                                    .text_color(if active { c(p.accent) } else { c(p.text) })
+                                    .text_size(px(track_size))
+                                    .text_color(if active { c(p.accent) } else { track_color })
                                     .child(track.title.clone()),
                             )
                             .child(
@@ -6713,6 +7043,12 @@ impl MomsoryApp {
         let queue_len = self.state.queue.len();
         let folder_count = groups.len();
         let view = self.state.playlist_view;
+        let look = self
+            .state
+            .appearance
+            .for_scope(AppearanceScope::Playlist)
+            .clone();
+        let scale = (look.thumbnail_scale / 100.0).clamp(0.6, 1.6);
         let searching = !self.queue_query.trim().is_empty();
         let matches: Vec<usize> = if searching {
             self.core.search_queue(self.queue_query.trim())
@@ -6720,12 +7056,14 @@ impl MomsoryApp {
             Vec::new()
         };
         let available = (panel_width - 26.0).max(240.0);
-        let gallery_cols = (((available + 12.0) / (168.0 + 12.0)).floor() as usize).max(1);
+        let gallery_min = 168.0 * scale;
+        let gallery_cols = (((available + 12.0) / (gallery_min + 12.0)).floor() as usize).max(1);
         let gallery_tile =
-            ((available - 12.0 * (gallery_cols as f32 - 1.0)) / gallery_cols as f32).max(120.0);
-        let masonry_cols = (((available + 12.0) / (236.0 + 12.0)).floor() as usize).max(1);
+            ((available - 12.0 * (gallery_cols as f32 - 1.0)) / gallery_cols as f32).max(96.0);
+        let masonry_min = 236.0 * scale;
+        let masonry_cols = (((available + 12.0) / (masonry_min + 12.0)).floor() as usize).max(1);
         let masonry_col =
-            ((available - 12.0 * (masonry_cols as f32 - 1.0)) / masonry_cols as f32).max(160.0);
+            ((available - 12.0 * (masonry_cols as f32 - 1.0)) / masonry_cols as f32).max(140.0);
         let counts = if searching {
             format!("{} / {}곡 · 검색", matches.len(), queue_len)
         } else {
@@ -7061,6 +7399,13 @@ impl MomsoryApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = *self.palette();
+        let look = self
+            .state
+            .appearance
+            .for_scope(AppearanceScope::Playlist)
+            .clone();
+        let title_color = parse_css_color(&look.title_color).unwrap_or(c(p.text));
+        let title_size = look.title_size;
         let drop_bg = c(p.accent).opacity(0.16);
         let mut rows: Vec<AnyElement> = Vec::new();
         for (key, label, items) in groups {
@@ -7132,9 +7477,13 @@ impl MomsoryApp {
                             .flex_1()
                             .min_w(px(0.))
                             .truncate()
-                            .text_size(px(12.))
+                            .text_size(px(title_size))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(if has_current { c(p.accent) } else { c(p.text) })
+                            .text_color(if has_current {
+                                c(p.accent)
+                            } else {
+                                title_color
+                            })
                             .child(label.clone()),
                     )
                     .child(
@@ -7190,6 +7539,13 @@ impl MomsoryApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = *self.palette();
+        let look = self
+            .state
+            .appearance
+            .for_scope(AppearanceScope::Playlist)
+            .clone();
+        let track_color = parse_css_color(&look.track_color).unwrap_or(c(p.text));
+        let track_size = look.track_size;
         let drop_bg = c(p.accent).opacity(0.16);
         let title = track.title.clone();
         let title_remove = track.title.clone();
@@ -7261,8 +7617,8 @@ impl MomsoryApp {
                             .flex_1()
                             .min_w(px(0.))
                             .truncate()
-                            .text_size(px(12.))
-                            .text_color(if active { c(p.accent) } else { c(p.text) })
+                            .text_size(px(track_size))
+                            .text_color(if active { c(p.accent) } else { track_color })
                             .child(track.title.clone()),
                     )
                     .child(
@@ -7270,7 +7626,7 @@ impl MomsoryApp {
                             .w(px(170.))
                             .flex_none()
                             .truncate()
-                            .text_size(px(11.))
+                            .text_size(px((track_size - 1.0).max(8.5)))
                             .text_color(c(p.muted))
                             .child(track.artist.clone().unwrap_or_else(|| "—".to_string())),
                     )
@@ -7312,6 +7668,13 @@ impl MomsoryApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = *self.palette();
+        let look = self
+            .state
+            .appearance
+            .for_scope(AppearanceScope::Playlist)
+            .clone();
+        let title_color = parse_css_color(&look.title_color).unwrap_or(c(p.text));
+        let title_size = look.title_size;
         let drop_bg = c(p.accent).opacity(0.16);
         let cover = items.iter().find_map(|(_, track)| track.cover_path.clone());
         let image = self.cover_for_path(cover.as_deref());
@@ -7449,9 +7812,13 @@ impl MomsoryApp {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(12.5))
+                                    .text_size(px(title_size))
                                     .font_weight(FontWeight::BOLD)
-                                    .text_color(if has_current { c(p.accent) } else { c(p.text) })
+                                    .text_color(if has_current {
+                                        c(p.accent)
+                                    } else {
+                                        title_color
+                                    })
                                     .child(label.to_string()),
                             )
                             .child(
@@ -7502,6 +7869,13 @@ impl MomsoryApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = *self.palette();
+        let look = self
+            .state
+            .appearance
+            .for_scope(AppearanceScope::Playlist)
+            .clone();
+        let track_color = parse_css_color(&look.track_color).unwrap_or(c(p.text));
+        let track_size = look.track_size;
         let drop_bg = c(p.accent).opacity(0.16);
         let title = track.title.clone();
         let title_remove = track.title.clone();
@@ -7568,8 +7942,8 @@ impl MomsoryApp {
                             .flex_1()
                             .min_w(px(0.))
                             .truncate()
-                            .text_size(px(11.5))
-                            .text_color(if active { c(p.accent) } else { c(p.text) })
+                            .text_size(px(track_size))
+                            .text_color(if active { c(p.accent) } else { track_color })
                             .child(track.title.clone()),
                     )
                     .child(
@@ -7690,6 +8064,17 @@ impl MomsoryApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = *self.palette();
+        let look = self
+            .state
+            .appearance
+            .for_scope(AppearanceScope::Playlist)
+            .clone();
+        let title_color = parse_css_color(&look.title_color).unwrap_or(c(p.text));
+        let title_size = look.title_size;
+        let track_size = look.track_size;
+        let card_height = (70.0 * (look.thumbnail_scale / 100.0))
+            .clamp(46.0, 112.0)
+            .round();
         let drop_bg = c(p.accent).opacity(0.16);
         let mut sections: Vec<AnyElement> = Vec::new();
         for (key, label, items) in groups {
@@ -7726,6 +8111,7 @@ impl MomsoryApp {
                     .relative()
                     .w_full()
                     .flex_none()
+                    .h(px(card_height))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
                         this.toggle_queue_folder(&key_click, cx);
@@ -7779,15 +8165,15 @@ impl MomsoryApp {
                                     .flex_1()
                                     .min_w(px(0.))
                                     .truncate()
-                                    .text_size(px(12.5))
+                                    .text_size(px(title_size))
                                     .font_weight(FontWeight::BOLD)
-                                    .text_color(c(p.text))
+                                    .text_color(title_color)
                                     .child(label.clone()),
                             )
                             .child(
                                 div()
                                     .font_family("Cascadia Mono")
-                                    .text_size(px(10.))
+                                    .text_size(px((track_size - 2.0).max(8.0)))
                                     .text_color(c(p.muted))
                                     .child(format!(
                                         "{}곡 · {}",
@@ -7867,6 +8253,13 @@ impl MomsoryApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = *self.palette();
+        let look = self
+            .state
+            .appearance
+            .for_scope(AppearanceScope::Playlist)
+            .clone();
+        let track_color = parse_css_color(&look.track_color).unwrap_or(c(p.text));
+        let track_size = look.track_size;
         let drop_bg = c(p.accent).opacity(0.16);
         let title = track.title.clone();
         let title_remove = track.title.clone();
@@ -7940,14 +8333,14 @@ impl MomsoryApp {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(12.))
-                                    .text_color(if active { c(p.accent) } else { c(p.text) })
+                                    .text_size(px(track_size))
+                                    .text_color(if active { c(p.accent) } else { track_color })
                                     .child(track.title.clone()),
                             )
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(10.))
+                                    .text_size(px((track_size - 2.0).max(8.0)))
                                     .text_color(c(p.muted))
                                     .child(
                                         track
@@ -8959,6 +9352,15 @@ const EQ_PRESETS: [(&str, &str, [f32; 10]); 8] = [
     ),
 ];
 
+fn format_appearance_size(size: f32) -> String {
+    let rounded = (size * 2.0).round() / 2.0;
+    if (rounded - rounded.round()).abs() < 0.01 {
+        format!("{rounded:.0}px")
+    } else {
+        format!("{rounded:.1}px")
+    }
+}
+
 fn format_gain(gain: f32) -> String {
     let rounded = (gain * 10.0).round() / 10.0;
     let base = if (rounded - rounded.round()).abs() < 0.01 {
@@ -9253,11 +9655,11 @@ pub fn run(core: AppCore, settings_root: PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::{
-        EQ_PRESETS, absolute_rect_for, contains_animator, create_default_element, cycle_name,
-        editor_parent_size, element_type_name, eq_preset_for, find_element, find_element_mut,
-        flatten_editor_elements, format_gain, group_reorder_swaps, move_element_in_z,
-        remove_element, reorder_folder_order, unique_element_id, unique_skin_copy_id,
-        unique_skin_copy_name,
+        AppearanceSettings, EQ_PRESETS, absolute_rect_for, contains_animator,
+        create_default_element, cycle_name, editor_parent_size, element_type_name, eq_preset_for,
+        find_element, find_element_mut, flatten_editor_elements, format_appearance_size,
+        format_gain, group_reorder_swaps, move_element_in_z, parse_css_color, remove_element,
+        reorder_folder_order, unique_element_id, unique_skin_copy_id, unique_skin_copy_name,
     };
     use skin_core::{Element, Skin as SkinModel};
 
@@ -9348,6 +9750,20 @@ mod tests {
                 .children()
                 .is_some_and(|children| children.is_empty())
         );
+    }
+
+    #[test]
+    fn appearance_size_formatting_and_defaults_match_the_web_runtime() {
+        assert_eq!(format_appearance_size(13.0), "13px");
+        assert_eq!(format_appearance_size(12.5), "12.5px");
+        assert_eq!(format_appearance_size(10.0), "10px");
+        assert_eq!(format_appearance_size(22.4), "22.5px");
+        assert_eq!(format_appearance_size(9.3), "9.5px");
+        let defaults = AppearanceSettings::default();
+        assert_eq!(defaults.thumbnail_scale, 100.0);
+        assert_eq!(defaults.title_size, 13.0);
+        assert_eq!(defaults.track_size, 12.5);
+        assert!(parse_css_color("#ffc46b").is_some());
     }
 
     fn sample_skin() -> SkinModel {
