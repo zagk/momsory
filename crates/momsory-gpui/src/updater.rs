@@ -408,23 +408,32 @@ pub fn download_installer(
     };
     std::fs::create_dir_all(parent)
         .map_err(|error| format!("설치 파일 폴더를 만들 수 없습니다: {error}"))?;
-    let file_name = dest
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("installer.exe");
-    let part = parent.join(format!(".{file_name}.part"));
-    let _ = std::fs::remove_file(&part);
-    let downloaded = match http_download_to_file(url, &part, MAX_INSTALLER_BYTES, on_progress) {
-        Ok(result) => result,
-        Err(error) => {
-            let _ = std::fs::remove_file(&part);
-            return Err(error);
-        }
-    };
+    let (part, meta) = installer_part_paths(dest);
+    // Resume only when the leftover `.part` belongs to the same URL.
+    let offset = resumable_part_offset(&part, &meta, url);
+    if offset == 0 {
+        let _ = std::fs::remove_file(&part);
+    }
+    let _ = std::fs::write(&meta, serde_json::json!({ "url": url }).to_string());
+    let downloaded =
+        match resume_download_to_file(url, &part, offset, MAX_INSTALLER_BYTES, on_progress) {
+            Ok(total) => total,
+            Err((error, keep_part)) => {
+                // Interrupted transfers keep `.part` + `.part.json` so the next
+                // attempt can request `Range: bytes=<size>-`; protocol errors
+                // (4xx/5xx, mismatched Content-Range, disk errors) discard them.
+                if !keep_part {
+                    let _ = std::fs::remove_file(&part);
+                    let _ = std::fs::remove_file(&meta);
+                }
+                return Err(error);
+            }
+        };
     let bytes = match std::fs::read(&part) {
         Ok(bytes) => bytes,
         Err(error) => {
             let _ = std::fs::remove_file(&part);
+            let _ = std::fs::remove_file(&meta);
             return Err(format!("내려받은 설치 파일을 읽을 수 없습니다: {error}"));
         }
     };
@@ -435,53 +444,121 @@ pub fn download_installer(
         announced_version,
         require_signed_version,
     ) {
+        // A resumed file that fails verification is discarded so the next
+        // attempt starts from scratch instead of resuming corrupt bytes.
         let _ = std::fs::remove_file(&part);
+        let _ = std::fs::remove_file(&meta);
         return Err(error);
     }
     let _ = std::fs::remove_file(dest);
     std::fs::rename(&part, dest).map_err(|error| {
         let _ = std::fs::remove_file(&part);
+        let _ = std::fs::remove_file(&meta);
         format!("검증된 설치 파일을 옮기지 못했습니다: {error}")
     })?;
+    let _ = std::fs::remove_file(&meta);
     Ok(downloaded)
 }
 
-/// Streams an `http(s)` URL to `dest` with WinHTTP, reporting progress and
-/// enforcing `max_bytes`. Used for installer downloads (manifest/index use the
-/// in-memory [`http_get`]).
-pub fn http_download_to_file(
+/// Paths of the in-progress installer download (`.<name>.part`) and its resume
+/// marker (`.<name>.part.json`, which records the source URL).
+pub fn installer_part_paths(dest: &Path) -> (PathBuf, PathBuf) {
+    let parent = dest.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = dest
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("installer.exe");
+    (
+        parent.join(format!(".{file_name}.part")),
+        parent.join(format!(".{file_name}.part.json")),
+    )
+}
+
+/// Size of a resumable `.part` file (0 = start from the beginning): the file
+/// must be non-empty, within the size cap, and its marker must name `url`.
+fn resumable_part_offset(part: &Path, meta: &Path, url: &str) -> u64 {
+    let Ok(text) = std::fs::read_to_string(meta) else {
+        return 0;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return 0;
+    };
+    if value.get("url").and_then(|value| value.as_str()) != Some(url) {
+        return 0;
+    }
+    match std::fs::metadata(part) {
+        Ok(metadata)
+            if metadata.is_file()
+                && metadata.len() > 0
+                && metadata.len() <= MAX_INSTALLER_BYTES =>
+        {
+            metadata.len()
+        }
+        _ => 0,
+    }
+}
+
+/// Parses `Content-Range: bytes <start>-<end>/<total|*>` into `(start, total)`.
+fn parse_content_range(value: &str) -> Option<(u64, Option<u64>)> {
+    let trimmed = value.trim();
+    let rest = trimmed
+        .strip_prefix("bytes ")
+        .or_else(|| trimmed.strip_prefix("BYTES "))?;
+    let (range, total) = rest.split_once('/')?;
+    let (start, _end) = range.split_once('-')?;
+    let start: u64 = start.trim().parse().ok()?;
+    let total = match total.trim() {
+        "*" => None,
+        other => Some(other.parse::<u64>().ok()?),
+    };
+    Some((start, total))
+}
+
+/// Downloads into `dest` starting at `offset` (resuming a partial file):
+/// sends `Range: bytes=<offset>-`, appends on `206 Partial Content` with a
+/// matching `Content-Range`, restarts from zero on `200 OK`, and returns
+/// `(cumulative_downloaded, total)` progress. Errors carry a `keep_part` flag:
+/// true for interrupted transfers that can be resumed, false for protocol or
+/// disk errors that must discard the partial file.
+fn resume_download_to_file(
     url: &str,
     dest: &Path,
+    offset: u64,
     max_bytes: u64,
     on_progress: &mut dyn FnMut(u64, Option<u64>),
-) -> Result<u64, String> {
+) -> Result<u64, (String, bool)> {
     #[cfg(windows)]
     {
-        winhttp_download_to_file(url, dest, max_bytes, on_progress)
+        winhttp_resume_download(url, dest, offset, max_bytes, on_progress)
     }
     #[cfg(not(windows))]
     {
-        let _ = (url, dest, max_bytes, on_progress);
-        Err("업데이트 다운로드는 Windows(WinHTTP)에서만 지원합니다".to_string())
+        let _ = (url, dest, offset, max_bytes, on_progress);
+        Err((
+            "업데이트 다운로드는 Windows(WinHTTP)에서만 지원합니다".to_string(),
+            false,
+        ))
     }
 }
 
 #[cfg(windows)]
-fn winhttp_download_to_file(
+fn winhttp_resume_download(
     url: &str,
     dest: &Path,
+    offset: u64,
     max_bytes: u64,
     on_progress: &mut dyn FnMut(u64, Option<u64>),
-) -> Result<u64, String> {
+) -> Result<u64, (String, bool)> {
     use std::ffi::c_void;
     use std::io::Write;
     use windows_sys::Win32::Networking::WinHttp::{
         URL_COMPONENTS, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
         WINHTTP_FLAG_SECURE, WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS,
-        WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
-        WinHttpCloseHandle, WinHttpConnect, WinHttpCrackUrl, WinHttpOpen, WinHttpOpenRequest,
-        WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
-        WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
+        WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_CONTENT_RANGE, WINHTTP_QUERY_FLAG_NUMBER,
+        WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect, WinHttpCrackUrl,
+        WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders,
+        WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
+        WinHttpSetTimeouts,
     };
 
     struct Handle(*mut c_void);
@@ -493,8 +570,13 @@ fn winhttp_download_to_file(
         }
     }
 
+    let network_error = |message: String, keep: bool| -> (String, bool) { (message, keep) };
+    let can_keep = offset > 0;
     if !valid_http_url(url) {
-        return Err(format!("지원하지 않는 URL입니다: {url}"));
+        return Err(network_error(
+            format!("지원하지 않는 URL입니다: {url}"),
+            false,
+        ));
     }
     let url_w: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
     let mut parts: URL_COMPONENTS = unsafe { std::mem::zeroed() };
@@ -504,7 +586,10 @@ fn winhttp_download_to_file(
     parts.dwUrlPathLength = u32::MAX;
     parts.dwExtraInfoLength = u32::MAX;
     if unsafe { WinHttpCrackUrl(url_w.as_ptr(), 0, 0, &mut parts) } == 0 {
-        return Err(format!("URL을 해석할 수 없습니다: {url}"));
+        return Err(network_error(
+            format!("URL을 해석할 수 없습니다: {url}"),
+            false,
+        ));
     }
     let slice = |ptr: *const u16, len: u32| -> String {
         if ptr.is_null() || len == 0 || len == u32::MAX {
@@ -521,7 +606,10 @@ fn winhttp_download_to_file(
         path.push('/');
     }
     if host.is_empty() {
-        return Err(format!("URL에 호스트가 없습니다: {url}"));
+        return Err(network_error(
+            format!("URL에 호스트가 없습니다: {url}"),
+            false,
+        ));
     }
     let secure = scheme.eq_ignore_ascii_case("https");
     let port = if parts.nPort != 0 {
@@ -554,10 +642,12 @@ fn winhttp_download_to_file(
         };
     }
     if session.is_null() {
-        return Err("WinHTTP 세션을 열 수 없습니다".to_string());
+        return Err(network_error(
+            "WinHTTP 세션을 열 수 없습니다".to_string(),
+            can_keep,
+        ));
     }
     let session = Handle(session);
-    // Follow redirects (GitHub release assets redirect to a CDN host).
     let redirect_policy: u32 = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
     unsafe {
         WinHttpSetOption(
@@ -572,7 +662,10 @@ fn winhttp_download_to_file(
     let host_w: Vec<u16> = host.encode_utf16().chain(std::iter::once(0)).collect();
     let connection = unsafe { WinHttpConnect(session.0, host_w.as_ptr(), port, 0) };
     if connection.is_null() {
-        return Err(format!("서버에 연결할 수 없습니다: {host}:{port}"));
+        return Err(network_error(
+            format!("서버에 연결할 수 없습니다: {host}:{port}"),
+            can_keep,
+        ));
     }
     let connection = Handle(connection);
 
@@ -591,15 +684,46 @@ fn winhttp_download_to_file(
         )
     };
     if request.is_null() {
-        return Err("WinHTTP 요청을 만들 수 없습니다".to_string());
+        return Err(network_error(
+            "WinHTTP 요청을 만들 수 없습니다".to_string(),
+            can_keep,
+        ));
     }
     let request = Handle(request);
-    if unsafe { WinHttpSendRequest(request.0, std::ptr::null(), 0, std::ptr::null(), 0, 0, 0) } == 0
-    {
-        return Err(format!("요청을 보내지 못했습니다: {url}"));
+    let range_header: Vec<u16> = if offset > 0 {
+        format!("Range: bytes={offset}-\r\n")
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let sent = if offset > 0 {
+        unsafe {
+            WinHttpSendRequest(
+                request.0,
+                range_header.as_ptr(),
+                u32::MAX,
+                std::ptr::null(),
+                0,
+                0,
+                0,
+            )
+        }
+    } else {
+        unsafe { WinHttpSendRequest(request.0, std::ptr::null(), 0, std::ptr::null(), 0, 0, 0) }
+    };
+    if sent == 0 {
+        return Err(network_error(
+            format!("요청을 보내지 못했습니다: {url}"),
+            can_keep,
+        ));
     }
     if unsafe { WinHttpReceiveResponse(request.0, std::ptr::null_mut()) } == 0 {
-        return Err(format!("응답을 받지 못했습니다: {url}"));
+        return Err(network_error(
+            format!("응답을 받지 못했습니다: {url}"),
+            can_keep,
+        ));
     }
 
     let query_u32 = |header: u32| -> Option<u32> {
@@ -617,31 +741,127 @@ fn winhttp_download_to_file(
         };
         (ok != 0).then_some(value)
     };
+    let query_text = |header: u32| -> Option<String> {
+        let mut length: u32 = 0;
+        unsafe {
+            WinHttpQueryHeaders(
+                request.0,
+                header,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                &mut length,
+                std::ptr::null_mut(),
+            )
+        };
+        if length == 0 {
+            return None;
+        }
+        let mut buffer = vec![0u16; (length as usize) / 2 + 2];
+        let mut length2 = (buffer.len() * 2) as u32;
+        let ok = unsafe {
+            WinHttpQueryHeaders(
+                request.0,
+                header,
+                std::ptr::null(),
+                buffer.as_mut_ptr() as *mut c_void,
+                &mut length2,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return None;
+        }
+        let units = ((length2 as usize) / 2).min(buffer.len());
+        Some(
+            String::from_utf16_lossy(&buffer[..units])
+                .trim_end_matches('\0')
+                .to_string(),
+        )
+    };
     let status = query_u32(WINHTTP_QUERY_STATUS_CODE)
-        .ok_or_else(|| format!("HTTP 상태를 읽지 못했습니다: {url}"))?;
-    if status != 200 {
-        return Err(format!("HTTP {status}: {url}"));
+        .ok_or_else(|| network_error(format!("HTTP 상태를 읽지 못했습니다: {url}"), can_keep))?;
+    if status == 416 {
+        return Err(network_error(
+            format!(
+                "서버가 이어받기를 거부했습니다 (HTTP 416): {url} — 다시 시도하면 처음부터 받습니다"
+            ),
+            false,
+        ));
     }
-    let total = query_u32(WINHTTP_QUERY_CONTENT_LENGTH)
-        .map(|value| value as u64)
-        .filter(|value| *value > 0);
+    if status != 200 && status != 206 {
+        return Err(network_error(format!("HTTP {status}: {url}"), can_keep));
+    }
+
+    // 206 must carry a matching Content-Range; 200 means the server ignored
+    // the Range header (or this is a fresh download) and restarts from zero.
+    let (start_offset, total) = if status == 206 {
+        let Some(header) = query_text(WINHTTP_QUERY_CONTENT_RANGE) else {
+            return Err(network_error(
+                format!(
+                    "Content-Range 헤더를 읽을 수 없습니다: {url} — 다시 시도하면 처음부터 받습니다"
+                ),
+                false,
+            ));
+        };
+        let Some((start, total)) = parse_content_range(&header) else {
+            return Err(network_error(
+                format!(
+                    "Content-Range 헤더 형식 오류: '{header}' — 다시 시도하면 처음부터 받습니다"
+                ),
+                false,
+            ));
+        };
+        if start != offset {
+            return Err(network_error(
+                format!(
+                    "서버가 요청한 재개 위치({offset})와 다른 위치({start})를 보냈습니다 — 다시 시도하면 처음부터 받습니다"
+                ),
+                false,
+            ));
+        }
+        (start, total)
+    } else {
+        (
+            0u64,
+            query_u32(WINHTTP_QUERY_CONTENT_LENGTH)
+                .map(|value| value as u64)
+                .filter(|value| *value > 0),
+        )
+    };
     if let Some(total) = total {
         if total > max_bytes {
-            return Err(format!(
-                "설치 파일이 너무 큽니다 ({total}바이트 > {max_bytes}바이트)"
+            return Err(network_error(
+                format!("설치 파일이 너무 큽니다 ({total}바이트 > {max_bytes}바이트)"),
+                false,
+            ));
+        }
+        if start_offset > total {
+            return Err(network_error(
+                format!(
+                    "재개 위치({start_offset})가 전체 크기({total})보다 큽니다 — 다시 시도하면 처음부터 받습니다"
+                ),
+                false,
             ));
         }
     }
 
-    let file = std::fs::File::create(dest)
-        .map_err(|error| format!("설치 파일을 쓸 수 없습니다: {error}"))?;
+    let file = if start_offset > 0 {
+        std::fs::OpenOptions::new().append(true).open(dest)
+    } else {
+        std::fs::File::create(dest)
+    }
+    .map_err(|error| network_error(format!("설치 파일을 쓸 수 없습니다: {error}"), false))?;
     let mut writer = std::io::BufWriter::new(file);
-    let mut downloaded: u64 = 0;
-    on_progress(0, total);
+    let mut downloaded: u64 = start_offset;
+    on_progress(downloaded, total);
     loop {
         let mut available: u32 = 0;
         if unsafe { WinHttpQueryDataAvailable(request.0, &mut available) } == 0 {
-            return Err(format!("응답 데이터를 확인하지 못했습니다: {url}"));
+            let _ = writer.flush();
+            return Err(network_error(
+                format!("다운로드가 중단되었습니다: {url} — 다시 시도하면 이어서 받습니다"),
+                downloaded > 0,
+            ));
         }
         if available == 0 {
             break;
@@ -658,27 +878,45 @@ fn winhttp_download_to_file(
             )
         } == 0
         {
-            return Err(format!("응답을 읽지 못했습니다: {url}"));
+            let _ = writer.flush();
+            return Err(network_error(
+                format!("다운로드가 중단되었습니다: {url} — 다시 시도하면 이어서 받습니다"),
+                downloaded > 0,
+            ));
         }
         if read == 0 {
             break;
         }
         downloaded += read as u64;
         if downloaded > max_bytes {
-            return Err(format!(
-                "설치 파일이 너무 큽니다 ({downloaded}바이트 > {max_bytes}바이트)"
+            return Err(network_error(
+                format!("설치 파일이 너무 큽니다 ({downloaded}바이트 > {max_bytes}바이트)"),
+                false,
             ));
         }
-        writer
-            .write_all(&chunk[..read as usize])
-            .map_err(|error| format!("설치 파일을 쓰지 못했습니다: {error}"))?;
+        writer.write_all(&chunk[..read as usize]).map_err(|error| {
+            network_error(format!("설치 파일을 쓰지 못했습니다: {error}"), false)
+        })?;
         on_progress(downloaded, total);
     }
-    writer
-        .flush()
-        .map_err(|error| format!("설치 파일을 저장하지 못했습니다: {error}"))?;
+    writer.flush().map_err(|error| {
+        network_error(format!("설치 파일을 저장하지 못했습니다: {error}"), false)
+    })?;
+    if let Some(total) = total {
+        if downloaded < total {
+            return Err(network_error(
+                format!(
+                    "다운로드가 중간에 끊겼습니다 ({downloaded}/{total} 바이트) — 다시 시도하면 이어서 받습니다"
+                ),
+                downloaded > 0,
+            ));
+        }
+    }
     if downloaded == 0 {
-        return Err("빈 설치 파일을 받았습니다".to_string());
+        return Err(network_error(
+            "빈 설치 파일을 받았습니다".to_string(),
+            false,
+        ));
     }
     Ok(downloaded)
 }
@@ -1147,14 +1385,197 @@ mod tests {
 
         // Streaming helper enforces the byte cap while downloading.
         let capped = dir.join("capped.bin");
-        let error =
-            super::http_download_to_file(&format!("{base}/setup.exe"), &capped, 2, &mut |_, _| {})
-                .unwrap_err();
+        let (error, keep) = super::resume_download_to_file(
+            &format!("{base}/setup.exe"),
+            &capped,
+            0,
+            2,
+            &mut |_, _| {},
+        )
+        .unwrap_err();
         assert!(error.contains("너무 큽니다"), "unexpected error: {error}");
+        assert!(!keep);
         assert!(!capped.exists());
 
         // Missing local file for launch is rejected without spawning anything.
         assert!(super::launch_installer(&dir.join("does-not-exist.exe")).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn installer_download_resumes_from_part_file_with_range() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            let mut resume_requests = 0usize;
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
+                let mut buffer = [0u8; 2048];
+                let read = stream.read(&mut buffer).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buffer[..read]).to_string();
+                let path = request
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                let range = request.lines().find_map(|line| {
+                    line.strip_prefix("Range: bytes=")
+                        .and_then(|value| value.trim().trim_end_matches('-').parse::<usize>().ok())
+                });
+                let full: &[u8] = b"test";
+                match path {
+                    "/resume.exe" => {
+                        resume_requests += 1;
+                        if resume_requests == 1 {
+                            // First attempt: announce 4 bytes, send only "te", drop the socket.
+                            let _ = stream.write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 4\r\nConnection: close\r\n\r\n",
+                            );
+                            let _ = stream.write_all(b"te");
+                            let _ = stream.flush();
+                        } else if let Some(start) = range {
+                            let body = &full[start.min(full.len())..];
+                            let header = format!(
+                                "HTTP/1.1 206 Partial Content\r\nContent-Type: application/octet-stream\r\nContent-Range: bytes {start}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                full.len() - 1,
+                                full.len(),
+                                body.len()
+                            );
+                            let _ = stream.write_all(header.as_bytes());
+                            let _ = stream.write_all(body);
+                        } else {
+                            let header = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                full.len()
+                            );
+                            let _ = stream.write_all(header.as_bytes());
+                            let _ = stream.write_all(full);
+                        }
+                    }
+                    "/ignore-range.exe" | "/other.exe" => {
+                        // Ignores Range and always sends the full body with 200.
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            full.len()
+                        );
+                        let _ = stream.write_all(header.as_bytes());
+                        let _ = stream.write_all(full);
+                    }
+                    _ => {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                    }
+                }
+                let _ = stream.flush();
+            }
+        });
+        let (pubkey, signature) = test_pubkey_and_signature();
+        let dir = std::env::temp_dir().join(format!(
+            "momsory-updater-resume-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dest = dir.join("v9.9.9").join("resume.exe");
+        let base = format!("http://{addr}");
+        let url = format!("{base}/resume.exe");
+
+        // First attempt is cut off after 2 bytes: error says it can resume and
+        // the `.part` file + URL marker stay for the next attempt.
+        let mut first_progress = Vec::new();
+        let error = super::download_installer(
+            &url,
+            &dest,
+            &signature,
+            &pubkey,
+            "9.9.9",
+            false,
+            &mut |downloaded, total| first_progress.push((downloaded, total)),
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("끊겼") || error.contains("중단"),
+            "unexpected error: {error}"
+        );
+        assert!(!dest.exists());
+        let (part, meta) = super::installer_part_paths(&dest);
+        assert_eq!(std::fs::read(&part).unwrap(), b"te");
+        assert!(meta.is_file());
+        assert_eq!(first_progress.first(), Some(&(0, Some(4))));
+
+        // Retry sends `Range: bytes=2-` → 206 appends "st", verifies signature.
+        let mut second_progress = Vec::new();
+        let bytes = super::download_installer(
+            &url,
+            &dest,
+            &signature,
+            &pubkey,
+            "9.9.9",
+            false,
+            &mut |downloaded, total| second_progress.push((downloaded, total)),
+        )
+        .expect("resumed download verifies");
+        assert_eq!(bytes, 4);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"test");
+        assert_eq!(second_progress.first(), Some(&(2, Some(4))));
+        assert_eq!(second_progress.last(), Some(&(4, Some(4))));
+        assert!(!part.exists(), ".part removed after install");
+        assert!(!meta.exists(), ".part.json removed after install");
+
+        // Same URL but server ignores Range (200 full body): restarts from zero.
+        let ignore_dest = dir.join("v1.0.0").join("ignore.exe");
+        let (ignore_part, ignore_meta) = super::installer_part_paths(&ignore_dest);
+        std::fs::create_dir_all(ignore_dest.parent().unwrap()).unwrap();
+        std::fs::write(&ignore_part, b"te").unwrap();
+        std::fs::write(
+            &ignore_meta,
+            serde_json::json!({ "url": format!("{base}/ignore-range.exe") }).to_string(),
+        )
+        .unwrap();
+        let mut ignore_progress = Vec::new();
+        let bytes = super::download_installer(
+            &format!("{base}/ignore-range.exe"),
+            &ignore_dest,
+            &signature,
+            &pubkey,
+            "9.9.9",
+            false,
+            &mut |downloaded, total| ignore_progress.push((downloaded, total)),
+        )
+        .expect("200 fallback restarts cleanly");
+        assert_eq!(bytes, 4);
+        assert_eq!(ignore_progress.first(), Some(&(0, Some(4))));
+        assert_eq!(std::fs::read(&ignore_dest).unwrap(), b"test");
+
+        // Partial leftover from a different URL is never resumed.
+        let other_dest = dir.join("v1.0.0").join("other.exe");
+        let (other_part, other_meta) = super::installer_part_paths(&other_dest);
+        std::fs::write(&other_part, b"xx").unwrap();
+        std::fs::write(&other_meta, serde_json::json!({ "url": url }).to_string()).unwrap();
+        let mut other_progress = Vec::new();
+        let bytes = super::download_installer(
+            &format!("{base}/other.exe"),
+            &other_dest,
+            &signature,
+            &pubkey,
+            "9.9.9",
+            false,
+            &mut |downloaded, total| other_progress.push((downloaded, total)),
+        )
+        .expect("fresh download for a new URL");
+        assert_eq!(bytes, 4);
+        assert_eq!(other_progress.first(), Some(&(0, Some(4))));
+        assert_eq!(std::fs::read(&other_dest).unwrap(), b"test");
+
+        // Content-Range parsing helper.
+        assert_eq!(
+            super::parse_content_range("bytes 2-3/4"),
+            Some((2, Some(4)))
+        );
+        assert_eq!(super::parse_content_range("bytes 0-9/*"), Some((0, None)));
+        assert_eq!(super::parse_content_range("items 0-1/2"), None);
+        assert_eq!(super::parse_content_range("bytes x-1/2"), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

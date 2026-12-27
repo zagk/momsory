@@ -302,6 +302,21 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     sets the quitting flag and exits the app. Signed-version binding in the
     trusted comment is checked (see above); E2E execution of a real NSIS
     installer is not automated.
+  - **Resumable downloads**: the `.part` file is kept together with a
+    `.<installer>.part.json` marker naming its source URL. When a transfer is
+    interrupted (connection error, early EOF before `Content-Length`, or the
+    server returning 5xx), the next `다시 다운로드` sends
+    `Range: bytes=<part size>-`: a matching `206 Partial Content` /
+    `Content-Range` appends to the `.part` file (progress starts at the
+    already-downloaded offset), a `200 OK` from a server that ignores Range
+    restarts from zero, and `416`, a mismatched Content-Range start, size-cap
+    or disk errors discard the partial file. A leftover for a different URL is
+    never resumed, and a resumed file that fails SHA/signature verification
+    is deleted so the next attempt starts fresh. Verified with a local server
+    that cuts the first response after 2 of 4 bytes (`.part` = `te`, error
+    mentions continuing), resumes with `Range: bytes=2-` → `206` + `st`, then
+    passes signature verification; plus ignored-Range (200) and changed-URL
+    cases; unit tests cover `Content-Range` parsing.
   - Verified with Win32 automation: folder picker opens, Esc cancels cleanly,
     pasting `music-extra` + Enter twice adds the folder (6 tracks / 2 sources,
     new sidebar folder); update check against a local manifest server shows
@@ -663,11 +678,11 @@ cover-heavy libraries.
   abandoned rather than killed: a pathological script that never yields to
   Boa's loop limit keeps its thread alive until the process exits (it no
   longer blocks the UI or the built-in bars)
-- Updater extras: resumable downloads and a real NSIS end-to-end run (launch
-  is argument-tested only). Signed-version binding is implemented, but
-  `MOMSORY_UPDATER_REQUIRE_SIGNED_VERSION` defaults to off for older
-  signatures. SMTC hardware-key handling is exercised by the OS only (see the
-  SMTC section)
+- Updater extras: a real NSIS end-to-end run (launch is argument-tested only;
+  resume requires servers to honour `Range`/`Content-Range`). Signed-version
+  binding is implemented, but `MOMSORY_UPDATER_REQUIRE_SIGNED_VERSION`
+  defaults to off for older signatures. SMTC hardware-key handling is
+  exercised by the OS only (see the SMTC section)
 - GitHub Pages remote theme gallery: the **prototype is implemented** (below),
   but the `momsory-themes` repository / GitHub Pages `index.json` is not
   published yet, so the default URL is a placeholder and the gallery is tested
@@ -842,6 +857,6 @@ permissions and screenshots before install.
 1. Publish the `momsory-themes` (with `preview` colors) and
    `momsory-plugins` GitHub Pages indexes and point the gallery/market default
    URLs at them; add minisign signatures for plugin packages.
-2. Resumable update downloads and a real NSIS installer E2E run.
+2. A real NSIS installer E2E run for the updater.
 3. Theme font bundles / fallback stacks (system font tokens and Mix font
    selection are implemented).
