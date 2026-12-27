@@ -544,11 +544,377 @@ pub fn theme_to_json(palette: &Palette) -> String {
     serde_json::to_string_pretty(&json).unwrap_or_default()
 }
 
+/// Parses colors as written in external themes: `#rgb`, `#rgba`, `#rrggbb`
+/// or `#rrggbbaa` (alpha is dropped).
+fn parse_external_color(value: &str) -> Option<u32> {
+    let raw = value.trim().strip_prefix('#')?;
+    let hex: String = match raw.len() {
+        3 | 4 => raw.chars().take(3).flat_map(|ch| [ch, ch]).collect(),
+        6 | 8 => raw.chars().take(6).collect(),
+        _ => return None,
+    };
+    if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(&hex, 16).ok()
+}
+
+fn vscode_pick(colors: &serde_json::Map<String, serde_json::Value>, keys: &[&str]) -> Option<u32> {
+    keys.iter().find_map(|key| {
+        colors
+            .get(*key)
+            .and_then(serde_json::Value::as_str)
+            .and_then(parse_external_color)
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn external_theme_json(
+    name: &str,
+    author: &str,
+    about: &str,
+    tags: &[&str],
+    mode: &str,
+    bg: u32,
+    panel: u32,
+    text: u32,
+    accent: u32,
+    optional: &[(&str, Option<u32>)],
+) -> String {
+    let mut colors = serde_json::Map::new();
+    colors.insert("bg".to_string(), serde_json::json!(color_hex(bg)));
+    colors.insert("panel".to_string(), serde_json::json!(color_hex(panel)));
+    colors.insert("text".to_string(), serde_json::json!(color_hex(text)));
+    colors.insert("accent".to_string(), serde_json::json!(color_hex(accent)));
+    for (key, value) in optional {
+        if let Some(color) = value {
+            colors.insert((*key).to_string(), serde_json::json!(color_hex(*color)));
+        }
+    }
+    let mut clamped_name: String = name.trim().chars().take(40).collect();
+    if clamped_name.trim().is_empty() {
+        clamped_name = "Imported Theme".to_string();
+    }
+    let json = serde_json::json!({
+        "momsory": "theme",
+        "version": 1,
+        "name": clamped_name,
+        "author": author.chars().take(40).collect::<String>(),
+        "about": about.chars().take(160).collect::<String>(),
+        "tags": tags,
+        "mode": mode,
+        "colors": serde_json::Value::Object(colors),
+    });
+    serde_json::to_string_pretty(&json).unwrap_or_default()
+}
+
+/// Converts a VS Code color theme (`{ "name", "type", "colors": { "editor.background": ... } }`)
+/// into a Momsory theme JSON. Returns `None` when it does not look like one.
+fn convert_vscode_theme(value: &serde_json::Value) -> Option<String> {
+    let colors = value.get("colors")?.as_object()?;
+    let known = [
+        "editor.background",
+        "editor.foreground",
+        "sideBar.background",
+        "activityBar.background",
+        "button.background",
+        "terminal.background",
+    ];
+    if !colors.keys().any(|key| known.contains(&key.as_str())) {
+        return None;
+    }
+    let bg = vscode_pick(
+        colors,
+        &[
+            "editor.background",
+            "sideBar.background",
+            "activityBar.background",
+            "terminal.background",
+        ],
+    )?;
+    let text = vscode_pick(
+        colors,
+        &[
+            "editor.foreground",
+            "foreground",
+            "sideBar.foreground",
+            "terminal.foreground",
+        ],
+    )
+    .unwrap_or_else(|| {
+        if relative_luminance(bg) < 0.4 {
+            0xe6e8ee
+        } else {
+            0x1c2026
+        }
+    });
+    let panel = vscode_pick(
+        colors,
+        &[
+            "sideBar.background",
+            "activityBar.background",
+            "editorGroupHeader.tabsBackground",
+            "editorWidget.background",
+            "panel.background",
+        ],
+    )
+    .unwrap_or_else(|| mix(bg, text, 0.06));
+    let accent = [
+        "focusBorder",
+        "button.background",
+        "activityBarBadge.background",
+        "textLink.foreground",
+        "statusBar.background",
+    ]
+    .iter()
+    .filter_map(|key| {
+        colors
+            .get(*key)
+            .and_then(serde_json::Value::as_str)
+            .and_then(parse_external_color)
+    })
+    .find(|color| *color != bg)
+    .unwrap_or(0x4c8dff);
+    let accent_alt = vscode_pick(
+        colors,
+        &[
+            "button.hoverBackground",
+            "activityBarBadge.background",
+            "textLink.activeForeground",
+            "statusBarItem.hoverBackground",
+        ],
+    )
+    .filter(|color| *color != accent);
+    let mode = match value
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+        .map(|kind| kind.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("light") | Some("hclight") | Some("hc_light") => "light",
+        Some("dark") | Some("hc") | Some("hcdark") | Some("hc_dark") => "dark",
+        _ => {
+            if relative_luminance(bg) < 0.4 {
+                "dark"
+            } else {
+                "light"
+            }
+        }
+    };
+    let name = value
+        .get("name")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("VS Code Theme");
+    Some(external_theme_json(
+        name,
+        "VS Code",
+        "VS Code 색 테마에서 가져옴",
+        &["vscode"],
+        mode,
+        bg,
+        panel,
+        text,
+        accent,
+        &[
+            (
+                "panelAlt",
+                vscode_pick(
+                    colors,
+                    &[
+                        "editorGroupHeader.tabsBackground",
+                        "tab.inactiveBackground",
+                        "editorWidget.background",
+                        "input.background",
+                    ],
+                ),
+            ),
+            (
+                "border",
+                vscode_pick(
+                    colors,
+                    &[
+                        "panel.border",
+                        "editorGroup.border",
+                        "sideBar.border",
+                        "activityBar.border",
+                    ],
+                ),
+            ),
+            (
+                "borderSoft",
+                vscode_pick(
+                    colors,
+                    &["tab.border", "editorGroupHeader.border", "menu.border"],
+                ),
+            ),
+            (
+                "muted",
+                vscode_pick(
+                    colors,
+                    &[
+                        "descriptionForeground",
+                        "sideBar.foreground",
+                        "tab.inactiveForeground",
+                    ],
+                ),
+            ),
+            (
+                "dim",
+                vscode_pick(
+                    colors,
+                    &["disabledForeground", "editorLineNumber.foreground"],
+                ),
+            ),
+            ("accentAlt", accent_alt),
+            (
+                "control",
+                vscode_pick(
+                    colors,
+                    &[
+                        "input.background",
+                        "dropdown.background",
+                        "button.secondaryBackground",
+                    ],
+                ),
+            ),
+            (
+                "onControl",
+                vscode_pick(
+                    colors,
+                    &[
+                        "input.foreground",
+                        "button.foreground",
+                        "dropdown.foreground",
+                    ],
+                ),
+            ),
+            (
+                "coverBg",
+                vscode_pick(
+                    colors,
+                    &[
+                        "editorWidget.background",
+                        "sideBar.background",
+                        "panel.background",
+                    ],
+                ),
+            ),
+        ],
+    ))
+}
+
+/// Converts a Windows Terminal color scheme (`{ "name", "background", "blue": ... }`)
+/// into a Momsory theme JSON. Returns `None` when it does not look like one.
+fn convert_windows_terminal_scheme(value: &serde_json::Value) -> Option<String> {
+    let object = value.as_object()?;
+    if object.contains_key("colors") || object.contains_key("momsory") {
+        return None;
+    }
+    let ansi = |key: &str| {
+        object
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .and_then(parse_external_color)
+    };
+    let ansi_keys = [
+        "black", "red", "green", "yellow", "blue", "purple", "cyan", "white",
+    ];
+    if ansi_keys
+        .iter()
+        .filter(|key| object.get(**key).is_some())
+        .count()
+        < 2
+    {
+        return None;
+    }
+    let bg = object
+        .get("background")
+        .and_then(serde_json::Value::as_str)
+        .and_then(parse_external_color)?;
+    let text = object
+        .get("foreground")
+        .and_then(serde_json::Value::as_str)
+        .and_then(parse_external_color)?;
+    let dark = relative_luminance(bg) < 0.4;
+    let panel = mix(bg, text, 0.07);
+    let panel_alt = mix(bg, text, 0.13);
+    let border = mix(bg, text, 0.26);
+    let border_soft = mix(bg, text, 0.17);
+    let muted = mix(text, bg, 0.32);
+    let dim = mix(text, bg, 0.52);
+    let accent = ansi("blue")
+        .or_else(|| ansi("cyan"))
+        .filter(|color| *color != bg)
+        .or_else(|| {
+            object
+                .get("cursorColor")
+                .and_then(serde_json::Value::as_str)
+                .and_then(parse_external_color)
+                .filter(|color| *color != bg)
+        })
+        .unwrap_or(if dark { 0x4c8dff } else { 0x1f6feb });
+    let accent_alt = ansi("purple")
+        .or_else(|| ansi("magenta"))
+        .or_else(|| ansi("cyan"))
+        .filter(|color| *color != accent)
+        .unwrap_or_else(|| mix(accent, bg, 0.25));
+    let control = mix(bg, text, 0.10);
+    let name = object
+        .get("name")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("Windows Terminal Scheme");
+    Some(external_theme_json(
+        name,
+        "Windows Terminal",
+        "Windows Terminal 색상 구성표에서 가져옴",
+        &["terminal"],
+        if dark { "dark" } else { "light" },
+        bg,
+        panel,
+        text,
+        accent,
+        &[
+            ("panelAlt", Some(panel_alt)),
+            ("border", Some(border)),
+            ("borderSoft", Some(border_soft)),
+            ("muted", Some(muted)),
+            ("dim", Some(dim)),
+            ("accentAlt", Some(accent_alt)),
+            ("control", Some(control)),
+            ("onControl", Some(text)),
+            ("coverBg", Some(mix(bg, text, 0.05))),
+        ],
+    ))
+}
+
+/// Normalizes pasted theme JSON: Momsory theme documents pass through as-is,
+/// VS Code color themes and Windows Terminal color schemes are converted into
+/// Momsory theme JSON.
+fn convert_import_source(source: &str) -> Result<String, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(source).map_err(|error| format!("테마 JSON 파싱 실패: {error}"))?;
+    if value.get("momsory").and_then(serde_json::Value::as_str) == Some("theme") {
+        return Ok(source.to_string());
+    }
+    if let Some(converted) = convert_vscode_theme(&value) {
+        return Ok(converted);
+    }
+    if let Some(converted) = convert_windows_terminal_scheme(&value) {
+        return Ok(converted);
+    }
+    Err("지원하지 않는 테마 JSON입니다 — Momsory 테마, VS Code 색 테마(colors), Windows Terminal 색상 구성표 중 하나를 붙여넣으세요".to_string())
+}
+
 /// Validates theme JSON pasted by the user, writes it to `<user_dir>/<id>.json`
 /// with a fresh id derived from the theme name, and returns the parsed palette.
 pub fn import_theme_json(source: &str, user_dir: &Path) -> Result<Palette, String> {
-    let probe: ThemeFile =
-        serde_json::from_str(source).map_err(|error| format!("테마 JSON 파싱 실패: {error}"))?;
+    let converted = convert_import_source(source)?;
+    let probe: ThemeFile = serde_json::from_str(&converted)
+        .map_err(|error| format!("테마 JSON 파싱 실패: {error}"))?;
     let mut base = theme_slug(&probe.name);
     if base.len() > 48 {
         base.truncate(48);
@@ -576,11 +942,11 @@ pub fn import_theme_json(source: &str, user_dir: &Path) -> Result<Palette, Strin
             return Err("사용 가능한 테마 id를 찾지 못했습니다".to_string());
         }
     }
-    let theme = parse_theme(source, &candidate)?;
+    let theme = parse_theme(&converted, &candidate)?;
     fs::create_dir_all(user_dir)
         .map_err(|error| format!("테마 폴더를 만들 수 없습니다: {error}"))?;
     let path = user_dir.join(format!("{candidate}.json"));
-    fs::write(&path, source).map_err(|error| format!("테마 파일을 쓸 수 없습니다: {error}"))?;
+    fs::write(&path, converted).map_err(|error| format!("테마 파일을 쓸 수 없습니다: {error}"))?;
     Ok(theme)
 }
 
@@ -763,5 +1129,119 @@ mod tests {
         let same = mix_palettes(&midnight, &midnight, 0.5);
         assert_eq!(same.bg, midnight.bg);
         assert_eq!(same.accent, midnight.accent);
+    }
+    #[test]
+    fn vscode_color_theme_imports_into_user_themes() {
+        let vscode_dark = r##"{
+            "name": "Harbor Dark",
+            "type": "dark",
+            "colors": {
+                "editor.background": "#10161d",
+                "editor.foreground": "#d6deeb",
+                "sideBar.background": "#16202b",
+                "editorGroupHeader.tabsBackground": "#1b2733",
+                "focusBorder": "#4aa3ff",
+                "button.hoverBackground": "#6cb6ff",
+                "input.background": "#223040",
+                "descriptionForeground": "#8b9bb0",
+                "editorLineNumber.foreground": "#5c6c80",
+                "editorWidget.background": "#131c26"
+            },
+            "tokenColors": []
+        }"##;
+        let dir =
+            std::env::temp_dir().join(format!("momsory-vscode-import-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let theme = import_theme_json(vscode_dark, &dir).expect("vscode import");
+        assert_eq!(theme.id, "harbor-dark");
+        assert_eq!(theme.name, "Harbor Dark");
+        assert_eq!(theme.author, "VS Code");
+        assert_eq!(theme.mode, "dark");
+        assert_eq!(theme.bg, 0x10161d);
+        assert_eq!(theme.panel, 0x16202b);
+        assert_eq!(theme.panel_alt, 0x1b2733);
+        assert_eq!(theme.text, 0xd6deeb);
+        assert_eq!(theme.accent, 0x4aa3ff);
+        assert_eq!(theme.accent_alt, 0x6cb6ff);
+        assert_eq!(theme.control, 0x223040);
+        assert_eq!(theme.cover_bg, 0x131c26);
+        let saved = fs::read_to_string(dir.join("harbor-dark.json")).expect("saved");
+        let json: serde_json::Value = serde_json::from_str(&saved).expect("json");
+        assert_eq!(json["momsory"], "theme");
+        assert_eq!(json["colors"]["bg"], "#10161d");
+        let library = load_themes(Some(&dir));
+        assert!(library.warnings.is_empty(), "{:?}", library.warnings);
+        assert!(library.themes.iter().any(|item| item.id == "harbor-dark"));
+
+        // Light VS Code themes map type/bright background to mode=light.
+        let vscode_light = r##"{
+            "name": "Harbor Light",
+            "type": "light",
+            "colors": {
+                "editor.background": "#fbfbfa",
+                "editor.foreground": "#2b2b2b",
+                "sideBar.background": "#f2f2ef",
+                "button.background": "#1f6feb"
+            }
+        }"##;
+        let light = import_theme_json(vscode_light, &dir).expect("vscode light");
+        assert_eq!(light.id, "harbor-light");
+        assert_eq!(light.mode, "light");
+        assert_eq!(light.bg, 0xfbfbfa);
+        assert_eq!(light.text, 0x2b2b2b);
+        assert_eq!(light.accent, 0x1f6feb);
+
+        // A theme without recognizable VS Code workbench colors is rejected.
+        let not_a_theme = r##"{ "colors": { "foo": "#112233" } }"##;
+        assert!(import_theme_json(not_a_theme, &dir).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn windows_terminal_scheme_imports_with_ansi_accent() {
+        let scheme = r##"{
+            "name": "Terminal Fall",
+            "background": "#0c0c0c",
+            "foreground": "#cccccc",
+            "cursorColor": "#ffffff",
+            "black": "#0c0c0c",
+            "red": "#c50f1f",
+            "green": "#13a10e",
+            "yellow": "#c19c00",
+            "blue": "#0037da",
+            "purple": "#881798",
+            "cyan": "#3a96dd",
+            "white": "#cccccc",
+            "brightBlack": "#767676",
+            "brightBlue": "#3b78ff"
+        }"##;
+        let dir =
+            std::env::temp_dir().join(format!("momsory-terminal-import-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let theme = import_theme_json(scheme, &dir).expect("terminal import");
+        assert_eq!(theme.id, "terminal-fall");
+        assert_eq!(theme.name, "Terminal Fall");
+        assert_eq!(theme.author, "Windows Terminal");
+        assert_eq!(theme.mode, "dark");
+        assert_eq!(theme.bg, 0x0c0c0c);
+        assert_eq!(theme.text, 0xcccccc);
+        assert_eq!(theme.accent, 0x0037da, "ANSI blue beats the white cursor");
+        assert_eq!(theme.accent_alt, 0x881798, "ANSI purple");
+        assert!(relative_luminance(theme.panel) > relative_luminance(theme.bg));
+        assert!(relative_luminance(theme.panel_alt) > relative_luminance(theme.panel));
+        assert!(relative_luminance(theme.muted) > relative_luminance(theme.bg));
+        assert_eq!(theme.tags, &["terminal"]);
+        let saved: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(dir.join("terminal-fall.json")).expect("saved"),
+        )
+        .expect("json");
+        assert_eq!(saved["momsory"], "theme");
+        assert_eq!(saved["colors"]["accent"], "#0037da");
+        assert_eq!(saved["colors"]["accentAlt"], "#881798");
+        // External colors may carry an alpha suffix; it is dropped.
+        assert_eq!(parse_external_color("#11223380"), Some(0x112233));
+        assert_eq!(parse_external_color("#abc"), Some(0xaabbcc));
+        assert_eq!(parse_external_color("red"), None);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

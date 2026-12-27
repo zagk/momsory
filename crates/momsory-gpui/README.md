@@ -212,7 +212,26 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
       validates the clipboard JSON (schema, kebab file id from the name with
       `-2`, `-3`… dedupe, or `imported-theme` fallback for non-ASCII names),
       writes it to `<config dir>/themes/<id>.json` and starts a Try on;
-      invalid JSON shows the parse error and creates nothing.
+      invalid JSON shows the parse error and creates nothing. External palettes
+      are accepted too and converted into Momsory theme JSON before saving:
+      - **VS Code color themes** (`{ "name", "type", "colors": { ... } }`):
+        `editor.background`/`editor.foreground` → bg/text,
+        `sideBar.background` → panel, `editorGroupHeader.tabsBackground`/
+        `editorWidget.background`/`input.background` → panelAlt,
+        `focusBorder`/`button.background` → accent,
+        `button.hoverBackground` → accentAlt, `input.background` → control,
+        plus borders, `descriptionForeground` → muted, line-number colors →
+        dim; `type` (light/dark/hc) or background luminance picks the mode and
+        the remaining slots are derived by `parse_theme` (author `VS Code`,
+        tag `vscode`)
+      - **Windows Terminal color schemes** (`{ "name", "background",
+        "foreground", "blue", … }`): bg/foreground map directly, surfaces and
+        borders are blended from them, ANSI `blue` (then `cyan`, then
+        `cursorColor`) becomes the accent and ANSI `purple`/`cyan` the accent
+        alt; light/dark comes from background luminance (author
+        `Windows Terminal`, tag `terminal`). Colors with alpha (`#rrggbbaa`)
+        or `#rgb` shorthand are accepted, alpha is dropped. Other JSON shows a
+        clear "지원하지 않는 테마 JSON" error.
     - **삭제** on user cards (built-ins have no delete button) is two-step:
       first click asks `삭제 확인`, second click removes the JSON file; deleting
       the active/kept theme falls back to the first theme and re-persists
@@ -301,10 +320,10 @@ cover-heavy libraries.
 - Analog VU meter rendering (VU meter plugin skins) and the visualizer plugin
   host
 - Tray, single instance, native dialogs, auto-updater, SMTC
-- GitHub Pages remote theme gallery and VS Code/terminal palette import (local
-  theme JSON files, clipboard copy/import and Mix & Match work); Mix blends
-  color slots only (no per-slot parts or font mixing) and import/export uses
-  the clipboard rather than a native file picker
+- GitHub Pages remote theme gallery (local theme JSON files, clipboard
+  copy/import, Mix & Match and VS Code / Windows Terminal palette import
+  work); Mix blends color slots only (no per-slot parts or font mixing) and
+  import/export uses the clipboard rather than a native file picker
 - Real remote plugin installation; only the local catalog, toggles and DSP
   parameter controls exist (VU-meter skins are not selectable yet)
 
@@ -375,9 +394,9 @@ Minimal user theme (`<config dir>/themes/sunrise-clay.json` — works as-is):
   Per-slot parts (background from a second theme, fonts from a third) are
   still planned.
 - **Import / Export** — *done as clipboard JSON*: `JSON` copies a card's
-  portable theme JSON, `JSON 가져오기` validates pasted JSON, dedupes the file
-  id and Try-ons the result. Importing VS Code / Windows Terminal color
-  schemes into theme colors is still planned.
+  portable theme JSON, `JSON 가져오기` validates pasted JSON (Momsory theme,
+  VS Code color theme or Windows Terminal scheme — external ones are converted
+  to Momsory theme JSON), dedupes the file id and Try-ons the result.
 - **Gallery** — a separate `momsory-themes` repository hosts `themes/*.json`, a
   GitHub Pages site renders previews, and the app fetches an `index.json`
   (cached offline). Downloads are counted through GitHub Release assets.
@@ -421,6 +440,5 @@ permissions and screenshots before install.
 2. Smart-playlist rename prompt and remaining playlist/queue polish.
 3. Visualizer plugin host, update dialog and tray/single-instance/auto-updater/
    SMTC integrations.
-4. Theme JSON GitHub Pages gallery, per-slot theme mixing and VS Code/terminal
-   palette import.
+4. Theme JSON GitHub Pages gallery and per-slot theme mixing (fonts/parts).
 5. Plugin market (index, install, update, permissions).

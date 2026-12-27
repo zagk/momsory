@@ -10274,7 +10274,7 @@ impl MomsoryApp {
                                     .text_size(px(12.))
                                     .text_color(c(p.muted))
                                     .child(
-                                        "Glint 스타일: 코드 없는 테마 JSON · Try on으로 미리 입어보고 Keep it으로 유지, Take it off로 되돌립니다. 두 테마를 섞거나 JSON을 복사·가져올 수 있습니다.",
+                                        "Glint 스타일: 코드 없는 테마 JSON · Try on으로 미리 입어보고 Keep it으로 유지, Take it off로 되돌립니다. 두 테마를 섞거나 Momsory·VS Code·Windows Terminal 테마 JSON을 가져올 수 있습니다.",
                                     ),
                             ),
                     )
@@ -10288,7 +10288,7 @@ impl MomsoryApp {
                                     .icon(IconName::ClipboardPaste)
                                     .label("JSON 가져오기")
                                     .tooltip(
-                                        "클립보드의 테마 JSON을 검증해 내 테마 폴더에 추가하고 바로 입어봅니다",
+                                        "클립보드의 테마 JSON(Momsory · VS Code 색 테마 · Windows Terminal 색상 구성표)을 검증해 내 테마 폴더에 추가하고 바로 입어봅니다",
                                     )
                                     .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
                                         this.import_theme_clipboard(cx);
