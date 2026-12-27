@@ -276,15 +276,36 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     validates `version` / platform entry / installer URL, compares versions
     numerically (`0.1.10` > `0.1.9`, leading `v`, `-pre` ignored) with
     `CARGO_PKG_VERSION` and shows either `최신 버전을 사용 중입니다: vX`, the
-    new version + `notes` + `pub_date` and a `설치 파일 열기` button (opens the
-    installer URL in the default browser with `ShellExecuteW`, http/https
-    only), or a red error row. The prototype intentionally does not download
-    or minisign-verify the installer itself; the Tauri build keeps that flow.
+    new version + `notes` + `pub_date`, or a red error row.
+  - **Updater install flow (prototype)**: when an update is found the section
+    shows `다운로드 & 검증` (background executor; WinHTTP streaming download
+    to `<temp>/momsory-gpui-update/v<version>/<installer>.exe` with a `.part`
+    file, 256 MiB cap, redirects followed, live `다운로드 중… X / Y (N%)`
+    progress mirrored to the UI every tick) and `브라우저에서 열기`
+    (`ShellExecuteW`, http/https only). The manifest `signature` and the
+    embedded Tauri `pubkey` (same values as `src-tauri/tauri.conf.json`;
+    `MOMSORY_UPDATER_PUBKEY` overrides the key for local testing) are
+    base64-wrapped minisign documents: the installer bytes are verified with
+    `minisign-verify` (Ed25519 / pre-hashed, legacy accepted, like
+    `tauri-plugin-updater`). A bad/missing signature deletes the `.part` file,
+    shows `업데이트 설치 준비 실패: …` and offers `다시 다운로드`; success
+    moves the file into place and shows `minisign 서명 검증 완료 · vX · size ·
+    path` with a `설치 시작` button. `설치 시작` spawns the verified installer
+    detached with `/P /UPDATE` (passive NSIS + update mode, mirroring Tauri),
+    sets the quitting flag and exits the app. Not enforced yet: Tauri's signed
+    version in the trusted comment (rollback binding) and E2E execution of a
+    real NSIS installer.
   - Verified with Win32 automation: folder picker opens, Esc cancels cleanly,
     pasting `music-extra` + Enter twice adds the folder (6 tracks / 2 sources,
     new sidebar folder); update check against a local manifest server shows
-    `새 버전 v99.0.0 사용 가능 (현재 v0.1.4)` with notes and the open button;
-    malformed manifests show an error row without crashing
+    `새 버전 v99.0.0 사용 가능 (현재 v0.1.4)` with notes and the action
+    buttons; malformed manifests show an error row without crashing; the
+    download button shows `받는 중…` + `다운로드 중… 0 B` while a delayed
+    server response is in flight, then `설치 시작` + `minisign 서명 검증 완료`
+    for a correctly signed file; a tampered installer is rejected with
+    `업데이트 서명 검증 실패: The signature verification failed` and leaves no
+    file behind (unit tests cover the minisign vector, streaming byte cap and
+    `/P /UPDATE` command args)
 - Glint-style market surfaces:
   - **Theme Gallery**: `themes/*.json` files (5 embedded built-ins, embedded with
     `include_str!`) plus user themes in `<config dir>/themes/*.json` and
@@ -547,9 +568,10 @@ cover-heavy libraries.
   abandoned rather than killed: a pathological script that never yields to
   Boa's loop limit keeps its thread alive until the process exits (it no
   longer blocks the UI or the built-in bars)
-- Auto-updater install flow (in-app download, minisign verification and NSIS
-  hand-off — the GPUI prototype only checks the manifest and opens the
-  installer URL in the browser) and SMTC (System Media Transport Controls)
+- Updater extras: minisign signed-version binding (rollback protection from
+  the trusted comment), resumable downloads and a real NSIS end-to-end run
+  (launch is argument-tested only); SMTC (System Media Transport Controls) is
+  not ported yet
 - GitHub Pages remote theme gallery: the **prototype is implemented** (below),
   but the `momsory-themes` repository / GitHub Pages `index.json` is not
   published yet, so the default URL is a placeholder and the gallery is tested
@@ -709,7 +731,7 @@ permissions and screenshots before install.
 
 1. Publish the `momsory-themes` GitHub Pages index (with `preview` colors) and
    point the remote gallery default URL at it.
-2. Auto-updater install flow (download, minisign verification, NSIS hand-off)
-   and SMTC integration.
+2. SMTC integration and updater hardening (signed-version binding, resumable
+   downloads, real installer E2E).
 3. Theme font tokens / font mixing, then the plugin market (remote index,
    install, update, permissions).

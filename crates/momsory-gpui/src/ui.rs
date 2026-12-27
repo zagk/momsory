@@ -132,12 +132,27 @@ struct RemoteGalleryState {
     error: Option<String>,
 }
 
+/// A downloaded and minisign-verified installer waiting for the user to
+/// start it (`/P /UPDATE`, then the app exits).
+struct StagedUpdate {
+    version: String,
+    path: PathBuf,
+    bytes: u64,
+}
+
 #[derive(Default)]
 struct UpdateState {
     loading: bool,
     checked: bool,
     info: Option<UpdateInfo>,
     error: Option<String>,
+    /// Download + minisign verification running on the background executor.
+    verifying: bool,
+    /// Latest `(downloaded, total)` mirrored from the background task.
+    progress: Option<(u64, Option<u64>)>,
+    progress_shared: Arc<std::sync::Mutex<Option<(u64, Option<u64>)>>>,
+    staged: Option<StagedUpdate>,
+    install_error: Option<String>,
 }
 
 /// Shared Win32 window-shell state: the main HWND plus the close-to-tray /
@@ -1042,6 +1057,20 @@ impl MomsoryApp {
     }
 
     fn on_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.update_state.verifying {
+            let shared = self
+                .update_state
+                .progress_shared
+                .lock()
+                .ok()
+                .map(|guard| *guard);
+            if let Some(shared) = shared {
+                if self.update_state.progress != shared {
+                    self.update_state.progress = shared;
+                    cx.notify();
+                }
+            }
+        }
         let tray_actions = self
             .tray
             .as_ref()
@@ -2187,11 +2216,14 @@ impl MomsoryApp {
 
     /// Checks the updater manifest on the background executor.
     fn check_for_updates(&mut self, cx: &mut Context<Self>) {
-        if self.update_state.loading {
+        if self.update_state.loading || self.update_state.verifying {
             return;
         }
         self.update_state.loading = true;
         self.update_state.error = None;
+        self.update_state.staged = None;
+        self.update_state.install_error = None;
+        self.update_state.progress = None;
         let endpoint = updater::resolve_endpoint();
         let target = updater::platform_key();
         let task = cx
@@ -2240,6 +2272,109 @@ impl MomsoryApp {
             self.notice = Some(format!("URL을 열 수 없습니다: {url}"));
         }
         cx.notify();
+    }
+
+    /// Downloads the installer for the discovered update on the background
+    /// executor with live progress and verifies its minisign signature
+    /// (`MOMSORY_UPDATER_PUBKEY` overrides the key for local testing).
+    fn download_update(&mut self, cx: &mut Context<Self>) {
+        if self.update_state.verifying || self.update_state.loading {
+            return;
+        }
+        let Some(info) = self.update_state.info.clone() else {
+            return;
+        };
+        let path = updater::installer_path(&info);
+        let pubkey = updater::configured_public_key();
+        let signature = info.signature.clone();
+        let progress_shared = self.update_state.progress_shared.clone();
+        if let Ok(mut guard) = progress_shared.lock() {
+            *guard = Some((0, None));
+        }
+        self.update_state.verifying = true;
+        self.update_state.progress = Some((0, None));
+        self.update_state.install_error = None;
+        self.update_state.staged = None;
+        let version = info.version.clone();
+        let url = info.url.clone();
+        let task = cx.background_executor().spawn(async move {
+            let progress = progress_shared.clone();
+            let result = updater::download_installer(
+                &url,
+                &path,
+                &signature,
+                &pubkey,
+                &mut move |downloaded, total| {
+                    if let Ok(mut guard) = progress.lock() {
+                        *guard = Some((downloaded, total));
+                    }
+                },
+            );
+            result.map(|bytes| (path, bytes))
+        });
+        cx.spawn(async move |this, cx| {
+            let outcome = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.finish_update_download(version, outcome, cx)
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn finish_update_download(
+        &mut self,
+        version: String,
+        outcome: Result<(PathBuf, u64), String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_state.verifying = false;
+        self.update_state.progress = None;
+        if let Ok(mut guard) = self.update_state.progress_shared.lock() {
+            *guard = None;
+        }
+        match outcome {
+            Ok((path, bytes)) => {
+                self.update_state.install_error = None;
+                self.update_state.staged = Some(StagedUpdate {
+                    version: version.clone(),
+                    path,
+                    bytes,
+                });
+                self.notice = Some(format!(
+                    "업데이트 검증 완료: v{version} · {} · '설치 시작'으로 설치 파일 실행",
+                    format_update_bytes(bytes)
+                ));
+            }
+            Err(error) => {
+                self.update_state.staged = None;
+                self.update_state.install_error = Some(error.clone());
+                self.notice = Some(format!("업데이트 다운로드/검증 실패: {error}"));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Starts the verified installer (`/P /UPDATE`, like the Tauri updater)
+    /// and exits the app so the installer can replace files.
+    fn launch_staged_update(&mut self, cx: &mut Context<Self>) {
+        let Some(staged) = self.update_state.staged.take() else {
+            return;
+        };
+        match updater::launch_installer(&staged.path) {
+            Ok(pid) => {
+                self.notice = Some(format!(
+                    "설치 파일을 실행했습니다 (PID {pid}) · 앱을 종료합니다"
+                ));
+                self.quit_app(cx);
+            }
+            Err(error) => {
+                self.update_state.staged = Some(staged);
+                self.update_state.install_error = Some(error.clone());
+                self.notice = Some(format!("설치 파일 실행 실패: {error}"));
+                cx.notify();
+            }
+        }
     }
 
     fn reload_skin(&mut self, cx: &mut Context<Self>) {
@@ -7088,30 +7223,120 @@ impl MomsoryApp {
             );
         if let Some(info) = state.info.as_ref() {
             let url = info.url.clone();
+            if state.verifying {
+                row = row.child(
+                    Button::new("options-update-download")
+                        .primary()
+                        .compact()
+                        .loading(true)
+                        .label("받는 중…"),
+                );
+            } else if state.staged.is_some() {
+                row = row.child(
+                    Button::new("options-update-install")
+                        .primary()
+                        .compact()
+                        .label("설치 시작")
+                        .tooltip("검증된 설치 파일을 /P /UPDATE로 실행하고 앱을 종료합니다")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                            this.launch_staged_update(cx);
+                        })),
+                );
+            } else {
+                row = row.child(
+                    Button::new("options-update-download")
+                        .primary()
+                        .compact()
+                        .label(if state.install_error.is_some() {
+                            "다시 다운로드"
+                        } else {
+                            "다운로드 & 검증"
+                        })
+                        .tooltip(
+                            "설치 파일을 내려받아 minisign 서명을 검증합니다 (검증 전에는 실행하지 않습니다)",
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                            this.download_update(cx);
+                        })),
+                );
+            }
             row = row.child(
                 Button::new("options-update-open")
-                    .primary()
+                    .secondary()
                     .compact()
-                    .label("설치 파일 열기")
+                    .label("브라우저에서 열기")
                     .tooltip("기본 브라우저에서 최신 릴리스의 설치 파일 URL을 엽니다")
                     .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
                         this.open_update_url(url.clone(), cx);
                     })),
             );
         }
+        let mut extra: Vec<AnyElement> = Vec::new();
+        if state.verifying {
+            let (downloaded, total) = state.progress.unwrap_or((0, None));
+            let progress_text = match total {
+                Some(total) if total > 0 => format!(
+                    "설치 파일 다운로드 중… {} / {} ({}%)",
+                    format_update_bytes(downloaded),
+                    format_update_bytes(total),
+                    ((downloaded.min(total) as f64 / total as f64) * 100.0).round() as i64
+                ),
+                _ => format!("설치 파일 다운로드 중… {}", format_update_bytes(downloaded)),
+            };
+            extra.push(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(c(p.muted))
+                    .child(progress_text)
+                    .into_any_element(),
+            );
+        }
+        if let Some(error) = state.install_error.as_ref() {
+            extra.push(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(c(p.accent_alt))
+                    .child(format!("업데이트 설치 준비 실패: {error}"))
+                    .into_any_element(),
+            );
+        }
+        if let Some(staged) = state.staged.as_ref() {
+            extra.push(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(c(p.accent))
+                    .child(format!(
+                        "minisign 서명 검증 완료 · v{} · {} · {} — '설치 시작'을 누르면 설치 파일(/P /UPDATE)을 실행하고 앱을 종료합니다",
+                        staged.version,
+                        format_update_bytes(staged.bytes),
+                        staged.path.display()
+                    ))
+                    .into_any_element(),
+            );
+        }
         let hint = format!(
-            "매니페스트: {} · 환경 변수 {} 로 변경 · 프로토타입은 설치 파일을 직접 내려받거나 서명을 검증하지 않고 브라우저로 안내합니다",
+            "매니페스트: {} · 환경 변수 {} 로 변경 · 서명 공개 키: {} (환경 변수 {} 로 재정의) · 서명은 tauri-plugin-updater와 같은 minisign(Ed25519) 키로 검증합니다",
             updater::resolve_endpoint(),
-            updater::ENDPOINT_ENV
+            updater::ENDPOINT_ENV,
+            if std::env::var(updater::PUBKEY_ENV)
+                .ok()
+                .is_some_and(|value| !value.trim().is_empty())
+            {
+                "환경 변수 값"
+            } else {
+                "tauri.conf.json 내장 키"
+            },
+            updater::PUBKEY_ENV
         );
-        let children = vec![
-            row.into_any_element(),
+        let mut children = vec![row.into_any_element()];
+        children.extend(extra);
+        children.push(
             div()
                 .text_size(px(9.5))
                 .text_color(c(p.dim))
                 .child(hint)
                 .into_any_element(),
-        ];
+        );
         self.options_section("업데이트", None, children)
     }
 
@@ -14630,6 +14855,17 @@ fn viewbox_paths(bounds: Bounds<Pixels>, shapes: &[(Vec<(f32, f32)>, Hsla)]) -> 
             builder.build().ok().map(|path| (path, *color))
         })
         .collect()
+}
+
+/// Human-readable byte size for the updater progress / verified lines.
+fn format_update_bytes(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KiB", bytes as f64 / 1024.0)
+    } else {
+        format!("{:.2} MiB", bytes as f64 / (1024.0 * 1024.0))
+    }
 }
 
 /// Tray hover tooltip for the current playback state, e.g.

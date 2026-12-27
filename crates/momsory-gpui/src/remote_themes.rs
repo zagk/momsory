@@ -496,10 +496,11 @@ fn winhttp_get(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
     use std::ffi::c_void;
     use windows_sys::Win32::Networking::WinHttp::{
         URL_COMPONENTS, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-        WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
-        WinHttpCloseHandle, WinHttpConnect, WinHttpCrackUrl, WinHttpOpen, WinHttpOpenRequest,
-        WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
-        WinHttpSendRequest, WinHttpSetTimeouts,
+        WINHTTP_FLAG_SECURE, WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS,
+        WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect,
+        WinHttpCrackUrl, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
+        WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
+        WinHttpSetOption, WinHttpSetTimeouts,
     };
 
     struct Handle(*mut c_void);
@@ -576,7 +577,17 @@ fn winhttp_get(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
         return Err("WinHTTP 세션을 열 수 없습니다".to_string());
     }
     let session = Handle(session);
-    unsafe { WinHttpSetTimeouts(session.0, 2500, 3000, 3000, 6000) };
+    // Follow HTTP redirects (GitHub Pages / raw content redirects).
+    let redirect_policy: u32 = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+    unsafe {
+        WinHttpSetOption(
+            session.0,
+            WINHTTP_OPTION_REDIRECT_POLICY,
+            &redirect_policy as *const u32 as *const c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
+        WinHttpSetTimeouts(session.0, 2500, 3000, 3000, 6000);
+    }
 
     let host_w: Vec<u16> = host.encode_utf16().chain(std::iter::once(0)).collect();
     let connection = unsafe { WinHttpConnect(session.0, host_w.as_ptr(), port, 0) };

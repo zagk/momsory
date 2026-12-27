@@ -5654,7 +5654,9 @@ version = "0.1.4"
 dependencies = [
  "app-core",
  "audio-core",
+ "base64 0.21.7",
  "gpui-kit",
+ "minisign-verify",
  "raw-window-handle",
  "resvg 0.51.0",
  "serde",

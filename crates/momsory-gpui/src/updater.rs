@@ -20,27 +20,43 @@
 //!
 //! The checker downloads the manifest (WinHTTP, 128 KiB cap), compares the
 //! manifest version with this build's version numerically, and reports the
-//! release notes + installer URL. The Options "업데이트" section offers to open
-//! the installer URL in the default browser (`ShellExecuteW`); downloading and
-//! minisign-verifying the installer inside the GPUI prototype is not
-//! implemented yet — the Tauri app keeps its full updater flow.
+//! release notes + installer URL + minisign signature. The installer can then
+//! be streamed to `<temp>/momsory-gpui-update/v<version>/` with progress and
+//! verified against the embedded Tauri minisign public key (or
+//! `MOMSORY_UPDATER_PUBKEY` for local testing) before it is moved into place;
+//! a verified installer is launched detached with `/P /UPDATE` (NSIS passive
+//! update, mirroring tauri-plugin-updater) and the app exits. Tauri's signed
+//! version binding in the trusted comment is not enforced here yet.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
+use base64::Engine as _;
+use minisign_verify::{PublicKey, Signature};
 use serde::{Deserialize, Serialize};
 
 use crate::remote_themes::http_get;
 
 /// Environment variable overriding the manifest endpoints (comma-separated).
 pub const ENDPOINT_ENV: &str = "MOMSORY_UPDATER_ENDPOINT";
+/// Environment variable overriding the minisign public key (base64 of the
+/// `.pub` file, same format as the Tauri config value). Mainly for tests.
+pub const PUBKEY_ENV: &str = "MOMSORY_UPDATER_PUBKEY";
 /// Default manifest URL (same as `src-tauri/tauri.conf.json`).
 pub const DEFAULT_ENDPOINT: &str =
     "https://github.com/zagk/momsory/releases/latest/download/latest.json";
+/// Tauri updater minisign public key (`plugins.updater.pubkey` in
+/// `src-tauri/tauri.conf.json`, base64 of the `.pub` file).
+pub const DEFAULT_PUBKEY_B64: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEJCMUIzQ0U5Njk3QUVENUEKUldSYTdYcHA2VHdidTVidWowMmNFc3BIZXRkL2pFd2QyRndLMGhSaVYwd21DeVlPeHdWWldtWk4K";
 /// Version of this GPUI prototype build.
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Maximum manifest size accepted (128 KiB).
 pub const MAX_MANIFEST_BYTES: usize = 128 * 1024;
+/// Maximum installer size accepted (256 MiB).
+pub const MAX_INSTALLER_BYTES: u64 = 256 * 1024 * 1024;
+/// Sub-folder of the system temp directory where verified installers are kept.
+pub const INSTALLER_DIR: &str = "momsory-gpui-update";
 
 /// Static Tauri updater manifest.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
@@ -69,6 +85,8 @@ pub struct UpdateInfo {
     pub pub_date: String,
     /// Installer URL from the manifest (http/https).
     pub url: String,
+    /// Minisign signature from the manifest (base64 of the `.sig` file text).
+    pub signature: String,
 }
 
 /// Platform key used in the Tauri updater manifest.
@@ -183,6 +201,7 @@ pub fn evaluate_manifest(
         notes: manifest.notes.clone(),
         pub_date: manifest.pub_date.clone(),
         url: platform.url.clone(),
+        signature: platform.signature.clone(),
     }))
 }
 
@@ -193,6 +212,396 @@ pub fn check_update_from(endpoint: &str, target: &str) -> Result<Option<UpdateIn
         .map_err(|_| "업데이트 매니페스트가 UTF-8 텍스트가 아닙니다".to_string())?;
     let manifest = parse_manifest(&text)?;
     evaluate_manifest(&manifest, target)
+}
+
+/// Minisign public key from `MOMSORY_UPDATER_PUBKEY` or the Tauri default.
+pub fn configured_public_key() -> String {
+    std::env::var(PUBKEY_ENV)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| DEFAULT_PUBKEY_B64.to_string())
+}
+
+/// Decodes a base64-wrapped text value (Tauri's updater config stores both the
+/// public key and each manifest `signature` as base64 of the minisign text).
+fn decode_base64_text(encoded: &str) -> Result<String, String> {
+    let cleaned: String = encoded.chars().filter(|ch| !ch.is_whitespace()).collect();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(cleaned.as_bytes())
+        .map_err(|error| format!("base64 디코딩 실패: {error}"))?;
+    String::from_utf8(bytes).map_err(|_| "base64 내용이 UTF-8 텍스트가 아닙니다".to_string())
+}
+
+/// Verifies `data` against a base64-wrapped minisign `.sig` and `.pub`
+/// (Ed25519 / pre-hashed, legacy signatures accepted like tauri-plugin-updater).
+pub fn verify_minisign(
+    data: &[u8],
+    release_signature_b64: &str,
+    pubkey_b64: &str,
+) -> Result<(), String> {
+    let pub_text = decode_base64_text(pubkey_b64)?;
+    let public_key = PublicKey::decode(&pub_text)
+        .map_err(|error| format!("업데이트 공개 키 파싱 실패: {error}"))?;
+    let signature_text = decode_base64_text(release_signature_b64)?;
+    let signature = Signature::decode(&signature_text)
+        .map_err(|error| format!("업데이트 서명 파싱 실패: {error}"))?;
+    public_key
+        .verify(data, &signature, true)
+        .map_err(|error| format!("업데이트 서명 검증 실패: {error}"))
+}
+
+fn sanitize_file_component(value: &str) -> String {
+    value
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// Destination path for the verified installer of `info`:
+/// `<temp>/momsory-gpui-update/v<version>/<installer file name>.exe`.
+pub fn installer_path(info: &UpdateInfo) -> PathBuf {
+    let without_query = info.url.split(['?', '#']).next().unwrap_or("");
+    let file_name = without_query
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    let safe = sanitize_file_component(file_name);
+    let file_name = if safe.len() > 4 && safe.to_ascii_lowercase().ends_with(".exe") {
+        safe
+    } else {
+        format!(
+            "momsory-update-{}.exe",
+            sanitize_file_component(&info.version)
+        )
+    };
+    std::env::temp_dir()
+        .join(INSTALLER_DIR)
+        .join(format!("v{}", sanitize_file_component(&info.version)))
+        .join(file_name)
+}
+
+/// NSIS installer arguments, mirroring the Tauri updater on Windows: `/P`
+/// (passive progress bar) + `/UPDATE` so the installer updates an existing
+/// installation instead of asking for a fresh install location.
+pub fn installer_command(path: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new(path);
+    command.arg("/P").arg("/UPDATE");
+    command
+}
+
+/// Starts the verified installer detached (does not wait for it) and returns
+/// its process id. The caller is expected to exit the app afterwards.
+pub fn launch_installer(path: &Path) -> Result<u32, String> {
+    if !path.is_file() {
+        return Err(format!("검증된 설치 파일이 없습니다: {}", path.display()));
+    }
+    let mut command = installer_command(path);
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let child = command
+        .spawn()
+        .map_err(|error| format!("설치 파일을 실행하지 못했습니다: {error}"))?;
+    Ok(child.id())
+}
+
+/// Downloads `url` to `dest` (via a `.part` file), verifies it against the
+/// manifest's minisign signature and only then moves it into place. Returns
+/// the verified installer size in bytes.
+pub fn download_installer(
+    url: &str,
+    dest: &Path,
+    signature_b64: &str,
+    pubkey_b64: &str,
+    on_progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<u64, String> {
+    if !valid_http_url(url) {
+        return Err(format!("지원하지 않는 설치 파일 URL입니다: {url}"));
+    }
+    if signature_b64.trim().is_empty() {
+        return Err("업데이트 매니페스트에 서명(signature)이 없습니다".to_string());
+    }
+    let Some(parent) = dest.parent() else {
+        return Err("설치 파일 저장 폴더를 찾을 수 없습니다".to_string());
+    };
+    std::fs::create_dir_all(parent)
+        .map_err(|error| format!("설치 파일 폴더를 만들 수 없습니다: {error}"))?;
+    let file_name = dest
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("installer.exe");
+    let part = parent.join(format!(".{file_name}.part"));
+    let _ = std::fs::remove_file(&part);
+    let downloaded = match http_download_to_file(url, &part, MAX_INSTALLER_BYTES, on_progress) {
+        Ok(result) => result,
+        Err(error) => {
+            let _ = std::fs::remove_file(&part);
+            return Err(error);
+        }
+    };
+    let bytes = match std::fs::read(&part) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            let _ = std::fs::remove_file(&part);
+            return Err(format!("내려받은 설치 파일을 읽을 수 없습니다: {error}"));
+        }
+    };
+    if let Err(error) = verify_minisign(&bytes, signature_b64, pubkey_b64) {
+        let _ = std::fs::remove_file(&part);
+        return Err(error);
+    }
+    let _ = std::fs::remove_file(dest);
+    std::fs::rename(&part, dest).map_err(|error| {
+        let _ = std::fs::remove_file(&part);
+        format!("검증된 설치 파일을 옮기지 못했습니다: {error}")
+    })?;
+    Ok(downloaded)
+}
+
+/// Streams an `http(s)` URL to `dest` with WinHTTP, reporting progress and
+/// enforcing `max_bytes`. Used for installer downloads (manifest/index use the
+/// in-memory [`http_get`]).
+pub fn http_download_to_file(
+    url: &str,
+    dest: &Path,
+    max_bytes: u64,
+    on_progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<u64, String> {
+    #[cfg(windows)]
+    {
+        winhttp_download_to_file(url, dest, max_bytes, on_progress)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (url, dest, max_bytes, on_progress);
+        Err("업데이트 다운로드는 Windows(WinHTTP)에서만 지원합니다".to_string())
+    }
+}
+
+#[cfg(windows)]
+fn winhttp_download_to_file(
+    url: &str,
+    dest: &Path,
+    max_bytes: u64,
+    on_progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<u64, String> {
+    use std::ffi::c_void;
+    use std::io::Write;
+    use windows_sys::Win32::Networking::WinHttp::{
+        URL_COMPONENTS, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+        WINHTTP_FLAG_SECURE, WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS,
+        WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+        WinHttpCloseHandle, WinHttpConnect, WinHttpCrackUrl, WinHttpOpen, WinHttpOpenRequest,
+        WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
+        WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
+    };
+
+    struct Handle(*mut c_void);
+    impl Drop for Handle {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { WinHttpCloseHandle(self.0) };
+            }
+        }
+    }
+
+    if !valid_http_url(url) {
+        return Err(format!("지원하지 않는 URL입니다: {url}"));
+    }
+    let url_w: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut parts: URL_COMPONENTS = unsafe { std::mem::zeroed() };
+    parts.dwStructSize = std::mem::size_of::<URL_COMPONENTS>() as u32;
+    parts.dwSchemeLength = u32::MAX;
+    parts.dwHostNameLength = u32::MAX;
+    parts.dwUrlPathLength = u32::MAX;
+    parts.dwExtraInfoLength = u32::MAX;
+    if unsafe { WinHttpCrackUrl(url_w.as_ptr(), 0, 0, &mut parts) } == 0 {
+        return Err(format!("URL을 해석할 수 없습니다: {url}"));
+    }
+    let slice = |ptr: *const u16, len: u32| -> String {
+        if ptr.is_null() || len == 0 || len == u32::MAX {
+            String::new()
+        } else {
+            String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(ptr, len as usize) })
+        }
+    };
+    let scheme = slice(parts.lpszScheme, parts.dwSchemeLength);
+    let host = slice(parts.lpszHostName, parts.dwHostNameLength);
+    let mut path = slice(parts.lpszUrlPath, parts.dwUrlPathLength);
+    path.push_str(&slice(parts.lpszExtraInfo, parts.dwExtraInfoLength));
+    if path.is_empty() {
+        path.push('/');
+    }
+    if host.is_empty() {
+        return Err(format!("URL에 호스트가 없습니다: {url}"));
+    }
+    let secure = scheme.eq_ignore_ascii_case("https");
+    let port = if parts.nPort != 0 {
+        parts.nPort
+    } else if secure {
+        443
+    } else {
+        80
+    };
+
+    let agent: Vec<u16> = "momsory-gpui-updater/0.1\0".encode_utf16().collect();
+    let mut session = unsafe {
+        WinHttpOpen(
+            agent.as_ptr(),
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        )
+    };
+    if session.is_null() {
+        session = unsafe {
+            WinHttpOpen(
+                agent.as_ptr(),
+                WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+            )
+        };
+    }
+    if session.is_null() {
+        return Err("WinHTTP 세션을 열 수 없습니다".to_string());
+    }
+    let session = Handle(session);
+    // Follow redirects (GitHub release assets redirect to a CDN host).
+    let redirect_policy: u32 = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+    unsafe {
+        WinHttpSetOption(
+            session.0,
+            WINHTTP_OPTION_REDIRECT_POLICY,
+            &redirect_policy as *const u32 as *const c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
+        WinHttpSetTimeouts(session.0, 5000, 10000, 10000, 30000);
+    }
+
+    let host_w: Vec<u16> = host.encode_utf16().chain(std::iter::once(0)).collect();
+    let connection = unsafe { WinHttpConnect(session.0, host_w.as_ptr(), port, 0) };
+    if connection.is_null() {
+        return Err(format!("서버에 연결할 수 없습니다: {host}:{port}"));
+    }
+    let connection = Handle(connection);
+
+    let verb: Vec<u16> = "GET\0".encode_utf16().collect();
+    let path_w: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+    let flags = if secure { WINHTTP_FLAG_SECURE } else { 0 };
+    let request = unsafe {
+        WinHttpOpenRequest(
+            connection.0,
+            verb.as_ptr(),
+            path_w.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            flags,
+        )
+    };
+    if request.is_null() {
+        return Err("WinHTTP 요청을 만들 수 없습니다".to_string());
+    }
+    let request = Handle(request);
+    if unsafe { WinHttpSendRequest(request.0, std::ptr::null(), 0, std::ptr::null(), 0, 0, 0) } == 0
+    {
+        return Err(format!("요청을 보내지 못했습니다: {url}"));
+    }
+    if unsafe { WinHttpReceiveResponse(request.0, std::ptr::null_mut()) } == 0 {
+        return Err(format!("응답을 받지 못했습니다: {url}"));
+    }
+
+    let query_u32 = |header: u32| -> Option<u32> {
+        let mut value: u32 = 0;
+        let mut length = std::mem::size_of::<u32>() as u32;
+        let ok = unsafe {
+            WinHttpQueryHeaders(
+                request.0,
+                header | WINHTTP_QUERY_FLAG_NUMBER,
+                std::ptr::null(),
+                &mut value as *mut u32 as *mut c_void,
+                &mut length,
+                std::ptr::null_mut(),
+            )
+        };
+        (ok != 0).then_some(value)
+    };
+    let status = query_u32(WINHTTP_QUERY_STATUS_CODE)
+        .ok_or_else(|| format!("HTTP 상태를 읽지 못했습니다: {url}"))?;
+    if status != 200 {
+        return Err(format!("HTTP {status}: {url}"));
+    }
+    let total = query_u32(WINHTTP_QUERY_CONTENT_LENGTH)
+        .map(|value| value as u64)
+        .filter(|value| *value > 0);
+    if let Some(total) = total {
+        if total > max_bytes {
+            return Err(format!(
+                "설치 파일이 너무 큽니다 ({total}바이트 > {max_bytes}바이트)"
+            ));
+        }
+    }
+
+    let file = std::fs::File::create(dest)
+        .map_err(|error| format!("설치 파일을 쓸 수 없습니다: {error}"))?;
+    let mut writer = std::io::BufWriter::new(file);
+    let mut downloaded: u64 = 0;
+    on_progress(0, total);
+    loop {
+        let mut available: u32 = 0;
+        if unsafe { WinHttpQueryDataAvailable(request.0, &mut available) } == 0 {
+            return Err(format!("응답 데이터를 확인하지 못했습니다: {url}"));
+        }
+        if available == 0 {
+            break;
+        }
+        let chunk_len = available.min(64 * 1024) as usize;
+        let mut chunk = vec![0u8; chunk_len];
+        let mut read: u32 = 0;
+        if unsafe {
+            WinHttpReadData(
+                request.0,
+                chunk.as_mut_ptr() as *mut c_void,
+                chunk_len as u32,
+                &mut read,
+            )
+        } == 0
+        {
+            return Err(format!("응답을 읽지 못했습니다: {url}"));
+        }
+        if read == 0 {
+            break;
+        }
+        downloaded += read as u64;
+        if downloaded > max_bytes {
+            return Err(format!(
+                "설치 파일이 너무 큽니다 ({downloaded}바이트 > {max_bytes}바이트)"
+            ));
+        }
+        writer
+            .write_all(&chunk[..read as usize])
+            .map_err(|error| format!("설치 파일을 쓰지 못했습니다: {error}"))?;
+        on_progress(downloaded, total);
+    }
+    writer
+        .flush()
+        .map_err(|error| format!("설치 파일을 저장하지 못했습니다: {error}"))?;
+    if downloaded == 0 {
+        return Err("빈 설치 파일을 받았습니다".to_string());
+    }
+    Ok(downloaded)
 }
 
 /// Opens an `http(s)` URL in the user's default browser (`ShellExecuteW`).
@@ -226,6 +635,8 @@ pub fn open_url(url: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use base64::Engine as _;
+
     use super::{
         CURRENT_VERSION, DEFAULT_ENDPOINT, ENDPOINT_ENV, compare_versions, evaluate_manifest,
         parse_manifest, platform_key, resolve_endpoint, version_components,
@@ -388,6 +799,7 @@ mod tests {
         assert_eq!(info.version, "99.0.0");
         assert_eq!(info.notes, "fixes");
         assert_eq!(info.url, "https://example.test/setup.exe");
+        assert_eq!(info.signature, "s");
         assert!(
             super::check_update_from(&format!("{base}/same.json"), target)
                 .expect("check ok")
@@ -400,5 +812,210 @@ mod tests {
         assert!(super::check_update_from("ftp://example.test/latest.json", target).is_err());
         assert!(!super::open_url("file:///C:/Windows/System32/cmd.exe"));
         let _ = calls;
+    }
+
+    /// Public minisign test vector shipped in the `minisign-verify` README
+    /// (signs the bytes `b"test"`). Base64-wrapped like Tauri's config does.
+    fn test_pubkey_and_signature() -> (String, String) {
+        let pub_text = "untrusted comment: minisign public key: TEST\nRWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3\n";
+        let sig_text = "untrusted comment: signature from minisign secret key\nRUQf6LRCGA9i559r3g7V1qNyJDApGip8MfqcadIgT9CuhV3EMhHoN1mGTkUidF/z7SrlQgXdy8ofjb7bNJJylDOocrCo8KLzZwo=\ntrusted comment: timestamp:1633700835\tfile:test\tprehashed\nwLMDjy9FLAuxZ3q4NlEvkgtyhrr0gtTu6KC4KBJdITbbOeAi1zBIYo0v4iTgt8jJpIidRJnp94ABQkJAgAooBQ==\n";
+        let engine = base64::engine::general_purpose::STANDARD;
+        (
+            engine.encode(pub_text.as_bytes()),
+            engine.encode(sig_text.as_bytes()),
+        )
+    }
+
+    #[test]
+    fn minisign_verification_accepts_valid_and_rejects_tampered() {
+        let (pubkey, signature) = test_pubkey_and_signature();
+        assert!(super::verify_minisign(b"test", &signature, &pubkey).is_ok());
+        let error = super::verify_minisign(b"test!", &signature, &pubkey).unwrap_err();
+        assert!(error.contains("서명"), "unexpected error: {error}");
+        let (other_pubkey, _) = {
+            let pub_text = "untrusted comment: minisign public key: OTHER\nRWRa7Xpp6Twbu5buj02cEspHetd/jEwd2FwK0hRiV0wmCyYOxwVZWmZN\n";
+            (
+                base64::engine::general_purpose::STANDARD.encode(pub_text.as_bytes()),
+                String::new(),
+            )
+        };
+        assert!(super::verify_minisign(b"test", &signature, &other_pubkey).is_err());
+        assert!(super::verify_minisign(b"test", "not-base64!!", &pubkey).is_err());
+        assert!(super::verify_minisign(b"test", &signature, "not-base64!!").is_err());
+
+        // The embedded Tauri public key from tauri.conf.json parses as a
+        // valid minisign public key.
+        let embedded = super::decode_base64_text(super::DEFAULT_PUBKEY_B64).expect("base64");
+        assert!(embedded.starts_with("untrusted comment: minisign public key"));
+        assert!(minisign_verify::PublicKey::decode(&embedded).is_ok());
+    }
+
+    #[test]
+    fn installer_path_and_command_mirror_tauri_defaults() {
+        let info = super::UpdateInfo {
+            current_version: CURRENT_VERSION.to_string(),
+            version: "0.2.0".to_string(),
+            notes: String::new(),
+            pub_date: String::new(),
+            url: "https://github.com/zagk/momsory/releases/download/v0.2.0/momsory_0.2.0_x64-setup.exe?download=1".to_string(),
+            signature: String::new(),
+        };
+        let path = super::installer_path(&info);
+        let text = path.to_string_lossy().replace('\\', "/");
+        assert!(
+            text.ends_with("momsory-gpui-update/v0.2.0/momsory_0.2.0_x64-setup.exe"),
+            "{text}"
+        );
+        let command = super::installer_command(&path);
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().to_string())
+            .collect();
+        assert_eq!(args, vec!["/P".to_string(), "/UPDATE".to_string()]);
+        assert_eq!(std::path::Path::new(command.get_program()), path.as_path());
+
+        // Weird versions/file names are sanitized; missing .exe falls back.
+        let odd = super::UpdateInfo {
+            version: "1.0 beta/../x".to_string(),
+            url: "https://example.test/download?id=7".to_string(),
+            ..info.clone()
+        };
+        let odd_path = super::installer_path(&odd);
+        let odd_text = odd_path.to_string_lossy().replace('\\', "/");
+        assert!(
+            odd_text.contains("/momsory-gpui-update/v1.0_beta_.._x/"),
+            "{odd_text}"
+        );
+        assert!(
+            odd_text.ends_with("/momsory-update-1.0_beta_.._x.exe"),
+            "{odd_text}"
+        );
+        assert!(!odd_text.contains("..//"));
+    }
+
+    #[test]
+    fn installer_download_streams_reports_progress_and_requires_valid_signature() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
+                let mut buffer = [0u8; 2048];
+                let read = stream.read(&mut buffer).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buffer[..read]);
+                let path = request
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                let (status, body): (&str, &[u8]) = match path {
+                    "/setup.exe" => ("200 OK", b"test"),
+                    "/tampered.exe" => ("200 OK", b"test!"),
+                    "/big.exe" => ("200 OK", b"test-bigger"),
+                    _ => ("404 Not Found", b"missing"),
+                };
+                let header = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(body);
+            }
+        });
+        let (pubkey, signature) = test_pubkey_and_signature();
+        let dir = std::env::temp_dir().join(format!("momsory-updater-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dest = dir.join("v9.9.9").join("momsory-setup.exe");
+        let base = format!("http://{addr}");
+
+        let mut progress: Vec<(u64, Option<u64>)> = Vec::new();
+        let bytes = super::download_installer(
+            &format!("{base}/setup.exe"),
+            &dest,
+            &signature,
+            &pubkey,
+            &mut |downloaded, total| progress.push((downloaded, total)),
+        )
+        .expect("valid signed installer downloads");
+        assert_eq!(bytes, 4);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"test");
+        assert_eq!(progress.first(), Some(&(0, Some(4))));
+        assert_eq!(progress.last(), Some(&(4, Some(4))));
+        // No .part file and no unverified leftovers remain.
+        let leftovers: Vec<String> = std::fs::read_dir(dest.parent().unwrap())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|name| name.ends_with(".part"))
+            .collect();
+        assert!(leftovers.is_empty(), "part files left: {leftovers:?}");
+
+        // Signature mismatch: rejected, nothing installed, .part cleaned up.
+        let bad_dest = dir.join("v1.0.0").join("tampered.exe");
+        let error = super::download_installer(
+            &format!("{base}/tampered.exe"),
+            &bad_dest,
+            &signature,
+            &pubkey,
+            &mut |_, _| {},
+        )
+        .unwrap_err();
+        assert!(error.contains("서명"), "unexpected error: {error}");
+        assert!(!bad_dest.exists());
+        assert!(!bad_dest.with_file_name(".tampered.exe.part").exists());
+
+        // Missing signature / HTTP 404 / oversized file are clean errors.
+        let missing_sig_dest = dir.join("v1.0.0").join("nosig.exe");
+        assert!(
+            super::download_installer(
+                &format!("{base}/setup.exe"),
+                &missing_sig_dest,
+                "",
+                &pubkey,
+                &mut |_, _| {},
+            )
+            .err()
+            .unwrap()
+            .contains("서명")
+        );
+        assert!(
+            super::download_installer(
+                &format!("{base}/missing.exe"),
+                &missing_sig_dest,
+                &signature,
+                &pubkey,
+                &mut |_, _| {},
+            )
+            .err()
+            .unwrap()
+            .contains("404")
+        );
+        let big_dest = dir.join("v1.0.0").join("big.exe");
+        let error = super::download_installer(
+            &format!("{base}/big.exe"),
+            &big_dest,
+            &signature,
+            &pubkey,
+            &mut |_, _| {},
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("서명") || error.contains("큽니다"),
+            "unexpected error: {error}"
+        );
+        assert!(!big_dest.exists());
+
+        // Streaming helper enforces the byte cap while downloading.
+        let capped = dir.join("capped.bin");
+        let error =
+            super::http_download_to_file(&format!("{base}/setup.exe"), &capped, 2, &mut |_, _| {})
+                .unwrap_err();
+        assert!(error.contains("너무 큽니다"), "unexpected error: {error}");
+        assert!(!capped.exists());
+
+        // Missing local file for launch is rejected without spawning anything.
+        assert!(super::launch_installer(&dir.join("does-not-exist.exe")).is_err());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
