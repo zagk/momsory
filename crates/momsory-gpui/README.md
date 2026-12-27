@@ -139,7 +139,11 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `capResource` clipped round); drag vertically (140 px = full range; volume
     applies live, `player.seek` previews then seeks on release) and mouse wheel
     (1% per notch for volume, 2% of range for seek). A full-window drag overlay
-    captures the pointer while dragging
+    captures the pointer while dragging. Knobs are also keyboard-focusable:
+    clicking a knob focuses it (accent focus ring), `←`/`↓` step −1% (volume)
+    or −2% of range (seek), `→`/`↑` step +1%/+2%, Shift makes steps 5× larger
+    (`0.05` for volume, 10% of range for seek), and the bound action is applied
+    live (seek previews none and commits immediately)
   - `VuMeter`: LED segments (`segments` 4–32, mono/stereo, horizontal rows or
     vertical columns filling bottom-to-top) driven by `TickResult.levels` with
     the web runtime's fast-attack/slow-release ballistics, 650 ms peak hold and
@@ -290,12 +294,26 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
       step. Invalid extension / missing / empty files show an error banner and
       leave the draft untouched. Saving writes the new asset into the user
       skin folder (`assets/card-bg.png` etc.)
-    - **Canvas zoom**: header `−` / `150%` / `+` buttons step through
+    - **Canvas zoom & pan**: header `−` / `150%` / `+` buttons step through
       50/75/100/125/150/175/200% (clicking the percentage resets to 100%); the
       preview is drawn from a zoomed copy of the draft (rects, radii, gaps,
       slider metrics and text font sizes scaled) while inspector coordinates
       and drag/resize deltas stay in authoring pixels (pointer deltas are
-      divided by the zoom, so dragging at 150% moves the element 2/3 as far)
+      divided by the zoom, so dragging at 150% moves the element 2/3 as far).
+      Drag with the **middle mouse button** on the canvas to pan it (the canvas
+      sits on a larger pan surface with a live drag overlay, clamped to
+      ±40..800 / ±40..600 px) and click the header `팬` button to reset the pan
+      to 0,0
+    - **Multi-select**: Ctrl- or Shift-click layer rows (or Ctrl-click
+      additional layers) to select several elements. The layer header shows
+      `N개 선택`, selected-but-not-primary rows are tinted, the inspector shows
+      a `N개 요소 선택됨 · 복제/삭제/이동은 선택 전체에 적용` badge, and
+      `복제`, `삭제` and the `X/Y/W/H` nudge buttons apply to every selected
+      element (duplicate clones each element and selects the copies, with a
+      `요소 N개 복제됨` toast). Clicking a layer without a modifier returns to
+      single selection; Ctrl-clicking the primary element while several are
+      selected removes/advances the selection. Selection is pruned whenever an
+      element is removed or undone
     - **요소 색상** section in the selected element's inspector (shown for
       elements with color slots): `Image` 단색/재생 중/일시정지, `Text` 글자 색,
       `Slider`/`SeekBar`/`Knob` 트랙/채움/썸, `Spectrum` 저역/고역 색,
@@ -347,7 +365,13 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
       element reference — Image, Button default/hover/pressed/disabled/
       alternate, Slider/SeekBar/Knob track/fill/thumb/cap and Animator — and
       keeps the existing `src`/asset (toast `리소스 이름 변경: old → new (요소
-      참조 N곳)`); one undo step. Invalid/empty/missing files show the same
+      참조 N곳)`); one undo step. The selected resource also shows an editable
+      **`src` path input** (`경로` button or Enter applies; backslashes are
+      normalized to `/`): paths must be relative image paths
+      (`svg/png/jpg/jpeg/webp/gif/bmp`, no absolute/drive/`..` segments, not
+      already used by another resource); the existing asset data is re-keyed
+      to the new `src`, the preview is rebuilt and the change is one undo step.
+      Invalid/empty/missing files show the same
       error handling as replace. Saving writes every resource asset (including
       newly added ones) into the user skin folder
     - **"복사본으로 저장"** validates the draft with `skin_core`, writes it to
@@ -369,14 +393,14 @@ cover-heavy libraries.
 
 ## Not ported yet
 
-- Skin Maker extras: multi-select and canvas pan, editing a resource's `src`
-  directly; skin name/id, element id and text/fallback input edits are not
-  part of the undo stack, while canvas/stepper/toolbar/theme-color/resource/
-  element-color edits are
+- Skin Maker extras: skin name/id, element id and text/fallback input edits are
+  not part of the undo stack, while canvas/stepper/toolbar/theme-color/
+  resource/element-color edits are; dragging several selected elements at once
+  on the canvas moves only the primary element
 - Text `letterSpacing` (GPUI 0.3 has no letter-spacing style) and bitmap
   9-slice (the built-in Modern/Odyssey skins use none of these except their
   9-sliced `module.svg`, which works)
-- Knob keyboard arrows/focus ring and value tooltips; Animator shares one clock
+- Knob value tooltips; Animator shares one clock
   (reset when playback starts) instead of a per-element timer
 - Library grid view is folder-only (track reorder applies to the list and
   thumbnail-track views); playlist search results are always shown as a flat
