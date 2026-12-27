@@ -21,6 +21,11 @@ pub struct Palette {
     pub about: &'static str,
     pub tags: &'static [&'static str],
     pub mode: &'static str,
+    /// UI font family from the theme's `fonts.ui` (empty = built-in default).
+    pub font_ui: &'static str,
+    /// Monospace font family from the theme's `fonts.mono` (defaults to
+    /// [`DEFAULT_FONT_MONO`]).
+    pub font_mono: &'static str,
     pub bg: u32,
     pub panel: u32,
     pub panel_alt: u32,
@@ -74,7 +79,60 @@ struct ThemeFile {
     #[serde(default)]
     mode: Option<String>,
     #[serde(default)]
+    fonts: ThemeFontsFile,
+    #[serde(default)]
     colors: ThemeColorsFile,
+}
+
+/// Optional font tokens: `{ "ui": "Inter", "mono": "JetBrains Mono" }`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThemeFontsFile {
+    #[serde(default)]
+    ui: Option<String>,
+    #[serde(default)]
+    mono: Option<String>,
+}
+
+/// Default monospace family used by the prototype chrome.
+pub const DEFAULT_FONT_MONO: &str = "Cascadia Mono";
+/// Empty `font_ui` means "use the gpui-kit / OS default UI font".
+pub const DEFAULT_FONT_UI: &str = "";
+
+/// Validates an optional `fonts.ui` / `fonts.mono` family name (1–48 chars of
+/// letters, digits, spaces, `-`, `_`, `.`; no leading/trailing `.` or `-`).
+fn validate_font_family(
+    value: &Option<String>,
+    field: &str,
+) -> Result<Option<&'static str>, String> {
+    let Some(raw) = value else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(format!(
+            "`{field}` must not be empty (omit the field to use the default)"
+        ));
+    }
+    if trimmed.chars().count() > 48 {
+        return Err(format!("`{field}` must be at most 48 characters"));
+    }
+    if trimmed.starts_with('.')
+        || trimmed.ends_with('.')
+        || trimmed.starts_with('-')
+        || trimmed.ends_with('-')
+    {
+        return Err(format!("`{field}` must not start or end with '.' or '-'"));
+    }
+    if !trimmed
+        .chars()
+        .all(|ch| ch.is_alphanumeric() || matches!(ch, ' ' | '-' | '_' | '.'))
+    {
+        return Err(format!(
+            "`{field}` may only contain letters, digits, spaces, '-', '_' and '.' (got '{trimmed}')"
+        ));
+    }
+    Ok(Some(leak(trimmed.to_string())))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -209,6 +267,9 @@ fn parse_theme(source: &str, id_hint: &str) -> Result<Palette, String> {
     let glow = optional(&colors.glow, "glow")?.unwrap_or(accent);
 
     let tags: Vec<&'static str> = file.tags.iter().map(|tag| leak(tag.clone())).collect();
+    let font_ui = validate_font_family(&file.fonts.ui, "fonts.ui")?.unwrap_or(DEFAULT_FONT_UI);
+    let font_mono =
+        validate_font_family(&file.fonts.mono, "fonts.mono")?.unwrap_or(DEFAULT_FONT_MONO);
     Ok(Palette {
         id: leak(id_hint.to_string()),
         name: leak(name.to_string()),
@@ -216,6 +277,8 @@ fn parse_theme(source: &str, id_hint: &str) -> Result<Palette, String> {
         about: leak(file.about.trim().to_string()),
         tags: Box::leak(tags.into_boxed_slice()),
         mode,
+        font_ui,
+        font_mono,
         bg,
         panel,
         panel_alt,
@@ -563,6 +626,9 @@ pub struct MixParts {
     pub surfaces: MixPartMode,
     pub text: MixPartMode,
     pub accents: MixPartMode,
+    /// Fonts cannot be blended: `Blend`/`Base` take the Base theme's fonts,
+    /// `Accent` takes the Accent theme's fonts.
+    pub fonts: MixPartMode,
 }
 
 impl Default for MixParts {
@@ -571,6 +637,7 @@ impl Default for MixParts {
             surfaces: MixPartMode::Blend,
             text: MixPartMode::Blend,
             accents: MixPartMode::Blend,
+            fonts: MixPartMode::Blend,
         }
     }
 }
@@ -580,6 +647,7 @@ impl MixParts {
         self.surfaces == MixPartMode::Blend
             && self.text == MixPartMode::Blend
             && self.accents == MixPartMode::Blend
+            && self.fonts == MixPartMode::Blend
     }
 
     pub fn mode(&self, part: &str) -> MixPartMode {
@@ -587,6 +655,7 @@ impl MixParts {
             "surfaces" => self.surfaces,
             "text" => self.text,
             "accents" => self.accents,
+            "fonts" => self.fonts,
             _ => MixPartMode::Blend,
         }
     }
@@ -596,6 +665,7 @@ impl MixParts {
             "surfaces" => self.surfaces = mode,
             "text" => self.text = mode,
             "accents" => self.accents = mode,
+            "fonts" => self.fonts = mode,
             _ => {}
         }
     }
@@ -606,12 +676,15 @@ impl MixParts {
         if self.is_all_blend() {
             return String::new();
         }
-        format!(
-            " · 파츠: 표면 {} · 텍스트 {} · 포인트 {}",
-            self.surfaces.label(),
-            self.text.label(),
-            self.accents.label()
-        )
+        let mut groups = vec![
+            format!("표면 {}", self.surfaces.label()),
+            format!("텍스트 {}", self.text.label()),
+            format!("포인트 {}", self.accents.label()),
+        ];
+        if self.fonts != MixPartMode::Blend {
+            groups.push(format!("폰트 {}", self.fonts.label()));
+        }
+        format!(" · 파츠: {}", groups.join(" · "))
     }
 }
 
@@ -801,6 +874,16 @@ pub fn mix_palettes_custom(
             MixPartMode::Accent => accent.mode,
             _ => base.mode,
         },
+        // Fonts are never blended: Accent borrows the Accent theme's fonts,
+        // Blend/Base keep the Base theme's fonts.
+        font_ui: match parts.fonts {
+            MixPartMode::Accent => accent.font_ui,
+            _ => base.font_ui,
+        },
+        font_mono: match parts.fonts {
+            MixPartMode::Accent => accent.font_mono,
+            _ => base.font_mono,
+        },
         bg: blend_color(base.bg, accent.bg, ts),
         panel: blend_color(base.panel, accent.panel, ts),
         panel_alt: blend_color(base.panel_alt, accent.panel_alt, ts),
@@ -829,7 +912,7 @@ pub fn mix_palettes_custom(
 
 /// Serializes a palette as a portable theme JSON document.
 pub fn theme_to_json(palette: &Palette) -> String {
-    let json = serde_json::json!({
+    let mut json = serde_json::json!({
         "momsory": "theme",
         "version": 1,
         "name": palette.name,
@@ -854,6 +937,16 @@ pub fn theme_to_json(palette: &Palette) -> String {
             "glow": color_hex(palette.glow)
         }
     });
+    if palette.font_ui != DEFAULT_FONT_UI || palette.font_mono != DEFAULT_FONT_MONO {
+        let mut fonts = serde_json::Map::new();
+        if palette.font_ui != DEFAULT_FONT_UI {
+            fonts.insert("ui".to_string(), serde_json::json!(palette.font_ui));
+        }
+        if palette.font_mono != DEFAULT_FONT_MONO {
+            fonts.insert("mono".to_string(), serde_json::json!(palette.font_mono));
+        }
+        json["fonts"] = serde_json::Value::Object(fonts);
+    }
     serde_json::to_string_pretty(&json).unwrap_or_default()
 }
 
@@ -1281,6 +1374,14 @@ pub fn color(value: u32) -> Hsla {
 /// and sliders follow the active market theme too.
 pub fn apply_to_gpui_kit(cx: &mut App, palette: &Palette) {
     Theme::update(cx, |theme| {
+        // Theme font tokens: gpui-kit widgets use the UI font / mono font
+        // families; an empty `font_ui` keeps the platform default sentinel.
+        theme.font_family = if palette.font_ui.is_empty() {
+            ".SystemUIFont".into()
+        } else {
+            palette.font_ui.into()
+        };
+        theme.mono_font_family = palette.font_mono.into();
         let colors = &mut theme.colors;
         colors.background = color(palette.bg);
         colors.foreground = color(palette.text);
@@ -1598,6 +1699,7 @@ mod tests {
             surfaces: MixPartMode::Accent,
             text: MixPartMode::Base,
             accents: MixPartMode::Base,
+            fonts: MixPartMode::Blend,
         };
         let themed = mix_palettes_with_parts(&midnight, &odyssey, 0.5, parts);
         assert_eq!(themed.bg, odyssey.bg);
@@ -1628,6 +1730,7 @@ mod tests {
             surfaces: MixPartMode::Base,
             text: MixPartMode::Accent,
             accents: MixPartMode::Accent,
+            fonts: MixPartMode::Blend,
         };
         let dark = mix_palettes_with_parts(&midnight, &odyssey, 0.5, parts);
         assert_eq!(dark.bg, midnight.bg);
@@ -1701,6 +1804,7 @@ mod tests {
             surfaces: MixPartMode::Accent,
             text: MixPartMode::Base,
             accents: MixPartMode::Base,
+            fonts: MixPartMode::Blend,
         };
         let repaired = mix_palettes_with_parts(&midnight, &odyssey, 0.5, parts);
         assert_ne!(repaired.text, 0xff00aa);
@@ -1746,5 +1850,156 @@ mod tests {
         assert_eq!(overrides.get("accent"), None);
         assert_eq!(overrides.get("text"), Some(0xff00aa));
         assert!(!overrides.remove("accent"));
+    }
+
+    #[test]
+    fn theme_fonts_parse_validate_export_and_mix_by_source() {
+        let base_theme = |name: &str, fonts: &str| {
+            format!(
+                r##"{{
+  "momsory": "theme",
+  "version": 1,
+  "name": "{name}",
+  "colors": {{ "bg": "#101418", "panel": "#171d24", "text": "#eef2f6", "accent": "#ffa42b" }}{fonts}
+}}"##
+            )
+        };
+        // Defaults when `fonts` is absent.
+        let plain = parse_theme(&base_theme("Plain Theme", ""), "plain-theme").unwrap();
+        assert_eq!(plain.font_ui, super::DEFAULT_FONT_UI);
+        assert_eq!(plain.font_mono, super::DEFAULT_FONT_MONO);
+        assert_eq!(plain.font_mono, "Cascadia Mono");
+        let json = theme_to_json(&plain);
+        assert!(
+            !json.contains("\"fonts\""),
+            "default fonts are omitted: {json}"
+        );
+
+        // Explicit ui + mono families (trimmed), partial `fonts` keeps defaults.
+        let styled = parse_theme(
+            &base_theme(
+                "Styled Theme",
+                r#", "fonts": { "ui": "  Segoe UI  ", "mono": "JetBrains Mono" }"#,
+            ),
+            "styled-theme",
+        )
+        .unwrap();
+        assert_eq!(styled.font_ui, "Segoe UI");
+        assert_eq!(styled.font_mono, "JetBrains Mono");
+        let styled_json = theme_to_json(&styled);
+        let parsed: serde_json::Value = serde_json::from_str(&styled_json).unwrap();
+        assert_eq!(parsed["fonts"]["ui"], "Segoe UI");
+        assert_eq!(parsed["fonts"]["mono"], "JetBrains Mono");
+        let roundtrip = parse_theme(&styled_json, "styled-theme").unwrap();
+        assert_eq!(roundtrip.font_ui, "Segoe UI");
+        assert_eq!(roundtrip.font_mono, "JetBrains Mono");
+        let ui_only = parse_theme(
+            &base_theme("UI Only", r#", "fonts": { "ui": "Inter" }"#),
+            "ui-only",
+        )
+        .unwrap();
+        assert_eq!(ui_only.font_ui, "Inter");
+        assert_eq!(ui_only.font_mono, "Cascadia Mono");
+        let mono_only_json = theme_to_json(&ui_only);
+        let parsed: serde_json::Value = serde_json::from_str(&mono_only_json).unwrap();
+        assert_eq!(parsed["fonts"]["ui"], "Inter");
+        assert!(parsed["fonts"].get("mono").is_none());
+        let mono_only = parse_theme(
+            &base_theme("Mono Only", r#", "fonts": { "mono": "Consolas" }"#),
+            "mono-only",
+        )
+        .unwrap();
+        assert_eq!(mono_only.font_ui, "");
+        assert_eq!(mono_only.font_mono, "Consolas");
+        let parsed: serde_json::Value = serde_json::from_str(&theme_to_json(&mono_only)).unwrap();
+        assert_eq!(parsed["fonts"]["mono"], "Consolas");
+        assert!(parsed["fonts"].get("ui").is_none());
+
+        // Invalid font tokens are rejected with clear messages.
+        for (fonts, needle) in [
+            (r#", "fonts": { "ui": "" }"#, "fonts.ui"),
+            (r#", "fonts": { "ui": "   " }"#, "fonts.ui"),
+            (r#", "fonts": { "mono": "Bad; font" }"#, "fonts.mono"),
+            (r#", "fonts": { "ui": ".Hidden" }"#, "must not start"),
+            (r#", "fonts": { "ui": "Inter\\" }"#, "fonts.ui"),
+            (
+                r#", "fonts": { "ui": "Inter", "serif": "Georgia" }"#,
+                "serif",
+            ),
+        ] {
+            let error = parse_theme(&base_theme("Bad Fonts", fonts), "bad-fonts").unwrap_err();
+            assert!(error.contains(needle), "fonts={fonts}: {error}");
+        }
+        let long = "A".repeat(49);
+        assert!(
+            parse_theme(
+                &base_theme("Long Font", &format!(r#", "fonts": {{ "ui": "{long}" }}"#)),
+                "long-font"
+            )
+            .unwrap_err()
+            .contains("48")
+        );
+
+        // Mixing: fonts follow the `fonts` part mode (Blend/Base = Base fonts,
+        // Accent = Accent fonts); nothing is blended.
+        let accent_theme = styled;
+        let blended = mix_palettes_with_parts(&plain, &accent_theme, 0.5, MixParts::default());
+        assert_eq!(blended.font_ui, "");
+        assert_eq!(blended.font_mono, "Cascadia Mono");
+        let from_accent = mix_palettes_with_parts(
+            &plain,
+            &accent_theme,
+            0.5,
+            MixParts {
+                fonts: MixPartMode::Accent,
+                ..MixParts::default()
+            },
+        );
+        assert_eq!(from_accent.font_ui, "Segoe UI");
+        assert_eq!(from_accent.font_mono, "JetBrains Mono");
+        assert!(
+            from_accent.tags.contains(&"parts"),
+            "fonts use the parts pipeline"
+        );
+        assert!(
+            from_accent.about.contains("폰트 Accent"),
+            "{}",
+            from_accent.about
+        );
+        assert!(from_accent.about.chars().count() <= 160);
+        // Accent fonts + Base colors; exported JSON keeps the fonts and
+        // re-imports as a valid theme.
+        let exported = theme_to_json(&from_accent);
+        let parsed: serde_json::Value = serde_json::from_str(&exported).unwrap();
+        assert_eq!(parsed["fonts"]["ui"], "Segoe UI");
+        assert_eq!(parsed["fonts"]["mono"], "JetBrains Mono");
+        let reimported = parse_theme(&exported, "mix-font-test").unwrap();
+        assert_eq!(reimported.font_ui, "Segoe UI");
+        assert_eq!(reimported.font_mono, "JetBrains Mono");
+        // Accent with Base fonts when the Accent theme has no fonts: keeps
+        // Base fonts (no empty overwrite for ui, default mono).
+        let accent_plain = mix_palettes_with_parts(
+            &accent_theme,
+            &plain,
+            0.5,
+            MixParts {
+                fonts: MixPartMode::Accent,
+                ..MixParts::default()
+            },
+        );
+        assert_eq!(accent_plain.font_ui, "");
+        assert_eq!(accent_plain.font_mono, "Cascadia Mono");
+        // mode/set handle the fonts part and summary mentions it only when set.
+        let mut parts = MixParts::default();
+        assert!(parts.is_all_blend());
+        parts.set("fonts", MixPartMode::Accent);
+        assert_eq!(parts.mode("fonts"), MixPartMode::Accent);
+        assert!(!parts.is_all_blend());
+        assert!(
+            parts.summary().contains("폰트 Accent"),
+            "{}",
+            parts.summary()
+        );
+        assert!(!MixParts::default().summary().contains("폰트"));
     }
 }

@@ -342,10 +342,14 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     reloaded from the gallery ("테마 새로고침"). Live **Try on** / **Keep it** /
     **Take it off** flow; kept theme persists in `<config dir>/gpui-state.json`
     (`activeTheme`) and is restored on restart. Applying a theme recolors both
-    the custom UI and `gpui-kit` semantic colors. A theme needs only `bg`,
-    `panel`, `text`, `accent` — the remaining 10 colors (panelAlt, border,
-    muted, accentAlt, control, …) are derived and mixed automatically
-    (`ember-slate.json` exercises this). Extra gallery tools:
+    the custom UI and `gpui-kit` semantic colors and applies its optional
+    **font tokens** (`fonts.ui` → root UI font + `gpui-kit` `font_family`,
+    `fonts.mono` → mono labels + `mono_font_family`; defaults: `Segoe UI`
+    for the app chrome / `.SystemUIFont` for gpui-kit and `Cascadia Mono` for
+    mono). A theme needs only `bg`, `panel`, `text`, `accent` — the remaining
+    10 colors (panelAlt, border, muted, accentAlt, control, …) are derived and
+    mixed automatically (`ember-slate.json` exercises this). Extra gallery
+    tools:
     - **Mix & Match** panel: pick a Base and Accent theme (`◀`/`▶` cyclers)
       and a 10–90% blend ratio (`−`/`+`, default 50%), then **Mix Try on**
       blends every color slot live (UI + `gpui-kit`), shows a `MIX · TRY ON`
@@ -356,15 +360,24 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
       surfaces in the background's polarity and text/muted/dim readable
       (e.g. `Midnight Studio × Odyssey Paper` at 50%). A **파츠별 소스** row
       adds per-part sources (`MixParts`): **배경·표면** (bg/panel/panelAlt/
-      border/control/coverBg), **텍스트** (text/muted/dim/onControl) and
-      **포인트** (accent/accentAlt/glow) each have `Mix` (use the ratio) /
-      `Base` / `Accent` chips; changing a chip while Try-on is active
+      border/control/coverBg), **텍스트** (text/muted/dim/onControl),
+      **포인트** (accent/accentAlt/glow) and **폰트** (fonts.ui/fonts.mono)
+      each have `Mix` (use the ratio) / `Base` / `Accent` chips (`폰트` has
+      only `Base` / `Accent` because fonts are never blended: `Base` = Base
+      theme fonts, `Accent` = Accent theme fonts; a stored `Blend`/`Base`
+      both select Base); changing a chip while Try-on is active
       recomputes the mix immediately (`mix_palettes_with_parts`). Part mixes
       keep the chosen surfaces verbatim and only repair the text ramp/accent
       contrast against the resulting panel (`ensure_text_legible`), set
       `mode` from the accent surfaces, and record the selection in the
-      description (`… · 파츠: 표면 Accent · 텍스트 Base · 포인트 Base`) and
-      the `parts` tag in the saved theme
+      description (`… · 파츠: 표면 Accent · 텍스트 Base · 포인트 Base`, plus
+      `· 폰트 Accent` when fonts come from the Accent theme) and the `parts`
+      tag in the saved theme (verified with `Font Base` = Georgia/Consolas and
+      `Font Accent` = Comic Sans MS/Courier New: Try on switched the whole
+      window to Georgia; `Mix` + `폰트 Accent` switched to Comic Sans MS /
+      Courier New and `Keep it` saved `mix-font-base-font-accent.json` with
+      `fonts: {"ui":"Comic Sans MS","mono":"Courier New"}`, tags
+      `["mix","parts"]` and `… · 폰트 Accent` in `about`)
     - **단일 색상 덮어쓰기** row in the Mix panel: a slot cycler over all 14
       theme color keys (`bg`, `panel`, `panelAlt`, `border`, `borderSoft`,
       `text`, `muted`, `dim`, `accent`, `accentAlt`, `control`, `onControl`,
@@ -662,8 +675,9 @@ cover-heavy libraries.
   section has no pagination, category filter, search or download counts, only
   one index/theme request runs at a time (WinHTTP timeouts 2.5–6 s; there is
   no cancel button), and previews depend on the index's optional `preview`
-  colors (the theme file itself is only parsed after download). Theme files
-  are color-only (no font tokens), so Mix has no font mixing yet
+  colors (the theme file itself is only parsed after download). Theme `fonts`
+  are system font family names only (no bundled font files, fallback stacks or
+  per-element font-size mixing) and remote `preview` colors do not show fonts
 - Remote plugin market extras: the `momsory-plugins` GitHub Pages index is not
   hosted yet (default URL is a placeholder; tested against a local server via
   `MOMSORY_GPUI_PLUGIN_INDEX`); packages are verified by SHA-256 only (no
@@ -680,7 +694,15 @@ cover-heavy libraries.
 Themes are small, code-free JSON files (no scripts). They change the whole
 window: app chrome, player card, fonts, corners, backgrounds and optional
 motion. A theme only needs `bg`, `panel`, `text` and `accent`; missing colors
-are derived by mixing (like Glint's theme files).
+are derived by mixing (like Glint's theme files). Optional **font tokens**
+are a `fonts` object: `{ "fonts": { "ui": "Georgia", "mono": "Consolas" } }`
+(both keys optional; omitted `ui` uses the app default `Segoe UI`, omitted
+`mono` uses `Cascadia Mono`). Family names are 1–48 characters of letters,
+digits, spaces, `-`, `_`, `.`, cannot start/end with `.` or `-`, and must be
+installed on the system (no bundled font files / fallback stacks yet).
+`theme_to_json` (JSON button / 파일 저장 / Mix Keep it) writes `fonts` only
+when a value differs from the defaults, and the theme parser accepts the
+round-tripped JSON.
 
 Built-ins live in `crates/momsory-gpui/themes/*.json`; user themes go in
 `<config dir>/themes/<id>.json` (the file name is the theme id). The full
@@ -821,4 +843,5 @@ permissions and screenshots before install.
    `momsory-plugins` GitHub Pages indexes and point the gallery/market default
    URLs at them; add minisign signatures for plugin packages.
 2. Resumable update downloads and a real NSIS installer E2E run.
-3. Theme font tokens / font mixing.
+3. Theme font bundles / fallback stacks (system font tokens and Mix font
+   selection are implemented).
