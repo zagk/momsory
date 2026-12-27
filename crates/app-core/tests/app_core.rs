@@ -2619,6 +2619,114 @@ fn library_folder_order_is_independent_from_playlist_order() {
 }
 
 #[test]
+fn library_track_order_reorders_within_folders_and_persists() {
+    let root = unique_root("library-track-order-test");
+    let music = root.join("music");
+    let folders: [(&str, &[&str]); 2] = [
+        ("A", &["a1.wav", "a2.wav", "a3.wav"]),
+        ("B", &["b1.wav", "b2.wav"]),
+    ];
+    for (folder, files) in folders {
+        for file in files {
+            write_wav(&music.join(folder).join(file), 22_050, 1_000, 440.0);
+        }
+    }
+    let config = root.join("config").join("settings.json");
+    let mut core = AppCore::new(Some(config.clone())).expect("audio device is required");
+    core.add_paths(&[music.to_string_lossy().to_string()])
+        .expect("add music folders");
+    let names = |core: &AppCore| -> Vec<String> {
+        core.state()
+            .library_tracks
+            .iter()
+            .map(|track| track.file_name.clone())
+            .collect()
+    };
+    let queue_names = |core: &AppCore| -> Vec<String> {
+        core.state()
+            .queue
+            .iter()
+            .map(|track| track.file_name.clone())
+            .collect()
+    };
+    let initial_library = names(&core);
+    assert_eq!(
+        initial_library,
+        ["a1.wav", "a2.wav", "a3.wav", "b1.wav", "b2.wav"]
+    );
+    let initial_queue = queue_names(&core);
+    assert_eq!(initial_queue, initial_library);
+
+    let paths = |core: &AppCore| -> Vec<String> {
+        core.state()
+            .library_tracks
+            .iter()
+            .map(|track| track.path.clone())
+            .collect()
+    };
+    let p = paths(&core);
+    // Move a3 before a1 inside folder A.
+    core.set_library_track_order(vec![
+        p[2].clone(),
+        p[0].clone(),
+        p[1].clone(),
+        p[3].clone(),
+        p[4].clone(),
+    ])
+    .expect("library track reorder");
+    assert_eq!(
+        names(&core),
+        ["a3.wav", "a1.wav", "a2.wav", "b1.wav", "b2.wav"]
+    );
+    // The playlist queue order is untouched.
+    assert_eq!(queue_names(&core), initial_queue);
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).expect("read settings")).expect("json");
+    assert_eq!(saved["libraryTrackOrder"].as_array().map(Vec::len), Some(5));
+    assert_eq!(saved["trackOrder"].as_array().map(Vec::len), Some(5));
+
+    // Cross-folder flat order: only relative positions inside one folder matter.
+    core.set_library_track_order(vec![
+        p[3].clone(), // b1
+        p[1].clone(), // a2
+        p[4].clone(), // b2
+        p[2].clone(), // a3
+        p[0].clone(), // a1
+    ])
+    .expect("cross-folder order");
+    assert_eq!(
+        names(&core),
+        ["a2.wav", "a3.wav", "a1.wav", "b1.wav", "b2.wav"]
+    );
+    assert_eq!(queue_names(&core), initial_queue);
+
+    // Unknown, duplicate and empty entries are sanitized; missing tracks are
+    // appended in their previous order (so b2 jumps before b1).
+    core.set_library_track_order(vec![
+        "Z:\\missing\\x.wav".into(),
+        p[4].clone(),
+        p[4].clone(),
+        "".into(),
+    ])
+    .expect("sanitize library track order");
+    assert_eq!(
+        names(&core),
+        ["a2.wav", "a3.wav", "a1.wav", "b2.wav", "b1.wav"]
+    );
+    assert_eq!(queue_names(&core), initial_queue);
+
+    // The custom library order survives a restart; queue order is still intact.
+    let reopened = AppCore::new(Some(config)).expect("reopen core");
+    assert_eq!(
+        names(&reopened),
+        ["a2.wav", "a3.wav", "a1.wav", "b2.wav", "b1.wav"]
+    );
+    assert_eq!(queue_names(&reopened), initial_queue);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn panel_visibility_toggles_persist_and_default_visible() {
     let root = unique_root("panel-visibility-test");
     let config = root.join("config").join("settings.json");

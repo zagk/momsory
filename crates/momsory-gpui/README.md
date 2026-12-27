@@ -41,6 +41,13 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     (`AppCore::set_library_folder_order`, persisted as `libraryFolderOrder`);
     the order applies to all three library views and leaves the playlist
     untouched
+  - **track reorder**: the grip handle (⋮⋮) at the end of each track row in the
+    list and thumbnail-track views drags a track onto another row of the same
+    folder (`AppCore::set_library_track_order`, persisted as
+    `libraryTrackOrder`; remove + insert-at-target like the queue's
+    `move_track`). Cross-folder drops are ignored, the playlist queue /
+    `trackOrder` is untouched, and the order survives rescans and restarts.
+    Dragging the row body still appends the track to the playlist
   - `SKIN` row cycles `default` (Modern template) → `odyssey` → user skins via
     `AppCore::set_skin` (persisted)
 - Playlist panel (queue) grouped by folder with the same 4 views as the Tauri
@@ -73,9 +80,12 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `AppCore::sort_queue` plus an ascending/descending button that re-sorts
     immediately; the active key gets a check mark and the order persists
   - **smart playlists** (bookmark button): saves the current query under a name
-    (`save_smart_playlist`; Enter in the name field also saves), lists saved
-    queries with an active highlight, click to apply (fills the search box),
-    `✕` deletes (`delete_smart_playlist`); persisted in `smartPlaylists`
+    (`save_smart_playlist`; Enter in the name field also saves, an existing
+    name is overwritten), lists saved queries with an active highlight, click
+    to apply (fills the search box), `⟳` on a row whose query differs from the
+    current search overwrites that playlist with the current query
+    (`overwrite_smart_playlist`), `✕` deletes (`delete_smart_playlist`);
+    persisted in `smartPlaylists`
   - **M3U menu** (`…` button): editable path input (defaults to
     `<config dir>/playlists/momsory.m3u`) with `M3U 저장` / `M3U 열기`
     (`AppCore::export_m3u` / `import_m3u`), Enter opens, plus the remembered
@@ -279,10 +289,10 @@ cover-heavy libraries.
   9-sliced `module.svg`, which works)
 - Knob keyboard arrows/focus ring and value tooltips; Animator shares one clock
   (reset when playback starts) instead of a per-element timer
-- Library track drag reorder within a folder (folder reorder and
-  drag-to-playlist are done); playlist search results are always shown as a
-  flat list, and smart-playlist names are saved through the small input
-  (no rename/overwrite prompt)
+- Library grid view is folder-only (track reorder applies to the list and
+  thumbnail-track views); playlist search results are always shown as a flat
+  list, and smart playlists have no separate rename prompt (save under a new
+  name + delete, or overwrite the query with `⟳`)
 - M3U pick/save through a native file dialog (the M3U menu uses an editable
   path input today)
 - Options extras: update dialog; music folders are added through a path input
@@ -408,8 +418,7 @@ permissions and screenshots before install.
 
 1. Skin Maker polish (free-form color pickers, resource list add/delete,
    multi-select/canvas pan) and optional Knob keyboard focus.
-2. Library track drag reorder within a folder and smart-playlist rename /
-   overwrite polish (edit/delete prompts).
+2. Smart-playlist rename prompt and remaining playlist/queue polish.
 3. Visualizer plugin host, update dialog and tray/single-instance/auto-updater/
    SMTC integrations.
 4. Theme JSON GitHub Pages gallery, per-slot theme mixing and VS Code/terminal

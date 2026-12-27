@@ -153,6 +153,13 @@ struct LibraryFolderDrag {
     label: String,
 }
 
+#[derive(Clone)]
+struct LibraryTrackReorderDrag {
+    path: String,
+    folder_key: String,
+    label: String,
+}
+
 struct DragPreview {
     label: SharedString,
     bg: Hsla,
@@ -6255,6 +6262,11 @@ impl MomsoryApp {
         let track_color = if dark_ink { c(0x18202a) } else { track_color };
         let ink_muted = if dark_ink { c(0x2c3542) } else { c(p.muted) };
         let ink_dim = if dark_ink { c(0x3d4755) } else { c(p.dim) };
+        let drop_bg = c(p.accent).opacity(0.16);
+        let drop_path = track.path.clone();
+        let drop_folder = track.folder_key.clone();
+        let drop_folder_over = track.folder_key.clone();
+        let grip_id = format!("lib-track-grip-{row_id}");
         h_flex()
             .id(SharedString::from(format!("lib-track-{row_id}")))
             .mx(px(2.))
@@ -6303,6 +6315,18 @@ impl MomsoryApp {
                     })
                 },
             )
+            .on_drop::<LibraryTrackReorderDrag>(cx.listener(
+                move |this, drag: &LibraryTrackReorderDrag, window, cx| {
+                    this.move_library_track(drag, &drop_path, &drop_folder, window, cx);
+                },
+            ))
+            .drag_over::<LibraryTrackReorderDrag>(move |style, drag, _window, _cx| {
+                if drag.folder_key.eq_ignore_ascii_case(&drop_folder_over) {
+                    style.bg(drop_bg)
+                } else {
+                    style
+                }
+            })
             .child(
                 div()
                     .w(px(15.))
@@ -6345,6 +6369,7 @@ impl MomsoryApp {
                     .text_color(ink_dim)
                     .child(time),
             )
+            .child(self.library_track_grip(grip_id, track, cx))
             .into_any_element()
     }
 
@@ -6391,6 +6416,96 @@ impl MomsoryApp {
                 cx.notify();
             }
         }
+    }
+
+    fn library_track_grip(
+        &self,
+        grip_id: String,
+        track: &Track,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = *self.palette();
+        div()
+            .id(SharedString::from(grip_id))
+            .size(px(16.))
+            .h(px(18.))
+            .flex_none()
+            .rounded(px(5.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(CursorStyle::OpenHand)
+            .hover(|style| style.bg(c(p.cover_bg)))
+            .on_click(
+                cx.listener(|_this: &mut Self, _: &ClickEvent, _window, cx| {
+                    cx.stop_propagation();
+                }),
+            )
+            .on_drag(
+                LibraryTrackReorderDrag {
+                    path: track.path.clone(),
+                    folder_key: track.folder_key.clone(),
+                    label: track.title.clone(),
+                },
+                move |drag, _position, _window, cx| {
+                    cx.new(|_| {
+                        DragPreview::new(
+                            format!("↕ {}", drag.label),
+                            c(p.panel_alt),
+                            c(p.accent),
+                            c(p.text),
+                        )
+                    })
+                },
+            )
+            .child(
+                Icon::new(IconName::GripVertical)
+                    .size(px(11.))
+                    .text_color(c(p.dim)),
+            )
+            .into_any_element()
+    }
+
+    fn move_library_track(
+        &mut self,
+        drag: &LibraryTrackReorderDrag,
+        target_path: &str,
+        target_folder: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !drag.folder_key.eq_ignore_ascii_case(target_folder) {
+            return;
+        }
+        let order: Vec<String> = self
+            .state
+            .library_tracks
+            .iter()
+            .map(|track| track.path.clone())
+            .collect();
+        let Some(next) = reorder_path_order(&order, &drag.path, target_path) else {
+            return;
+        };
+        match self.core.set_library_track_order(next) {
+            Ok(()) => {
+                self.notice = Some(format!("트랙 순서 변경: {}", drag.label));
+                self.sync_from_state(window, cx);
+            }
+            Err(error) => self.notice = Some(format!("트랙 순서 변경 실패: {error}")),
+        }
+        cx.notify();
+    }
+
+    fn overwrite_smart_playlist(&mut self, name: &str, cx: &mut Context<Self>) {
+        let query = self.queue_query.trim().to_string();
+        match self.core.save_smart_playlist(name, &query) {
+            Ok(_) => {
+                self.state = self.core.state();
+                self.notice = Some(format!("스마트 재생목록 덮어씀: {name} ← {query}"));
+            }
+            Err(error) => self.notice = Some(error),
+        }
+        cx.notify();
     }
 
     fn library_folder_grip(&self, key: &str, label: &str, cx: &mut Context<Self>) -> AnyElement {
@@ -6849,6 +6964,10 @@ impl MomsoryApp {
                     let drag_path = track.path.clone();
                     let drag_label = track.title.clone();
                     let menu_track = track.clone();
+                    let drop_path = track.path.clone();
+                    let drop_folder = track.folder_key.clone();
+                    let drop_folder_over = track.folder_key.clone();
+                    let grip_id = format!("lib-thumb-track-grip-{row_id}");
                     let active =
                         current_path.is_some_and(|current| current == track.path.to_lowercase());
                     let (custom_bg, dark_ink) = self.track_row_custom(&track.id, active);
@@ -6903,6 +7022,26 @@ impl MomsoryApp {
                                     })
                                 },
                             )
+                            .on_drop::<LibraryTrackReorderDrag>(cx.listener(
+                                move |this, drag: &LibraryTrackReorderDrag, window, cx| {
+                                    this.move_library_track(
+                                        drag,
+                                        &drop_path,
+                                        &drop_folder,
+                                        window,
+                                        cx,
+                                    );
+                                },
+                            ))
+                            .drag_over::<LibraryTrackReorderDrag>(
+                                move |style, drag, _window, _cx| {
+                                    if drag.folder_key.eq_ignore_ascii_case(&drop_folder_over) {
+                                        style.bg(drop_bg)
+                                    } else {
+                                        style
+                                    }
+                                },
+                            )
                             .child(
                                 div()
                                     .w(px(13.))
@@ -6929,6 +7068,7 @@ impl MomsoryApp {
                                     .text_color(ink_dim)
                                     .child(format_time(track.duration_ms)),
                             )
+                            .child(self.library_track_grip(grip_id, track, cx))
                             .into_any_element(),
                     );
                 }
@@ -8410,6 +8550,34 @@ impl MomsoryApp {
                             .when(active, |el| {
                                 el.child(div().size(px(6.)).rounded_full().bg(c(p.accent)))
                             }),
+                    )
+                    .when(
+                        !active_query.is_empty() && item.query.trim() != active_query.as_str(),
+                        |el| {
+                            let name_overwrite = item.name.clone();
+                            el.child(
+                                div()
+                                    .id(SharedString::from(format!("smart-overwrite-{index}")))
+                                    .size(px(22.))
+                                    .flex_none()
+                                    .rounded(px(6.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .hover(|style| style.bg(c(p.cover_bg)))
+                                    .on_click(cx.listener(
+                                        move |this, _: &ClickEvent, _window, cx| {
+                                            this.overwrite_smart_playlist(&name_overwrite, cx);
+                                        },
+                                    ))
+                                    .child(
+                                        Icon::new(IconName::RotateCw)
+                                            .size(px(11.))
+                                            .text_color(c(p.accent)),
+                                    ),
+                            )
+                        },
                     )
                     .child(
                         div()
@@ -11571,6 +11739,25 @@ fn normalize_hex_input(value: &str) -> Option<String> {
     Some(format!("#{}", hex.to_ascii_lowercase()))
 }
 
+/// Moves `dragged` to the slot of `target` (same semantics as the queue's
+/// `move_track`: remove + insert at the target index). Case-insensitive paths;
+/// returns `None` when either path is missing or they are the same entry.
+fn reorder_path_order(order: &[String], dragged: &str, target: &str) -> Option<Vec<String>> {
+    let from = order
+        .iter()
+        .position(|path| path.eq_ignore_ascii_case(dragged))?;
+    let to = order
+        .iter()
+        .position(|path| path.eq_ignore_ascii_case(target))?;
+    if from == to {
+        return None;
+    }
+    let mut next = order.to_vec();
+    let item = next.remove(from);
+    next.insert(to, item);
+    Some(next)
+}
+
 fn unique_element_id(elements: &[Element], prefix: &str) -> String {
     for index in 1..10_000 {
         let candidate = format!("{prefix}-{index}");
@@ -11837,7 +12024,7 @@ mod tests {
         editor_parent_size, element_type_name, eq_preset_for, explorer_select_arg, find_element,
         find_element_mut, flatten_editor_elements, format_appearance_size, format_gain,
         format_param_value, group_reorder_swaps, move_element_in_z, normalize_hex_input,
-        parse_css_color, remove_element, rename_element, reorder_folder_order,
+        parse_css_color, remove_element, rename_element, reorder_folder_order, reorder_path_order,
         replacement_asset_src, scale_skin_preview, unique_element_id, unique_skin_copy_id,
         unique_skin_copy_name, valid_element_id,
     };
@@ -12354,5 +12541,28 @@ mod tests {
             let (scope, is_title) = appearance_target(key).expect("target");
             assert_eq!(appearance_color_key(scope, is_title), key);
         }
+    }
+    #[test]
+    fn reorder_path_order_moves_dragged_to_target_slot() {
+        let order = strings(&["A", "B", "C", "D"]);
+        assert_eq!(
+            reorder_path_order(&order, "A", "C"),
+            Some(strings(&["B", "C", "A", "D"]))
+        );
+        assert_eq!(
+            reorder_path_order(&order, "D", "B"),
+            Some(strings(&["A", "D", "B", "C"]))
+        );
+        assert_eq!(
+            reorder_path_order(&order, "B", "A"),
+            Some(strings(&["B", "A", "C", "D"]))
+        );
+        assert_eq!(
+            reorder_path_order(&order, "c", "b"),
+            Some(strings(&["A", "C", "B", "D"]))
+        );
+        assert_eq!(reorder_path_order(&order, "A", "A"), None);
+        assert_eq!(reorder_path_order(&order, "A", "Z"), None);
+        assert_eq!(reorder_path_order(&order, "Z", "A"), None);
     }
 }

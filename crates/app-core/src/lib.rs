@@ -729,6 +729,9 @@ struct Settings {
     /// Independent folder order for the library sidebar (not synced with the
     /// playlist queue / `track_order`).
     library_folder_order: Vec<String>,
+    /// Independent per-folder track order for the library sidebar (canonical
+    /// paths, not synced with the playlist queue / `track_order`).
+    library_track_order: Vec<String>,
 }
 
 impl Default for Settings {
@@ -769,6 +772,7 @@ impl Default for Settings {
             playlist_hidden: false,
             layout: None,
             library_folder_order: Vec::new(),
+            library_track_order: Vec::new(),
         }
     }
 }
@@ -1069,6 +1073,7 @@ impl AppCore {
                 tracks
             };
             let library = core.filter_library_exclusions(library);
+            let library = Self::sort_library_tracks(&library, &core.settings.library_track_order);
             core.queue = build_queue_tracks(
                 &library,
                 &core.settings.library_only_sources,
@@ -1128,6 +1133,19 @@ impl AppCore {
             let effective = core.effective_library_folder_order();
             if core.settings.library_folder_order != effective {
                 core.settings.library_folder_order = effective;
+                core.save_settings();
+            }
+        }
+        // Snapshot the effective per-folder library track order independently
+        // from the playlist queue's track_order.
+        if !core.library.is_empty() {
+            let effective: Vec<String> = core
+                .library
+                .iter()
+                .map(|track| track.path.clone())
+                .collect();
+            if core.settings.library_track_order != effective {
+                core.settings.library_track_order = effective;
                 core.save_settings();
             }
         }
@@ -2528,6 +2546,93 @@ impl AppCore {
         Ok(())
     }
 
+    /// Orders `library` per folder using the persisted flat `saved_order`
+    /// (canonical paths). Folder groups keep their first-seen order; tracks
+    /// listed in `saved_order` follow its positions and unseen tracks keep
+    /// their relative order after them.
+    fn sort_library_tracks(library: &[Track], saved_order: &[String]) -> Vec<Track> {
+        let positions: HashMap<String, usize> = saved_order
+            .iter()
+            .enumerate()
+            .map(|(index, path)| (path.to_lowercase(), index))
+            .collect();
+        let mut folder_order: Vec<String> = Vec::new();
+        let mut buckets: HashMap<String, Vec<Track>> = HashMap::new();
+        for track in library {
+            let key = track.folder_key.to_lowercase();
+            if !buckets.contains_key(&key) {
+                folder_order.push(key.clone());
+            }
+            buckets.entry(key).or_default().push(track.clone());
+        }
+        let mut sorted = Vec::with_capacity(library.len());
+        for key in folder_order {
+            let mut tracks = buckets.remove(&key).unwrap_or_default();
+            if !positions.is_empty() {
+                tracks.sort_by_key(|track| {
+                    positions
+                        .get(&track.path.to_lowercase())
+                        .copied()
+                        .unwrap_or(usize::MAX)
+                });
+            }
+            sorted.extend(tracks);
+        }
+        sorted
+    }
+
+    /// Effective library track order: canonical paths of all library tracks
+    /// after applying the persisted per-folder order (folder groups in catalog
+    /// order, unseen tracks appended at the end of their folder).
+    fn effective_library_track_order(&self) -> Vec<String> {
+        Self::sort_library_tracks(&self.library, &self.settings.library_track_order)
+            .into_iter()
+            .map(|track| track.path)
+            .collect()
+    }
+
+    /// Replaces the per-folder library track order without touching the
+    /// playlist queue or `trackOrder`. The order is a flat list of track paths
+    /// (only relative positions within one folder matter). Unknown or duplicate
+    /// paths are dropped and missing library tracks are appended at the end of
+    /// their folder in current library order.
+    pub fn set_library_track_order(&mut self, order: Vec<String>) -> Result<(), String> {
+        let previous = self.effective_library_track_order();
+        let mut next: Vec<String> = Vec::with_capacity(self.library.len());
+        for requested in order {
+            let trimmed = requested.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(track) = self
+                .library
+                .iter()
+                .find(|track| track.path.eq_ignore_ascii_case(trimmed))
+            {
+                if !next
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(&track.path))
+                {
+                    next.push(track.path.clone());
+                }
+            }
+        }
+        for path in previous {
+            if !next.iter().any(|existing| existing.eq_ignore_ascii_case(&path)) {
+                next.push(path);
+            }
+        }
+        if next == self.settings.library_track_order {
+            return Ok(());
+        }
+        self.settings.library_track_order = next;
+        let sorted = Self::sort_library_tracks(&self.library, &self.settings.library_track_order);
+        self.library = sorted;
+        self.state_dirty = true;
+        self.save_settings();
+        Ok(())
+    }
+
     /// Sets text sizes/colors and thumbnail scale for the library or playlist
     /// pane. Out-of-range values and invalid colors are normalized.
     pub fn set_appearance(
@@ -3234,6 +3339,7 @@ impl AppCore {
             tracks
         };
         let library = self.filter_library_exclusions(library);
+        let library = Self::sort_library_tracks(&library, &self.settings.library_track_order);
         let new_queue = build_queue_tracks(
             &library,
             &self.settings.library_only_sources,
@@ -3566,6 +3672,7 @@ impl AppCore {
             self.rescan_sources()
         } else {
             let tracks = self.filter_library_exclusions(tracks);
+            let tracks = Self::sort_library_tracks(&tracks, &self.settings.library_track_order);
             let library_changed = self.library != tracks;
             self.library = tracks;
             let new_queue = build_queue_tracks(
@@ -3955,6 +4062,8 @@ impl AppCore {
 
         let changed = added > 0 || removed > 0 || updated > 0 || library_changed;
         self.queue = new_queue;
+        let new_library =
+            Self::sort_library_tracks(&new_library, &self.settings.library_track_order);
         self.library = new_library;
         if !changed {
             return RescanSummary::default();
