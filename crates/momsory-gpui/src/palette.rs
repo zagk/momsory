@@ -21,11 +21,18 @@ pub struct Palette {
     pub about: &'static str,
     pub tags: &'static [&'static str],
     pub mode: &'static str,
-    /// UI font family from the theme's `fonts.ui` (empty = built-in default).
+    /// Resolved UI font family (first available entry of `font_ui_stack`;
+    /// empty = built-in default). [`resolve_palette_fonts`] fills this in.
     pub font_ui: &'static str,
-    /// Monospace font family from the theme's `fonts.mono` (defaults to
-    /// [`DEFAULT_FONT_MONO`]).
+    /// Resolved monospace font family (first available entry of
+    /// `font_mono_stack`; defaults to [`DEFAULT_FONT_MONO`]).
     pub font_mono: &'static str,
+    /// Requested UI font stack from `fonts.ui` (first = preferred family;
+    /// empty = built-in default). Kept for export even when a later entry is
+    /// the one that resolves on this machine.
+    pub font_ui_stack: &'static [&'static str],
+    /// Requested monospace font stack from `fonts.mono` (empty = default).
+    pub font_mono_stack: &'static [&'static str],
     pub bg: u32,
     pub panel: u32,
     pub panel_alt: u32,
@@ -84,30 +91,78 @@ struct ThemeFile {
     colors: ThemeColorsFile,
 }
 
-/// Optional font tokens: `{ "ui": "Inter", "mono": "JetBrains Mono" }`.
+/// Optional font tokens: `{ "ui": "Inter", "mono": "JetBrains Mono" }`, or a
+/// fallback stack such as `"ui": ["Inter", "Segoe UI", "Malgun Gothic"]`
+/// (1–4 families, first one available on this machine wins).
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ThemeFontsFile {
     #[serde(default)]
-    ui: Option<String>,
+    ui: Option<serde_json::Value>,
     #[serde(default)]
-    mono: Option<String>,
+    mono: Option<serde_json::Value>,
 }
 
 /// Default monospace family used by the prototype chrome.
 pub const DEFAULT_FONT_MONO: &str = "Cascadia Mono";
 /// Empty `font_ui` means "use the gpui-kit / OS default UI font".
 pub const DEFAULT_FONT_UI: &str = "";
+/// Maximum number of families in one `fonts.ui` / `fonts.mono` stack.
+pub const MAX_FONT_STACK: usize = 4;
+/// Family name that cannot exist, used to probe what the text system returns
+/// for a missing font.
+pub const MISSING_FONT_PROBE: &str = "momsory-font-probe-not-installed";
+/// Largest `theme.json` accepted from a theme bundle folder.
+pub const MAX_THEME_FILE_BYTES: u64 = 64 * 1024;
 
-/// Validates an optional `fonts.ui` / `fonts.mono` family name (1–48 chars of
-/// letters, digits, spaces, `-`, `_`, `.`; no leading/trailing `.` or `-`).
-fn validate_font_family(
-    value: &Option<String>,
+/// Parses `fonts.ui` / `fonts.mono`: either one family name or an array of
+/// 1–`MAX_FONT_STACK` names (trimmed, deduplicated, order preserved).
+fn parse_font_stack(
+    value: &Option<serde_json::Value>,
     field: &str,
-) -> Result<Option<&'static str>, String> {
-    let Some(raw) = value else {
-        return Ok(None);
+) -> Result<Vec<&'static str>, String> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
     };
+    let raw: Vec<&str> = match value {
+        serde_json::Value::String(name) => vec![name.as_str()],
+        serde_json::Value::Array(items) => {
+            if items.is_empty() || items.len() > MAX_FONT_STACK {
+                return Err(format!(
+                    "`{field}` must list 1-{MAX_FONT_STACK} font families (omit the field to use the default)"
+                ));
+            }
+            let mut names = Vec::with_capacity(items.len());
+            for item in items {
+                let Some(name) = item.as_str() else {
+                    return Err(format!(
+                        "`{field}` must be a font family name or a list of family names (got {item})"
+                    ));
+                };
+                names.push(name);
+            }
+            names
+        }
+        other => {
+            return Err(format!(
+                "`{field}` must be a font family name or a list of 1-{MAX_FONT_STACK} family names (got {other})"
+            ));
+        }
+    };
+    let mut stack: Vec<&'static str> = Vec::with_capacity(raw.len());
+    for name in raw {
+        let family = validate_font_family(name, field)?;
+        if !stack.contains(&family) {
+            stack.push(family);
+        }
+    }
+    Ok(stack)
+}
+
+/// Validates one `fonts.ui` / `fonts.mono` family name (1–48 chars of letters,
+/// digits, spaces, `-`, `_`, `.`; no leading/trailing `.` or `-`) and returns
+/// it trimmed as a `'static` string.
+fn validate_font_family(raw: &str, field: &str) -> Result<&'static str, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(format!(
@@ -132,7 +187,7 @@ fn validate_font_family(
             "`{field}` may only contain letters, digits, spaces, '-', '_' and '.' (got '{trimmed}')"
         ));
     }
-    Ok(Some(leak(trimmed.to_string())))
+    Ok(leak(trimmed.to_string()))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -181,7 +236,7 @@ fn leak(value: String) -> &'static str {
     Box::leak(value.into_boxed_str())
 }
 
-fn is_kebab_id(id: &str) -> bool {
+pub(crate) fn is_kebab_id(id: &str) -> bool {
     (2..=64).contains(&id.len())
         && id
             .bytes()
@@ -267,9 +322,17 @@ fn parse_theme(source: &str, id_hint: &str) -> Result<Palette, String> {
     let glow = optional(&colors.glow, "glow")?.unwrap_or(accent);
 
     let tags: Vec<&'static str> = file.tags.iter().map(|tag| leak(tag.clone())).collect();
-    let font_ui = validate_font_family(&file.fonts.ui, "fonts.ui")?.unwrap_or(DEFAULT_FONT_UI);
-    let font_mono =
-        validate_font_family(&file.fonts.mono, "fonts.mono")?.unwrap_or(DEFAULT_FONT_MONO);
+    let font_ui_stack = parse_font_stack(&file.fonts.ui, "fonts.ui")?;
+    let font_mono_stack = parse_font_stack(&file.fonts.mono, "fonts.mono")?;
+    // Until `resolve_palette_fonts` runs, the first requested family is the
+    // primary one (built-in defaults when the stack is empty).
+    let font_ui = font_ui_stack.first().copied().unwrap_or(DEFAULT_FONT_UI);
+    let font_mono = font_mono_stack
+        .first()
+        .copied()
+        .unwrap_or(DEFAULT_FONT_MONO);
+    let font_ui_stack: &'static [&'static str] = Box::leak(font_ui_stack.into_boxed_slice());
+    let font_mono_stack: &'static [&'static str] = Box::leak(font_mono_stack.into_boxed_slice());
     Ok(Palette {
         id: leak(id_hint.to_string()),
         name: leak(name.to_string()),
@@ -279,6 +342,8 @@ fn parse_theme(source: &str, id_hint: &str) -> Result<Palette, String> {
         mode,
         font_ui,
         font_mono,
+        font_ui_stack,
+        font_mono_stack,
         bg,
         panel,
         panel_alt,
@@ -296,8 +361,38 @@ fn parse_theme(source: &str, id_hint: &str) -> Result<Palette, String> {
     })
 }
 
-/// Loads the embedded themes followed by `<user_dir>/*.json` (sorted, invalid
-/// files reported as warnings and skipped). The first theme is the default.
+/// Picks the first family of `stack` that `is_available` accepts (installed
+/// system fonts and registered bundle fonts both count). `None` when the
+/// stack is empty or nothing in it can be resolved.
+pub fn resolve_font_stack(
+    stack: &'static [&'static str],
+    mut is_available: impl FnMut(&str) -> bool,
+) -> Option<&'static str> {
+    stack.iter().copied().find(|family| is_available(family))
+}
+
+/// Returns `palette` with `font_ui` / `font_mono` resolved to the first
+/// available family of each requested stack, falling back to the built-in
+/// defaults when no entry can be resolved. The stacks themselves are kept so
+/// exported JSON still lists every requested family.
+pub fn resolve_palette_fonts(
+    palette: &Palette,
+    mut is_available: impl FnMut(&str) -> bool,
+) -> Palette {
+    Palette {
+        font_ui: resolve_font_stack(palette.font_ui_stack, &mut is_available)
+            .unwrap_or(DEFAULT_FONT_UI),
+        font_mono: resolve_font_stack(palette.font_mono_stack, &mut is_available)
+            .unwrap_or(DEFAULT_FONT_MONO),
+        ..*palette
+    }
+}
+
+/// Loads the embedded themes followed by user themes from `user_dir`:
+/// `<user_dir>/*.json` files and `<user_dir>/<id>/theme.json` bundle folders
+/// (sorted; invalid files are reported as warnings and skipped). Bundled
+/// fonts, when present, live in `<user_dir>/<id>/fonts/` (see
+/// `font_bundles`). The first theme is the default.
 pub fn load_themes(user_dir: Option<&Path>) -> ThemeLibrary {
     let mut library = ThemeLibrary {
         themes: Vec::new(),
@@ -345,6 +440,63 @@ pub fn load_themes(user_dir: Option<&Path>) -> ThemeLibrary {
             }
             match fs::read_to_string(&path) {
                 Ok(source) => match parse_theme(&source, &stem) {
+                    Ok(theme) => library.themes.push(theme),
+                    Err(error) => library.warnings.push(format!("{label}: {error}")),
+                },
+                Err(error) => library
+                    .warnings
+                    .push(format!("{label}: 파일을 읽을 수 없습니다 ({error})")),
+            }
+        }
+        // Theme bundle folders: `<user_dir>/<id>/theme.json`. `<id>.json`
+        // wins when both exist for the same id.
+        let mut folders: Vec<_> = fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.is_dir()
+                    && path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(is_kebab_id)
+                    && path.join("theme.json").is_file()
+            })
+            .collect();
+        folders.sort();
+        for folder in folders {
+            let id = folder
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("")
+                .to_string();
+            let label = format!("{id}/theme.json");
+            if library.themes.iter().any(|theme| theme.id == id) {
+                library
+                    .warnings
+                    .push(format!("{label}: 테마 id '{id}'가 이미 있습니다 — 건너뜀"));
+                continue;
+            }
+            let path = folder.join("theme.json");
+            match fs::metadata(&path) {
+                Ok(metadata) if metadata.len() > MAX_THEME_FILE_BYTES => {
+                    library.warnings.push(format!(
+                        "{label}: 파일이 너무 큽니다 ({}바이트 > 최대 {MAX_THEME_FILE_BYTES}바이트)",
+                        metadata.len()
+                    ));
+                    continue;
+                }
+                Err(error) => {
+                    library
+                        .warnings
+                        .push(format!("{label}: 파일을 읽을 수 없습니다 ({error})"));
+                    continue;
+                }
+                Ok(_) => {}
+            }
+            match fs::read_to_string(&path) {
+                Ok(source) => match parse_theme(&source, &id) {
                     Ok(theme) => library.themes.push(theme),
                     Err(error) => library.warnings.push(format!("{label}: {error}")),
                 },
@@ -874,8 +1026,9 @@ pub fn mix_palettes_custom(
             MixPartMode::Accent => accent.mode,
             _ => base.mode,
         },
-        // Fonts are never blended: Accent borrows the Accent theme's fonts,
-        // Blend/Base keep the Base theme's fonts.
+        // Fonts are never blended: Accent borrows the Accent theme's fonts
+        // (whole stacks, so exports keep the fallbacks), Blend/Base keep the
+        // Base theme's fonts.
         font_ui: match parts.fonts {
             MixPartMode::Accent => accent.font_ui,
             _ => base.font_ui,
@@ -883,6 +1036,14 @@ pub fn mix_palettes_custom(
         font_mono: match parts.fonts {
             MixPartMode::Accent => accent.font_mono,
             _ => base.font_mono,
+        },
+        font_ui_stack: match parts.fonts {
+            MixPartMode::Accent => accent.font_ui_stack,
+            _ => base.font_ui_stack,
+        },
+        font_mono_stack: match parts.fonts {
+            MixPartMode::Accent => accent.font_mono_stack,
+            _ => base.font_mono_stack,
         },
         bg: blend_color(base.bg, accent.bg, ts),
         panel: blend_color(base.panel, accent.panel, ts),
@@ -937,13 +1098,22 @@ pub fn theme_to_json(palette: &Palette) -> String {
             "glow": color_hex(palette.glow)
         }
     });
-    if palette.font_ui != DEFAULT_FONT_UI || palette.font_mono != DEFAULT_FONT_MONO {
-        let mut fonts = serde_json::Map::new();
-        if palette.font_ui != DEFAULT_FONT_UI {
-            fonts.insert("ui".to_string(), serde_json::json!(palette.font_ui));
+    // Export the requested stacks (not the machine-resolved families): a
+    // single family stays a string, a fallback stack becomes an array.
+    let stack_json = |stack: &[&str]| -> serde_json::Value {
+        if stack.len() == 1 {
+            serde_json::Value::String(stack[0].to_string())
+        } else {
+            serde_json::json!(stack)
         }
-        if palette.font_mono != DEFAULT_FONT_MONO {
-            fonts.insert("mono".to_string(), serde_json::json!(palette.font_mono));
+    };
+    if !palette.font_ui_stack.is_empty() || !palette.font_mono_stack.is_empty() {
+        let mut fonts = serde_json::Map::new();
+        if !palette.font_ui_stack.is_empty() {
+            fonts.insert("ui".to_string(), stack_json(palette.font_ui_stack));
+        }
+        if !palette.font_mono_stack.is_empty() {
+            fonts.insert("mono".to_string(), stack_json(palette.font_mono_stack));
         }
         json["fonts"] = serde_json::Value::Object(fonts);
     }
@@ -2001,5 +2171,218 @@ mod tests {
             parts.summary()
         );
         assert!(!MixParts::default().summary().contains("폰트"));
+    }
+
+    #[test]
+    fn font_stacks_parse_validate_resolve_export_and_mix() {
+        let base_theme = |name: &str, fonts: &str| {
+            format!(
+                r##"{{
+  "momsory": "theme",
+  "version": 1,
+  "name": "{name}",
+  "colors": {{ "bg": "#101418", "panel": "#171d24", "text": "#eef2f6", "accent": "#ffa42b" }}{fonts}
+}}"##
+            )
+        };
+        // A stack: the first entry is the primary family until resolution,
+        // the whole list is kept for export, duplicates/whitespace are cleaned.
+        let stacked = parse_theme(
+            &base_theme(
+                "Stacked Theme",
+                r#", "fonts": { "ui": [" Missing Sans ", "Segoe UI", "Segoe UI", "Malgun Gothic"], "mono": ["Hack", "Consolas"] }"#,
+            ),
+            "stacked-theme",
+        )
+        .unwrap();
+        assert_eq!(
+            stacked.font_ui_stack,
+            ["Missing Sans", "Segoe UI", "Malgun Gothic"]
+        );
+        assert_eq!(stacked.font_ui, "Missing Sans");
+        assert_eq!(stacked.font_mono_stack, ["Hack", "Consolas"]);
+        assert_eq!(stacked.font_mono, "Hack");
+        let exported = theme_to_json(&stacked);
+        let json: serde_json::Value = serde_json::from_str(&exported).unwrap();
+        assert_eq!(
+            json["fonts"]["ui"],
+            serde_json::json!(["Missing Sans", "Segoe UI", "Malgun Gothic"])
+        );
+        assert_eq!(
+            json["fonts"]["mono"],
+            serde_json::json!(["Hack", "Consolas"])
+        );
+        let roundtrip = parse_theme(&exported, "stacked-theme").unwrap();
+        assert_eq!(roundtrip.font_ui_stack, stacked.font_ui_stack);
+        assert_eq!(roundtrip.font_mono_stack, stacked.font_mono_stack);
+
+        // A one-element stack is the same as a plain string and exports as one.
+        let single = parse_theme(
+            &base_theme("Single Stack", r#", "fonts": { "ui": ["Inter"] }"#),
+            "single-stack",
+        )
+        .unwrap();
+        assert_eq!(single.font_ui_stack, ["Inter"]);
+        let json: serde_json::Value = serde_json::from_str(&theme_to_json(&single)).unwrap();
+        assert_eq!(json["fonts"]["ui"], "Inter");
+        assert!(json["fonts"].get("mono").is_none());
+
+        // Resolution: first available family wins; defaults when none is.
+        let resolved = resolve_palette_fonts(&stacked, |family| {
+            family == "Segoe UI" || family == "Consolas"
+        });
+        assert_eq!(resolved.font_ui, "Segoe UI");
+        assert_eq!(resolved.font_mono, "Consolas");
+        assert_eq!(
+            resolved.font_ui_stack, stacked.font_ui_stack,
+            "stacks survive resolution"
+        );
+        assert_eq!(resolved.font_mono_stack, stacked.font_mono_stack);
+        // Export after resolution still lists the requested stack.
+        let json: serde_json::Value = serde_json::from_str(&theme_to_json(&resolved)).unwrap();
+        assert_eq!(
+            json["fonts"]["ui"],
+            serde_json::json!(["Missing Sans", "Segoe UI", "Malgun Gothic"])
+        );
+        let unresolved = resolve_palette_fonts(&stacked, |_| false);
+        assert_eq!(unresolved.font_ui, super::DEFAULT_FONT_UI);
+        assert_eq!(unresolved.font_mono, super::DEFAULT_FONT_MONO);
+        let plain = parse_theme(&base_theme("Plain", ""), "plain-theme").unwrap();
+        let plain_resolved = resolve_palette_fonts(&plain, |_| true);
+        assert_eq!(plain_resolved.font_ui, super::DEFAULT_FONT_UI);
+        assert_eq!(plain_resolved.font_mono, super::DEFAULT_FONT_MONO);
+        assert_eq!(
+            super::resolve_font_stack(&["A", "B", "C"], |family| family == "B" || family == "C"),
+            Some("B")
+        );
+        assert_eq!(super::resolve_font_stack(&[], |_| true), None);
+        assert_eq!(super::resolve_font_stack(&["A", "B"], |_| false), None);
+
+        // Invalid stacks are rejected with messages naming the field.
+        let five = r#", "fonts": { "ui": ["A1", "A2", "A3", "A4", "A5"] }"#;
+        for (fonts, needle) in [
+            (r#", "fonts": { "ui": [] }"#, "fonts.ui"),
+            (five, "1-4"),
+            (r#", "fonts": { "mono": ["Hack", 5] }"#, "fonts.mono"),
+            (r#", "fonts": { "ui": 7 }"#, "fonts.ui"),
+            (r#", "fonts": { "ui": ["Inter", ""] }"#, "fonts.ui"),
+            (
+                r#", "fonts": { "mono": ["Hack", "Bad;Mono"] }"#,
+                "fonts.mono",
+            ),
+        ] {
+            let error = parse_theme(&base_theme("Bad Stack", fonts), "bad-stack").unwrap_err();
+            assert!(error.contains(needle), "fonts={fonts}: {error}");
+        }
+
+        // Mix keeps whole stacks: Base fonts by default, Accent fonts when the
+        // fonts part is pinned to Accent.
+        let accent = parse_theme(
+            &base_theme("Accent Stack", r#", "fonts": { "mono": "JetBrains Mono" }"#),
+            "accent-stack",
+        )
+        .unwrap();
+        let blended = mix_palettes_with_parts(&plain, &accent, 0.5, MixParts::default());
+        assert!(blended.font_ui_stack.is_empty());
+        assert!(blended.font_mono_stack.is_empty());
+        assert_eq!(blended.font_mono, "Cascadia Mono");
+        let from_accent = mix_palettes_with_parts(
+            &plain,
+            &accent,
+            0.5,
+            MixParts {
+                fonts: MixPartMode::Accent,
+                ..MixParts::default()
+            },
+        );
+        assert_eq!(from_accent.font_mono_stack, ["JetBrains Mono"]);
+        let from_base = mix_palettes_with_parts(
+            &stacked,
+            &accent,
+            0.5,
+            MixParts {
+                fonts: MixPartMode::Base,
+                ..MixParts::default()
+            },
+        );
+        assert_eq!(from_base.font_ui_stack, stacked.font_ui_stack);
+        assert_eq!(from_base.font_mono_stack, stacked.font_mono_stack);
+    }
+
+    #[test]
+    fn load_themes_reads_bundle_folders_and_reports_duplicates() {
+        let dir =
+            std::env::temp_dir().join(format!("momsory-theme-bundle-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("folder-theme").join("fonts")).unwrap();
+        fs::create_dir_all(dir.join("dup-theme")).unwrap();
+        fs::write(
+            dir.join("folder-theme").join("theme.json"),
+            r##"{ "momsory": "theme", "version": 1, "name": "Folder Theme", "fonts": { "ui": ["Tuffy", "Georgia"] }, "colors": { "bg": "#101010", "panel": "#1a1a1a", "text": "#f5f5f5", "accent": "#ff8800" } }"##,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("dup-theme.json"),
+            r##"{ "momsory": "theme", "version": 1, "name": "Plain Dup", "colors": { "bg": "#101010", "panel": "#1a1a1a", "text": "#f5f5f5", "accent": "#ff8800" } }"##,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("dup-theme").join("theme.json"),
+            r##"{ "momsory": "theme", "version": 1, "name": "Folder Dup", "colors": { "bg": "#101010", "panel": "#1a1a1a", "text": "#f5f5f5", "accent": "#ff8800" } }"##,
+        )
+        .unwrap();
+        // Folders without theme.json (cache, fonts, plugins) and folders with
+        // invalid ids are ignored.
+        fs::create_dir_all(dir.join("theme-gallery")).unwrap();
+        fs::create_dir_all(dir.join("Not_A_Theme")).unwrap();
+        fs::write(dir.join("Not_A_Theme").join("theme.json"), "{}").unwrap();
+        // An oversized theme.json is skipped with a warning.
+        fs::create_dir_all(dir.join("huge-theme")).unwrap();
+        fs::write(
+            dir.join("huge-theme").join("theme.json"),
+            "x".repeat(super::MAX_THEME_FILE_BYTES as usize + 1),
+        )
+        .unwrap();
+
+        let library = load_themes(Some(&dir));
+        let folder = library
+            .themes
+            .iter()
+            .find(|theme| theme.id == "folder-theme")
+            .expect("folder theme");
+        assert_eq!(folder.name, "Folder Theme");
+        assert_eq!(folder.font_ui_stack, ["Tuffy", "Georgia"]);
+        let dups: Vec<_> = library
+            .themes
+            .iter()
+            .filter(|theme| theme.id == "dup-theme")
+            .collect();
+        assert_eq!(dups.len(), 1);
+        assert_eq!(
+            dups[0].name, "Plain Dup",
+            "<id>.json wins over <id>/theme.json"
+        );
+        assert!(
+            !library
+                .themes
+                .iter()
+                .any(|theme| theme.id == "huge-theme" || theme.id == "Not_A_Theme")
+        );
+        assert!(
+            library
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("dup-theme/theme.json") && warning.contains("이미")),
+            "{:?}",
+            library.warnings
+        );
+        assert!(
+            library.warnings.iter().any(|warning| {
+                warning.contains("huge-theme/theme.json") && warning.contains("너무 큽니다")
+            }),
+            "{:?}",
+            library.warnings
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

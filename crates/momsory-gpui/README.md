@@ -353,15 +353,29 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
   covered by code review/compile rather than automated key injection.
 - Glint-style market surfaces:
   - **Theme Gallery**: `themes/*.json` files (5 embedded built-ins, embedded with
-    `include_str!`) plus user themes in `<config dir>/themes/*.json` and
-    reloaded from the gallery ("테마 새로고침"). Live **Try on** / **Keep it** /
-    **Take it off** flow; kept theme persists in `<config dir>/gpui-state.json`
-    (`activeTheme`) and is restored on restart. Applying a theme recolors both
-    the custom UI and `gpui-kit` semantic colors and applies its optional
-    **font tokens** (`fonts.ui` → root UI font + `gpui-kit` `font_family`,
-    `fonts.mono` → mono labels + `mono_font_family`; defaults: `Segoe UI`
-    for the app chrome / `.SystemUIFont` for gpui-kit and `Cascadia Mono` for
-    mono). A theme needs only `bg`, `panel`, `text`, `accent` — the remaining
+    `include_str!`) plus user themes in `<config dir>/themes/*.json` or as
+    bundle folders `<config dir>/themes/<id>/theme.json` (both reloaded from
+    the gallery, "테마 새로고침"; `<id>.json` wins when both exist for the same
+    id, oversized `theme.json` is skipped with a warning). Live **Try on** /
+    **Keep it** / **Take it off** flow; kept theme persists in
+    `<config dir>/gpui-state.json` (`activeTheme`) and is restored on restart.
+    Applying a theme recolors both the custom UI and `gpui-kit` semantic
+    colors and applies its optional **font tokens** (`fonts.ui` → root UI font
+    + `gpui-kit` `font_family`, `fonts.mono` → mono labels + `mono_font_family`;
+    defaults: `Segoe UI` for the app chrome / `.SystemUIFont` for gpui-kit and
+    `Cascadia Mono` for mono). Each token is a family name or a **fallback
+    stack** of 1–4 names: the first family the machine can resolve (installed
+    system font or bundled theme font) becomes the primary; later entries are
+    used only when earlier ones are missing, and when nothing is available the
+    default is used. **Font bundles**: `<config dir>/themes/<id>/fonts/*.ttf` /
+    `*.otf` (also for the `<id>/theme.json` folder layout; ≤ 8 files, ≤ 8 MiB
+    each, ≤ 16 MiB total) are registered with GPUI's text system
+    (`TextSystem::add_fonts`, one file per call) when themes load, so a theme
+    can name fonts that are not installed system-wide. Theme cards show
+    `· 번들 폰트 N개` when registered bundle fonts exist; a broken bundle or a
+    rejected font becomes a theme warning (footer) and never blocks other
+    themes/fonts; deleting a user theme removes its JSON and its `<id>/` bundle
+    folder. A theme needs only `bg`, `panel`, `text`, `accent` — the remaining
     10 colors (panelAlt, border, muted, accentAlt, control, …) are derived and
     mixed automatically (`ember-slate.json` exercises this). Extra gallery
     tools:
@@ -703,9 +717,13 @@ cover-heavy libraries.
   section has no pagination, category filter, search or download counts, only
   one index/theme request runs at a time (WinHTTP timeouts 2.5–6 s; there is
   no cancel button), and previews depend on the index's optional `preview`
-  colors (the theme file itself is only parsed after download). Theme `fonts`
-  are system font family names only (no bundled font files, fallback stacks or
-  per-element font-size mixing) and remote `preview` colors do not show fonts
+  colors (the theme file itself is only parsed after download). Theme font
+  stacks are resolved by GPUI (`resolve_font` + `add_fonts`), so `gpui-kit`
+  widgets (buttons, inputs, sliders) use only the resolved primary family
+  without a per-glyph fallback cascade; font bundles accept TTF/OTF only (no
+  WOFF/WOFF2/TTC), are registered process-wide (fonts of a deleted theme stay
+  registered until restart), and remote `preview` colors do not show fonts.
+  Per-element font-size mixing is not implemented
 - Remote plugin market extras: the `momsory-plugins` GitHub Pages index is not
   hosted yet (default URL is a placeholder; tested against a local server via
   `MOMSORY_GPUI_PLUGIN_INDEX`); packages are verified by SHA-256 only (no
@@ -724,13 +742,34 @@ window: app chrome, player card, fonts, corners, backgrounds and optional
 motion. A theme only needs `bg`, `panel`, `text` and `accent`; missing colors
 are derived by mixing (like Glint's theme files). Optional **font tokens**
 are a `fonts` object: `{ "fonts": { "ui": "Georgia", "mono": "Consolas" } }`
-(both keys optional; omitted `ui` uses the app default `Segoe UI`, omitted
-`mono` uses `Cascadia Mono`). Family names are 1–48 characters of letters,
-digits, spaces, `-`, `_`, `.`, cannot start/end with `.` or `-`, and must be
-installed on the system (no bundled font files / fallback stacks yet).
+or a **fallback stack** `{ "fonts": { "ui": ["Inter", "Segoe UI",
+"Malgun Gothic"], "mono": ["JetBrains Mono", "Consolas"] } }` (both keys
+optional; omitted `ui` uses the app default `Segoe UI`, omitted `mono` uses
+`Cascadia Mono`). Each entry is 1–48 characters of letters, digits, spaces,
+`-`, `_`, `.` and cannot start/end with `.` or `-`; a stack lists 1–4 entries
+(trimmed, duplicates dropped, anything else rejected with a `fonts.ui` /
+`fonts.mono` error). `palette::resolve_palette_fonts` picks the first family
+of each stack that GPUI's text system can resolve (an installed font or a
+bundled theme font), so a theme written for a font the user does not have
+falls through to the next entry (or to the default); the requested stack is
+kept for export.
+
+**Font bundles** let a theme ship its own fonts: put `*.ttf` / `*.otf` files
+in `<config dir>/themes/<id>/fonts/` (works for `<id>.json` and for
+`<id>/theme.json` bundle folders; ≤ 8 files, ≤ 8 MiB per file, ≤ 16 MiB
+total; hidden entries, sub-folders, symlinks and other extensions are
+ignored, empty files skipped). They are registered with GPUI's text system at
+startup and on every theme reload. The remote theme index can ship the same
+bundle with an optional `fonts` array per entry:
+`{ "file": "themes/aurora/Inter-Regular.ttf", "sha256": "…" }` (`file`
+resolved like the theme `file`, SHA-256 optional, `.ttf`/`.otf` only, ≤ 8
+entries) — all fonts are downloaded and verified before anything is written,
+installed to `<themes>/<id>/fonts/` (stale fonts of a previous bundle are
+removed; reinstalling a theme without `fonts` drops the bundle folder), and a
+failed font download or hash mismatch leaves the installed theme untouched.
 `theme_to_json` (JSON button / 파일 저장 / Mix Keep it) writes `fonts` only
-when a value differs from the defaults, and the theme parser accepts the
-round-tripped JSON.
+for keys that were specified (a single family as a string, a stack as an
+array), and the theme parser accepts the round-tripped JSON.
 
 Built-ins live in `crates/momsory-gpui/themes/*.json`; user themes go in
 `<config dir>/themes/<id>.json` (the file name is the theme id). The full
@@ -871,5 +910,6 @@ permissions and screenshots before install.
    `momsory-plugins` GitHub Pages indexes and point the gallery/market default
    URLs at them; add minisign signatures for plugin packages.
 2. A real NSIS installer E2E run for the updater.
-3. Theme font bundles / fallback stacks (system font tokens and Mix font
-   selection are implemented).
+3. Per-element font-size mixing in the Mix panel and WOFF2 / variable-font
+   axis support for bundled theme fonts (font stacks + TTF/OTF bundles are
+   implemented).

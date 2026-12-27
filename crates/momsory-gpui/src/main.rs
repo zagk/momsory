@@ -12,6 +12,7 @@
 #![recursion_limit = "512"]
 
 mod autostart;
+mod font_bundles;
 mod palette;
 mod remote_plugins;
 mod remote_themes;

@@ -27,10 +27,11 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::font_bundles::{self, FontBundleRegistry};
 use crate::palette::{
-    MIX_SLOT_KEYS, MixOverrides, MixPartMode, MixParts, Palette, apply_to_gpui_kit, color as c,
-    import_theme_json, is_builtin_theme, load_themes, mix_palettes_custom, mix_slot_get,
-    relative_luminance, theme_to_json,
+    MISSING_FONT_PROBE, MIX_SLOT_KEYS, MixOverrides, MixPartMode, MixParts, Palette,
+    apply_to_gpui_kit, color as c, import_theme_json, is_builtin_theme, load_themes,
+    mix_palettes_custom, mix_slot_get, relative_luminance, resolve_palette_fonts, theme_to_json,
 };
 use crate::remote_plugins::{self, RemotePluginEntry};
 use crate::remote_themes::{self, RemoteThemeEntry, RemoteThemePreview, ThemeIndex};
@@ -367,6 +368,10 @@ pub struct MomsoryApp {
     collapsed_library: BTreeSet<String>,
     collapsed_queue: BTreeSet<String>,
     themes: Vec<Palette>,
+    /// Bundled theme font files already handed to GPUI's text system.
+    font_registry: FontBundleRegistry,
+    /// Number of bundled font files per user theme id (`<themes>/<id>/fonts/`).
+    theme_bundle_fonts: BTreeMap<String, usize>,
     theme_idx: usize,
     saved_theme_idx: usize,
     saved_theme_id: String,
@@ -433,9 +438,16 @@ impl MomsoryApp {
         });
         let _ = fs::create_dir_all(&themes_dir);
         let crate::palette::ThemeLibrary {
-            themes,
-            warnings: theme_warnings,
+            mut themes,
+            warnings: mut theme_warnings,
         } = load_themes(Some(&themes_dir));
+        // Register bundled theme fonts first so the stack resolution below
+        // can pick families that only exist inside a theme bundle.
+        let mut font_registry = FontBundleRegistry::default();
+        let (_, theme_bundle_fonts, bundle_warnings) =
+            register_theme_bundle_fonts(cx, &themes, &themes_dir, &mut font_registry);
+        theme_warnings.extend(bundle_warnings);
+        resolve_theme_fonts(cx, &mut themes);
         let saved = fs::read_to_string(&state_path)
             .ok()
             .and_then(|text| serde_json::from_str::<PrototypeState>(&text).ok())
@@ -893,6 +905,8 @@ impl MomsoryApp {
             collapsed_library: BTreeSet::new(),
             collapsed_queue: BTreeSet::new(),
             themes,
+            font_registry,
+            theme_bundle_fonts,
             remote_gallery,
             remote_plugins,
             plugin_confirm_delete: None,
@@ -1743,13 +1757,21 @@ impl MomsoryApp {
             .map(str::to_string)
             .unwrap_or_else(|| self.palette().id.to_string());
         let mut library = load_themes(Some(&self.themes_dir));
-        let warnings = std::mem::take(&mut library.warnings);
-        if library.themes.is_empty() {
+        let mut warnings = std::mem::take(&mut library.warnings);
+        let mut themes = std::mem::take(&mut library.themes);
+        // New bundle folders (installed / imported / dropped in by hand) are
+        // registered before resolving stacks, so their families are visible.
+        let (_, theme_bundle_fonts, bundle_warnings) =
+            register_theme_bundle_fonts(cx, &themes, &self.themes_dir, &mut self.font_registry);
+        warnings.extend(bundle_warnings);
+        if themes.is_empty() {
             self.notice = Some("테마를 불러오지 못했습니다".to_string());
             cx.notify();
             return;
         }
-        self.themes = library.themes;
+        resolve_theme_fonts(cx, &mut themes);
+        self.themes = themes;
+        self.theme_bundle_fonts = theme_bundle_fonts;
         self.saved_theme_idx = self
             .themes
             .iter()
@@ -2091,8 +2113,25 @@ impl MomsoryApp {
         }
         self.theme_confirm_delete = None;
         let path = self.themes_dir.join(format!("{id}.json"));
-        match fs::remove_file(&path) {
+        let bundle_dir = self.themes_dir.join(&id);
+        // `<id>.json` (optionally with a sidecar `<id>/fonts/` bundle) or a
+        // `<id>/theme.json` bundle folder: remove whichever exists and drop
+        // the bundle folder with it.
+        let result = if path.is_file() {
+            fs::remove_file(&path)
+        } else if bundle_dir.join("theme.json").is_file() {
+            fs::remove_dir_all(&bundle_dir)
+        } else {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "테마 파일이 없습니다",
+            ))
+        };
+        match result {
             Ok(()) => {
+                if bundle_dir.is_dir() {
+                    let _ = fs::remove_dir_all(&bundle_dir);
+                }
                 let was_saved = self.saved_theme_id == id;
                 let was_active = self.theme_mix_preview.is_none() && self.palette().id == id;
                 self.theme_mix_preview = None;
@@ -2228,8 +2267,14 @@ impl MomsoryApp {
                     let active = self.themes[index];
                     apply_to_gpui_kit(cx, &active);
                     self.notice = Some(format!(
-                        "원격 테마 받음: {} ({}) — Try on 중 · Keep it으로 유지",
-                        active.name, installed.id
+                        "원격 테마 받음: {} ({}){} — Try on 중 · Keep it으로 유지",
+                        active.name,
+                        installed.id,
+                        if installed.fonts > 0 {
+                            format!(" · 번들 폰트 {}개 등록", installed.fonts)
+                        } else {
+                            String::new()
+                        }
                     ));
                 }
             }
@@ -9306,6 +9351,46 @@ impl MomsoryApp {
     }
 }
 
+/// Whether GPUI's text system can resolve `family` (an installed system font
+/// or a theme bundle font registered with `add_fonts`). The comparison with
+/// an impossible family name keeps the probe honest on stub text systems,
+/// which resolve every family to the same fallback font.
+fn font_family_available(cx: &App, family: &str) -> bool {
+    let text_system = cx.text_system();
+    text_system.resolve_font(&font(family)) != text_system.resolve_font(&font(MISSING_FONT_PROBE))
+}
+
+/// Rewrites each palette's `font_ui` / `font_mono` to the first family of its
+/// requested stack that this machine can render (built-in defaults when none
+/// is available). Requested stacks stay on the palette for export.
+fn resolve_theme_fonts(cx: &App, themes: &mut [Palette]) {
+    for theme in themes.iter_mut() {
+        *theme = resolve_palette_fonts(theme, |family| font_family_available(cx, family));
+    }
+}
+
+/// Registers `<themes>/<id>/fonts/*.ttf|*.otf` of every user theme with
+/// GPUI's text system (`TextSystem::add_fonts`, one file at a time). Returns
+/// the number of newly registered files, the bundled-font count per theme id
+/// and warnings for broken bundles or fonts the text system rejected.
+fn register_theme_bundle_fonts(
+    cx: &App,
+    themes: &[Palette],
+    themes_dir: &std::path::Path,
+    registry: &mut FontBundleRegistry,
+) -> (usize, BTreeMap<String, usize>, Vec<String>) {
+    let ids: Vec<&str> = themes
+        .iter()
+        .filter(|theme| !is_builtin_theme(theme.id))
+        .map(|theme| theme.id)
+        .collect();
+    font_bundles::register_bundled_fonts(themes_dir, &ids, registry, |bytes| {
+        cx.text_system()
+            .add_fonts(vec![std::borrow::Cow::Owned(bytes)])
+            .map_err(|error| error.to_string())
+    })
+}
+
 impl Render for MomsoryApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *self.palette();
@@ -14447,6 +14532,7 @@ impl MomsoryApp {
         let active = index == active_index;
         let saved = index == saved_index;
         let is_user = !is_builtin_theme(theme.id);
+        let bundle_fonts = self.theme_bundle_fonts.get(theme.id).copied().unwrap_or(0);
         let tp = *theme;
         let preview = theme_preview(&tp);
         let button_id = SharedString::from(format!("theme-apply-{index}"));
@@ -14498,7 +14584,16 @@ impl MomsoryApp {
                         div()
                             .text_size(px(11.))
                             .text_color(c(tp.muted))
-                            .child(format!("by {} · {}", theme.author, theme.mode)),
+                            .child(format!(
+                                "by {} · {}{}",
+                                theme.author,
+                                theme.mode,
+                                if bundle_fonts > 0 {
+                                    format!(" · 번들 폰트 {bundle_fonts}개")
+                                } else {
+                                    String::new()
+                                }
+                            )),
                     )
                     .child(
                         div()

@@ -14,6 +14,13 @@
 //!   a Momsory theme (`palette::validate_theme_file`) and written atomically to
 //!   `<config>/themes/<id>.json`, where the normal local theme loader picks it
 //!   up (Try on / Keep it / delete work exactly like any user theme).
+//! * Bundled fonts: an entry may list up to 8 `fonts` (`file` resolved like the
+//!   theme `file`, optional `sha256`; `*.ttf` / `*.otf`, 8 MiB each, 16 MiB in
+//!   total). Every font is downloaded and hash-checked before anything is
+//!   written; on success the files land in `<config>/themes/<id>/fonts/`
+//!   (stale fonts of a previous bundle are removed) and the theme reload
+//!   registers them with GPUI's text system so `fonts.ui` / `fonts.mono`
+//!   stacks can name them.
 //!
 //! Index schema (`version: 1`):
 //! ```json
@@ -31,7 +38,10 @@
 //!       "mode": "dark",
 //!       "version": "1.0.0",
 //!       "file": "themes/aurora-dusk.json",
-//!       "sha256": "<optional 64-char hex>"
+//!       "sha256": "<optional 64-char hex>",
+//!       "fonts": [
+//!         { "file": "themes/aurora/Inter-Regular.ttf", "sha256": "<optional 64-char hex>" }
+//!       ]
 //!     }
 //!   ]
 //! }
@@ -45,6 +55,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::font_bundles::{
+    MAX_BUNDLE_FONT_BYTES, MAX_BUNDLE_FONTS, MAX_BUNDLE_TOTAL_BYTES, bundle_fonts_dir,
+    is_bundle_font_file,
+};
 use crate::palette::{is_builtin_theme, validate_theme_file};
 
 /// Environment variable holding the full URL of the gallery index JSON.
@@ -98,6 +112,19 @@ pub struct RemoteThemeEntry {
     /// Optional color summary so remote cards can show a preview before the
     /// theme is downloaded (`bg` and `accent` are required when present).
     pub preview: Option<RemoteThemePreview>,
+    /// Optional bundled font files installed to `<themes>/<id>/fonts/`.
+    pub fonts: Vec<RemoteThemeFont>,
+}
+
+/// One bundled font listed in a remote theme entry.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RemoteThemeFont {
+    /// Font path relative to the index URL, or an absolute http(s) URL.
+    /// The file name must end in `.ttf` or `.otf`.
+    pub file: String,
+    /// Optional lowercase hex SHA-256 of the font file.
+    pub sha256: String,
 }
 
 /// Color summary embedded in a remote index entry.
@@ -130,6 +157,8 @@ pub struct InstalledTheme {
     pub path: PathBuf,
     pub bytes: usize,
     pub sha256: String,
+    /// Number of bundled font files written to `<themes>/<id>/fonts/`.
+    pub fonts: usize,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -256,10 +285,76 @@ pub fn parse_index(raw: &str) -> Result<ThemeIndex, String> {
             ));
         }
         entry.preview = entry.preview.and_then(normalize_preview);
+        entry.fonts = normalize_fonts(&entry.id, entry.fonts)?;
         entries.push(entry);
     }
     index.themes = entries;
     Ok(index)
+}
+
+/// Validates the optional bundled font list of one index entry: at most
+/// [`MAX_BUNDLE_FONTS`] files, each a `*.ttf` / `*.otf` URL-relative (or
+/// absolute http(s)) path that passes the same checks as the theme `file`,
+/// unique file names, and an optional 64-char hex SHA-256.
+fn normalize_fonts(
+    theme_id: &str,
+    fonts: Vec<RemoteThemeFont>,
+) -> Result<Vec<RemoteThemeFont>, String> {
+    if fonts.len() > MAX_BUNDLE_FONTS {
+        return Err(format!(
+            "테마 '{theme_id}'의 fonts가 너무 많습니다 ({}개 > 최대 {MAX_BUNDLE_FONTS}개)",
+            fonts.len()
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    let mut normalized = Vec::with_capacity(fonts.len());
+    for mut font in fonts {
+        font.file = font.file.trim().to_string();
+        if font.file.is_empty() {
+            return Err(format!("테마 '{theme_id}'에 fonts[].file 경로가 없습니다"));
+        }
+        resolve_theme_url("https://gallery.invalid/index.json", &font.file)
+            .map_err(|error| format!("테마 '{theme_id}'의 번들 폰트: {error}"))?;
+        let Some(name) = font_file_name(&font.file) else {
+            return Err(format!(
+                "테마 '{theme_id}'의 번들 폰트 '{}'는 .ttf/.otf 파일이어야 합니다",
+                font.file
+            ));
+        };
+        font.sha256 = font.sha256.trim().to_ascii_lowercase();
+        if !font.sha256.is_empty() && !valid_sha256_hex(&font.sha256) {
+            return Err(format!(
+                "테마 '{theme_id}'의 번들 폰트 '{name}' sha256이 64자리 16진수가 아닙니다"
+            ));
+        }
+        if !seen.insert(name.to_ascii_lowercase()) {
+            return Err(format!(
+                "테마 '{theme_id}'에 중복된 번들 폰트 파일 이름이 있습니다: {name}"
+            ));
+        }
+        normalized.push(font);
+    }
+    Ok(normalized)
+}
+
+fn valid_sha256_hex(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// File name of a bundled font URL/path: the last path segment (ignoring any
+/// `?query` / `#fragment`), accepted only when it is a plain `*.ttf` / `*.otf`
+/// file name. Returns the decoded-stable name used inside `fonts/`.
+fn font_file_name(file: &str) -> Option<String> {
+    let without_query = file.split(['?', '#']).next().unwrap_or(file);
+    let name = without_query
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(without_query);
+    if is_bundle_font_file(name) {
+        Some(name.to_string())
+    } else {
+        None
+    }
 }
 
 /// Normalizes an optional index preview: `bg` and `accent` must be valid hex
@@ -428,9 +523,11 @@ pub fn fetch_index(url: &str, themes_dir: &Path) -> Result<IndexFetch, String> {
     }
 }
 
-/// Downloads the theme file for `entry` and installs it as
-/// `<themes_dir>/<id>.json` after SHA-256 (when supplied) and theme schema
-/// validation. Returns the installed theme's metadata.
+/// Downloads the theme file for `entry` plus any bundled fonts it lists,
+/// validates everything, and installs `<themes_dir>/<id>.json` together with
+/// `<themes_dir>/<id>/fonts/<name>` after SHA-256 (when supplied) and theme
+/// schema validation. Fonts are fetched and verified first, so a failed font
+/// download or hash mismatch leaves the previously installed theme untouched.
 pub fn download_theme(
     index_url: &str,
     entry: &RemoteThemeEntry,
@@ -438,17 +535,57 @@ pub fn download_theme(
 ) -> Result<InstalledTheme, String> {
     let url = resolve_theme_url(index_url, &entry.file)?;
     let bytes = http_get(&url, MAX_THEME_BYTES)?;
-    install_theme_bytes(&entry.id, &entry.sha256, &bytes, themes_dir)
+    // Fail fast on an invalid theme before spending bandwidth on its fonts.
+    check_theme_bytes(&entry.id, &entry.sha256, &bytes)?;
+    let fonts = download_theme_fonts(index_url, entry)?;
+    install_theme_bytes_with_fonts(&entry.id, &entry.sha256, &bytes, &fonts, themes_dir)
 }
 
-/// Validates downloaded theme bytes (UTF-8, SHA-256 when `expected_sha256` is
-/// non-empty, Momsory theme schema) and writes `<themes_dir>/<id>.json`.
-pub fn install_theme_bytes(
+/// Downloads and hash-checks the bundled fonts of `entry`, in index order.
+fn download_theme_fonts(
+    index_url: &str,
+    entry: &RemoteThemeEntry,
+) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let mut downloaded = Vec::with_capacity(entry.fonts.len());
+    let mut total: u64 = 0;
+    for font in &entry.fonts {
+        let name = font_file_name(&font.file)
+            .ok_or_else(|| format!("번들 폰트 파일 이름이 올바르지 않습니다: '{}'", font.file))?;
+        let url = resolve_theme_url(index_url, &font.file)
+            .map_err(|error| format!("번들 폰트 {name}: {error}"))?;
+        let bytes = http_get(&url, MAX_BUNDLE_FONT_BYTES as usize)
+            .map_err(|error| format!("번들 폰트 {name} 다운로드 실패: {error}"))?;
+        if bytes.is_empty() {
+            return Err(format!("번들 폰트 {name}이(가) 비어 있습니다"));
+        }
+        total = total.saturating_add(bytes.len() as u64);
+        if total > MAX_BUNDLE_TOTAL_BYTES {
+            return Err(format!(
+                "번들 폰트 전체 크기가 너무 큽니다 ({total}바이트 > 최대 {MAX_BUNDLE_TOTAL_BYTES}바이트)"
+            ));
+        }
+        if !font.sha256.is_empty() {
+            let actual = sha256_hex(&bytes);
+            if !actual.eq_ignore_ascii_case(&font.sha256) {
+                return Err(format!(
+                    "번들 폰트 {name} 해시가 인덱스와 다릅니다: 받음 {}… · 기대 {}…",
+                    &actual[..12],
+                    &font.sha256[..font.sha256.len().min(12)]
+                ));
+            }
+        }
+        downloaded.push((name, bytes));
+    }
+    Ok(downloaded)
+}
+
+/// Validates theme bytes (id, UTF-8, SHA-256 when `expected_sha256` is
+/// non-empty, Momsory theme schema) and returns the parsed palette and hash.
+fn check_theme_bytes(
     id: &str,
     expected_sha256: &str,
     bytes: &[u8],
-    themes_dir: &Path,
-) -> Result<InstalledTheme, String> {
+) -> Result<(crate::palette::Palette, String), String> {
     if !valid_theme_id(id) {
         return Err(format!("테마 id가 올바르지 않습니다: '{id}'"));
     }
@@ -467,14 +604,122 @@ pub fn install_theme_bytes(
         .map_err(|_| "테마 파일이 UTF-8 텍스트가 아닙니다".to_string())?;
     let theme =
         validate_theme_file(text, id).map_err(|error| format!("테마 JSON 검증 실패: {error}"))?;
+    Ok((theme, actual))
+}
+
+/// Validates downloaded theme bytes (UTF-8, SHA-256 when `expected_sha256` is
+/// non-empty, Momsory theme schema) and writes `<themes_dir>/<id>.json`.
+/// A stale `<themes_dir>/<id>/` font bundle from an earlier install is removed
+/// because the theme no longer declares bundled fonts.
+#[allow(dead_code)]
+pub fn install_theme_bytes(
+    id: &str,
+    expected_sha256: &str,
+    bytes: &[u8],
+    themes_dir: &Path,
+) -> Result<InstalledTheme, String> {
+    install_theme_bytes_with_fonts(id, expected_sha256, bytes, &[], themes_dir)
+}
+
+/// Like [`install_theme_bytes`], plus bundled font files written to
+/// `<themes_dir>/<id>/fonts/<name>`. All inputs are validated before the
+/// first write: file names must be plain `*.ttf` / `*.otf` names, unique
+/// case-insensitively, non-empty, within the bundle size limits. Stale font
+/// files from a previous bundle are removed; a failed font write removes the
+/// files written so far and leaves the theme JSON untouched.
+pub fn install_theme_bytes_with_fonts(
+    id: &str,
+    expected_sha256: &str,
+    bytes: &[u8],
+    fonts: &[(String, Vec<u8>)],
+    themes_dir: &Path,
+) -> Result<InstalledTheme, String> {
+    let (theme, actual) = check_theme_bytes(id, expected_sha256, bytes)?;
+    if fonts.len() > MAX_BUNDLE_FONTS {
+        return Err(format!(
+            "번들 폰트가 너무 많습니다 ({}개 > 최대 {MAX_BUNDLE_FONTS}개)",
+            fonts.len()
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    let mut total: u64 = 0;
+    for (name, data) in fonts {
+        if !is_bundle_font_file(name) {
+            return Err(format!("번들 폰트 파일 이름이 올바르지 않습니다: '{name}'"));
+        }
+        if !seen.insert(name.to_ascii_lowercase()) {
+            return Err(format!("번들 폰트 파일 이름이 중복됩니다: {name}"));
+        }
+        if data.is_empty() {
+            return Err(format!("번들 폰트 {name}이(가) 비어 있습니다"));
+        }
+        if data.len() as u64 > MAX_BUNDLE_FONT_BYTES {
+            return Err(format!(
+                "번들 폰트 {name}이(가) 너무 큽니다 ({}바이트 > 최대 {MAX_BUNDLE_FONT_BYTES}바이트)",
+                data.len()
+            ));
+        }
+        total = total.saturating_add(data.len() as u64);
+        if total > MAX_BUNDLE_TOTAL_BYTES {
+            return Err(format!(
+                "번들 폰트 전체 크기가 너무 큽니다 ({total}바이트 > 최대 {MAX_BUNDLE_TOTAL_BYTES}바이트)"
+            ));
+        }
+    }
+    let bundle_dir = themes_dir.join(id);
+    let fonts_dir = bundle_fonts_dir(themes_dir, id);
+    if fonts.is_empty() {
+        // No bundled fonts in this install: drop a stale bundle folder.
+        if bundle_dir.is_dir() {
+            fs::remove_dir_all(&bundle_dir).map_err(|error| {
+                format!(
+                    "이전 번들 폰트 폴더를 지우지 못했습니다 ({}): {error}",
+                    bundle_dir.display()
+                )
+            })?;
+        }
+    } else {
+        fs::create_dir_all(&fonts_dir)
+            .map_err(|error| format!("번들 폰트 폴더를 만들 수 없습니다: {error}"))?;
+        // Remove fonts from a previous bundle that the new one no longer lists.
+        if let Ok(entries) = fs::read_dir(&fonts_dir) {
+            for entry in entries.filter_map(Result::ok) {
+                let existing = entry.file_name();
+                let existing = existing.to_string_lossy();
+                let keep = fonts.iter().any(|(name, _)| name == existing.as_ref());
+                if !keep && is_bundle_font_file(&existing) {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
+        }
+        let mut written: Vec<PathBuf> = Vec::with_capacity(fonts.len());
+        for (name, data) in fonts {
+            let path = fonts_dir.join(name);
+            if let Err(error) = write_atomic(&path, data) {
+                for path in &written {
+                    let _ = fs::remove_file(path);
+                }
+                return Err(format!(
+                    "번들 폰트 {name}을(를) 저장하지 못했습니다: {error}"
+                ));
+            }
+            written.push(path);
+        }
+    }
     let path = themes_dir.join(format!("{id}.json"));
-    write_atomic(&path, bytes)?;
+    if let Err(error) = write_atomic(&path, bytes) {
+        if !fonts.is_empty() {
+            let _ = fs::remove_dir_all(&bundle_dir);
+        }
+        return Err(error);
+    }
     Ok(InstalledTheme {
         id: id.to_string(),
         name: theme.name.to_string(),
         path,
         bytes: bytes.len(),
         sha256: actual,
+        fonts: fonts.len(),
     })
 }
 
@@ -684,8 +929,8 @@ fn winhttp_get(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
 mod tests {
     use super::{
         MAX_INDEX_BYTES, cache_dir, download_theme, fetch_index, install_theme_bytes,
-        load_cached_index, parse_index, resolve_index_url, resolve_theme_url, save_cached_index,
-        sha256_hex, valid_theme_id,
+        install_theme_bytes_with_fonts, load_cached_index, parse_index, resolve_index_url,
+        resolve_theme_url, save_cached_index, sha256_hex, valid_theme_id,
     };
     use crate::palette::{is_builtin_theme, load_themes};
     use std::fs;
@@ -1044,6 +1289,268 @@ mod tests {
         let dead_url = format!("http://{dead}/index.json");
         assert!(fetch_index(&dead_url, &themes).is_err());
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn remote_theme_font_bundles_validate_download_install_and_clean_up() {
+        let font_theme = serde_json::json!({
+            "momsory": "theme",
+            "version": 1,
+            "name": "Bundle Dusk",
+            "author": "tester",
+            "about": "Theme with bundled fonts.",
+            "fonts": { "ui": ["Tuffy", "Georgia"], "mono": "Hack" },
+            "colors": { "bg": "#0d1117", "panel": "#161b22", "text": "#e6edf3", "accent": "#39d353" }
+        })
+        .to_string();
+        let theme_sha = sha256_hex(font_theme.as_bytes());
+        let font_sha = sha256_hex(b"fake-ttf");
+        let entry = |id: &str, fonts: serde_json::Value| {
+            serde_json::json!({
+                "id": id,
+                "name": "Bundle Dusk",
+                "file": "themes/font-theme.json",
+                "sha256": theme_sha,
+                "fonts": fonts
+            })
+        };
+        let index_json = serde_json::json!({
+            "version": 1,
+            "name": "Fonts",
+            "themes": [
+                entry("font-theme", serde_json::json!([
+                    { "file": "fonts/TestSans.ttf", "sha256": font_sha },
+                    { "file": "./fonts/TestMono.otf" }
+                ])),
+                entry("bad-font-hash", serde_json::json!([
+                    { "file": "fonts/TestSans.ttf", "sha256": "0".repeat(64) }
+                ]))
+            ]
+        })
+        .to_string();
+        let index = parse_index(&index_json).expect("fonts index parses");
+        assert_eq!(index.themes[0].fonts.len(), 2);
+
+        let routes: Arc<std::collections::HashMap<String, Vec<u8>>> = Arc::new(
+            [
+                ("/themes/font-theme.json", font_theme.clone().into_bytes()),
+                ("/fonts/TestSans.ttf", b"fake-ttf".to_vec()),
+                ("/fonts/TestMono.otf", b"fake-otf".to_vec()),
+            ]
+            .into_iter()
+            .map(|(path, body)| (path.to_string(), body))
+            .collect(),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind font server");
+        let addr = listener.local_addr().unwrap();
+        let served = routes.clone();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
+                let mut buffer = [0u8; 4096];
+                let read = stream.read(&mut buffer).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buffer[..read]);
+                let path = request
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                let (status, body) = match served.get(path) {
+                    Some(body) => ("200 OK", body.clone()),
+                    None => ("404 Not Found", b"not found".to_vec()),
+                };
+                let header = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(&body);
+                let _ = stream.flush();
+            }
+        });
+        let index_url = format!("http://{addr}/index.json");
+        let root = temp_dir("fonts");
+        let themes = root.join("themes");
+
+        // Download installs the theme JSON and both bundled fonts.
+        let installed =
+            download_theme(&index_url, &index.themes[0], &themes).expect("font bundle download");
+        assert_eq!(installed.fonts, 2);
+        assert_eq!(
+            fs::read(themes.join("font-theme.json")).unwrap(),
+            font_theme.as_bytes()
+        );
+        assert_eq!(
+            fs::read(themes.join("font-theme").join("fonts").join("TestSans.ttf")).unwrap(),
+            b"fake-ttf"
+        );
+        assert_eq!(
+            fs::read(themes.join("font-theme").join("fonts").join("TestMono.otf")).unwrap(),
+            b"fake-otf"
+        );
+        let library = load_themes(Some(&themes));
+        let bundled = library
+            .themes
+            .iter()
+            .find(|theme| theme.id == "font-theme")
+            .expect("installed theme loads");
+        assert_eq!(bundled.font_ui_stack, ["Tuffy", "Georgia"]);
+        assert_eq!(bundled.font_mono_stack, ["Hack"]);
+
+        // A font whose hash does not match fails before anything is written.
+        let error = download_theme(&index_url, &index.themes[1], &themes).unwrap_err();
+        assert!(error.contains("해시"), "unexpected error: {error}");
+        assert!(!themes.join("bad-font-hash.json").exists());
+        assert!(!themes.join("bad-font-hash").exists());
+
+        // Updating to a theme without fonts removes the stale bundle folder.
+        let plain = install_theme_bytes_with_fonts(
+            "font-theme",
+            &theme_sha,
+            font_theme.as_bytes(),
+            &[],
+            &themes,
+        )
+        .expect("plain reinstall");
+        assert_eq!(plain.fonts, 0);
+        assert!(!themes.join("font-theme").exists());
+
+        // Direct install: fonts written, stale fonts dropped on update, and a
+        // failed validation writes nothing (the previous bundle stays intact).
+        let one = vec![
+            ("A.ttf".to_string(), b"aaa".to_vec()),
+            ("B.otf".to_string(), b"bb".to_vec()),
+        ];
+        let installed = install_theme_bytes_with_fonts(
+            "font-theme",
+            &theme_sha,
+            font_theme.as_bytes(),
+            &one,
+            &themes,
+        )
+        .expect("install fonts");
+        assert_eq!(installed.fonts, 2);
+        assert!(
+            themes
+                .join("font-theme")
+                .join("fonts")
+                .join("A.ttf")
+                .is_file()
+        );
+        let two = vec![("B.otf".to_string(), b"bb-new".to_vec())];
+        install_theme_bytes_with_fonts(
+            "font-theme",
+            &theme_sha,
+            font_theme.as_bytes(),
+            &two,
+            &themes,
+        )
+        .expect("update fonts");
+        let fonts_dir = themes.join("font-theme").join("fonts");
+        assert!(!fonts_dir.join("A.ttf").exists(), "stale font removed");
+        assert_eq!(fs::read(fonts_dir.join("B.otf")).unwrap(), b"bb-new");
+        let bad = vec![
+            ("B.otf".to_string(), b"keep-previous".to_vec()),
+            ("../evil.ttf".to_string(), b"x".to_vec()),
+        ];
+        let error = install_theme_bytes_with_fonts(
+            "font-theme",
+            &theme_sha,
+            font_theme.as_bytes(),
+            &bad,
+            &themes,
+        )
+        .unwrap_err();
+        assert!(error.contains("../evil.ttf"), "unexpected error: {error}");
+        assert_eq!(
+            fs::read(fonts_dir.join("B.otf")).unwrap(),
+            b"bb-new",
+            "failed validation writes nothing"
+        );
+        let dup = vec![
+            ("B.otf".to_string(), b"1".to_vec()),
+            ("b.OTF".to_string(), b"2".to_vec()),
+        ];
+        let error = install_theme_bytes_with_fonts(
+            "font-theme",
+            &theme_sha,
+            font_theme.as_bytes(),
+            &dup,
+            &themes,
+        )
+        .unwrap_err();
+        assert!(error.contains("중복"), "unexpected error: {error}");
+        let empty = vec![("Empty.ttf".to_string(), Vec::new())];
+        let error = install_theme_bytes_with_fonts(
+            "font-theme",
+            &theme_sha,
+            font_theme.as_bytes(),
+            &empty,
+            &themes,
+        )
+        .unwrap_err();
+        assert!(error.contains("비어"), "unexpected error: {error}");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn index_font_lists_are_validated() {
+        let index_with_fonts = |fonts: serde_json::Value| {
+            serde_json::json!({
+                "version": 1,
+                "themes": [{ "id": "font-theme", "file": "themes/t.json", "fonts": fonts }]
+            })
+            .to_string()
+        };
+        // Valid: relative + absolute https, optional sha256 (lowercased).
+        let ok = parse_index(&index_with_fonts(serde_json::json!([
+            { "file": "fonts/Inter-Regular.ttf", "sha256": "A".repeat(64) },
+            { "file": "https://cdn.example/fonts/Mono.otf?raw=1" }
+        ])))
+        .expect("valid fonts");
+        assert_eq!(ok.themes[0].fonts.len(), 2);
+        assert_eq!(ok.themes[0].fonts[0].sha256, "a".repeat(64));
+        assert!(ok.themes[0].fonts[1].sha256.is_empty());
+        // Absent fonts list defaults to empty (old indexes stay valid).
+        let old = parse_index(
+            &serde_json::json!({
+                "version": 1,
+                "themes": [{ "id": "font-theme", "file": "themes/t.json" }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(old.themes[0].fonts.is_empty());
+        let too_many: Vec<_> = (0..9)
+            .map(|i| serde_json::json!({ "file": format!("fonts/f{i}.ttf") }))
+            .collect();
+        let cases: Vec<(serde_json::Value, &str)> = vec![
+            (serde_json::json!(too_many), "너무 많습니다"),
+            (
+                serde_json::json!([{ "file": "fonts/font.woff2" }]),
+                ".ttf/.otf",
+            ),
+            (serde_json::json!([{ "file": "fonts/.." }]), "번들 폰트"),
+            (serde_json::json!([{ "file": "../fonts/f.ttf" }]), ".."),
+            (
+                serde_json::json!([{ "file": "ftp://x/f.ttf" }]),
+                "지원하지 않는",
+            ),
+            (serde_json::json!([{ "file": "" }]), "fonts[].file"),
+            (
+                serde_json::json!([{ "file": "fonts/a.ttf", "sha256": "xyz" }]),
+                "sha256",
+            ),
+            (
+                serde_json::json!([{ "file": "fonts/A.ttf" }, { "file": "other/a.ttf" }]),
+                "중복",
+            ),
+        ];
+        for (fonts, needle) in cases {
+            let error = parse_index(&index_with_fonts(fonts.clone())).unwrap_err();
+            assert!(error.contains(needle), "fonts={fonts}: {error}");
+        }
     }
 
     #[test]
