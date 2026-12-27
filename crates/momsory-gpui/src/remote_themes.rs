@@ -95,6 +95,20 @@ pub struct RemoteThemeEntry {
     pub file: String,
     /// Optional lowercase hex SHA-256 of the theme file.
     pub sha256: String,
+    /// Optional color summary so remote cards can show a preview before the
+    /// theme is downloaded (`bg` and `accent` are required when present).
+    pub preview: Option<RemoteThemePreview>,
+}
+
+/// Color summary embedded in a remote index entry.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RemoteThemePreview {
+    pub bg: String,
+    pub panel: String,
+    pub text: String,
+    pub accent: String,
+    pub accent_alt: String,
 }
 
 /// Result of [`fetch_index`].
@@ -155,6 +169,14 @@ pub fn valid_theme_id(id: &str) -> bool {
         && !id.starts_with('-')
         && !id.ends_with('-')
         && !id.contains("--")
+}
+
+/// Accepts `#rgb` / `#rrggbb` (the only color syntax theme files allow).
+pub fn valid_hex_color(value: &str) -> bool {
+    let Some(hex) = value.strip_prefix('#') else {
+        return false;
+    };
+    (hex.len() == 3 || hex.len() == 6) && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// Lowercase hex SHA-256 of `bytes`.
@@ -233,10 +255,35 @@ pub fn parse_index(raw: &str) -> Result<ThemeIndex, String> {
                 entry.id
             ));
         }
+        entry.preview = entry.preview.and_then(normalize_preview);
         entries.push(entry);
     }
     index.themes = entries;
     Ok(index)
+}
+
+/// Normalizes an optional index preview: `bg` and `accent` must be valid hex
+/// colors (otherwise the preview is dropped), missing optional colors are
+/// derived from `bg`/`text`/`accent`.
+fn normalize_preview(mut preview: RemoteThemePreview) -> Option<RemoteThemePreview> {
+    preview.bg = preview.bg.trim().to_ascii_lowercase();
+    preview.panel = preview.panel.trim().to_ascii_lowercase();
+    preview.text = preview.text.trim().to_ascii_lowercase();
+    preview.accent = preview.accent.trim().to_ascii_lowercase();
+    preview.accent_alt = preview.accent_alt.trim().to_ascii_lowercase();
+    if !valid_hex_color(&preview.bg) || !valid_hex_color(&preview.accent) {
+        return None;
+    }
+    if !valid_hex_color(&preview.panel) {
+        preview.panel = preview.bg.clone();
+    }
+    if !valid_hex_color(&preview.text) {
+        preview.text = "#e9eef5".to_string();
+    }
+    if !valid_hex_color(&preview.accent_alt) {
+        preview.accent_alt = preview.accent.clone();
+    }
+    Some(preview)
 }
 
 /// Resolves an entry's `file` against the index URL: absolute `http(s)://`
@@ -807,6 +854,39 @@ mod tests {
                 .unwrap_err()
                 .contains("sha256")
         );
+
+        // Optional preview colors: bg + accent are required, the rest is derived.
+        let with_preview = parse_index(
+            r##"{"themes":[{"id":"glow-theme","file":"glow.json","preview":{"bg":"#101820","accent":"#FFA42B","text":"not-a-color"}}]}"##,
+        )
+        .expect("preview index");
+        let preview = with_preview.themes[0]
+            .preview
+            .clone()
+            .expect("valid preview kept");
+        assert_eq!(preview.bg, "#101820");
+        assert_eq!(preview.panel, "#101820");
+        assert_eq!(preview.accent, "#ffa42b");
+        assert_eq!(preview.accent_alt, "#ffa42b");
+        assert_eq!(preview.text, "#e9eef5");
+        let full_preview = parse_index(
+            r##"{"themes":[{"id":"glow-theme","file":"glow.json","preview":{"bg":"#0d1117","panel":"#161b22","text":"#e6edf3","accent":"#39d353","accentAlt":"#2f81f7"}}]}"##,
+        )
+        .expect("full preview index");
+        let preview = full_preview.themes[0].preview.clone().expect("preview");
+        assert_eq!(preview.panel, "#161b22");
+        assert_eq!(preview.text, "#e6edf3");
+        assert_eq!(preview.accent_alt, "#2f81f7");
+        // Invalid/missing required colors simply drop the preview (no error).
+        let dropped = parse_index(
+            r##"{"themes":[{"id":"no-preview","file":"a.json","preview":{"bg":"#101820","accent":"red"}}]}"##,
+        )
+        .expect("index with invalid preview");
+        assert!(dropped.themes[0].preview.is_none());
+        assert!(super::valid_hex_color("#abc"));
+        assert!(super::valid_hex_color("#aabbcc"));
+        assert!(!super::valid_hex_color("aabbcc"));
+        assert!(!super::valid_hex_color("#abcd"));
     }
 
     #[test]

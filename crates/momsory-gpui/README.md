@@ -503,9 +503,10 @@ cover-heavy libraries.
   but the `momsory-themes` repository / GitHub Pages `index.json` is not
   published yet, so the default URL is a placeholder and the gallery is tested
   against a local HTTP server via `MOMSORY_GPUI_THEME_INDEX`. The remote
-  section has no pagination, category filter or search, does not show color
-  previews before install, and fetches synchronously with WinHTTP (the UI
-  waits for the index/theme response; timeouts are 2.5–6 s). Mix has no
+  section has no pagination, category filter, search or download counts, only
+  one index/theme request runs at a time (WinHTTP timeouts 2.5–6 s; there is
+  no cancel button), and previews depend on the index's optional `preview`
+  colors (the theme file itself is only parsed after download). Mix has no
   per-slot (single color) overrides or font mixing yet and import/export uses
   the clipboard rather than a native file picker
 - Real remote plugin installation; only the local catalog, toggles and DSP
@@ -587,25 +588,34 @@ Minimal user theme (`<config dir>/themes/sunrise-clay.json` — works as-is):
   `MOMSORY_GPUI_THEME_INDEX` (full URL of `index.json`, e.g.
   `http://127.0.0.1:8765/index.json`) or the placeholder
   `https://zagk.github.io/momsory-themes/index.json`. `원격 새로고침` fetches
-  the index with WinHTTP (HTTP/HTTPS, system TLS/proxy, 256 KiB cap),
-  validates it (version 1, kebab-case ids, no built-in id collisions, no
-  duplicates, 64-hex `sha256`), shows `name · N개 테마` and caches it at
-  `<config>/theme-gallery/index.json` keyed by URL; on the next launch the
-  cached index is shown immediately (with a `캐시` badge) and a failed refresh
-  (offline/server error/bad JSON) falls back to the cache with
-  `오프라인 캐시 사용 · N개 테마 (...)`. Each remote card shows name, id,
-  author, about, tags, version/file and a `받기` button (`다시 받기` once
-  installed): the `file` path is resolved relative to the index URL (or used
-  as-is for absolute `http(s)://`; `..`, absolute paths and other schemes are
-  rejected), downloaded with a 64 KiB cap, SHA-256 verified when the index
+  the index with WinHTTP (HTTP/HTTPS, system TLS/proxy, 256 KiB cap) on GPUI's
+  background executor — the UI stays responsive and shows a spinner /
+  `불러오는 중…` status instead of blocking — validates it (version 1,
+  kebab-case ids, no built-in id collisions, no duplicates, 64-hex `sha256`),
+  shows `name · N개 테마` and caches it at `<config>/theme-gallery/index.json`
+  keyed by URL; on the next launch the cached index is shown immediately (with
+  a `캐시` badge) and a failed refresh (offline/server error/bad JSON) falls
+  back to the cache with `오프라인 캐시 사용 · N개 테마 (...)`. Each remote
+  card shows name, id, author, about, tags, version/file and a `받기` button
+  (`다시 받기` once installed). If the index entry carries an optional
+  `preview` color summary (`bg` + `accent` hex required; `panel`, `text`,
+  `accentAlt` derived when omitted) the card draws a compact mock window
+  (sidebar/card/bottom bar) with those colors **before** downloading; entries
+  without a valid preview show text only. Clicking `받기` downloads on the
+  background executor (the button shows a spinner / `받는 중…`; one install
+  runs at a time): the `file` path is resolved relative to the index URL (or
+  used as-is for absolute `http(s)://`; `..`, absolute paths and other schemes
+  are rejected), downloaded with a 64 KiB cap, SHA-256 verified when the index
   lists `sha256` (mismatch shows `테마 파일 해시가 인덱스와 다릅니다…` and
   installs nothing), validated as a Momsory theme without writing, then
   written atomically to `<config>/themes/<id>.json`. The local theme list is
   reloaded and the downloaded theme is **Try on** immediately (Keep it / Take
   it off / delete then work like any user theme). Index schema:
   `{"version":1,"name","updated","themes":[{"id","name","author","about"
-  (or `description`),"tags","mode","version","file","sha256"}]}`. Verified
-  end-to-end against a local Node HTTP server (fetch, install, hash failure,
+  (or `description`),"tags","mode","version","file","sha256","preview":
+  {"bg","panel","text","accent","accentAlt"}}]}` (`preview` optional).
+  Verified end-to-end against a local Node HTTP server with artificial
+  latency (loading/installing states, preview cards, install, hash failure,
   restart with cached offline index)
 - **Gallery** — a separate `momsory-themes` repository hosts `themes/*.json`, a
   GitHub Pages site renders previews, and the app fetches an `index.json`
@@ -645,9 +655,8 @@ permissions and screenshots before install.
 
 ## Next milestones
 
-1. Remote theme gallery: async index/theme fetch and color previews in remote
-   cards; publish the `momsory-themes` GitHub Pages index and point the default
-   URL at it.
+1. Publish the `momsory-themes` GitHub Pages index (with `preview` colors) and
+   point the remote gallery default URL at it.
 2. Update dialog, auto-updater and SMTC integrations (native file/folder
    dialogs).
 3. Theme Mix single-slot overrides/font mixing, then the plugin market (remote

@@ -31,7 +31,7 @@ use crate::palette::{
     MixPartMode, MixParts, Palette, apply_to_gpui_kit, color as c, import_theme_json,
     is_builtin_theme, load_themes, mix_palettes_with_parts, relative_luminance, theme_to_json,
 };
-use crate::remote_themes::{self, RemoteThemeEntry, ThemeIndex};
+use crate::remote_themes::{self, RemoteThemeEntry, RemoteThemePreview, ThemeIndex};
 use crate::single_instance::{self, SingleInstanceGuard};
 use crate::skin_render::{
     LoadedSkin, eval_bool_binding, eval_text_binding, knob_circle_polygon, knob_line_quad,
@@ -124,6 +124,8 @@ struct RemoteGalleryState {
     entries: Vec<RemoteThemeEntry>,
     loaded: bool,
     from_cache: bool,
+    loading: bool,
+    installing: Option<String>,
     status: Option<String>,
     error: Option<String>,
 }
@@ -408,6 +410,8 @@ impl MomsoryApp {
                 entries: Vec::new(),
                 loaded: false,
                 from_cache: false,
+                loading: false,
+                installing: None,
                 status: None,
                 error: None,
             };
@@ -1712,10 +1716,37 @@ impl MomsoryApp {
         cx.notify();
     }
 
+    /// Starts fetching the remote index on GPUI's background executor; the UI
+    /// thread stays responsive (status shows `불러오는 중…`) and the result is
+    /// applied in [`Self::finish_refresh_remote_themes`].
     fn refresh_remote_themes(&mut self, cx: &mut Context<Self>) {
+        if self.remote_gallery.loading {
+            return;
+        }
         let url = remote_themes::resolve_index_url();
         self.remote_gallery.index_url = url.clone();
-        match remote_themes::fetch_index(&url, &self.themes_dir) {
+        self.remote_gallery.loading = true;
+        self.remote_gallery.error = None;
+        self.remote_gallery.status = Some("원격 인덱스를 불러오는 중…".to_string());
+        let themes_dir = self.themes_dir.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { remote_themes::fetch_index(&url, &themes_dir) });
+        cx.spawn(async move |this, cx| {
+            let outcome = task.await;
+            let _ = this.update(cx, |app, cx| app.finish_refresh_remote_themes(outcome, cx));
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn finish_refresh_remote_themes(
+        &mut self,
+        outcome: Result<remote_themes::IndexFetch, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.remote_gallery.loading = false;
+        match outcome {
             Ok(fetch) => {
                 let remote_themes::IndexFetch {
                     index,
@@ -1756,7 +1787,12 @@ impl MomsoryApp {
         cx.notify();
     }
 
+    /// Downloads and installs one remote theme off the UI thread; at most one
+    /// install runs at a time (`installing` drives the card button label).
     fn install_remote_theme(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.remote_gallery.installing.is_some() {
+            return;
+        }
         let Some(entry) = self
             .remote_gallery
             .entries
@@ -1767,7 +1803,31 @@ impl MomsoryApp {
             return;
         };
         let index_url = self.remote_gallery.index_url.clone();
-        match remote_themes::download_theme(&index_url, &entry, &self.themes_dir) {
+        let themes_dir = self.themes_dir.clone();
+        let id_owned = entry.id.clone();
+        self.remote_gallery.installing = Some(id_owned.clone());
+        self.remote_gallery.error = None;
+        let task = cx
+            .background_executor()
+            .spawn(async move { remote_themes::download_theme(&index_url, &entry, &themes_dir) });
+        cx.spawn(async move |this, cx| {
+            let outcome = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.finish_install_remote_theme(id_owned, outcome, cx)
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn finish_install_remote_theme(
+        &mut self,
+        id: String,
+        outcome: Result<remote_themes::InstalledTheme, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.remote_gallery.installing = None;
+        match outcome {
             Ok(installed) => {
                 self.remote_gallery.error = None;
                 self.theme_mix_preview = None;
@@ -1784,7 +1844,7 @@ impl MomsoryApp {
             }
             Err(error) => {
                 self.remote_gallery.error = Some(error.clone());
-                self.notice = Some(format!("원격 테마 받기 실패: {error}"));
+                self.notice = Some(format!("원격 테마 받기 실패: {id}: {error}"));
             }
         }
         cx.notify();
@@ -12852,7 +12912,12 @@ impl MomsoryApp {
                             .secondary()
                             .compact()
                             .icon(IconName::RefreshCw)
-                            .label("원격 새로고침")
+                            .loading(gallery.loading)
+                            .label(if gallery.loading {
+                                "불러오는 중…"
+                            } else {
+                                "원격 새로고침"
+                            })
                             .tooltip(format!(
                                 "{} (또는 기본 GitHub Pages 주소)에서 index.json을 받아 테마 목록을 갱신합니다",
                                 remote_themes::THEME_INDEX_ENV
@@ -12876,6 +12941,11 @@ impl MomsoryApp {
     ) -> AnyElement {
         let p = *self.palette();
         let id_click = entry.id.clone();
+        let installing = self.remote_gallery.installing.as_deref() == Some(entry.id.as_str());
+        let preview = entry
+            .preview
+            .as_ref()
+            .map(|preview| remote_theme_preview(preview, &p));
         let meta = if entry.author.is_empty() {
             entry.id.clone()
         } else {
@@ -12915,6 +12985,7 @@ impl MomsoryApp {
             } else {
                 c(p.border_soft)
             })
+            .when_some(preview, |el, preview| el.child(preview))
             .child(
                 h_flex()
                     .gap(px(6.))
@@ -12983,9 +13054,16 @@ impl MomsoryApp {
                     .child(
                         Button::new(SharedString::from(format!("remote-theme-install-{index}")))
                             .compact()
+                            .loading(installing)
                             .when(installed, |button| button.secondary())
                             .when(!installed, |button| button.primary())
-                            .label(if installed { "다시 받기" } else { "받기" })
+                            .label(if installing {
+                                "받는 중…"
+                            } else if installed {
+                                "다시 받기"
+                            } else {
+                                "받기"
+                            })
                             .tooltip(if installed {
                                 "테마 파일을 다시 받아 덮어쓰고 Try on 합니다"
                             } else {
@@ -13561,6 +13639,86 @@ impl MomsoryApp {
                 )
             })
     }
+}
+
+/// Compact mock preview for a remote theme card built from the index's
+/// optional `preview` colors (missing/invalid colors fall back to the active
+/// palette). Shown before the theme is downloaded, so users can judge a
+/// remote theme without installing it.
+fn remote_theme_preview(preview: &RemoteThemePreview, p: &Palette) -> AnyElement {
+    let bg = parse_css_color(&preview.bg).unwrap_or(c(p.panel));
+    let panel = parse_css_color(&preview.panel).unwrap_or(bg);
+    let text = parse_css_color(&preview.text).unwrap_or(c(p.text));
+    let accent = parse_css_color(&preview.accent).unwrap_or(c(p.accent));
+    let accent_alt = parse_css_color(&preview.accent_alt).unwrap_or(accent);
+    v_flex()
+        .w_full()
+        .h(px(66.))
+        .flex_none()
+        .rounded(px(8.))
+        .bg(bg)
+        .p(px(7.))
+        .gap(px(6.))
+        .overflow_hidden()
+        .child(
+            h_flex()
+                .gap(px(5.))
+                .items_center()
+                .flex_none()
+                .child(div().w(px(42.)).h(px(6.)).rounded_full().bg(accent))
+                .child(
+                    div()
+                        .w(px(56.))
+                        .h(px(5.))
+                        .rounded_full()
+                        .bg(text)
+                        .opacity(0.9),
+                )
+                .child(
+                    div()
+                        .w(px(26.))
+                        .h(px(5.))
+                        .rounded_full()
+                        .bg(text)
+                        .opacity(0.45),
+                ),
+        )
+        .child(
+            h_flex()
+                .flex_1()
+                .min_h(px(0.))
+                .gap(px(6.))
+                .items_stretch()
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .gap(px(4.))
+                        .p(px(6.))
+                        .rounded(px(6.))
+                        .bg(panel)
+                        .child(
+                            div()
+                                .w(px(58.))
+                                .h(px(4.))
+                                .rounded_full()
+                                .bg(text)
+                                .opacity(0.85),
+                        )
+                        .child(div().w(px(38.)).h(px(4.)).rounded_full().bg(accent_alt)),
+                )
+                .child(
+                    h_flex()
+                        .w(px(46.))
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(6.))
+                        .bg(panel)
+                        .child(div().size(px(14.)).rounded_full().bg(accent)),
+                ),
+        )
+        .into_any_element()
 }
 
 fn theme_preview(p: &Palette) -> impl IntoElement + 'static {
