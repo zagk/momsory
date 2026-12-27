@@ -573,10 +573,20 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
       a `N개 요소 선택됨 · 복제/삭제/이동은 선택 전체에 적용` badge, and
       `복제`, `삭제` and the `X/Y/W/H` nudge buttons apply to every selected
       element (duplicate clones each element and selects the copies, with a
-      `요소 N개 복제됨` toast). Clicking a layer without a modifier returns to
+      `요소 N개 복제됨` toast). **Canvas group drag**: other selected elements
+      get a thin secondary accent outline; dragging the primary outline moves
+      every top-level selected element by the same delta (each clamped to its
+      own parent bounds, 1 px steps, one undo step for the whole gesture), and
+      clicking a secondary outline makes that element primary. Selected
+      descendants of a selected container (and selected ancestors of the
+      grabbed element) are skipped so nothing moves twice, and the
+      duplicate/delete/nudge/group-drag targets are reduced to top-level
+      selections the same way. Clicking a layer without a modifier returns to
       single selection; Ctrl-clicking the primary element while several are
       selected removes/advances the selection. Selection is pruned whenever an
-      element is removed or undone
+      element is removed or undone. Verified: Modern `background` (clamped at
+      0,0 because it fills the 768×281 skin) + `cover` multi-selected, drag
+      +40/+25 → cover X/Y 25/37 → 65/62, one undo restored 25/37
     - **요소 색상** section in the selected element's inspector (shown for
       elements with color slots): `Image` 단색/재생 중/일시정지, `Text` 글자 색,
       `Slider`/`SeekBar`/`Knob` 트랙/채움/썸, `Spectrum` 저역/고역 색,
@@ -658,8 +668,7 @@ cover-heavy libraries.
 
 - Skin Maker extras: skin name/id, element id and text/fallback input edits are
   not part of the undo stack, while canvas/stepper/toolbar/theme-color/
-  resource/element-color edits are; dragging several selected elements at once
-  on the canvas moves only the primary element
+  resource/element-color edits and canvas drags are
 - Text `letterSpacing` (GPUI 0.3 has no letter-spacing style) and bitmap
   9-slice (the built-in Modern/Odyssey skins use none of these except their
   9-sliced `module.svg`, which works)

@@ -99,6 +99,9 @@ struct EditorCanvasDrag {
     start_rect: [f32; 4],
     parent_size: [f32; 2],
     zoom: f32,
+    /// Other selected elements moved together with `id` during a Move drag
+    /// (`(id, start_rect, parent_size)`; empty for Resize or single selection).
+    others: Vec<(String, [f32; 4], [f32; 2])>,
 }
 
 #[derive(Clone)]
@@ -2896,22 +2899,26 @@ impl MomsoryApp {
         cx.notify();
     }
 
+    /// Selected element ids for multi-edit operations, reduced to top-level
+    /// selections: an element nested inside another selected container is
+    /// skipped because moving/duplicating/deleting the container already
+    /// carries it.
     fn editor_selected_ids(&self) -> Vec<String> {
         let Some(editor) = self.editor.as_ref() else {
             return Vec::new();
         };
-        let mut ids: Vec<String> = editor
+        let mut selected: BTreeSet<String> = editor
             .multi_selected
             .iter()
             .filter(|id| find_element(&editor.draft.elements, id).is_some())
             .cloned()
             .collect();
         if let Some(primary) = editor.selected_id.as_ref() {
-            if find_element(&editor.draft.elements, primary).is_some() && !ids.contains(primary) {
-                ids.push(primary.clone());
+            if find_element(&editor.draft.elements, primary).is_some() {
+                selected.insert(primary.clone());
             }
         }
-        ids
+        selected_root_ids(&editor.draft.elements, &selected)
     }
 
     fn begin_editor_pan(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
@@ -3521,6 +3528,32 @@ impl MomsoryApp {
         if find_element(&editor.draft.elements, &id).is_none() {
             return;
         }
+        // Multi-select group drag: move every other top-level selected element
+        // by the same delta. Selected ancestors/descendants of the grabbed
+        // element are skipped so nothing is moved twice.
+        let others: Vec<(String, [f32; 4], [f32; 2])> = if mode == EditorDragMode::Move {
+            let mut grabbed_ids = Vec::new();
+            if let Some(element) = find_element(&editor.draft.elements, &id) {
+                collect_element_ids(std::slice::from_ref(element), &mut grabbed_ids);
+            }
+            let grabbed_ancestors = element_ancestor_ids(&editor.draft.elements, &id);
+            self.editor_selected_ids()
+                .into_iter()
+                .filter(|other| other != &id)
+                .filter(|other| !grabbed_ids.contains(other) && !grabbed_ancestors.contains(other))
+                .filter_map(|other| {
+                    let rect = find_element(&editor.draft.elements, &other)?.rect();
+                    let parent = editor_parent_size(
+                        &editor.draft.elements,
+                        &other,
+                        [editor.draft.size.width, editor.draft.size.height],
+                    );
+                    Some((other, rect, parent))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         self.editor_push_undo();
         self.editor_canvas_drag = Some(EditorCanvasDrag {
             id,
@@ -3530,6 +3563,7 @@ impl MomsoryApp {
             start_rect,
             parent_size,
             zoom,
+            others,
         });
         cx.notify();
     }
@@ -3563,13 +3597,31 @@ impl MomsoryApp {
         let Some(editor) = self.editor.as_mut() else {
             return;
         };
-        let Some(element) = find_element_mut(&mut editor.draft.elements, &drag.id) else {
-            return;
-        };
-        if element.rect() == rect {
+        let mut changed = false;
+        if let Some(element) = find_element_mut(&mut editor.draft.elements, &drag.id) {
+            if element.rect() != rect {
+                element.set_rect(rect);
+                changed = true;
+            }
+        }
+        for (other_id, other_start, other_parent) in &drag.others {
+            let mut other_rect = *other_start;
+            other_rect[0] = (other_start[0] + dx)
+                .round()
+                .clamp(0.0, (other_parent[0] - other_rect[2]).max(0.0));
+            other_rect[1] = (other_start[1] + dy)
+                .round()
+                .clamp(0.0, (other_parent[1] - other_rect[3]).max(0.0));
+            if let Some(element) = find_element_mut(&mut editor.draft.elements, other_id) {
+                if element.rect() != other_rect {
+                    element.set_rect(other_rect);
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
             return;
         }
-        element.set_rect(rect);
         editor.error = None;
         cx.notify();
     }
@@ -5481,6 +5533,39 @@ impl MomsoryApp {
             .collect();
 
         let preview_elements = self.skin_elements(&preview_draft.elements, &preview_draft, cx);
+        // Secondary selected elements: thin outlines; clicking one makes it the
+        // primary selection (then it can be dragged like any single element).
+        let primary_id = selected_id.clone().unwrap_or_default();
+        let secondary_overlays: Vec<AnyElement> = self
+            .editor_selected_ids()
+            .into_iter()
+            .filter(|id| id != &primary_id)
+            .filter_map(|id| {
+                let rect = absolute_rect_for(&preview_draft.elements, &id)?;
+                let select_id = id.clone();
+                Some(
+                    div()
+                        .id(SharedString::from(format!("editor-secondary-{id}")))
+                        .absolute()
+                        .left(px(rect[0]))
+                        .top(px(rect[1]))
+                        .w(px(rect[2]))
+                        .h(px(rect[3]))
+                        .border_1()
+                        .border_color(c(p.accent).opacity(0.65))
+                        .rounded(px(3.))
+                        .cursor(CursorStyle::PointingHand)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _event: &MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.editor_select(select_id.clone(), window, cx);
+                            }),
+                        )
+                        .into_any_element(),
+                )
+            })
+            .collect();
         let selection_overlay = selected_id.as_deref().and_then(|id| {
             let rect = absolute_rect_for(&preview_draft.elements, id)?;
             let start_rect = find_element(&draft.elements, id)?.rect();
@@ -5884,6 +5969,7 @@ impl MomsoryApp {
                                                     .bg(c(p.bg))
                                                     .overflow_hidden()
                                                     .children(preview_elements)
+                                                    .children(secondary_overlays)
                                                     .when_some(selection_overlay, |el, overlay| {
                                                         el.child(overlay)
                                                     }),
@@ -15466,6 +15552,61 @@ fn element_type_name(element: &Element) -> &'static str {
     }
 }
 
+/// Reduces a selected-id set to top-level selections: elements nested inside
+/// another selected container are dropped (the container already carries
+/// them). Order follows the layer tree.
+fn selected_root_ids(elements: &[Element], selected: &BTreeSet<String>) -> Vec<String> {
+    fn walk(
+        elements: &[Element],
+        selected: &BTreeSet<String>,
+        under_selected: bool,
+        out: &mut Vec<String>,
+    ) {
+        for element in elements {
+            let is_selected = selected.contains(element.id());
+            if is_selected && !under_selected {
+                out.push(element.id().to_string());
+            }
+            if let Element::Container(container) = element {
+                walk(
+                    &container.children,
+                    selected,
+                    under_selected || is_selected,
+                    out,
+                );
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(elements, selected, false, &mut out);
+    out
+}
+
+/// Ids of every ancestor container of `target` (outermost → innermost).
+fn element_ancestor_ids(elements: &[Element], target: &str) -> Vec<String> {
+    fn find(elements: &[Element], target: &str, path: &mut Vec<String>) -> bool {
+        for element in elements {
+            if element.id() == target {
+                return true;
+            }
+            if let Element::Container(container) = element {
+                path.push(element.id().to_string());
+                if find(&container.children, target, path) {
+                    return true;
+                }
+                path.pop();
+            }
+        }
+        false
+    }
+    let mut path = Vec::new();
+    if find(elements, target, &mut path) {
+        path
+    } else {
+        Vec::new()
+    }
+}
+
 fn flatten_editor_elements(elements: &[Element]) -> Vec<(usize, &'static str, String)> {
     fn walk(elements: &[Element], depth: usize, out: &mut Vec<(usize, &'static str, String)>) {
         for element in elements {
@@ -16842,15 +16983,16 @@ mod tests {
         absolute_rect_for, appearance_color_key, appearance_target, clamp_menu_position,
         color_token_usage_count, contains_animator, create_default_element,
         custom_track_color_luminance, cycle_name, duplicate_element, editor_parent_size,
-        element_color_slot_value, element_color_slots, element_type_name, eq_preset_for,
-        explorer_select_arg, find_element, find_element_mut, flatten_editor_elements,
-        format_appearance_size, format_gain, format_param_value, group_reorder_swaps,
-        move_element_in_z, next_color_token_name, normalize_element_color, normalize_hex_input,
-        parse_css_color, remove_element, rename_color_token_refs, rename_element,
-        rename_resource_refs, reorder_folder_order, reorder_path_order, replacement_asset_src,
-        resource_key_slug, resource_usage_count, scale_skin_preview, set_element_color_slot,
-        tray_tooltip_text, unique_element_id, unique_resource_key, unique_skin_copy_id,
-        unique_skin_copy_name, valid_element_id, valid_skin_asset_path, valid_skin_color,
+        element_ancestor_ids, element_color_slot_value, element_color_slots, element_type_name,
+        eq_preset_for, explorer_select_arg, find_element, find_element_mut,
+        flatten_editor_elements, format_appearance_size, format_gain, format_param_value,
+        group_reorder_swaps, move_element_in_z, next_color_token_name, normalize_element_color,
+        normalize_hex_input, parse_css_color, remove_element, rename_color_token_refs,
+        rename_element, rename_resource_refs, reorder_folder_order, reorder_path_order,
+        replacement_asset_src, resource_key_slug, resource_usage_count, scale_skin_preview,
+        selected_root_ids, set_element_color_slot, tray_tooltip_text, unique_element_id,
+        unique_resource_key, unique_skin_copy_id, unique_skin_copy_name, valid_element_id,
+        valid_skin_asset_path, valid_skin_color,
     };
     use skin_core::{Element, Skin as SkinModel};
 
@@ -17717,5 +17859,67 @@ mod tests {
         assert!(!valid_skin_asset_path("./card.png"));
         assert!(!valid_skin_asset_path("assets/card.txt"));
         assert!(!valid_skin_asset_path("assets/card"));
+    }
+
+    #[test]
+    fn selected_root_ids_skip_descendants_of_selected_containers() {
+        use std::collections::BTreeSet;
+        let skin: SkinModel = serde_json::from_str(
+            r##"{
+                "formatVersion": 1,
+                "id": "multi-select-sample",
+                "name": "Multi Select",
+                "size": { "width": 300, "height": 200 },
+                "theme": { "colors": {}, "fonts": {} },
+                "elements": [
+                    { "type": "Container", "id": "panel-a", "rect": [0, 0, 150, 100], "children": [
+                        { "type": "Text", "id": "label-a", "rect": [5, 5, 60, 14], "text": "A" },
+                        { "type": "Container", "id": "inner-a", "rect": [10, 20, 80, 50], "children": [
+                            { "type": "Image", "id": "icon-a", "rect": [2, 2, 10, 10], "color": "bg" }
+                        ] }
+                    ] },
+                    { "type": "Container", "id": "panel-b", "rect": [160, 0, 120, 100], "children": [
+                        { "type": "Text", "id": "label-b", "rect": [4, 4, 60, 14], "text": "B" }
+                    ] },
+                    { "type": "Image", "id": "solo", "rect": [10, 120, 40, 40], "color": "bg" }
+                ]
+            }"##,
+        )
+        .expect("sample skin parses");
+        let set =
+            |ids: &[&str]| -> BTreeSet<String> { ids.iter().map(|id| id.to_string()).collect() };
+        let roots = |ids: &[&str]| selected_root_ids(&skin.elements, &set(ids));
+
+        // Siblings: every selected element is a drag root, in layer order.
+        assert_eq!(
+            roots(&["solo", "label-a", "label-b"]),
+            strings(&["label-a", "label-b", "solo"])
+        );
+        // Selecting a container hides its selected descendants but keeps other branches.
+        assert_eq!(
+            roots(&["panel-a", "label-a", "inner-a", "icon-a", "solo"]),
+            strings(&["panel-a", "solo"])
+        );
+        assert_eq!(
+            roots(&["panel-b", "label-b", "solo"]),
+            strings(&["panel-b", "solo"])
+        );
+        // Selecting only a nested child keeps it (its parent is not selected).
+        assert_eq!(roots(&["icon-a"]), strings(&["icon-a"]));
+        // Unknown ids are ignored; empty selection yields nothing.
+        assert_eq!(roots(&["missing", "label-a"]), strings(&["label-a"]));
+        assert!(roots(&["missing"]).is_empty());
+
+        // Ancestor chains for group-drag exclusions.
+        assert_eq!(
+            element_ancestor_ids(&skin.elements, "icon-a"),
+            strings(&["panel-a", "inner-a"])
+        );
+        assert_eq!(
+            element_ancestor_ids(&skin.elements, "label-b"),
+            strings(&["panel-b"])
+        );
+        assert!(element_ancestor_ids(&skin.elements, "solo").is_empty());
+        assert!(element_ancestor_ids(&skin.elements, "missing").is_empty());
     }
 }
