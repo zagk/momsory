@@ -270,6 +270,107 @@ struct KnobDragState {
     action: String,
 }
 
+/// Per-element clock of a running `Animator` strip (web `SkinAnimator`
+/// parity): each strip starts when it becomes active (`playWhen` true or
+/// absent), restarts when its `fps` / `frames` / `loop` change or after
+/// `playWhen` turns false and true again, and otherwise keeps its own phase
+/// independent of playback and of other strips.
+#[derive(Clone, Copy)]
+struct AnimatorClock {
+    started: Instant,
+    fps: f32,
+    frames: u32,
+    loop_animation: bool,
+    frame: u32,
+}
+
+impl AnimatorClock {
+    fn new(now: Instant, fps: f32, frames: u32, loop_animation: bool) -> Self {
+        Self {
+            started: now,
+            fps,
+            frames: frames.max(2),
+            loop_animation,
+            frame: 0,
+        }
+    }
+
+    fn matches(&self, fps: f32, frames: u32, loop_animation: bool) -> bool {
+        (self.fps - fps).abs() < f32::EPSILON
+            && self.frames == frames
+            && self.loop_animation == loop_animation
+    }
+
+    /// Frame at `now`: `floor(elapsed * fps)`, wrapped for looping strips and
+    /// clamped to the last frame (stopping there) for one-shot strips.
+    fn frame_at(&self, now: Instant) -> u32 {
+        let elapsed = now.saturating_duration_since(self.started).as_secs_f32();
+        let raw = (elapsed * self.fps).floor().max(0.0) as u32;
+        if self.loop_animation {
+            raw % self.frames
+        } else {
+            raw.min(self.frames - 1)
+        }
+    }
+}
+
+/// Static description of one `Animator` element for [`MomsoryApp::update_animator_clocks`].
+struct AnimatorSpec {
+    id: String,
+    frames: u32,
+    fps: f32,
+    loop_animation: bool,
+    running: bool,
+}
+
+/// Collects every `Animator` in `elements` (recursing into containers) with
+/// the web runtime's clamps: frames 2–64, fps 1–60 (default 12), loop default
+/// true, `playWhen` evaluated against the current player/UI state.
+fn collect_animator_specs(
+    elements: &[Element],
+    state: &PlayerState,
+    library_hidden: bool,
+    playlist_hidden: bool,
+    eq_open: bool,
+    out: &mut Vec<AnimatorSpec>,
+) {
+    for element in elements {
+        if let Element::Animator(item) = element {
+            let frames = item.frames.clamp(2, 64);
+            let fps = item
+                .fps
+                .filter(|fps| fps.is_finite())
+                .unwrap_or(12.0)
+                .clamp(1.0, 60.0);
+            let loop_animation = item.loop_animation.unwrap_or(true);
+            let running = item
+                .play_when
+                .as_deref()
+                .map(|binding| {
+                    eval_bool_binding(binding, state, library_hidden, playlist_hidden, eq_open)
+                })
+                .unwrap_or(true);
+            out.push(AnimatorSpec {
+                id: item.id.clone(),
+                frames,
+                fps,
+                loop_animation,
+                running,
+            });
+        }
+        if let Some(children) = element.children() {
+            collect_animator_specs(
+                children,
+                state,
+                library_hidden,
+                playlist_hidden,
+                eq_open,
+                out,
+            );
+        }
+    }
+}
+
 /// Floating value bubble for a skin Knob. Shown while dragging and for a
 /// short time after a drag ends (220 ms), a wheel notch (900 ms) or an
 /// arrow-key nudge (850 ms), matching the web `SkinKnob` tooltip timing.
@@ -414,8 +515,9 @@ pub struct MomsoryApp {
     vu_peak: [f32; 2],
     vu_peak_until: [u64; 2],
     vu_clock: Instant,
-    anim_clock: Instant,
-    has_animator: bool,
+    /// Per-element Animator clocks (keyed by element id) for the skin on
+    /// screen; rebuilt every tick by `update_animator_clocks`.
+    animator_clocks: HashMap<String, AnimatorClock>,
     library_covers: HashMap<String, Option<Arc<Image>>>,
     collapsed_library: BTreeSet<String>,
     collapsed_queue: BTreeSet<String>,
@@ -972,8 +1074,7 @@ impl MomsoryApp {
             vu_peak: [0.0; 2],
             vu_peak_until: [0; 2],
             vu_clock: Instant::now(),
-            anim_clock: Instant::now(),
-            has_animator: false,
+            animator_clocks: HashMap::new(),
             library_covers: HashMap::new(),
             collapsed_library: BTreeSet::new(),
             collapsed_queue: BTreeSet::new(),
@@ -1237,11 +1338,6 @@ impl MomsoryApp {
         let tick = self.core.tick();
         let mut dirty = false;
         if let Some(state) = tick.state {
-            if state.status == PlaybackStatus::Playing
-                && self.state.status != PlaybackStatus::Playing
-            {
-                self.anim_clock = Instant::now();
-            }
             self.state = state;
             self.duration_ms = self
                 .state
@@ -1321,6 +1417,8 @@ impl MomsoryApp {
         self.sync_tray_tooltip();
         self.sync_smtc();
         let vu_dirty = self.update_vu_meters(tick.levels);
+        // Per-element Animator clocks (live skin or the editor's draft).
+        let animator_dirty = self.update_animator_clocks();
         // Expire a timed knob value tooltip (wheel / keyboard / drag release).
         let knob_tooltip_dirty = if self
             .knob_tooltip
@@ -1334,9 +1432,61 @@ impl MomsoryApp {
         };
         self.ensure_cover(cx);
         self.sync_seek_slider(window, cx);
-        if dirty || vu_dirty || visualizer_dirty || knob_tooltip_dirty || self.has_animator {
+        if dirty || vu_dirty || visualizer_dirty || animator_dirty || knob_tooltip_dirty {
             cx.notify();
         }
+    }
+
+    /// Advances the per-element `Animator` clocks for the skin on screen: the
+    /// editor draft while the Skin Maker is open, otherwise the live skin.
+    /// Returns whether any visible frame or the set of running strips changed
+    /// (drives `cx.notify`, so finished one-shot strips stop repainting).
+    fn update_animator_clocks(&mut self) -> bool {
+        let mut specs = Vec::new();
+        if self.view == MarketView::Editor {
+            if let Some(editor) = self.editor.as_ref() {
+                collect_animator_specs(
+                    &editor.draft.elements,
+                    &self.state,
+                    self.library_hidden,
+                    self.playlist_hidden,
+                    self.eq_open,
+                    &mut specs,
+                );
+            }
+        } else if let Some(loaded) = self.skin.as_ref() {
+            collect_animator_specs(
+                &loaded.bundle.skin.elements,
+                &self.state,
+                self.library_hidden,
+                self.playlist_hidden,
+                self.eq_open,
+                &mut specs,
+            );
+        }
+        let now = Instant::now();
+        let mut next: HashMap<String, AnimatorClock> = HashMap::with_capacity(specs.len());
+        for spec in specs {
+            if !spec.running {
+                // Inactive strips show frame 0 and restart when re-enabled.
+                continue;
+            }
+            let clock = match self.animator_clocks.get(&spec.id) {
+                Some(existing) if existing.matches(spec.fps, spec.frames, spec.loop_animation) => {
+                    let mut clock = *existing;
+                    clock.frame = clock.frame_at(now);
+                    clock
+                }
+                _ => AnimatorClock::new(now, spec.fps, spec.frames, spec.loop_animation),
+            };
+            next.insert(spec.id, clock);
+        }
+        let changed = next.len() != self.animator_clocks.len()
+            || next.iter().any(|(id, clock)| {
+                self.animator_clocks.get(id).map(|old| old.frame) != Some(clock.frame)
+            });
+        self.animator_clocks = next;
+        changed
     }
 
     /// Wires the Win32 window shell: publishes the HWND for single-instance
@@ -2920,10 +3070,7 @@ impl MomsoryApp {
                 self.notice = Some(format!("스킨 로드 실패: {error}"));
             }
         }
-        self.has_animator = self
-            .skin
-            .as_ref()
-            .is_some_and(|loaded| contains_animator(&loaded.bundle.skin.elements));
+        self.animator_clocks.clear();
         self.knob_drag = None;
         cx.notify();
     }
@@ -9444,40 +9591,24 @@ impl MomsoryApp {
             }
             Element::Animator(item) => {
                 let rect = item.rect;
+                // The editor preview draws its own draft resources; the live
+                // player uses the active skin.
                 let image = self
-                    .skin
+                    .editor
                     .as_ref()
+                    .map(|editor| &editor.preview_skin)
+                    .or(self.skin.as_ref())
                     .and_then(|loaded| loaded.images.get(&item.resource).cloned())?;
                 let frames = item.frames.clamp(2, 64);
-                let fps = item
-                    .fps
-                    .filter(|fps| fps.is_finite())
-                    .unwrap_or(12.0)
-                    .clamp(1.0, 60.0);
-                let should_loop = item.loop_animation.unwrap_or(true);
-                let running = item
-                    .play_when
-                    .as_deref()
-                    .map(|binding| {
-                        eval_bool_binding(
-                            binding,
-                            &self.state,
-                            self.library_hidden,
-                            self.playlist_hidden,
-                            self.eq_open,
-                        )
-                    })
-                    .unwrap_or(true);
-                let frame = if running {
-                    let raw = (self.anim_clock.elapsed().as_secs_f32() * fps).floor() as u32;
-                    if should_loop {
-                        raw % frames
-                    } else {
-                        raw.min(frames - 1)
-                    }
-                } else {
-                    0
-                };
+                // Frame comes from the per-element clock maintained each tick
+                // by `update_animator_clocks` (0 while inactive or before the
+                // first tick of a new skin).
+                let frame = self
+                    .animator_clocks
+                    .get(&item.id)
+                    .map(|clock| clock.frame)
+                    .unwrap_or(0)
+                    .min(frames - 1);
                 let strip_width = rect[2] * frames as f32;
                 let left = -(frame as f32) * rect[2];
                 Some(
@@ -16096,6 +16227,8 @@ fn eval_number_binding(
     }
 }
 
+/// Whether `elements` contain any `Animator` strip (recursing into containers).
+#[allow(dead_code)]
 fn contains_animator(elements: &[Element]) -> bool {
     elements.iter().any(|element| {
         matches!(element, Element::Animator(_)) || element.children().is_some_and(contains_animator)
@@ -18422,5 +18555,105 @@ mod tests {
         assert!(!session.begin("fallback"));
         session.end();
         assert!(session.begin("fallback"));
+    }
+
+    #[test]
+    fn animator_clocks_are_per_element_and_follow_web_frame_rules() {
+        use super::{AnimatorClock, collect_animator_specs};
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        // Looping strip: wraps by frame count at floor(elapsed * fps).
+        let mut looping = AnimatorClock::new(start, 10.0, 4, true);
+        assert_eq!(looping.frame_at(start), 0);
+        assert_eq!(looping.frame_at(start + Duration::from_millis(250)), 2);
+        assert_eq!(looping.frame_at(start + Duration::from_millis(399)), 3);
+        assert_eq!(
+            looping.frame_at(start + Duration::from_millis(400)),
+            0,
+            "4 frames at 10 fps wrap after 400 ms"
+        );
+        assert_eq!(looping.frame_at(start + Duration::from_millis(950)), 1);
+        // Config matching drives restarts on fps / frames / loop changes.
+        assert!(looping.matches(10.0, 4, true));
+        assert!(!looping.matches(12.0, 4, true));
+        assert!(!looping.matches(10.0, 6, true));
+        assert!(!looping.matches(10.0, 4, false));
+        // One-shot strip stops on its last frame instead of wrapping.
+        let one_shot = AnimatorClock::new(start, 10.0, 3, false);
+        assert_eq!(one_shot.frame_at(start), 0);
+        assert_eq!(one_shot.frame_at(start + Duration::from_millis(250)), 2);
+        assert_eq!(one_shot.frame_at(start + Duration::from_secs(60)), 2);
+        looping.frame = looping.frame_at(start + Duration::from_millis(250));
+        assert_eq!(looping.frame, 2);
+
+        // collect_animator_specs clamps frames/fps, defaults fps 12 and loop
+        // true, evaluates playWhen and recurses into nested containers.
+        let skin: SkinModel = serde_json::from_str(
+            r##"{
+                "formatVersion": 1, "id": "anim-sample", "name": "Anim Sample",
+                "size": { "width": 200, "height": 100 },
+                "theme": { "colors": {}, "fonts": {} },
+                "elements": [
+                    { "type": "Animator", "id": "loop-a", "rect": [0, 0, 20, 20], "resource": "strip", "frames": 500, "fps": 999 },
+                    { "type": "Animator", "id": "slow-b", "rect": [20, 0, 20, 20], "resource": "strip", "frames": 1, "fps": -5, "loop": false },
+                    { "type": "Container", "id": "panel", "rect": [0, 30, 100, 50], "children": [
+                        { "type": "Animator", "id": "nested-c", "rect": [2, 2, 20, 20], "resource": "strip", "frames": 6, "fps": 8, "playWhen": "player.playing" }
+                    ] }
+                ]
+            }"##,
+        )
+        .expect("animator sample parses");
+        // A real (temp-dir) core provides a default stopped PlayerState.
+        let temp = std::env::temp_dir().join(format!(
+            "momsory-gpui-anim-clock-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp);
+        let core = super::AppCore::new_with_storage(
+            Some(temp.join("settings.json")),
+            Some(temp.clone()),
+            false,
+        )
+        .expect("temp core");
+        let state = core.state();
+        let mut specs = Vec::new();
+        collect_animator_specs(&skin.elements, &state, false, false, false, &mut specs);
+        let ids: Vec<&str> = specs.iter().map(|spec| spec.id.as_str()).collect();
+        assert_eq!(ids, ["loop-a", "slow-b", "nested-c"]);
+        assert_eq!(specs[0].frames, 64, "frames clamp to 64");
+        assert_eq!(specs[0].fps, 60.0, "fps clamp to 60");
+        assert!(specs[0].loop_animation);
+        assert!(specs[0].running, "no playWhen means always running");
+        assert_eq!(specs[1].frames, 2, "frames clamp to 2");
+        assert_eq!(specs[1].fps, 1.0, "fps clamp to 1");
+        assert!(!specs[1].loop_animation);
+        assert_eq!(specs[2].frames, 6);
+        assert_eq!(specs[2].fps, 8.0);
+        assert!(!specs[2].running, "player.playing is false while stopped");
+        // playWhen becomes true when the player is playing.
+        let mut playing = core.state();
+        playing.status = PlaybackStatus::Playing;
+        let mut playing_specs = Vec::new();
+        collect_animator_specs(
+            &skin.elements,
+            &playing,
+            false,
+            false,
+            false,
+            &mut playing_specs,
+        );
+        assert!(playing_specs[2].running);
+        // Default fps 12 when omitted, loop true by default.
+        let mut default_fps = Vec::new();
+        let element: Element = serde_json::from_str(
+            r#"{ "type": "Animator", "id": "d", "rect": [0,0,10,10], "resource": "strip", "frames": 5 }"#,
+        )
+        .expect("animator element");
+        collect_animator_specs(&[element], &state, false, false, false, &mut default_fps);
+        assert_eq!(default_fps[0].fps, 12.0);
+        assert!(default_fps[0].loop_animation);
+        assert!(contains_animator(&skin.elements));
+        drop(core);
+        let _ = std::fs::remove_dir_all(&temp);
     }
 }

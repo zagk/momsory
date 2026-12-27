@@ -158,9 +158,25 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     vertical columns filling bottom-to-top) driven by `TickResult.levels` with
     the web runtime's fast-attack/slow-release ballistics, 650 ms peak hold and
     low/mid/high color zones + peak segment
-  - `Animator`: horizontal sprite strip clipped to its rect; frame advances at
-    `fps` while `playWhen` is true (frame 0 otherwise), loops or stops on the
-    last frame; the 30 Hz tick forces redraw only while the skin has animators
+  - `Animator`: horizontal sprite strip clipped to its rect. Every strip has
+    its **own clock** (web `SkinAnimator` parity, `AnimatorClock` keyed by
+    element id): it starts when the strip becomes active (`playWhen` true or
+    absent — regardless of playback), advances `floor(elapsed × fps)` frames
+    (frames 2–64, fps 1–60, default 12), loops or stops on the last frame
+    (one-shot strips stop repainting once they reach it), resets to frame 0
+    while `playWhen` is false and restarts from 0 when it turns true again or
+    when `fps`/`frames`/`loop` change; a skin reload restarts all strips, and
+    starting/stopping playback no longer resets unrelated strips. Clocks are
+    advanced once per 30 Hz tick (`update_animator_clocks`) for the live skin
+    or, while the Skin Maker is open, the editor draft, and the tick notifies
+    only when a visible frame or the set of running strips changed. The
+    editor preview uses the draft's own resources (`editor.preview_skin`);
+    verified with a custom `anim-demo` skin (1 fps loop, 4 fps loop, 2 fps
+    one-shot, 2 fps `playWhen: player.playing`): the one-shot reached its last
+    frame and stayed there while the loops kept cycling at their own rates;
+    starting playback animated the `playWhen` strip (frames 0→1→3) without
+    resetting the others; pausing returned it to frame 0 while the loops kept
+    going
   - `Container`: nested absolute children, clip, radius
   - SVG resources are rasterized at 2× with `resvg` into PNG so stretched
     backgrounds/modules/icons stay crisp (GPUI's built-in SVG path is 1×)
@@ -739,8 +755,6 @@ cover-heavy libraries.
 - Text `letterSpacing` (GPUI 0.3 has no letter-spacing style) and bitmap
   9-slice (the built-in Modern/Odyssey skins use none of these except their
   9-sliced `module.svg`, which works)
-- Animator shares one clock (reset when playback starts) instead of a
-  per-element timer
 - Library grid view is folder-only (track reorder applies to the list and
   thumbnail-track views); playlist search results are always shown as a flat
   list
