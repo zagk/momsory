@@ -24,7 +24,10 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::palette::{Palette, apply_to_gpui_kit, color as c, load_themes};
+use crate::palette::{
+    Palette, apply_to_gpui_kit, color as c, import_theme_json, is_builtin_theme, load_themes,
+    mix_palettes, theme_to_json,
+};
 use crate::skin_render::{
     LoadedSkin, eval_bool_binding, eval_text_binding, knob_circle_polygon, knob_line_quad,
     knob_ring_polygon, lerp_color, load_skin, parse_css_color, parse_font, resolve_color,
@@ -197,6 +200,11 @@ pub struct MomsoryApp {
     theme_idx: usize,
     saved_theme_idx: usize,
     saved_theme_id: String,
+    theme_mix_base: usize,
+    theme_mix_accent: usize,
+    theme_mix_ratio: f32,
+    theme_mix_preview: Option<Palette>,
+    theme_confirm_delete: Option<String>,
     themes_dir: PathBuf,
     state_path: PathBuf,
     theme_warnings: Vec<String>,
@@ -499,6 +507,11 @@ impl MomsoryApp {
             theme_idx,
             saved_theme_idx,
             saved_theme_id,
+            theme_mix_base: 0,
+            theme_mix_accent: 1,
+            theme_mix_ratio: 0.5,
+            theme_mix_preview: None,
+            theme_confirm_delete: None,
             themes_dir,
             state_path,
             theme_warnings,
@@ -543,6 +556,9 @@ impl MomsoryApp {
     }
 
     pub fn palette(&self) -> &Palette {
+        if let Some(mixed) = self.theme_mix_preview.as_ref() {
+            return mixed;
+        }
         self.themes
             .get(self.theme_idx)
             .or_else(|| self.themes.first())
@@ -822,11 +838,29 @@ impl MomsoryApp {
         }
     }
 
+    fn clear_mix_preview(&mut self, cx: &mut Context<Self>) {
+        if self.theme_mix_preview.take().is_some() {
+            let index = self.theme_idx.min(self.themes.len().saturating_sub(1));
+            if let Some(theme) = self.themes.get(index).copied() {
+                apply_to_gpui_kit(cx, &theme);
+            }
+        }
+    }
+
+    fn persist_theme_state(&self) -> Result<(), String> {
+        let state = PrototypeState {
+            active_theme: self.saved_theme_id.clone(),
+        };
+        let json = serde_json::to_string_pretty(&state).map_err(|error| error.to_string())?;
+        fs::write(&self.state_path, json).map_err(|error| error.to_string())
+    }
+
     /// Glint-style "Try it on": applies the theme live without saving it.
     fn preview_theme(&mut self, index: usize, cx: &mut Context<Self>) {
         if index >= self.themes.len() {
             return;
         }
+        self.clear_mix_preview(cx);
         self.apply_theme_index(index, cx);
         let theme = *self.palette();
         self.notice = Some(if self.theme_idx == self.saved_theme_idx {
@@ -840,19 +874,51 @@ impl MomsoryApp {
         cx.notify();
     }
 
-    /// Glint-style "Keep it": saves the previewed theme for the next launch.
+    /// Glint-style "Keep it": saves the previewed theme (or the current Mix)
+    /// for the next launch; mixed themes are written as user theme JSON first.
     fn keep_theme(&mut self, cx: &mut Context<Self>) {
+        if let Some(mixed) = self.theme_mix_preview.clone() {
+            let json = theme_to_json(&mixed);
+            let dir = self.themes_dir.clone();
+            let path = dir.join(format!("{}.json", mixed.id));
+            let result = fs::create_dir_all(&dir)
+                .map_err(|error| error.to_string())
+                .and_then(|_| fs::write(&path, json).map_err(|error| error.to_string()));
+            match result {
+                Ok(()) => {
+                    self.reload_themes_keeping(Some(mixed.id), cx);
+                    if let Some(index) = self.themes.iter().position(|theme| theme.id == mixed.id) {
+                        self.saved_theme_idx = index;
+                        self.saved_theme_id = mixed.id.to_string();
+                        self.theme_idx = index;
+                        self.theme_mix_preview = None;
+                        self.theme_confirm_delete = None;
+                        self.notice = Some(match self.persist_theme_state() {
+                            Ok(()) => format!(
+                                "Mix 테마 저장(Keep it): {} ({}) → {}",
+                                mixed.name,
+                                mixed.id,
+                                path.display()
+                            ),
+                            Err(error) => {
+                                format!("테마 파일은 저장했지만 상태 저장 실패: {error}")
+                            }
+                        });
+                    } else {
+                        self.theme_mix_preview = None;
+                        self.notice =
+                            Some("Mix 테마를 저장했지만 목록에서 찾지 못했습니다".to_string());
+                    }
+                }
+                Err(error) => self.notice = Some(format!("Mix 테마 저장 실패: {error}")),
+            }
+            cx.notify();
+            return;
+        }
         let theme = *self.palette();
         self.saved_theme_idx = self.theme_idx;
         self.saved_theme_id = theme.id.to_string();
-        let state = PrototypeState {
-            active_theme: self.saved_theme_id.clone(),
-        };
-        let path = self.state_path.clone();
-        let result = serde_json::to_string_pretty(&state)
-            .map_err(|error| error.to_string())
-            .and_then(|json| fs::write(&path, json).map_err(|error| error.to_string()));
-        self.notice = Some(match result {
+        self.notice = Some(match self.persist_theme_state() {
             Ok(()) => format!(
                 "테마 유지(Keep it): {} · 다음 실행에도 유지됩니다",
                 theme.name
@@ -864,6 +930,7 @@ impl MomsoryApp {
 
     /// Glint-style "Take it off": restores the last kept theme.
     fn take_off_theme(&mut self, cx: &mut Context<Self>) {
+        self.clear_mix_preview(cx);
         let saved = self
             .saved_theme_idx
             .min(self.themes.len().saturating_sub(1));
@@ -875,7 +942,14 @@ impl MomsoryApp {
 
     /// Reloads built-in themes plus `<config>/themes/*.json` (drop-in user themes).
     fn reload_themes(&mut self, cx: &mut Context<Self>) {
-        let current_id = self.palette().id.to_string();
+        self.theme_mix_preview = None;
+        self.reload_themes_keeping(None, cx);
+    }
+
+    fn reload_themes_keeping(&mut self, keep_id: Option<&str>, cx: &mut Context<Self>) {
+        let current_id = keep_id
+            .map(str::to_string)
+            .unwrap_or_else(|| self.palette().id.to_string());
         let mut library = load_themes(Some(&self.themes_dir));
         let warnings = std::mem::take(&mut library.warnings);
         if library.themes.is_empty() {
@@ -898,6 +972,7 @@ impl MomsoryApp {
         let active = *self.palette();
         apply_to_gpui_kit(cx, &active);
         self.theme_warnings = warnings;
+        self.theme_confirm_delete = None;
         self.notice = Some(if self.theme_warnings.is_empty() {
             format!("테마 {}개 불러옴", self.themes.len())
         } else {
@@ -908,6 +983,126 @@ impl MomsoryApp {
                 self.theme_warnings.first().cloned().unwrap_or_default()
             )
         });
+        cx.notify();
+    }
+
+    fn cycle_theme_mix(&mut self, direction: i32, base: bool, cx: &mut Context<Self>) {
+        let len = self.themes.len();
+        if len == 0 {
+            return;
+        }
+        let slot = if base {
+            &mut self.theme_mix_base
+        } else {
+            &mut self.theme_mix_accent
+        };
+        let current = (*slot).min(len - 1) as i32;
+        *slot = (current + direction).rem_euclid(len as i32) as usize;
+        self.clear_mix_preview(cx);
+        cx.notify();
+    }
+
+    fn adjust_theme_mix_ratio(&mut self, delta: f32, cx: &mut Context<Self>) {
+        let next = (((self.theme_mix_ratio + delta).clamp(0.1, 0.9)) * 10.0).round() / 10.0;
+        if (next - self.theme_mix_ratio).abs() < 0.001 {
+            return;
+        }
+        self.theme_mix_ratio = next;
+        if self.theme_mix_preview.is_some() {
+            self.start_theme_mix(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn start_theme_mix(&mut self, cx: &mut Context<Self>) {
+        let len = self.themes.len();
+        if len == 0 {
+            return;
+        }
+        let base = self.themes[self.theme_mix_base.min(len - 1)];
+        let accent = self.themes[self.theme_mix_accent.min(len - 1)];
+        let mixed = mix_palettes(&base, &accent, self.theme_mix_ratio);
+        apply_to_gpui_kit(cx, &mixed);
+        self.notice = Some(format!(
+            "Mix Try on: {} · {}% — Keep it으로 사용자 테마 저장, Take it off로 취소",
+            mixed.name,
+            (self.theme_mix_ratio * 100.0).round() as i32
+        ));
+        self.theme_mix_preview = Some(mixed);
+        cx.notify();
+    }
+
+    fn copy_theme_json(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(theme) = self.themes.get(index).copied() else {
+            return;
+        };
+        let json = theme_to_json(&theme);
+        cx.write_to_clipboard(ClipboardItem::new_string(json));
+        self.notice = Some(format!(
+            "테마 JSON을 클립보드에 복사했습니다: {} ({})",
+            theme.name, theme.id
+        ));
+        cx.notify();
+    }
+
+    fn import_theme_clipboard(&mut self, cx: &mut Context<Self>) {
+        let text = cx.read_from_clipboard().and_then(|item| item.text());
+        let Some(text) = text else {
+            self.notice = Some(
+                "클립보드에 텍스트가 없습니다 — 테마 JSON을 복사한 뒤 다시 시도하세요".to_string(),
+            );
+            cx.notify();
+            return;
+        };
+        match import_theme_json(&text, &self.themes_dir) {
+            Ok(theme) => {
+                let id = theme.id.to_string();
+                let name = theme.name.to_string();
+                self.theme_mix_preview = None;
+                self.reload_themes_keeping(Some(&id), cx);
+                if let Some(index) = self.themes.iter().position(|item| item.id == id) {
+                    self.theme_idx = index;
+                    let active = self.themes[index];
+                    apply_to_gpui_kit(cx, &active);
+                    self.notice = Some(format!(
+                        "테마 가져오기 완료: {name} ({id}) — Try on 중 · Keep it으로 유지"
+                    ));
+                }
+            }
+            Err(error) => self.notice = Some(format!("테마 가져오기 실패: {error}")),
+        }
+        cx.notify();
+    }
+
+    fn delete_theme(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(theme) = self.themes.get(index).copied() else {
+            return;
+        };
+        if is_builtin_theme(theme.id) {
+            return;
+        }
+        let id = theme.id.to_string();
+        if self.theme_confirm_delete.as_deref() != Some(id.as_str()) {
+            self.theme_confirm_delete = Some(id);
+            cx.notify();
+            return;
+        }
+        self.theme_confirm_delete = None;
+        let path = self.themes_dir.join(format!("{id}.json"));
+        match fs::remove_file(&path) {
+            Ok(()) => {
+                let was_saved = self.saved_theme_id == id;
+                let was_active = self.theme_mix_preview.is_none() && self.palette().id == id;
+                self.theme_mix_preview = None;
+                self.reload_themes_keeping(None, cx);
+                if was_saved || was_active {
+                    let _ = self.persist_theme_state();
+                }
+                self.notice = Some(format!("사용자 테마 삭제됨: {id}"));
+            }
+            Err(error) => self.notice = Some(format!("테마 삭제 실패: {error}")),
+        }
         cx.notify();
     }
 
@@ -1553,6 +1748,205 @@ impl MomsoryApp {
         };
         button
             .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| action(this, cx)))
+            .into_any_element()
+    }
+
+    fn theme_pick_cycler(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        value: String,
+        cx: &mut Context<Self>,
+        previous: impl Fn(&mut MomsoryApp, &mut Window, &mut Context<Self>) + 'static,
+        next: impl Fn(&mut MomsoryApp, &mut Window, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let p = *self.palette();
+        h_flex()
+            .gap(px(4.))
+            .items_center()
+            .child(
+                div()
+                    .text_size(px(9.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c(p.muted))
+                    .child(label),
+            )
+            .child(self.editor_action_button_window(format!("{id}-prev"), "◀", false, cx, previous))
+            .child(
+                div()
+                    .w(px(128.))
+                    .truncate()
+                    .text_align(gpui_kit::TextAlign::Center)
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c(p.text))
+                    .child(value),
+            )
+            .child(self.editor_action_button_window(format!("{id}-next"), "▶", false, cx, next))
+            .into_any_element()
+    }
+
+    fn theme_mix_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = *self.palette();
+        let len = self.themes.len();
+        if len == 0 {
+            return div().into_any_element();
+        }
+        let base = self.themes[self.theme_mix_base.min(len - 1)];
+        let accent = self.themes[self.theme_mix_accent.min(len - 1)];
+        v_flex()
+            .flex_none()
+            .gap(px(8.))
+            .p(px(12.))
+            .rounded(px(12.))
+            .bg(c(p.panel))
+            .border_1()
+            .border_color(c(p.border))
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        Icon::new(IconName::Shuffle)
+                            .size(px(14.))
+                            .text_color(c(p.accent)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(c(p.text))
+                            .child("Mix & Match"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(c(p.muted))
+                            .child("두 테마를 비율대로 섞어 새 테마를 미리 입어봅니다"),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(p.muted))
+                            .child("비율"),
+                    )
+                    .child(self.editor_action_button_window(
+                        "theme-mix-ratio-dec".to_string(),
+                        "−",
+                        false,
+                        cx,
+                        |this, _window, cx| this.adjust_theme_mix_ratio(-0.1, cx),
+                    ))
+                    .child(
+                        div()
+                            .w(px(42.))
+                            .text_align(gpui_kit::TextAlign::Center)
+                            .font_family("Cascadia Mono")
+                            .text_size(px(11.))
+                            .text_color(c(p.accent))
+                            .child(format!("{:.0}%", self.theme_mix_ratio * 100.0)),
+                    )
+                    .child(self.editor_action_button_window(
+                        "theme-mix-ratio-inc".to_string(),
+                        "+",
+                        false,
+                        cx,
+                        |this, _window, cx| this.adjust_theme_mix_ratio(0.1, cx),
+                    )),
+            )
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap(px(10.))
+                    .items_center()
+                    .child(self.theme_pick_cycler(
+                        "theme-mix-base",
+                        "Base",
+                        base.name.to_string(),
+                        cx,
+                        |this, _window, cx| this.cycle_theme_mix(-1, true, cx),
+                        |this, _window, cx| this.cycle_theme_mix(1, true, cx),
+                    ))
+                    .child(self.theme_pick_cycler(
+                        "theme-mix-accent",
+                        "Accent",
+                        accent.name.to_string(),
+                        cx,
+                        |this, _window, cx| this.cycle_theme_mix(-1, false, cx),
+                        |this, _window, cx| this.cycle_theme_mix(1, false, cx),
+                    ))
+                    .child(self.editor_action_button_window(
+                        "theme-mix-start".to_string(),
+                        "Mix Try on",
+                        true,
+                        cx,
+                        |this, _window, cx| this.start_theme_mix(cx),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    fn mix_preview_card(&self, mix: &Palette) -> AnyElement {
+        let tp = *mix;
+        v_flex()
+            .w(px(342.))
+            .rounded(px(14.))
+            .bg(c(tp.panel))
+            .border_1()
+            .border_color(c(tp.accent))
+            .overflow_hidden()
+            .child(theme_preview(&tp))
+            .child(
+                v_flex()
+                    .p(px(14.))
+                    .gap(px(6.))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(15.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(c(tp.text))
+                                    .child(mix.name),
+                            )
+                            .child(
+                                div()
+                                    .px(px(7.))
+                                    .py(px(2.))
+                                    .rounded(px(999.))
+                                    .bg(c(tp.accent_alt))
+                                    .text_size(px(9.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(c(tp.cover_bg))
+                                    .child("MIX · TRY ON"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(c(tp.muted))
+                            .child(format!("by {} · {}", mix.author, mix.mode)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(c(tp.text))
+                            .child(mix.about),
+                    )
+                    .child(
+                        div()
+                            .font_family("Cascadia Mono")
+                            .text_size(px(9.5))
+                            .text_color(c(tp.dim))
+                            .child(mix.id),
+                    ),
+            )
             .into_any_element()
     }
 
@@ -8443,24 +8837,26 @@ impl MomsoryApp {
         let p = *self.palette();
         let active = self.theme_idx;
         let saved = self.saved_theme_idx;
-        let previewing = active != saved;
+        let previewing = active != saved || self.theme_mix_preview.is_some();
         let active_theme = *self.palette();
         let saved_theme = self.themes.get(saved).copied().unwrap_or(p);
-        let cards = self
-            .themes
-            .iter()
-            .enumerate()
-            .map(|(index, theme)| {
+        let mut cards = Vec::with_capacity(self.themes.len() + 1);
+        if let Some(mixed) = self.theme_mix_preview.as_ref() {
+            cards.push(self.mix_preview_card(mixed));
+        }
+        let cards = cards
+            .into_iter()
+            .chain(self.themes.iter().enumerate().map(|(index, theme)| {
                 self.theme_card(index, theme, active, saved, cx)
                     .into_any_element()
-            })
+            }))
             .collect::<Vec<_>>();
         let theme_count = self.themes.len();
         let user_count = theme_count.saturating_sub(5);
         let themes_dir = self.themes_dir.display().to_string();
         let footer = if self.theme_warnings.is_empty() {
             format!(
-                "내장 5종 + 사용자 {user_count}종 · 내 테마 폴더의 *.json을 새로고침으로 불러옵니다. GitHub Pages 갤러리 연동은 다음 단계입니다."
+                "내장 5종 + 사용자 {user_count}종 · JSON 복사/가져오기 지원 · {themes_dir} (GitHub Pages 갤러리 연동은 다음 단계)"
             )
         } else {
             format!(
@@ -8483,6 +8879,8 @@ impl MomsoryApp {
                     .justify_between()
                     .child(
                         v_flex()
+                            .flex_1()
+                            .min_w(px(0.))
                             .gap(px(3.))
                             .child(
                                 div()
@@ -8496,23 +8894,41 @@ impl MomsoryApp {
                                     .text_size(px(12.))
                                     .text_color(c(p.muted))
                                     .child(
-                                        "Glint 스타일: 코드 없는 테마 JSON · Try on으로 미리 입어보고 Keep it으로 유지, Take it off로 되돌립니다.",
+                                        "Glint 스타일: 코드 없는 테마 JSON · Try on으로 미리 입어보고 Keep it으로 유지, Take it off로 되돌립니다. 두 테마를 섞거나 JSON을 복사·가져올 수 있습니다.",
                                     ),
                             ),
                     )
                     .child(
-                        Button::new("theme-reload")
-                            .secondary()
-                            .icon(IconName::RefreshCw)
-                            .label("테마 새로고침")
-                            .tooltip(format!(
-                                "{themes_dir} 의 *.json 테마를 다시 불러옵니다"
-                            ))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                this.reload_themes(cx);
-                            })),
+                        h_flex()
+                            .flex_none()
+                            .gap(px(8.))
+                            .child(
+                                Button::new("theme-import")
+                                    .secondary()
+                                    .icon(IconName::ClipboardPaste)
+                                    .label("JSON 가져오기")
+                                    .tooltip(
+                                        "클립보드의 테마 JSON을 검증해 내 테마 폴더에 추가하고 바로 입어봅니다",
+                                    )
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                        this.import_theme_clipboard(cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("theme-reload")
+                                    .secondary()
+                                    .icon(IconName::RefreshCw)
+                                    .label("테마 새로고침")
+                                    .tooltip(format!(
+                                        "{themes_dir} 의 *.json 테마를 다시 불러옵니다"
+                                    ))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                        this.reload_themes(cx);
+                                    })),
+                            ),
                     ),
             )
+            .child(self.theme_mix_panel(cx))
             .when(previewing, |el| {
                 el.child(
                     h_flex()
@@ -8540,7 +8956,15 @@ impl MomsoryApp {
                                         .text_size(px(12.5))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(c(active_theme.text))
-                                        .child(format!("Try on 중: {}", active_theme.name)),
+                                        .child(format!(
+                                            "{} 중: {}",
+                                            if self.theme_mix_preview.is_some() {
+                                                "Mix Try on"
+                                            } else {
+                                                "Try on"
+                                            },
+                                            active_theme.name
+                                        )),
                                 )
                                 .child(
                                     div()
@@ -8643,6 +9067,7 @@ impl MomsoryApp {
     ) -> impl IntoElement + 'static {
         let active = index == active_index;
         let saved = index == saved_index;
+        let is_user = !is_builtin_theme(theme.id);
         let tp = *theme;
         let preview = theme_preview(&tp);
         let button_id = SharedString::from(format!("theme-apply-{index}"));
@@ -8726,7 +9151,7 @@ impl MomsoryApp {
                             .gap(px(8.))
                             .items_center()
                             .child(
-                                Button::new(button_id)
+                                Button::new(button_id.clone())
                                     .when(active, |button| button.primary())
                                     .when(!active, |button| button.secondary())
                                     .icon(if saved && active {
@@ -8753,12 +9178,52 @@ impl MomsoryApp {
                                     )),
                             )
                             .child(
-                                div()
-                                    .font_family("Cascadia Mono")
-                                    .text_size(px(9.5))
-                                    .text_color(c(tp.dim))
-                                    .child(theme.id),
-                            ),
+                                Button::new(SharedString::from(format!("theme-copy-{index}")))
+                                    .secondary()
+                                    .compact()
+                                    .icon(IconName::ClipboardCopy)
+                                    .label("JSON")
+                                    .tooltip(format!(
+                                        "{} 테마를 Glint 형식 JSON으로 클립보드에 복사합니다",
+                                        theme.name
+                                    ))
+                                    .on_click(cx.listener(
+                                        move |this, _: &ClickEvent, _window, cx| {
+                                            this.copy_theme_json(index, cx);
+                                        },
+                                    )),
+                            )
+                            .when(is_user, |el| {
+                                let confirm =
+                                    self.theme_confirm_delete.as_deref() == Some(theme.id);
+                                el.child(
+                                    Button::new(SharedString::from(format!(
+                                        "theme-delete-{index}"
+                                    )))
+                                    .when(confirm, |button| button.primary())
+                                    .when(!confirm, |button| button.secondary())
+                                    .compact()
+                                    .icon(IconName::Trash)
+                                    .label(if confirm { "삭제 확인" } else { "삭제" })
+                                    .tooltip(if confirm {
+                                        "한 번 더 누르면 사용자 테마 JSON 파일을 삭제합니다"
+                                    } else {
+                                        "사용자 테마 JSON 파일을 삭제합니다 (내장 테마는 삭제 불가)"
+                                    })
+                                    .on_click(cx.listener(
+                                        move |this, _: &ClickEvent, _window, cx| {
+                                            this.delete_theme(index, cx);
+                                        },
+                                    )),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .font_family("Cascadia Mono")
+                            .text_size(px(9.5))
+                            .text_color(c(tp.dim))
+                            .child(theme.id),
                     ),
             )
     }

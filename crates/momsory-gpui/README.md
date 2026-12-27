@@ -148,14 +148,33 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     restored on restart
 - Glint-style market surfaces:
   - **Theme Gallery**: `themes/*.json` files (5 embedded built-ins, embedded with
-    `include_str!`) plus user themes dropped into `<config dir>/themes/*.json`
-    and reloaded from the gallery ("테마 새로고침"). Live **Try on** /
-    **Keep it** / **Take it off** flow; kept theme persists in
-    `<config dir>/gpui-state.json` (`activeTheme`) and is restored on restart.
-    Applying a theme recolors both the custom UI and `gpui-kit` semantic
-    colors. A theme needs only `bg`, `panel`, `text`, `accent` — the remaining
-    10 colors (panelAlt, border, muted, accentAlt, control, …) are derived and
-    mixed automatically (`ember-slate.json` exercises this).
+    `include_str!`) plus user themes in `<config dir>/themes/*.json` and
+    reloaded from the gallery ("테마 새로고침"). Live **Try on** / **Keep it** /
+    **Take it off** flow; kept theme persists in `<config dir>/gpui-state.json`
+    (`activeTheme`) and is restored on restart. Applying a theme recolors both
+    the custom UI and `gpui-kit` semantic colors. A theme needs only `bg`,
+    `panel`, `text`, `accent` — the remaining 10 colors (panelAlt, border,
+    muted, accentAlt, control, …) are derived and mixed automatically
+    (`ember-slate.json` exercises this). Extra gallery tools:
+    - **Mix & Match** panel: pick a Base and Accent theme (`◀`/`▶` cyclers)
+      and a 10–90% blend ratio (`−`/`+`, default 50%), then **Mix Try on**
+      blends every color slot live (UI + `gpui-kit`), shows a `MIX · TRY ON`
+      preview card and lets **Keep it** write the mixed theme as a real user
+      JSON (`themes/mix-<base>-<accent>.json`) and save it as active, or
+      **Take it off** to discard it. Blended palettes are contrast-repaired
+      (`palette::ensure_legible`) so mixing dark, light or hybrid themes keeps
+      surfaces in the background's polarity and text/muted/dim readable
+      (e.g. `Midnight Studio × Odyssey Paper` at 50%).
+    - **JSON** button on every card copies that theme as portable Glint-style
+      JSON (all 14 colors) to the clipboard; **JSON 가져오기** in the header
+      validates the clipboard JSON (schema, kebab file id from the name with
+      `-2`, `-3`… dedupe, or `imported-theme` fallback for non-ASCII names),
+      writes it to `<config dir>/themes/<id>.json` and starts a Try on;
+      invalid JSON shows the parse error and creates nothing.
+    - **삭제** on user cards (built-ins have no delete button) is two-step:
+      first click asks `삭제 확인`, second click removes the JSON file; deleting
+      the active/kept theme falls back to the first theme and re-persists
+      `activeTheme`.
   - **Plugin Market**: real local plugin catalog from `AppCore` with working
     enable/disable toggles and **DSP parameter controls**: when a DSP plugin is
     enabled its manifest parameters appear as `− value +` rows with the unit
@@ -221,8 +240,10 @@ cover-heavy libraries.
 - Analog VU meter rendering (VU meter plugin skins) and the visualizer plugin
   host
 - Tray, single instance, autostart, native dialogs, auto-updater, SMTC
-- GitHub Pages remote theme gallery, theme mix-and-match, VS Code/terminal
-  palette import (local theme JSON files already work)
+- GitHub Pages remote theme gallery and VS Code/terminal palette import (local
+  theme JSON files, clipboard copy/import and Mix & Match work); Mix blends
+  color slots only (no per-slot parts or font mixing) and import/export uses
+  the clipboard rather than a native file picker
 - Real remote plugin installation; only the local catalog, toggles and DSP
   parameter controls exist (VU-meter skins are not selectable yet)
 
@@ -288,10 +309,14 @@ Minimal user theme (`<config dir>/themes/sunrise-clay.json` — works as-is):
   restores the last kept theme. Nothing is written until **Keep it**.
 - **Keep it** — saves `activeTheme` to `<config dir>/gpui-state.json`; the
   kept theme is applied on the next launch.
-- **Mix parts** — colors from one theme, background from another, fonts from a
-  third.
-- **Import / Export** — single JSON file; also import VS Code / Windows Terminal
-  color schemes into theme colors.
+- **Mix parts** — *done for colors*: Base × Accent blend at 10–90% with
+  contrast repair (Mix & Match panel, saved as a user theme JSON).
+  Per-slot parts (background from a second theme, fonts from a third) are
+  still planned.
+- **Import / Export** — *done as clipboard JSON*: `JSON` copies a card's
+  portable theme JSON, `JSON 가져오기` validates pasted JSON, dedupes the file
+  id and Try-ons the result. Importing VS Code / Windows Terminal color
+  schemes into theme colors is still planned.
 - **Gallery** — a separate `momsory-themes` repository hosts `themes/*.json`, a
   GitHub Pages site renders previews, and the app fetches an `index.json`
   (cached offline). Downloads are counted through GitHub Release assets.
@@ -336,5 +361,6 @@ permissions and screenshots before install.
    confirmations) and smart-playlist management polish.
 3. Port the remaining options (autostart/portable storage, free-form color
    picker), visualizer plugin host and tray/updater integrations.
-4. Theme JSON GitHub Pages gallery + mix/import/share.
+4. Theme JSON GitHub Pages gallery, per-slot theme mixing and VS Code/terminal
+   palette import.
 5. Plugin market (index, install, update, permissions).

@@ -294,6 +294,296 @@ pub fn load_themes(user_dir: Option<&Path>) -> ThemeLibrary {
     library
 }
 
+pub fn is_builtin_theme(id: &str) -> bool {
+    BUILTIN_THEMES
+        .iter()
+        .any(|(builtin_id, _)| *builtin_id == id)
+}
+
+pub fn color_hex(value: u32) -> String {
+    format!("#{:06x}", value & 0x00ff_ffff)
+}
+
+/// Relative luminance (WCAG) of an sRGB color.
+pub fn relative_luminance(value: u32) -> f32 {
+    let linear = |shift: u32| -> f32 {
+        let c = channel(value, shift) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0)
+}
+
+/// WCAG contrast ratio between two colors (1.0 = identical, 21.0 = black/white).
+pub fn contrast_ratio(a: u32, b: u32) -> f32 {
+    let la = relative_luminance(a);
+    let lb = relative_luminance(b);
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+fn fit_luminance(color: u32, toward: u32, max_lum: f32) -> u32 {
+    if relative_luminance(color) <= max_lum {
+        return color;
+    }
+    let mut low = 0.0f32;
+    let mut high = 1.0f32;
+    for _ in 0..14 {
+        let mid = (low + high) * 0.5;
+        if relative_luminance(blend_color(color, toward, mid)) > max_lum {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    blend_color(color, toward, high)
+}
+
+fn lift_luminance(color: u32, toward: u32, min_lum: f32) -> u32 {
+    if relative_luminance(color) >= min_lum {
+        return color;
+    }
+    let mut low = 0.0f32;
+    let mut high = 1.0f32;
+    for _ in 0..14 {
+        let mid = (low + high) * 0.5;
+        if relative_luminance(blend_color(color, toward, mid)) < min_lum {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    blend_color(color, toward, high)
+}
+
+/// Repairs a blended palette so mixing a dark theme with a light/hybrid theme
+/// (or two very different themes) stays readable: surfaces keep the polarity
+/// of the mixed background, and text/muted/dim keep enough contrast.
+pub fn ensure_legible(p: &mut Palette) {
+    if relative_luminance(p.bg) < 0.4 {
+        let ink = 0xf2f4f7;
+        p.panel = fit_luminance(p.panel, p.bg, 0.10);
+        p.panel_alt = fit_luminance(p.panel_alt, p.bg, 0.14);
+        p.control = fit_luminance(p.control, p.bg, 0.12);
+        p.cover_bg = fit_luminance(p.cover_bg, p.bg, 0.10);
+        p.border = fit_luminance(p.border, p.panel_alt, 0.20);
+        p.border_soft = fit_luminance(p.border_soft, p.panel, 0.15);
+        if contrast_ratio(p.text, p.panel) < 4.5 || contrast_ratio(p.text, p.bg) < 4.5 {
+            p.text = blend_color(ink, p.text, 0.12);
+        }
+        if contrast_ratio(p.muted, p.panel) < 3.0 {
+            p.muted = blend_color(p.text, p.panel, 0.35);
+        }
+        if contrast_ratio(p.dim, p.panel) < 2.2 {
+            p.dim = blend_color(p.text, p.panel, 0.52);
+        }
+        if contrast_ratio(p.on_control, p.control) < 3.0 {
+            p.on_control = blend_color(ink, p.on_control, 0.12);
+        }
+        if contrast_ratio(p.cover_bg, p.accent) < 3.0 {
+            p.cover_bg = blend_color(0x101216, p.cover_bg, 0.2);
+        }
+        if contrast_ratio(p.accent, p.panel) < 3.0 {
+            p.accent = lift_luminance(p.accent, 0xffffff, 0.35);
+        }
+        if contrast_ratio(p.accent_alt, p.panel) < 2.2 {
+            p.accent_alt = lift_luminance(p.accent_alt, 0xffffff, 0.28);
+        }
+    } else {
+        let ink = 0x14161b;
+        p.panel = lift_luminance(p.panel, 0xffffff, 0.62);
+        p.panel_alt = lift_luminance(p.panel_alt, 0xffffff, 0.72);
+        p.control = lift_luminance(p.control, 0xffffff, 0.62);
+        p.cover_bg = lift_luminance(p.cover_bg, 0xffffff, 0.55);
+        p.border = lift_luminance(p.border, 0xffffff, 0.52);
+        p.border_soft = lift_luminance(p.border_soft, 0xffffff, 0.60);
+        if contrast_ratio(p.text, p.panel) < 4.5 || contrast_ratio(p.text, p.bg) < 4.5 {
+            p.text = blend_color(ink, p.text, 0.12);
+        }
+        if contrast_ratio(p.muted, p.panel) < 3.0 {
+            p.muted = blend_color(p.text, p.panel, 0.35);
+        }
+        if contrast_ratio(p.dim, p.panel) < 2.2 {
+            p.dim = blend_color(p.text, p.panel, 0.52);
+        }
+        if contrast_ratio(p.on_control, p.control) < 3.0 {
+            p.on_control = blend_color(ink, p.on_control, 0.12);
+        }
+        if contrast_ratio(p.cover_bg, p.accent) < 3.0 {
+            p.cover_bg = lift_luminance(p.cover_bg, 0xffffff, 0.55);
+        }
+        if contrast_ratio(p.accent, p.panel) < 2.2 {
+            p.accent = fit_luminance(p.accent, 0x000000, 0.16);
+        }
+    }
+}
+
+/// Linear RGB blend: 0.0 = `base`, 1.0 = `accent`.
+pub fn blend_color(base: u32, accent: u32, amount: f32) -> u32 {
+    let t = amount.clamp(0.0, 1.0);
+    let channel_at = |shift: u32| -> u32 {
+        let a = channel(base, shift);
+        let b = channel(accent, shift);
+        (a + (b - a) * t).round().clamp(0.0, 255.0) as u32
+    };
+    (channel_at(16) << 16) | (channel_at(8) << 8) | channel_at(0)
+}
+
+fn theme_slug(value: &str) -> String {
+    let mut slug = String::new();
+    let mut last_dash = true;
+    for ch in value.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !last_dash {
+            slug.push('-');
+            last_dash = true;
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    slug
+}
+
+fn theme_id_part(value: &str, max: usize) -> String {
+    let mut part: String = value.chars().take(max).collect();
+    while part.ends_with('-') {
+        part.pop();
+    }
+    if part.len() < 2 {
+        "theme".to_string()
+    } else {
+        part
+    }
+}
+
+pub fn mix_theme_id(base_id: &str, accent_id: &str) -> String {
+    let candidate = format!(
+        "mix-{}-{}",
+        theme_id_part(base_id, 24),
+        theme_id_part(accent_id, 24)
+    );
+    if is_kebab_id(&candidate) {
+        candidate
+    } else {
+        "mix-custom".to_string()
+    }
+}
+
+/// Blends every color slot of two themes by `amount` (0 = base, 1 = accent)
+/// and returns a preview palette named `Mix: A × B`.
+pub fn mix_palettes(base: &Palette, accent: &Palette, amount: f32) -> Palette {
+    let t = amount.clamp(0.0, 1.0);
+    let short = |name: &str| -> String { name.chars().take(16).collect() };
+    let base_name = short(base.name);
+    let accent_name = short(accent.name);
+    let name = leak(format!("Mix: {base_name} × {accent_name}"));
+    let about = leak(format!(
+        "{base_name} × {accent_name} · {}% {}",
+        (t * 100.0).round() as i32,
+        accent.name
+    ));
+    let tags: Vec<&'static str> = vec![leak("mix".to_string())];
+    let mut palette = Palette {
+        id: leak(mix_theme_id(base.id, accent.id)),
+        name,
+        author: leak("momsory".to_string()),
+        about,
+        tags: Box::leak(tags.into_boxed_slice()),
+        mode: base.mode,
+        bg: blend_color(base.bg, accent.bg, t),
+        panel: blend_color(base.panel, accent.panel, t),
+        panel_alt: blend_color(base.panel_alt, accent.panel_alt, t),
+        border: blend_color(base.border, accent.border, t),
+        border_soft: blend_color(base.border_soft, accent.border_soft, t),
+        text: blend_color(base.text, accent.text, t),
+        muted: blend_color(base.muted, accent.muted, t),
+        dim: blend_color(base.dim, accent.dim, t),
+        accent: blend_color(base.accent, accent.accent, t),
+        accent_alt: blend_color(base.accent_alt, accent.accent_alt, t),
+        control: blend_color(base.control, accent.control, t),
+        on_control: blend_color(base.on_control, accent.on_control, t),
+        cover_bg: blend_color(base.cover_bg, accent.cover_bg, t),
+        glow: blend_color(base.glow, accent.glow, t),
+    };
+    ensure_legible(&mut palette);
+    palette
+}
+
+/// Serializes a palette as a portable theme JSON document.
+pub fn theme_to_json(palette: &Palette) -> String {
+    let json = serde_json::json!({
+        "momsory": "theme",
+        "version": 1,
+        "name": palette.name,
+        "author": palette.author,
+        "about": palette.about,
+        "tags": palette.tags,
+        "mode": palette.mode,
+        "colors": {
+            "bg": color_hex(palette.bg),
+            "panel": color_hex(palette.panel),
+            "panelAlt": color_hex(palette.panel_alt),
+            "border": color_hex(palette.border),
+            "borderSoft": color_hex(palette.border_soft),
+            "text": color_hex(palette.text),
+            "muted": color_hex(palette.muted),
+            "dim": color_hex(palette.dim),
+            "accent": color_hex(palette.accent),
+            "accentAlt": color_hex(palette.accent_alt),
+            "control": color_hex(palette.control),
+            "onControl": color_hex(palette.on_control),
+            "coverBg": color_hex(palette.cover_bg),
+            "glow": color_hex(palette.glow)
+        }
+    });
+    serde_json::to_string_pretty(&json).unwrap_or_default()
+}
+
+/// Validates theme JSON pasted by the user, writes it to `<user_dir>/<id>.json`
+/// with a fresh id derived from the theme name, and returns the parsed palette.
+pub fn import_theme_json(source: &str, user_dir: &Path) -> Result<Palette, String> {
+    let probe: ThemeFile =
+        serde_json::from_str(source).map_err(|error| format!("테마 JSON 파싱 실패: {error}"))?;
+    let mut base = theme_slug(&probe.name);
+    if base.len() > 48 {
+        base.truncate(48);
+        while base.ends_with('-') {
+            base.pop();
+        }
+    }
+    if !is_kebab_id(&base) {
+        base = "imported-theme".to_string();
+    }
+    let exists =
+        |id: &str| -> bool { is_builtin_theme(id) || user_dir.join(format!("{id}.json")).exists() };
+    let mut candidate = base.clone();
+    let mut suffix = 2usize;
+    while exists(&candidate) || !is_kebab_id(&candidate) {
+        let tail = format!("-{suffix}");
+        let room = 64usize.saturating_sub(tail.len());
+        let mut head: String = base.chars().take(room).collect();
+        while head.ends_with('-') {
+            head.pop();
+        }
+        candidate = format!("{head}{tail}");
+        suffix += 1;
+        if suffix > 999 {
+            return Err("사용 가능한 테마 id를 찾지 못했습니다".to_string());
+        }
+    }
+    let theme = parse_theme(source, &candidate)?;
+    fs::create_dir_all(user_dir)
+        .map_err(|error| format!("테마 폴더를 만들 수 없습니다: {error}"))?;
+    let path = user_dir.join(format!("{candidate}.json"));
+    fs::write(&path, source).map_err(|error| format!("테마 파일을 쓸 수 없습니다: {error}"))?;
+    Ok(theme)
+}
+
 pub fn color(value: u32) -> Hsla {
     rgb(value).into()
 }
@@ -375,5 +665,103 @@ mod tests {
         assert!(error.contains("colors.panel"), "{error}");
         let missing = r##"{ "momsory": "nope", "version": 1, "name": "Bad" }"##;
         assert!(parse_theme(missing, "bad-theme").is_err());
+    }
+    #[test]
+    fn mix_and_export_import_helpers_roundtrip() {
+        let library = load_themes(None);
+        let midnight = library
+            .themes
+            .iter()
+            .find(|theme| theme.id == "midnight-studio")
+            .expect("midnight");
+        let ember = library
+            .themes
+            .iter()
+            .find(|theme| theme.id == "ember-slate")
+            .expect("ember");
+        assert!(is_builtin_theme("midnight-studio"));
+        assert!(!is_builtin_theme("my-theme"));
+        assert_eq!(blend_color(0x000000, 0xffffff, 0.5), 0x808080);
+        assert_eq!(blend_color(0x112233, 0x445566, 0.0), 0x112233);
+        assert_eq!(blend_color(0x112233, 0x445566, 1.0), 0x445566);
+        assert_eq!(color_hex(0x0c1117), "#0c1117");
+
+        let mixed = mix_palettes(midnight, ember, 0.5);
+        assert_eq!(mixed.id, "mix-midnight-studio-ember-slate");
+        assert!(mixed.name.starts_with("Mix: "));
+        assert_eq!(mixed.bg, blend_color(midnight.bg, ember.bg, 0.5));
+        assert_eq!(
+            mixed.accent,
+            blend_color(midnight.accent, ember.accent, 0.5)
+        );
+        assert_eq!(mixed.mode, midnight.mode);
+        assert!(mixed.name.chars().count() <= 40);
+        assert!(mixed.about.chars().count() <= 160);
+
+        let json = theme_to_json(&mixed);
+        let parsed = parse_theme(&json, &mixed.id).expect("roundtrip");
+        assert_eq!(parsed.bg, mixed.bg);
+        assert_eq!(parsed.accent_alt, mixed.accent_alt);
+        assert_eq!(parsed.mode, mixed.mode);
+        assert_eq!(parsed.name, mixed.name);
+
+        let dir = std::env::temp_dir().join(format!("momsory-theme-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let first = import_theme_json(&json, &dir).expect("import 1");
+        assert_eq!(first.id, "mix-midnight-studio-ember-slate");
+        assert!(dir.join(format!("{}.json", first.id)).is_file());
+        let second = import_theme_json(&json, &dir).expect("import 2");
+        assert_eq!(second.id, "mix-midnight-studio-ember-slate-2");
+        let community = r##"{ "momsory": "theme", "version": 1, "name": "봄날의 테마", "colors": { "bg": "#101010", "panel": "#1a1a1a", "text": "#f5f5f5", "accent": "#ff8800" } }"##;
+        let imported = import_theme_json(community, &dir).expect("import community");
+        assert_eq!(imported.id, "imported-theme");
+        assert!(imported.panel_alt != imported.panel);
+        assert!(import_theme_json("{ not json", &dir).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn mix_legibility_repairs_dark_light_blends() {
+        let library = load_themes(None);
+        let midnight = *library
+            .themes
+            .iter()
+            .find(|theme| theme.id == "midnight-studio")
+            .expect("midnight");
+        let odyssey = *library
+            .themes
+            .iter()
+            .find(|theme| theme.id == "odyssey-paper")
+            .expect("odyssey");
+        for (base, accent) in [(midnight, odyssey), (odyssey, midnight)] {
+            for ratio in [0.3f32, 0.5, 0.7] {
+                let mixed = mix_palettes(&base, &accent, ratio);
+                let dark = relative_luminance(mixed.bg) < 0.4;
+                assert!(
+                    contrast_ratio(mixed.text, mixed.panel) >= 4.5,
+                    "text contrast at {ratio}: {}",
+                    contrast_ratio(mixed.text, mixed.panel)
+                );
+                assert!(
+                    contrast_ratio(mixed.text, mixed.bg) >= 4.5,
+                    "text/bg contrast at {ratio}"
+                );
+                assert!(
+                    contrast_ratio(mixed.muted, mixed.panel) >= 3.0,
+                    "muted contrast at {ratio}: {}",
+                    contrast_ratio(mixed.muted, mixed.panel)
+                );
+                assert!(contrast_ratio(mixed.dim, mixed.panel) >= 2.0);
+                if dark {
+                    assert!(relative_luminance(mixed.panel) <= 0.101);
+                    assert!(relative_luminance(mixed.panel_alt) <= 0.141);
+                    assert!(relative_luminance(mixed.panel_alt) >= relative_luminance(mixed.bg));
+                } else {
+                    assert!(relative_luminance(mixed.panel) >= 0.619);
+                }
+            }
+        }
+        let same = mix_palettes(&midnight, &midnight, 0.5);
+        assert_eq!(same.bg, midnight.bg);
+        assert_eq!(same.accent, midnight.accent);
     }
 }
