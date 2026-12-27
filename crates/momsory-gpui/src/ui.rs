@@ -4664,6 +4664,64 @@ impl MomsoryApp {
         }
     }
 
+    fn adjust_plugin_param(
+        &mut self,
+        plugin_id: &str,
+        param_id: &str,
+        direction: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((value, min, max, step)) = self
+            .state
+            .plugins
+            .iter()
+            .find(|plugin| plugin.id == plugin_id)
+            .and_then(|plugin| plugin.params.iter().find(|param| param.id == param_id))
+            .map(|param| {
+                let step = if param.step.is_finite() && param.step > 0.0 {
+                    param.step
+                } else {
+                    ((param.max - param.min) / 100.0).max(0.01)
+                };
+                (param.value, param.min, param.max, step)
+            })
+        else {
+            return;
+        };
+        let next = (value + direction * step).clamp(min, max);
+        self.set_plugin_param_value(plugin_id, param_id, next, cx);
+    }
+
+    fn reset_plugin_param(&mut self, plugin_id: &str, param_id: &str, cx: &mut Context<Self>) {
+        let Some(default) = self
+            .state
+            .plugins
+            .iter()
+            .find(|plugin| plugin.id == plugin_id)
+            .and_then(|plugin| plugin.params.iter().find(|param| param.id == param_id))
+            .map(|param| param.default)
+        else {
+            return;
+        };
+        self.set_plugin_param_value(plugin_id, param_id, default, cx);
+    }
+
+    fn set_plugin_param_value(
+        &mut self,
+        plugin_id: &str,
+        param_id: &str,
+        value: f32,
+        cx: &mut Context<Self>,
+    ) {
+        match self.core.set_plugin_param(plugin_id, param_id, value) {
+            Ok(()) => {
+                self.state = self.core.state();
+            }
+            Err(error) => self.notice = Some(error),
+        }
+        cx.notify();
+    }
+
     fn toggle_plugin(&mut self, id: &str, enabled: bool, cx: &mut Context<Self>) {
         match self.core.set_plugin_enabled(id, enabled) {
             Ok(()) => {
@@ -8900,96 +8958,201 @@ impl MomsoryApp {
             .author
             .clone()
             .unwrap_or_else(|| "momsory".to_string());
-        h_flex()
-            .gap(px(12.))
+        let param_rows: Vec<AnyElement> = if plugin.params.is_empty() {
+            Vec::new()
+        } else if enabled {
+            plugin
+                .params
+                .iter()
+                .map(|param| {
+                    let pid_dec = plugin.id.clone();
+                    let pid_inc = plugin.id.clone();
+                    let pid_reset = plugin.id.clone();
+                    let id_dec = param.id.clone();
+                    let id_inc = param.id.clone();
+                    let id_reset = param.id.clone();
+                    h_flex()
+                        .w_full()
+                        .gap(px(6.))
+                        .items_center()
+                        .child(
+                            div()
+                                .w(px(112.))
+                                .flex_none()
+                                .truncate()
+                                .text_size(px(11.))
+                                .text_color(c(p.text))
+                                .child(param.name.clone()),
+                        )
+                        .child(self.editor_action_button(
+                            format!("plugin-param-{}-{}-dec", plugin.id, param.id),
+                            "−",
+                            false,
+                            cx,
+                            move |this, cx| this.adjust_plugin_param(&pid_dec, &id_dec, -1.0, cx),
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .text_align(gpui_kit::TextAlign::Center)
+                                .font_family("Cascadia Mono")
+                                .text_size(px(10.5))
+                                .text_color(c(p.accent))
+                                .child(format_param_value(param.value, param.unit.as_deref())),
+                        )
+                        .child(self.editor_action_button(
+                            format!("plugin-param-{}-{}-inc", plugin.id, param.id),
+                            "+",
+                            false,
+                            cx,
+                            move |this, cx| this.adjust_plugin_param(&pid_inc, &id_inc, 1.0, cx),
+                        ))
+                        .child(self.editor_action_button(
+                            format!("plugin-param-{}-{}-reset", plugin.id, param.id),
+                            "↺",
+                            false,
+                            cx,
+                            move |this, cx| this.reset_plugin_param(&pid_reset, &id_reset, cx),
+                        ))
+                        .child(
+                            div()
+                                .w(px(92.))
+                                .flex_none()
+                                .text_align(gpui_kit::TextAlign::Right)
+                                .font_family("Cascadia Mono")
+                                .text_size(px(9.))
+                                .text_color(c(p.dim))
+                                .child(format!(
+                                    "{} – {}",
+                                    format_param_value(param.min, None),
+                                    format_param_value(param.max, param.unit.as_deref())
+                                )),
+                        )
+                        .into_any_element()
+                })
+                .collect()
+        } else {
+            vec![
+                div()
+                    .text_size(px(10.5))
+                    .text_color(c(p.dim))
+                    .child("사용을 켜면 파라미터를 조절할 수 있습니다.")
+                    .into_any_element(),
+            ]
+        };
+        v_flex()
+            .w_full()
+            .gap(px(10.))
             .p(px(14.))
-            .items_center()
             .rounded(px(12.))
             .bg(c(p.panel))
             .border_1()
             .border_color(if enabled { c(p.accent) } else { c(p.border) })
             .child(
-                div()
-                    .w(px(46.))
-                    .h(px(46.))
-                    .flex_none()
-                    .flex()
+                h_flex()
+                    .w_full()
+                    .gap(px(12.))
                     .items_center()
-                    .justify_center()
-                    .rounded(px(11.))
-                    .bg(c(p.panel_alt))
-                    .border_1()
-                    .border_color(c(p.border_soft))
-                    .font_family("Cascadia Mono")
-                    .text_size(px(10.))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(c(kind_color))
-                    .child(kind_label),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .gap(px(3.))
                     .child(
-                        h_flex()
-                            .gap(px(7.))
+                        div()
+                            .w(px(46.))
+                            .h(px(46.))
+                            .flex_none()
+                            .flex()
                             .items_center()
+                            .justify_center()
+                            .rounded(px(11.))
+                            .bg(c(p.panel_alt))
+                            .border_1()
+                            .border_color(c(p.border_soft))
+                            .font_family("Cascadia Mono")
+                            .text_size(px(10.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(c(kind_color))
+                            .child(kind_label),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .gap(px(3.))
+                            .child(
+                                h_flex()
+                                    .gap(px(7.))
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .text_size(px(13.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(c(p.text))
+                                            .child(plugin.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_family("Cascadia Mono")
+                                            .text_size(px(9.5))
+                                            .text_color(c(p.dim))
+                                            .child(format!("v{}", plugin.version)),
+                                    )
+                                    .when(plugin.built_in, |el| {
+                                        el.child(
+                                            div()
+                                                .px(px(6.))
+                                                .py(px(1.))
+                                                .rounded(px(5.))
+                                                .bg(c(p.panel_alt))
+                                                .text_size(px(9.))
+                                                .text_color(c(p.muted))
+                                                .child("built-in"),
+                                        )
+                                    }),
+                            )
                             .child(
                                 div()
-                                    .text_size(px(13.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(c(p.text))
-                                    .child(plugin.name.clone()),
+                                    .text_size(px(11.5))
+                                    .text_color(c(p.muted))
+                                    .child(description),
                             )
                             .child(
                                 div()
                                     .font_family("Cascadia Mono")
                                     .text_size(px(9.5))
                                     .text_color(c(p.dim))
-                                    .child(format!("v{}", plugin.version)),
-                            )
-                            .when(plugin.built_in, |el| {
-                                el.child(
-                                    div()
-                                        .px(px(6.))
-                                        .py(px(1.))
-                                        .rounded(px(5.))
-                                        .bg(c(p.panel_alt))
-                                        .text_size(px(9.))
-                                        .text_color(c(p.muted))
-                                        .child("built-in"),
-                                )
-                            }),
+                                    .child(format!("{}{} · {}", author, params, plugin.id)),
+                            ),
                     )
                     .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(c(p.muted))
-                            .child(description),
-                    )
-                    .child(
-                        div()
-                            .font_family("Cascadia Mono")
-                            .text_size(px(9.5))
-                            .text_color(c(p.dim))
-                            .child(format!("{}{} · {}", author, params, plugin.id)),
+                        Button::new(toggle_id)
+                            .when(enabled, |button| button.primary())
+                            .when(!enabled, |button| button.secondary())
+                            .icon(if enabled {
+                                IconName::Check
+                            } else {
+                                IconName::Plus
+                            })
+                            .label(if enabled { "사용 중" } else { "사용" })
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                this.toggle_plugin(&id, !enabled, cx);
+                            })),
                     ),
             )
-            .child(
-                Button::new(toggle_id)
-                    .when(enabled, |button| button.primary())
-                    .when(!enabled, |button| button.secondary())
-                    .icon(if enabled {
-                        IconName::Check
-                    } else {
-                        IconName::Plus
-                    })
-                    .label(if enabled { "사용 중" } else { "사용" })
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                        this.toggle_plugin(&id, !enabled, cx);
-                    })),
-            )
+            .when(!param_rows.is_empty(), |el| {
+                el.child(
+                    v_flex()
+                        .w_full()
+                        .gap(px(5.))
+                        .pl(px(58.))
+                        .child(
+                            div()
+                                .text_size(px(9.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c(p.muted))
+                                .child("파라미터"),
+                        )
+                        .children(param_rows),
+                )
+            })
     }
 }
 
@@ -9352,6 +9515,20 @@ const EQ_PRESETS: [(&str, &str, [f32; 10]); 8] = [
     ),
 ];
 
+fn format_param_value(value: f32, unit: Option<&str>) -> String {
+    let rounded = (value * 100.0).round() / 100.0;
+    let number = if (rounded - rounded.round()).abs() < 0.005 {
+        format!("{rounded:.0}")
+    } else {
+        let text = format!("{rounded:.2}");
+        text.trim_end_matches('0').trim_end_matches('.').to_string()
+    };
+    match unit {
+        Some(unit) if !unit.is_empty() => format!("{number} {unit}"),
+        _ => number,
+    }
+}
+
 fn format_appearance_size(size: f32) -> String {
     let rounded = (size * 2.0).round() / 2.0;
     if (rounded - rounded.round()).abs() < 0.01 {
@@ -9658,8 +9835,9 @@ mod tests {
         AppearanceSettings, EQ_PRESETS, absolute_rect_for, contains_animator,
         create_default_element, cycle_name, editor_parent_size, element_type_name, eq_preset_for,
         find_element, find_element_mut, flatten_editor_elements, format_appearance_size,
-        format_gain, group_reorder_swaps, move_element_in_z, parse_css_color, remove_element,
-        reorder_folder_order, unique_element_id, unique_skin_copy_id, unique_skin_copy_name,
+        format_gain, format_param_value, group_reorder_swaps, move_element_in_z, parse_css_color,
+        remove_element, reorder_folder_order, unique_element_id, unique_skin_copy_id,
+        unique_skin_copy_name,
     };
     use skin_core::{Element, Skin as SkinModel};
 
@@ -9764,6 +9942,16 @@ mod tests {
         assert_eq!(defaults.title_size, 13.0);
         assert_eq!(defaults.track_size, 12.5);
         assert!(parse_css_color("#ffc46b").is_some());
+    }
+
+    #[test]
+    fn plugin_param_formatting_trims_and_appends_units() {
+        assert_eq!(format_param_value(0.5, None), "0.5");
+        assert_eq!(format_param_value(1.0, Some("dB")), "1 dB");
+        assert_eq!(format_param_value(0.25, Some("dB")), "0.25 dB");
+        assert_eq!(format_param_value(0.1234, None), "0.12");
+        assert_eq!(format_param_value(2.0, Some("")), "2");
+        assert_eq!(format_param_value(-0.6, Some("%")), "-0.6 %");
     }
 
     fn sample_skin() -> SkinModel {

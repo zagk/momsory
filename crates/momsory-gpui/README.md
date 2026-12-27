@@ -157,7 +157,12 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     10 colors (panelAlt, border, muted, accentAlt, control, …) are derived and
     mixed automatically (`ember-slate.json` exercises this).
   - **Plugin Market**: real local plugin catalog from `AppCore` with working
-    enable/disable toggles, plus mock community-market cards
+    enable/disable toggles and **DSP parameter controls**: when a DSP plugin is
+    enabled its manifest parameters appear as `− value +` rows with the unit
+    and range (`set_plugin_param`, persisted in `pluginParams`) plus a `↺`
+    reset button (`default`); disabled DSP cards show a hint instead of the
+    controls. Visualizer toggles set the active visualizer; mock
+    community-market cards remain for the future remote index
   - **Skin Maker**: the sidebar `Skin Maker` row opens a full-window editor
     (library sidebar hidden) that works on a copy of the active skin:
     - left layer tree (containers indented) + 50-step undo/redo and draft reset;
@@ -218,7 +223,8 @@ cover-heavy libraries.
 - Tray, single instance, autostart, native dialogs, auto-updater, SMTC
 - GitHub Pages remote theme gallery, theme mix-and-match, VS Code/terminal
   palette import (local theme JSON files already work)
-- Real remote plugin installation; only local catalog + toggles exist
+- Real remote plugin installation; only the local catalog, toggles and DSP
+  parameter controls exist (VU-meter skins are not selectable yet)
 
 ## Marketplace design (Glint-style)
 
