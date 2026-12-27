@@ -33,7 +33,18 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
   as the Tauri app (`AppCore::set_library_view`, persisted):
   - **list**: collapsible folder headers + track rows, click to play
   - **grid**: square cover tiles with count badges; click plays the folder's
-    first track; current folder highlighted
+    first track; current folder highlighted. In grid view the header shows a
+    `폴더` / `트랙` mode button (`lib-grid-mode`, persisted as
+    `libraryGridTracks` in `gpui-state.json`; older state files default to
+    `폴더`): `트랙` switches the grid to **track tiles** — one square tile per
+    track in folder order (cover or music placeholder, duration badge,
+    `▶ 재생 중` badge + accent border for the current track, title and
+    `folder · time` caption). Clicking a tile plays the track, right-click
+    opens the track context menu (background colors, `▶ 재생`, `폴더에서
+    보기`), the ⋮⋮ grip drags it onto another tile of the same folder to
+    reorder (`AppCore::set_library_track_order`), the tile body drags it to
+    the playlist, and library search filters the tiles through the same
+    folder groups
   - **thumbnail tracks**: wide cover cards; clicking a card expands/collapses
     its track list below (current track highlighted)
   - **folder reorder**: the grip handle (⋮⋮) on folder headers, grid tiles and
@@ -42,12 +53,18 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     the order applies to all three library views and leaves the playlist
     untouched
   - **track reorder**: the grip handle (⋮⋮) at the end of each track row in the
-    list and thumbnail-track views drags a track onto another row of the same
-    folder (`AppCore::set_library_track_order`, persisted as
-    `libraryTrackOrder`; remove + insert-at-target like the queue's
-    `move_track`). Cross-folder drops are ignored, the playlist queue /
-    `trackOrder` is untouched, and the order survives rescans and restarts.
-    Dragging the row body still appends the track to the playlist
+    list and thumbnail-track views (and on each tile in grid `트랙` mode)
+    drags a track onto another row/tile of the same folder
+    (`AppCore::set_library_track_order`, persisted as `libraryTrackOrder`;
+    remove + insert-at-target like the queue's `move_track`). Cross-folder
+    drops are ignored, the playlist queue / `trackOrder` is untouched, and the
+    order survives rescans and restarts. Dragging the row body still appends
+    the track to the playlist. Verified in grid track-tile mode: grid view +
+    `트랙` mode persisted across a restart, dragging the `01 - One` grip onto
+    the `02 - Two` tile saved `02 - Two`, `01 - One` in `libraryTrackOrder`
+    (queue order unchanged, toast `트랙 순서 변경: 01 - One`), a cross-folder
+    drop from Beta's `03 - Three` onto an Alpha tile was ignored, and
+    right-clicking a tile opened the track menu
   - `SKIN` row cycles `default` (Modern template) → `odyssey` → user skins via
     `AppCore::set_skin` (persisted)
 - Playlist panel (queue) grouped by folder with the same 4 views as the Tauri
@@ -110,8 +127,8 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `sync_m3u_paths`). Export writes 8 tracks; importing adds only missing
     tracks (`N곡 추가됨`) and the view/m3u state persists across restart
 - **Track context menu & colors**: right-click any library track row (list /
-  thumbnail views) or playlist track row (list / gallery cards / thumbnail
-  list) to open a popup at the cursor (clamped to the window,
+  thumbnail views / grid track tiles) or playlist track row (list / gallery
+  cards / thumbnail list) to open a popup at the cursor (clamped to the window,
   `on_mouse_down_out` closes it):
   - **배경색**: `∅` (기본) + 8 dark presets matching the Tauri
     `TrackColorMenu` (빨강 `#7a2b3a` … 분홍 `#7a3563`) + a custom `#rrggbb`
@@ -766,8 +783,6 @@ cover-heavy libraries.
 - Text `letterSpacing` (GPUI 0.3 has no letter-spacing style) and bitmap
   9-slice (the built-in Modern/Odyssey skins use none of these except their
   9-sliced `module.svg`, which works)
-- Library grid view is folder-only (track reorder applies to the list and
-  thumbnail-track views)
 - Native dialogs are generic open/save dialogs from GPUI's Windows platform
   (no file-type filters yet, e.g. `.m3u` / image / `.json` extensions are not
   pre-filtered in the dialog; validation happens after picking); thumbnail

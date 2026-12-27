@@ -59,6 +59,8 @@ const TICK_MS: u64 = 33;
 #[serde(rename_all = "camelCase", default)]
 struct PrototypeState {
     active_theme: String,
+    /// Library grid view shows individual track tiles instead of folder tiles.
+    library_grid_tracks: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -520,6 +522,8 @@ pub struct MomsoryApp {
     animator_clocks: HashMap<String, AnimatorClock>,
     library_covers: HashMap<String, Option<Arc<Image>>>,
     collapsed_library: BTreeSet<String>,
+    /// Library grid view mode: false = folder tiles, true = track tiles.
+    library_grid_tracks: bool,
     collapsed_queue: BTreeSet<String>,
     themes: Vec<Palette>,
     /// Bundled theme font files already handed to GPUI's text system.
@@ -1077,6 +1081,7 @@ impl MomsoryApp {
             animator_clocks: HashMap::new(),
             library_covers: HashMap::new(),
             collapsed_library: BTreeSet::new(),
+            library_grid_tracks: saved.library_grid_tracks,
             collapsed_queue: BTreeSet::new(),
             themes,
             font_registry,
@@ -1890,9 +1895,52 @@ impl MomsoryApp {
     fn persist_theme_state(&self) -> Result<(), String> {
         let state = PrototypeState {
             active_theme: self.saved_theme_id.clone(),
+            library_grid_tracks: self.library_grid_tracks,
         };
         let json = serde_json::to_string_pretty(&state).map_err(|error| error.to_string())?;
         fs::write(&self.state_path, json).map_err(|error| error.to_string())
+    }
+
+    /// Switches the library grid between folder tiles and individual track
+    /// tiles and persists the choice in `gpui-state.json` (the same file as
+    /// the saved theme).
+    fn toggle_library_grid_tracks(&mut self, cx: &mut Context<Self>) {
+        self.library_grid_tracks = !self.library_grid_tracks;
+        if let Err(error) = self.persist_theme_state() {
+            self.notice = Some(format!("그리드 설정 저장 실패: {error}"));
+        } else if self.library_grid_tracks {
+            self.notice = Some(
+                "라이브러리 그리드: 트랙 타일 — 클릭 재생 · ⋮⋮ 끌어서 같은 폴더 안 순서 변경 · 타일 끌어 재생목록 추가"
+                    .to_string(),
+            );
+        } else {
+            self.notice = Some("라이브러리 그리드: 폴더 타일".to_string());
+        }
+        cx.notify();
+    }
+
+    /// Header button shown in grid view: `폴더` / `트랙` switches the grid
+    /// between folder cover tiles and individual track tiles.
+    fn library_grid_mode_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let tracks = self.library_grid_tracks;
+        Button::new(SharedString::from("lib-grid-mode"))
+            .compact()
+            .secondary()
+            .icon(if tracks {
+                IconName::Music2
+            } else {
+                IconName::Folder
+            })
+            .label(if tracks { "트랙" } else { "폴더" })
+            .tooltip(if tracks {
+                "그리드 타일: 트랙 (클릭하면 폴더 타일로 전환)"
+            } else {
+                "그리드 타일: 폴더 (클릭하면 트랙 타일로 전환)"
+            })
+            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                this.toggle_library_grid_tracks(cx);
+            }))
+            .into_any_element()
     }
 
     /// Glint-style "Try it on": applies the theme live without saving it.
@@ -10150,6 +10198,9 @@ impl MomsoryApp {
                         view,
                         cx,
                     ))
+                    .when(view == LibraryView::Grid, |el| {
+                        el.child(self.library_grid_mode_button(cx))
+                    })
                     .child(self.library_view_button(
                         LibraryView::ThumbnailTracks,
                         IconName::GalleryThumbnails,
@@ -10734,6 +10785,11 @@ impl MomsoryApp {
         current_path: Option<&str>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // Grid view has two tile modes (header `폴더` / `트랙` button): folder
+        // cover tiles (default, Tauri parity) or one tile per track.
+        if self.library_grid_tracks {
+            return self.library_grid_track_view(groups, current_path, cx);
+        }
         let p = *self.palette();
         let look = self
             .state
@@ -10866,6 +10922,206 @@ impl MomsoryApp {
                     )
                     .into_any_element(),
             );
+        }
+        div()
+            .id("library-grid-scroll")
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .p(px(8.))
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .items_start()
+                    .children(tiles),
+            )
+            .into_any_element()
+    }
+
+    /// Library grid in track-tile mode: one square tile per track in folder
+    /// order (search results show only matching tracks). Click plays the
+    /// track, right-click opens the track context menu, the tile body drags
+    /// the track (to the playlist), and the ⋮⋮ grip drags it onto another tile
+    /// of the same folder to reorder (`AppCore::set_library_track_order`),
+    /// like the list and thumbnail-track views.
+    fn library_grid_track_view(
+        &self,
+        groups: &[(String, String, Vec<Track>)],
+        current_path: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = *self.palette();
+        let look = self
+            .state
+            .appearance
+            .for_scope(AppearanceScope::Library)
+            .clone();
+        let title_color = parse_css_color(&look.title_color).unwrap_or(c(p.text));
+        let title_size = look.title_size;
+        let sub_size = (look.track_size - 2.0).max(8.0);
+        let tile = (124.0 * (look.thumbnail_scale / 100.0).clamp(0.6, 1.6)).round();
+        let drop_bg = c(p.accent).opacity(0.16);
+        let mut tiles: Vec<AnyElement> = Vec::new();
+        let mut tile_id = 0usize;
+        for (_, folder_label, tracks) in groups {
+            for track in tracks {
+                tile_id += 1;
+                let active =
+                    current_path.is_some_and(|current| current == track.path.to_lowercase());
+                let image = self.cover_for_path(track.cover_path.as_deref());
+                let cover_el: AnyElement = match image {
+                    Some(image) => div()
+                        .size_full()
+                        .child(img(image).size_full().object_fit(ObjectFit::Cover))
+                        .into_any_element(),
+                    None => div()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(c(p.cover_bg))
+                        .child(
+                            Icon::new(IconName::Music2)
+                                .size(px(28.))
+                                .text_color(c(p.dim)),
+                        )
+                        .into_any_element(),
+                };
+                let path_click = track.path.clone();
+                let path_drop = track.path.clone();
+                let folder_drop = track.folder_key.clone();
+                let folder_over = track.folder_key.clone();
+                let drag_path = track.path.clone();
+                let drag_label = track.title.clone();
+                let menu_track = track.clone();
+                let grip_id = format!("lib-grid-track-grip-{tile_id}");
+                tiles.push(
+                    v_flex()
+                        .id(SharedString::from(format!("lib-track-tile-{tile_id}")))
+                        .w(px(tile))
+                        .flex_none()
+                        .gap(px(4.))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.play_library_path(&path_click, window, cx);
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.open_track_menu(
+                                    &menu_track,
+                                    TrackMenuSource::Library,
+                                    None,
+                                    event.position.x.as_f32(),
+                                    event.position.y.as_f32(),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        )
+                        .on_drag(
+                            LibraryDrag {
+                                paths: vec![drag_path],
+                                label: drag_label,
+                            },
+                            move |drag, _position, _window, cx| {
+                                cx.new(|_| {
+                                    DragPreview::new(
+                                        format!("+ {}", drag.label),
+                                        c(p.panel_alt),
+                                        c(p.accent),
+                                        c(p.text),
+                                    )
+                                })
+                            },
+                        )
+                        .on_drop::<LibraryTrackReorderDrag>(cx.listener(
+                            move |this, drag: &LibraryTrackReorderDrag, window, cx| {
+                                this.move_library_track(drag, &path_drop, &folder_drop, window, cx);
+                            },
+                        ))
+                        .drag_over::<LibraryTrackReorderDrag>(move |style, drag, _window, _cx| {
+                            if drag.folder_key.eq_ignore_ascii_case(&folder_over) {
+                                style.bg(drop_bg)
+                            } else {
+                                style
+                            }
+                        })
+                        .child(
+                            div()
+                                .relative()
+                                .w(px(tile))
+                                .h(px(tile))
+                                .rounded(px(10.))
+                                .overflow_hidden()
+                                .border_1()
+                                .border_color(if active { c(p.accent) } else { c(p.border) })
+                                .hover(|style| style.border_color(c(p.accent)))
+                                .child(cover_el)
+                                .when(active, |el| {
+                                    el.child(
+                                        div()
+                                            .absolute()
+                                            .left(px(6.))
+                                            .top(px(6.))
+                                            .px(px(6.))
+                                            .py(px(2.))
+                                            .rounded(px(5.))
+                                            .bg(c(p.accent))
+                                            .text_size(px(9.))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(c(p.cover_bg))
+                                            .child("▶ 재생 중"),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .right(px(6.))
+                                        .bottom(px(6.))
+                                        .px(px(6.))
+                                        .py(px(2.))
+                                        .rounded(px(5.))
+                                        .bg(c(p.bg).opacity(0.82))
+                                        .font_family(p.font_mono)
+                                        .text_size(px(9.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(c(p.text))
+                                        .child(format_time(track.duration_ms)),
+                                )
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .right(px(4.))
+                                        .top(px(4.))
+                                        .child(self.library_track_grip(grip_id, track, cx)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(title_size))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(if active { c(p.accent) } else { title_color })
+                                .child(track.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .font_family(p.font_mono)
+                                .text_size(px(sub_size))
+                                .text_color(c(p.muted))
+                                .child(format!(
+                                    "{} · {}",
+                                    folder_label,
+                                    format_time(track.duration_ms)
+                                )),
+                        )
+                        .into_any_element(),
+                );
+            }
         }
         div()
             .id("library-grid-scroll")
@@ -18758,5 +19014,27 @@ mod tests {
         assert_eq!(only_beta.len(), 1);
         assert_eq!(only_beta[0].1, "Beta");
         assert!(super::group_queue_tracks(&queue, |_| false).is_empty());
+    }
+
+    #[test]
+    fn prototype_state_grid_mode_defaults_off_and_round_trips() {
+        use super::PrototypeState;
+        // Older gpui-state.json files without `libraryGridTracks` stay folder tiles.
+        let old: PrototypeState =
+            serde_json::from_str(r#"{"activeTheme":"matcha-grove"}"#).expect("old state");
+        assert_eq!(old.active_theme, "matcha-grove");
+        assert!(!old.library_grid_tracks);
+        assert!(!PrototypeState::default().library_grid_tracks);
+        // Saving writes camelCase `libraryGridTracks` next to `activeTheme`.
+        let state = PrototypeState {
+            active_theme: "midnight-studio".to_string(),
+            library_grid_tracks: true,
+        };
+        let json = serde_json::to_value(&state).expect("serialize");
+        assert_eq!(json["activeTheme"], "midnight-studio");
+        assert_eq!(json["libraryGridTracks"], true);
+        let back: PrototypeState = serde_json::from_str(&json.to_string()).expect("round trip");
+        assert_eq!(back.active_theme, "midnight-studio");
+        assert!(back.library_grid_tracks);
     }
 }
