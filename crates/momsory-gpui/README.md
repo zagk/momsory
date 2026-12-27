@@ -53,7 +53,8 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
   - **masonry**: the same folder cards packed into the shortest column
     (`3열` at the default 1180px window, more when the library is hidden)
   - header shows per-view counts and view-switch buttons; folder headers/cards
-    collapse; `✕` removes a track or a folder from the queue
+    collapse; `✕` removes a track or a folder from the queue (asks for
+    confirmation while `삭제 전 확인` is on — see below)
   - **drag to reorder**: drag a track row onto another row of the same folder
     (`AppCore::move_track`; non-contiguous groups swap their queue slots so the
     folder keeps its place) and drag a folder header / card onto another folder
@@ -81,6 +82,24 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `m3u_paths` list (click a row to import; missing files are dropped by
     `sync_m3u_paths`). Export writes 8 tracks; importing adds only missing
     tracks (`N곡 추가됨`) and the view/m3u state persists across restart
+- **Track context menu & colors**: right-click any library track row (list /
+  thumbnail views) or playlist track row (list / gallery cards / thumbnail
+  list) to open a popup at the cursor (clamped to the window,
+  `on_mouse_down_out` closes it):
+  - **배경색**: `∅` (기본) + 8 dark presets matching the Tauri
+    `TrackColorMenu` (빨강 `#7a2b3a` … 분홍 `#7a3563`) + a custom `#rrggbb`
+    input (Enter or `적용`; a missing `#` is added, invalid values show the
+    `AppCore` error inside the menu). Values go through
+    `AppCore::set_track_color` into `settings.trackColors` and color the track
+    in every library/playlist view; light custom colors (relative luminance
+    > 0.42) automatically switch the row text to dark ink
+  - **▶ 재생** (library path or queue index) and **폴더에서 보기**
+    (`explorer /select,"<path>"` via `raw_arg`)
+  - **재생목록에서 삭제** (queue rows only)
+- **Delete confirmation**: while the `삭제 전 확인` option is on
+  (`confirm_delete`, default on) removing a queue track/folder from `✕` or the
+  context menu opens a modal confirm dialog (`취소` / `삭제`; original files
+  are untouched); turning the option off removes immediately
 - **Declarative `SkinRenderer` in GPUI** (`src/skin_render.rs` + `skin_element`
   in `src/ui.rs`): loads the active `SkinBundle` through `app-core`/`skin-core`
   (Modern template when `active_skin == "default"`, built-in Odyssey, user
@@ -377,8 +396,8 @@ permissions and screenshots before install.
 
 1. Skin Maker polish (free-form color pickers, resource list add/delete,
    multi-select/canvas pan) and optional Knob keyboard focus.
-2. Library track drag reorder, playlist context menus (track colors, delete
-   confirmations) and smart-playlist management polish.
+2. Library track drag reorder within a folder and smart-playlist rename /
+   overwrite polish (edit/delete prompts).
 3. Port the remaining options (autostart/portable storage, free-form color
    picker), visualizer plugin host and tray/updater integrations.
 4. Theme JSON GitHub Pages gallery, per-slot theme mixing and VS Code/terminal

@@ -26,7 +26,7 @@ use gpui_kit::*;
 
 use crate::palette::{
     Palette, apply_to_gpui_kit, color as c, import_theme_json, is_builtin_theme, load_themes,
-    mix_palettes, theme_to_json,
+    mix_palettes, relative_luminance, theme_to_json,
 };
 use crate::skin_render::{
     LoadedSkin, eval_bool_binding, eval_text_binding, knob_circle_polygon, knob_line_quad,
@@ -80,6 +80,41 @@ struct EditorCanvasDrag {
     start_rect: [f32; 4],
     parent_size: [f32; 2],
     zoom: f32,
+}
+
+const TRACK_COLOR_PRESETS: &[(&str, &str)] = &[
+    ("빨강", "#7a2b3a"),
+    ("주황", "#7a4e1e"),
+    ("노랑", "#6b6420"),
+    ("초록", "#245f43"),
+    ("청록", "#1f5866"),
+    ("파랑", "#274c8a"),
+    ("보라", "#523a86"),
+    ("분홍", "#7a3563"),
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TrackMenuSource {
+    Library,
+    Queue,
+}
+
+#[derive(Clone)]
+struct TrackMenuState {
+    track_id: String,
+    title: String,
+    path: String,
+    source: TrackMenuSource,
+    queue_index: Option<usize>,
+    x: f32,
+    y: f32,
+    error: Option<String>,
+}
+
+#[derive(Clone)]
+enum PendingDelete {
+    QueueTrack { index: usize, title: String },
+    QueueFolder { key: String, label: String },
 }
 
 #[derive(Clone)]
@@ -172,6 +207,9 @@ pub struct MomsoryApp {
     editor_resource_path_input: Entity<InputState>,
     editor_syncing_inputs: bool,
     editor_canvas_drag: Option<EditorCanvasDrag>,
+    track_menu: Option<TrackMenuState>,
+    track_color_input: Entity<InputState>,
+    pending_delete: Option<PendingDelete>,
     library_hidden: bool,
     playlist_hidden: bool,
     queue_menu_open: bool,
@@ -333,6 +371,16 @@ impl MomsoryApp {
             cx.new(|cx| InputState::new(window, cx).placeholder("표시할 텍스트"));
         let editor_fallback_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("바인딩이 비었을 때 표시"));
+        let track_color_input = cx.new(|cx| InputState::new(window, cx).placeholder("#rrggbb"));
+        subscriptions.push(cx.subscribe_in(
+            &track_color_input,
+            window,
+            |this: &mut Self, _input, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.apply_track_menu_custom_color(cx);
+                }
+            },
+        ));
         let editor_element_id_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("element-id"));
         let editor_resource_path_input = cx.new(|cx| {
@@ -496,6 +544,9 @@ impl MomsoryApp {
             editor_resource_path_input,
             editor_syncing_inputs: false,
             editor_canvas_drag: None,
+            track_menu: None,
+            track_color_input,
+            pending_delete: None,
             library_hidden: false,
             playlist_hidden: false,
             queue_menu_open: false,
@@ -5657,6 +5708,12 @@ impl Render for MomsoryApp {
                         ),
                 )
             })
+            .when(self.track_menu.is_some(), |el| {
+                el.child(self.render_track_menu(window, cx))
+            })
+            .when(self.pending_delete.is_some(), |el| {
+                el.child(self.render_confirm_delete(cx))
+            })
     }
 }
 
@@ -5985,6 +6042,12 @@ impl MomsoryApp {
         let drag_path = track.path.clone();
         let drag_label = track.title.clone();
         let time = format_time(track.duration_ms);
+        let menu_track = track.clone();
+        let (custom_bg, dark_ink) = self.track_row_custom(&track.id, active);
+        let has_custom_bg = custom_bg.is_some();
+        let track_color = if dark_ink { c(0x18202a) } else { track_color };
+        let ink_muted = if dark_ink { c(0x2c3542) } else { c(p.muted) };
+        let ink_dim = if dark_ink { c(0x3d4755) } else { c(p.dim) };
         h_flex()
             .id(SharedString::from(format!("lib-track-{row_id}")))
             .mx(px(2.))
@@ -5995,10 +6058,28 @@ impl MomsoryApp {
             .rounded(px(7.))
             .cursor_pointer()
             .when(active, |el| el.bg(c(p.panel_alt)))
-            .when(!active, |el| el.hover(|style| style.bg(c(p.panel_alt))))
+            .when(!active && !has_custom_bg, |el| {
+                el.hover(|style| style.bg(c(p.panel_alt)))
+            })
+            .when_some(custom_bg, |el, bg| el.bg(bg))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.play_library_path(&path, window, cx);
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.open_track_menu(
+                        &menu_track,
+                        TrackMenuSource::Library,
+                        None,
+                        event.position.x.as_f32(),
+                        event.position.y.as_f32(),
+                        window,
+                        cx,
+                    );
+                }),
+            )
             .on_drag(
                 LibraryDrag {
                     paths: vec![drag_path],
@@ -6021,7 +6102,7 @@ impl MomsoryApp {
                     .flex_none()
                     .font_family("Cascadia Mono")
                     .text_size(px(9.5))
-                    .text_color(c(p.dim))
+                    .text_color(ink_dim)
                     .child(if active { "▶" } else { "♪" }),
             )
             .child(
@@ -6039,7 +6120,7 @@ impl MomsoryApp {
                             div()
                                 .truncate()
                                 .text_size(px((track_size - 2.0).max(8.0)))
-                                .text_color(c(p.muted))
+                                .text_color(ink_muted)
                                 .child(
                                     track
                                         .artist
@@ -6054,7 +6135,7 @@ impl MomsoryApp {
                     .flex_none()
                     .font_family("Cascadia Mono")
                     .text_size(px(9.5))
-                    .text_color(c(p.dim))
+                    .text_color(ink_dim)
                     .child(time),
             )
             .into_any_element()
@@ -6560,8 +6641,13 @@ impl MomsoryApp {
                     let path = track.path.clone();
                     let drag_path = track.path.clone();
                     let drag_label = track.title.clone();
+                    let menu_track = track.clone();
                     let active =
                         current_path.is_some_and(|current| current == track.path.to_lowercase());
+                    let (custom_bg, dark_ink) = self.track_row_custom(&track.id, active);
+                    let has_custom_bg = custom_bg.is_some();
+                    let track_color = if dark_ink { c(0x18202a) } else { track_color };
+                    let ink_dim = if dark_ink { c(0x3d4755) } else { c(p.dim) };
                     children.push(
                         h_flex()
                             .id(SharedString::from(format!("lib-thumb-track-{row_id}")))
@@ -6572,10 +6658,28 @@ impl MomsoryApp {
                             .rounded(px(6.))
                             .cursor_pointer()
                             .when(active, |el| el.bg(c(p.panel_alt)))
-                            .when(!active, |el| el.hover(|style| style.bg(c(p.panel_alt))))
+                            .when(!active && !has_custom_bg, |el| {
+                                el.hover(|style| style.bg(c(p.panel_alt)))
+                            })
+                            .when_some(custom_bg, |el, bg| el.bg(bg))
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 this.play_library_path(&path, window, cx);
                             }))
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_track_menu(
+                                        &menu_track,
+                                        TrackMenuSource::Library,
+                                        None,
+                                        event.position.x.as_f32(),
+                                        event.position.y.as_f32(),
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            )
                             .on_drag(
                                 LibraryDrag {
                                     paths: vec![drag_path],
@@ -6598,7 +6702,7 @@ impl MomsoryApp {
                                     .flex_none()
                                     .font_family("Cascadia Mono")
                                     .text_size(px(9.))
-                                    .text_color(c(p.dim))
+                                    .text_color(ink_dim)
                                     .child(if active { "▶" } else { "♪" }),
                             )
                             .child(
@@ -6615,7 +6719,7 @@ impl MomsoryApp {
                                     .flex_none()
                                     .font_family("Cascadia Mono")
                                     .text_size(px(9.5))
-                                    .text_color(c(p.dim))
+                                    .text_color(ink_dim)
                                     .child(format_time(track.duration_ms)),
                             )
                             .into_any_element(),
@@ -7286,6 +7390,497 @@ impl MomsoryApp {
                 cx.notify();
             }
         }
+    }
+
+    fn open_track_menu(
+        &mut self,
+        track: &Track,
+        source: TrackMenuSource,
+        queue_index: Option<usize>,
+        x: f32,
+        y: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self
+            .state
+            .track_colors
+            .get(&track.id)
+            .cloned()
+            .unwrap_or_default();
+        self.track_menu = Some(TrackMenuState {
+            track_id: track.id.clone(),
+            title: track.title.clone(),
+            path: track.path.clone(),
+            source,
+            queue_index,
+            x,
+            y,
+            error: None,
+        });
+        self.track_color_input
+            .update(cx, |input, cx| input.set_value(current, window, cx));
+        cx.notify();
+    }
+
+    fn close_track_menu(&mut self, cx: &mut Context<Self>) {
+        if self.track_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn apply_track_menu_color(&mut self, color: Option<&str>, cx: &mut Context<Self>) {
+        let Some(menu) = self.track_menu.clone() else {
+            return;
+        };
+        match self.core.set_track_color(&menu.track_id, color) {
+            Ok(()) => {
+                self.state = self.core.state();
+                self.track_menu = None;
+                self.notice = Some(match color {
+                    Some(hex) => format!("곡 배경색 적용: {} ({hex})", menu.title),
+                    None => format!("곡 배경색을 기본으로 복원: {}", menu.title),
+                });
+                cx.notify();
+            }
+            Err(error) => {
+                if let Some(open) = self.track_menu.as_mut() {
+                    open.error = Some(error);
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    fn apply_track_menu_custom_color(&mut self, cx: &mut Context<Self>) {
+        let Some(menu) = self.track_menu.clone() else {
+            return;
+        };
+        let value = self.track_color_input.read(cx).value().trim().to_string();
+        if value.is_empty() {
+            if let Some(open) = self.track_menu.as_mut() {
+                open.error = Some("#rrggbb 형식의 색상을 입력하세요".to_string());
+            }
+            cx.notify();
+            return;
+        }
+        let normalized = if value.starts_with('#') {
+            value
+        } else {
+            format!("#{value}")
+        };
+        match self.core.set_track_color(&menu.track_id, Some(&normalized)) {
+            Ok(()) => {
+                self.state = self.core.state();
+                self.track_menu = None;
+                self.notice = Some(format!("곡 배경색 적용: {} ({normalized})", menu.title));
+                cx.notify();
+            }
+            Err(error) => {
+                if let Some(open) = self.track_menu.as_mut() {
+                    open.error = Some(error);
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    fn reveal_track_in_explorer(&mut self, path: &str, cx: &mut Context<Self>) {
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt as _;
+            let mut command = std::process::Command::new("explorer");
+            command.raw_arg(explorer_select_arg(path));
+            match command.spawn() {
+                Ok(_) => self.notice = Some(format!("탐색기에서 열기: {path}")),
+                Err(error) => {
+                    self.notice = Some(format!("탐색기를 열 수 없습니다: {error}"));
+                }
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            self.notice = Some(format!(
+                "이 플랫폼에서는 탐색기 열기를 지원하지 않습니다: {path}"
+            ));
+        }
+        self.track_menu = None;
+        cx.notify();
+    }
+
+    fn track_menu_action(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        destructive: bool,
+        cx: &mut Context<Self>,
+        action: impl Fn(&mut MomsoryApp, &mut Window, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let p = *self.palette();
+        h_flex()
+            .id(SharedString::from(id.to_string()))
+            .w_full()
+            .items_center()
+            .px(px(10.))
+            .py(px(7.))
+            .rounded(px(8.))
+            .bg(c(p.panel_alt))
+            .border_1()
+            .border_color(c(p.border_soft))
+            .cursor_pointer()
+            .hover(|style| style.border_color(c(p.accent)))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| action(this, window, cx)))
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if destructive {
+                        c(p.accent_alt)
+                    } else {
+                        c(p.text)
+                    })
+                    .child(label),
+            )
+            .into_any_element()
+    }
+
+    fn track_row_custom(&self, track_id: &str, active: bool) -> (Option<Hsla>, bool) {
+        if active {
+            return (None, false);
+        }
+        match self.state.track_colors.get(track_id) {
+            Some(hex) => (
+                parse_css_color(hex),
+                custom_track_color_luminance(hex).is_some_and(|lum| lum > 0.42),
+            ),
+            None => (None, false),
+        }
+    }
+
+    fn render_track_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = *self.palette();
+        let Some(menu) = self.track_menu.clone() else {
+            return div().into_any_element();
+        };
+        let current = self.state.track_colors.get(&menu.track_id).cloned();
+        let viewport = window.viewport_size();
+        let menu_height = if menu.source == TrackMenuSource::Queue {
+            292.0
+        } else {
+            258.0
+        };
+        let (mx, my) = clamp_menu_position(
+            menu.x,
+            menu.y,
+            284.0,
+            menu_height,
+            viewport.width.as_f32(),
+            viewport.height.as_f32(),
+        );
+        let source_label = match menu.source {
+            TrackMenuSource::Library => "라이브러리",
+            TrackMenuSource::Queue => "재생목록",
+        };
+        let mut swatches: Vec<AnyElement> = Vec::new();
+        swatches.push(
+            div()
+                .id("track-menu-swatch-none")
+                .size(px(24.))
+                .flex_none()
+                .rounded(px(6.))
+                .bg(c(p.cover_bg))
+                .border_2()
+                .border_color(if current.is_none() {
+                    c(p.text)
+                } else {
+                    c(p.border)
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(|style| style.border_color(c(p.accent)))
+                .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                    this.apply_track_menu_color(None, cx);
+                }))
+                .child(div().text_size(px(12.)).text_color(c(p.muted)).child("∅"))
+                .into_any_element(),
+        );
+        for (_, value) in TRACK_COLOR_PRESETS {
+            let swatch = parse_css_color(value).unwrap_or(c(p.panel_alt));
+            let selected = current.as_deref() == Some(*value);
+            let hex = value.to_string();
+            swatches.push(
+                div()
+                    .id(SharedString::from(format!(
+                        "track-menu-swatch-{}",
+                        value.trim_start_matches('#')
+                    )))
+                    .size(px(24.))
+                    .flex_none()
+                    .rounded(px(6.))
+                    .bg(swatch)
+                    .border_2()
+                    .border_color(if selected { c(p.text) } else { c(p.border) })
+                    .cursor_pointer()
+                    .hover(|style| style.border_color(c(p.accent)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        this.apply_track_menu_color(Some(&hex), cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        let source = menu.source;
+        let play_path = menu.path.clone();
+        let play_index = menu.queue_index;
+        let reveal_path = menu.path.clone();
+        let delete_title = menu.title.clone();
+        let delete_index = menu.queue_index;
+        v_flex()
+            .id("track-menu")
+            .absolute()
+            .left(px(mx))
+            .top(px(my))
+            .w(px(284.))
+            .p(px(10.))
+            .gap(px(8.))
+            .rounded(px(12.))
+            .bg(c(p.panel))
+            .border_1()
+            .border_color(c(p.border))
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _window, cx| {
+                this.close_track_menu(cx);
+            }))
+            .child(
+                v_flex()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(c(p.text))
+                            .child(menu.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .font_family("Cascadia Mono")
+                            .text_size(px(9.5))
+                            .text_color(c(p.dim))
+                            .child(match &current {
+                                Some(hex) => format!("배경색 {hex} · {source_label}"),
+                                None => format!("기본 배경 · {source_label}"),
+                            }),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .gap(px(5.))
+                    .child(
+                        div()
+                            .text_size(px(9.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(p.muted))
+                            .child("배경색"),
+                    )
+                    .child(h_flex().gap(px(4.)).items_center().children(swatches)),
+            )
+            .child(
+                h_flex()
+                    .gap(px(6.))
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .rounded(px(7.))
+                            .bg(c(p.panel_alt))
+                            .child(Input::new(&self.track_color_input).cleanable(true)),
+                    )
+                    .child(self.editor_action_button(
+                        "track-menu-color-apply".to_string(),
+                        "적용",
+                        false,
+                        cx,
+                        |this, cx| this.apply_track_menu_custom_color(cx),
+                    )),
+            )
+            .when_some(menu.error.clone(), |el, error| {
+                el.child(
+                    div()
+                        .text_size(px(10.))
+                        .text_color(c(p.accent_alt))
+                        .child(error),
+                )
+            })
+            .child(div().w_full().h(px(1.)).bg(c(p.border_soft)))
+            .child(self.track_menu_action(
+                "track-menu-play",
+                "▶ 재생",
+                false,
+                cx,
+                move |this, window, cx| {
+                    this.track_menu = None;
+                    match source {
+                        TrackMenuSource::Library => this.play_library_path(&play_path, window, cx),
+                        TrackMenuSource::Queue => {
+                            if let Some(index) = play_index {
+                                this.play_queue_index(index, window, cx);
+                            }
+                        }
+                    }
+                    cx.notify();
+                },
+            ))
+            .child(self.track_menu_action(
+                "track-menu-reveal",
+                "폴더에서 보기",
+                false,
+                cx,
+                move |this, _window, cx| this.reveal_track_in_explorer(&reveal_path, cx),
+            ))
+            .when(delete_index.is_some(), |el| {
+                el.child(self.track_menu_action(
+                    "track-menu-delete",
+                    "재생목록에서 삭제",
+                    true,
+                    cx,
+                    move |this, window, cx| {
+                        if let Some(index) = delete_index {
+                            this.request_remove_queue_track(index, &delete_title, window, cx);
+                        }
+                    },
+                ))
+            })
+            .into_any_element()
+    }
+
+    fn request_remove_queue_track(
+        &mut self,
+        index: usize,
+        title: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.track_menu = None;
+        if self.state.confirm_delete {
+            self.pending_delete = Some(PendingDelete::QueueTrack {
+                index,
+                title: title.to_string(),
+            });
+            cx.notify();
+        } else {
+            self.remove_queue_track(index, title, window, cx);
+        }
+    }
+
+    fn request_remove_queue_folder(
+        &mut self,
+        folder_key: &str,
+        label: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.track_menu = None;
+        if self.state.confirm_delete {
+            self.pending_delete = Some(PendingDelete::QueueFolder {
+                key: folder_key.to_string(),
+                label: label.to_string(),
+            });
+            cx.notify();
+        } else {
+            self.remove_queue_folder(folder_key, label, window, cx);
+        }
+    }
+
+    fn confirm_pending_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pending) = self.pending_delete.take() else {
+            return;
+        };
+        match pending {
+            PendingDelete::QueueTrack { index, title } => {
+                self.remove_queue_track(index, &title, window, cx)
+            }
+            PendingDelete::QueueFolder { key, label } => {
+                self.remove_queue_folder(&key, &label, window, cx)
+            }
+        }
+        cx.notify();
+    }
+
+    fn cancel_pending_delete(&mut self, cx: &mut Context<Self>) {
+        self.pending_delete = None;
+        cx.notify();
+    }
+
+    fn render_confirm_delete(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = *self.palette();
+        let (heading, message) = match &self.pending_delete {
+            Some(PendingDelete::QueueTrack { title, .. }) => (
+                "재생목록에서 삭제",
+                format!("\"{title}\" 곡을 재생목록에서 삭제할까요? 원본 파일은 그대로 유지됩니다."),
+            ),
+            Some(PendingDelete::QueueFolder { label, .. }) => (
+                "재생목록에서 폴더 삭제",
+                format!(
+                    "\"{label}\" 폴더의 모든 곡을 재생목록에서 삭제할까요? 원본 파일은 그대로 유지됩니다."
+                ),
+            ),
+            None => return div().into_any_element(),
+        };
+        div()
+            .id("confirm-delete-overlay")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(c(p.bg).opacity(0.72))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                v_flex()
+                    .w(px(390.))
+                    .rounded(px(14.))
+                    .bg(c(p.panel))
+                    .border_1()
+                    .border_color(c(p.border))
+                    .p(px(16.))
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(c(p.text))
+                            .child(heading),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(c(p.muted))
+                            .child(message),
+                    )
+                    .child(
+                        h_flex()
+                            .justify_end()
+                            .gap(px(8.))
+                            .child(self.editor_action_button(
+                                "confirm-delete-cancel".to_string(),
+                                "취소",
+                                false,
+                                cx,
+                                |this, cx| this.cancel_pending_delete(cx),
+                            ))
+                            .child(self.editor_action_button_window(
+                                "confirm-delete-ok".to_string(),
+                                "삭제",
+                                true,
+                                cx,
+                                |this, window, cx| this.confirm_pending_delete(window, cx),
+                            )),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn add_library_drag_to_playlist(
@@ -8287,7 +8882,12 @@ impl MomsoryApp {
                             .hover(|style| style.bg(c(p.cover_bg)))
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 cx.stop_propagation();
-                                this.remove_queue_folder(&key_remove, &label_remove, window, cx);
+                                this.request_remove_queue_folder(
+                                    &key_remove,
+                                    &label_remove,
+                                    window,
+                                    cx,
+                                );
                             }))
                             .child(Icon::new(IconName::X).size(px(11.)).text_color(c(p.dim))),
                     )
@@ -8332,12 +8932,36 @@ impl MomsoryApp {
         let title_remove = track.title.clone();
         let drag_target_folder = track.folder_key.clone();
         let time = format_time(track.duration_ms);
+        let menu_track = track.clone();
+        let (custom_bg, dark_ink) = self.track_row_custom(&track.id, active);
+        let has_custom_bg = custom_bg.is_some();
+        let track_color = if dark_ink { c(0x18202a) } else { track_color };
+        let ink_muted = if dark_ink { c(0x2c3542) } else { c(p.muted) };
+        let ink_dim = if dark_ink { c(0x3d4755) } else { c(p.dim) };
         h_flex()
             .id(SharedString::from(format!("queue-row-{index}")))
             .mx(px(4.))
             .rounded(px(7.))
             .when(active, |el| el.bg(c(p.panel_alt)))
-            .when(!active, |el| el.hover(|style| style.bg(c(p.panel_alt))))
+            .when(!active && !has_custom_bg, |el| {
+                el.hover(|style| style.bg(c(p.panel_alt)))
+            })
+            .when_some(custom_bg, |el, bg| el.bg(bg))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.open_track_menu(
+                        &menu_track,
+                        TrackMenuSource::Queue,
+                        Some(index),
+                        event.position.x.as_f32(),
+                        event.position.y.as_f32(),
+                        window,
+                        cx,
+                    );
+                }),
+            )
             .on_drag(
                 QueueTrackDrag {
                     index,
@@ -8386,7 +9010,7 @@ impl MomsoryApp {
                             .flex_none()
                             .font_family("Cascadia Mono")
                             .text_size(px(10.))
-                            .text_color(if active { c(p.accent) } else { c(p.dim) })
+                            .text_color(if active { c(p.accent) } else { ink_dim })
                             .child(if active {
                                 "▶".to_string()
                             } else {
@@ -8408,7 +9032,7 @@ impl MomsoryApp {
                             .flex_none()
                             .truncate()
                             .text_size(px((track_size - 1.0).max(8.5)))
-                            .text_color(c(p.muted))
+                            .text_color(ink_muted)
                             .child(track.artist.clone().unwrap_or_else(|| "—".to_string())),
                     )
                     .child(
@@ -8416,7 +9040,7 @@ impl MomsoryApp {
                             .flex_none()
                             .font_family("Cascadia Mono")
                             .text_size(px(10.))
-                            .text_color(c(p.dim))
+                            .text_color(ink_dim)
                             .child(time),
                     ),
             )
@@ -8433,7 +9057,7 @@ impl MomsoryApp {
                     .cursor_pointer()
                     .hover(|style| style.bg(c(p.cover_bg)))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.remove_queue_track(index, &title_remove, window, cx);
+                        this.request_remove_queue_track(index, &title_remove, window, cx);
                     }))
                     .child(Icon::new(IconName::X).size(px(11.)).text_color(c(p.dim))),
             )
@@ -8627,7 +9251,12 @@ impl MomsoryApp {
                             .cursor_pointer()
                             .hover(|style| style.bg(c(p.cover_bg)))
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                this.remove_queue_folder(&key_remove, &label_remove, window, cx);
+                                this.request_remove_queue_folder(
+                                    &key_remove,
+                                    &label_remove,
+                                    window,
+                                    cx,
+                                );
                             }))
                             .child(Icon::new(IconName::X).size(px(11.)).text_color(c(p.muted))),
                     ),
@@ -8662,11 +9291,34 @@ impl MomsoryApp {
         let title_remove = track.title.clone();
         let drag_target_folder = track.folder_key.clone();
         let time = format_time(track.duration_ms);
+        let menu_track = track.clone();
+        let (custom_bg, dark_ink) = self.track_row_custom(&track.id, active);
+        let has_custom_bg = custom_bg.is_some();
+        let track_color = if dark_ink { c(0x18202a) } else { track_color };
+        let ink_dim = if dark_ink { c(0x3d4755) } else { c(p.dim) };
         h_flex()
             .id(SharedString::from(format!("queue-card-row-{index}")))
             .rounded(px(6.))
             .when(active, |el| el.bg(c(p.panel)))
-            .when(!active, |el| el.hover(|style| style.bg(c(p.panel))))
+            .when(!active && !has_custom_bg, |el| {
+                el.hover(|style| style.bg(c(p.panel)))
+            })
+            .when_some(custom_bg, |el, bg| el.bg(bg))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.open_track_menu(
+                        &menu_track,
+                        TrackMenuSource::Queue,
+                        Some(index),
+                        event.position.x.as_f32(),
+                        event.position.y.as_f32(),
+                        window,
+                        cx,
+                    );
+                }),
+            )
             .on_drag(
                 QueueTrackDrag {
                     index,
@@ -8715,7 +9367,7 @@ impl MomsoryApp {
                             .flex_none()
                             .font_family("Cascadia Mono")
                             .text_size(px(9.))
-                            .text_color(if active { c(p.accent) } else { c(p.dim) })
+                            .text_color(if active { c(p.accent) } else { ink_dim })
                             .child(if active { "▶" } else { "♪" }),
                     )
                     .child(
@@ -8732,7 +9384,7 @@ impl MomsoryApp {
                             .flex_none()
                             .font_family("Cascadia Mono")
                             .text_size(px(9.5))
-                            .text_color(c(p.dim))
+                            .text_color(ink_dim)
                             .child(time),
                     ),
             )
@@ -8749,7 +9401,7 @@ impl MomsoryApp {
                     .cursor_pointer()
                     .hover(|style| style.bg(c(p.cover_bg)))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.remove_queue_track(index, &title_remove, window, cx);
+                        this.request_remove_queue_track(index, &title_remove, window, cx);
                     }))
                     .child(Icon::new(IconName::X).size(px(10.)).text_color(c(p.dim))),
             )
@@ -8977,7 +9629,7 @@ impl MomsoryApp {
                                     .on_click(cx.listener(
                                         move |this, _: &ClickEvent, window, cx| {
                                             cx.stop_propagation();
-                                            this.remove_queue_folder(
+                                            this.request_remove_queue_folder(
                                                 &key_remove,
                                                 &label_remove,
                                                 window,
@@ -9046,11 +9698,35 @@ impl MomsoryApp {
         let title_remove = track.title.clone();
         let drag_target_folder = track.folder_key.clone();
         let time = format_time(track.duration_ms);
+        let menu_track = track.clone();
+        let (custom_bg, dark_ink) = self.track_row_custom(&track.id, active);
+        let has_custom_bg = custom_bg.is_some();
+        let track_color = if dark_ink { c(0x18202a) } else { track_color };
+        let ink_muted = if dark_ink { c(0x2c3542) } else { c(p.muted) };
+        let ink_dim = if dark_ink { c(0x3d4755) } else { c(p.dim) };
         h_flex()
             .id(SharedString::from(format!("queue-thumb-row-{index}")))
             .w_full()
             .when(active, |el| el.bg(c(p.panel)))
-            .when(!active, |el| el.hover(|style| style.bg(c(p.panel))))
+            .when(!active && !has_custom_bg, |el| {
+                el.hover(|style| style.bg(c(p.panel)))
+            })
+            .when_some(custom_bg, |el, bg| el.bg(bg))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.open_track_menu(
+                        &menu_track,
+                        TrackMenuSource::Queue,
+                        Some(index),
+                        event.position.x.as_f32(),
+                        event.position.y.as_f32(),
+                        window,
+                        cx,
+                    );
+                }),
+            )
             .on_drag(
                 QueueTrackDrag {
                     index,
@@ -9099,7 +9775,7 @@ impl MomsoryApp {
                             .flex_none()
                             .font_family("Cascadia Mono")
                             .text_size(px(10.))
-                            .text_color(if active { c(p.accent) } else { c(p.dim) })
+                            .text_color(if active { c(p.accent) } else { ink_dim })
                             .child(if active {
                                 "▶".to_string()
                             } else {
@@ -9122,7 +9798,7 @@ impl MomsoryApp {
                                 div()
                                     .truncate()
                                     .text_size(px((track_size - 2.0).max(8.0)))
-                                    .text_color(c(p.muted))
+                                    .text_color(ink_muted)
                                     .child(
                                         track
                                             .artist
@@ -9136,7 +9812,7 @@ impl MomsoryApp {
                             .flex_none()
                             .font_family("Cascadia Mono")
                             .text_size(px(10.))
-                            .text_color(c(p.dim))
+                            .text_color(ink_dim)
                             .child(time),
                     ),
             )
@@ -9155,7 +9831,7 @@ impl MomsoryApp {
                     .cursor_pointer()
                     .hover(|style| style.bg(c(p.cover_bg)))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.remove_queue_track(index, &title_remove, window, cx);
+                        this.request_remove_queue_track(index, &title_remove, window, cx);
                     }))
                     .child(Icon::new(IconName::X).size(px(11.)).text_color(c(p.dim))),
             )
@@ -10628,6 +11304,32 @@ fn scale_element_for_preview(element: &mut Element, zoom: f32, fonts: &BTreeMap<
     }
 }
 
+fn custom_track_color_luminance(hex: &str) -> Option<f32> {
+    let raw = hex.trim().strip_prefix('#')?;
+    if raw.len() != 6 || !raw.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let value = u32::from_str_radix(raw, 16).ok()?;
+    Some(relative_luminance(value))
+}
+
+fn clamp_menu_position(
+    x: f32,
+    y: f32,
+    menu_w: f32,
+    menu_h: f32,
+    viewport_w: f32,
+    viewport_h: f32,
+) -> (f32, f32) {
+    let max_x = (viewport_w - menu_w - 8.0).max(8.0);
+    let max_y = (viewport_h - menu_h - 8.0).max(8.0);
+    (x.clamp(8.0, max_x), y.clamp(8.0, max_y))
+}
+
+fn explorer_select_arg(path: &str) -> String {
+    format!("/select,\"{}\"", path.replace('"', ""))
+}
+
 fn unique_element_id(elements: &[Element], prefix: &str) -> String {
     for index in 1..10_000 {
         let candidate = format!("{prefix}-{index}");
@@ -10872,13 +11574,14 @@ pub fn run(core: AppCore, settings_root: PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::{
-        AppearanceSettings, EQ_PRESETS, absolute_rect_for, contains_animator,
-        create_default_element, cycle_name, duplicate_element, editor_parent_size,
-        element_type_name, eq_preset_for, find_element, find_element_mut, flatten_editor_elements,
-        format_appearance_size, format_gain, format_param_value, group_reorder_swaps,
-        move_element_in_z, parse_css_color, remove_element, rename_element, reorder_folder_order,
-        replacement_asset_src, scale_skin_preview, unique_element_id, unique_skin_copy_id,
-        unique_skin_copy_name, valid_element_id,
+        AppearanceSettings, EQ_PRESETS, TRACK_COLOR_PRESETS, absolute_rect_for,
+        clamp_menu_position, contains_animator, create_default_element,
+        custom_track_color_luminance, cycle_name, duplicate_element, editor_parent_size,
+        element_type_name, eq_preset_for, explorer_select_arg, find_element, find_element_mut,
+        flatten_editor_elements, format_appearance_size, format_gain, format_param_value,
+        group_reorder_swaps, move_element_in_z, parse_css_color, remove_element, rename_element,
+        reorder_folder_order, replacement_asset_src, scale_skin_preview, unique_element_id,
+        unique_skin_copy_id, unique_skin_copy_name, valid_element_id,
     };
     use skin_core::{Element, Skin as SkinModel};
 
@@ -11317,5 +12020,44 @@ mod tests {
             },
             other => panic!("unexpected box {other:?}"),
         }
+    }
+    #[test]
+    fn track_menu_helpers_clamp_format_and_presets() {
+        assert_eq!(
+            clamp_menu_position(100.0, 120.0, 284.0, 280.0, 1196.0, 768.0),
+            (100.0, 120.0)
+        );
+        assert_eq!(
+            clamp_menu_position(1150.0, 740.0, 284.0, 280.0, 1196.0, 768.0),
+            (904.0, 480.0)
+        );
+        assert_eq!(
+            clamp_menu_position(0.0, 0.0, 284.0, 280.0, 1196.0, 768.0),
+            (8.0, 8.0)
+        );
+        assert_eq!(
+            clamp_menu_position(50.0, 50.0, 284.0, 280.0, 200.0, 200.0),
+            (8.0, 8.0)
+        );
+        assert_eq!(
+            explorer_select_arg(r"C:\Music\My Song.wav"),
+            "/select,\"C:\\Music\\My Song.wav\""
+        );
+        assert_eq!(
+            explorer_select_arg("C:\\a\"b.wav"),
+            "/select,\"C:\\ab.wav\""
+        );
+        assert_eq!(TRACK_COLOR_PRESETS.len(), 8);
+        for (name, hex) in TRACK_COLOR_PRESETS {
+            assert!(!name.is_empty());
+            assert!(hex.starts_with('#') && hex.len() == 7, "preset {hex}");
+            assert!(parse_css_color(hex).is_some(), "preset {hex}");
+            let lum = custom_track_color_luminance(hex).expect("luminance");
+            assert!(lum < 0.42, "preset {hex} is dark enough for light ink");
+        }
+        assert!(custom_track_color_luminance("#ffd966").unwrap() > 0.42);
+        assert_eq!(custom_track_color_luminance("red"), None);
+        assert_eq!(custom_track_color_luminance("#12345"), None);
+        assert_eq!(custom_track_color_luminance("#zzzzzz"), None);
     }
 }
