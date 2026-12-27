@@ -481,7 +481,8 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     fetches the index asynchronously with WinHTTP (256 KiB cap), validates it
     (version 1, plugin kebab ids, no built-in id collisions, no duplicates,
     version token, kind in `dsp`/`visualizer`/`action`/`vumeter`, permission
-    tokens `[a-z0-9-]{2,24}` max 8, 64-hex `sha256`), and caches it at
+    tokens `[a-z0-9-]{2,24}` max 8, 64-hex `sha256`, optional `signature` that
+    must be base64 of a parseable minisign `.sig` text), and caches it at
     `<config>/plugin-gallery/index.json` keyed by URL (shown immediately on
     the next launch with a `캐시` badge; failed refreshes fall back to the
     cache with `오프라인 캐시 사용 · N개 플러그인`). Each card shows kind
@@ -490,10 +491,24 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     네트워크 / 오디오 처리, unknown tokens shown raw; `권한 없음` when empty)
     and `file`, with an install button whose label follows the installed user
     plugin version (`설치`, `업데이트` when the index version is newer via
-    numeric version compare, `재설치` otherwise) plus `제거` once installed.
-    Clicking install downloads the ZIP on the background executor
-    (`받는 중…`, one install at a time; 8 MiB download cap), verifies `sha256`
-    when listed (mismatch → `플러그인 ZIP 해시가 인덱스와 다릅니다…`), unpacks
+    numeric version compare, `재설치` otherwise) plus `제거` once installed;
+    entries with a minisign `signature` also show a `서명 있음` chip next to
+    the permission chips. Clicking install downloads the ZIP on the background
+    executor (`받는 중…`, one install at a time; 8 MiB download cap), verifies
+    `sha256` when listed (mismatch → `플러그인 ZIP 해시가 인덱스와 다릅니다…`)
+    and the minisign `signature` when listed (base64-wrapped `.sig` over the
+    raw ZIP bytes, verified with `minisign-verify` / `allow_legacy = true`
+    against `MOMSORY_GPUI_PLUGIN_PUBKEY`, falling back to the updater key
+    `MOMSORY_UPDATER_PUBKEY` / the Tauri config pubkey; failure →
+    `플러그인 서명 검증 실패…`; a `version:` field in the trusted comment must
+    match the index `version`, else `서명된 플러그인 버전…이 인덱스 버전…과
+    다릅니다`). Unsigned entries stay installable unless
+    `MOMSORY_GPUI_PLUGIN_REQUIRE_SIGNATURE=1|true|yes|on` (then
+    `…에는 minisign 서명이 없습니다`), and
+    `MOMSORY_GPUI_PLUGIN_REQUIRE_SIGNED_VERSION=1|true|yes|on` rejects
+    signatures without a `version:` field (`플러그인 서명에 버전 정보(version:)가
+    없습니다`); successful installs of signed packages end the notice with
+    `· minisign 서명 검증됨`. Once verified, the ZIP is unpacked
     it **in memory** (`zip` crate; ≤ 64 entries, ≤ 8 MiB/file, ≤ 16 MiB total,
     forward-slash safe relative paths only, no `..`/absolute/drive/backslash,
     hidden metadata like `__MACOSX/` and `.DS_Store` skipped, directories
@@ -516,7 +531,18 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     canvas, `activeVisualizer: pulse-lines`), and `제거` removed the folder and
     reset `activeVisualizer` (header back to `0 / 4 사용 중`, cached offline
     index shown on the next start); unit tests cover index validation, ZIP
-    path/traversal limits, hash/offline cache and core install/update/remove
+    path/traversal limits, hash/offline cache and core install/update/remove.
+    Signatures were verified with a local Node fixture that generates a
+    throwaway Ed25519 minisign key (legacy `Ed` algorithm, base64-wrapped
+    `.pub`/`.sig`): a valid signature over the ZIP installed with `· minisign
+    서명 검증됨`, a signature from a different key failed with
+    `플러그인 서명 검증 실패: The signature was created with a different key…`,
+    a trusted comment `version:9.9.9` on an index `1.2.3` failed with
+    `서명된 플러그인 버전(9.9.9)이 인덱스 버전(1.2.3)과 다릅니다`, an unsigned
+    entry installed normally by default, `MOMSORY_GPUI_PLUGIN_REQUIRE_SIGNATURE=1`
+    rejected the unsigned entry while signed entries (with or without
+    `version:`) installed, and `MOMSORY_GPUI_PLUGIN_REQUIRE_SIGNED_VERSION=1`
+    rejected the version-less signature while the matching one installed
   - **Native visualizer plugin host** (`src/visualizer.rs`): activating a
     `kind: "visualizer"` plugin in the Plugin Market replaces the skin's first
     `Spectrum` element (and the inline spectrum of the skinless player card,
@@ -726,10 +752,13 @@ cover-heavy libraries.
   Per-element font-size mixing is not implemented
 - Remote plugin market extras: the `momsory-plugins` GitHub Pages index is not
   hosted yet (default URL is a placeholder; tested against a local server via
-  `MOMSORY_GPUI_PLUGIN_INDEX`); packages are verified by SHA-256 only (no
-  minisign signatures), there is no pagination/category filter/search, one
-  install runs at a time with no cancel button, and installed plugins are not
-  auto-enabled. DSP (`wasm` via wasmtime), action and visualizer user plugins
+  `MOMSORY_GPUI_PLUGIN_INDEX`); minisign signatures are verified when an
+  entry lists `signature` (or when the strict env flags are set), but there
+  is only one configured key (no per-publisher keys, key rotation or
+  revocation), unsigned packages are still accepted by default, and signing
+  tooling (producing `.sig` files from the maintainer key) is external to the
+  app. There is no pagination/category filter/search, one install runs at a
+  time with no cancel button, and installed plugins are not auto-enabled. DSP (`wasm` via wasmtime), action and visualizer user plugins
   install and work through the existing core/host; VU-meter skins remain
   selectable only where already supported (not in the GPUI skin picker)
 
@@ -828,7 +857,8 @@ Minimal user theme (`<config dir>/themes/sunrise-clay.json` — works as-is):
   blend at 10–90% with contrast repair (Mix & Match panel), per-part sources
   (배경·표면 / 텍스트 / 포인트 → Mix · Base · Accent) and per-slot color
   overrides applied last (14 keys, hex input), saved as a user theme JSON.
-  Font mixing is still planned.
+  Font tokens/font part mixing are implemented (see above); per-element
+  font-size mixing is still planned.
 - **Import / Export** — *done as clipboard JSON*: `JSON` copies a card's
   portable theme JSON, `JSON 가져오기` validates pasted JSON (Momsory theme,
   VS Code color theme or Windows Terminal scheme — external ones are converted
@@ -907,8 +937,8 @@ permissions and screenshots before install.
 ## Next milestones
 
 1. Publish the `momsory-themes` (with `preview` colors) and
-   `momsory-plugins` GitHub Pages indexes and point the gallery/market default
-   URLs at them; add minisign signatures for plugin packages.
+   `momsory-plugins` (with `sha256` + minisign `signature`) GitHub Pages
+   indexes and point the gallery/market default URLs at them.
 2. A real NSIS installer E2E run for the updater.
 3. Per-element font-size mixing in the Mix panel and WOFF2 / variable-font
    axis support for bundled theme fonts (font stacks + TTF/OTF bundles are

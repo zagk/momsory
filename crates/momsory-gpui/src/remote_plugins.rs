@@ -14,6 +14,17 @@
 //!   total, safe relative paths only, no duplicates). Hidden metadata entries
 //!   (`__MACOSX/…`, `.DS_Store`, …) are skipped; traversal/absolute paths and
 //!   backslashes reject the whole package.
+//! * Signatures: an entry may carry `signature` — a base64-wrapped minisign
+//!   `.sig` over the raw ZIP bytes (same format as the updater manifest's
+//!   `signature`). It is verified against [`configured_public_key`]
+//!   (`MOMSORY_GPUI_PLUGIN_PUBKEY`, else the updater key) with legacy
+//!   Ed25519 signatures accepted (`allow_legacy = true`); a `version:` field
+//!   in the trusted comment must match the index `version` (leading `v`
+//!   ignored). Unsigned entries stay installable unless
+//!   `MOMSORY_GPUI_PLUGIN_REQUIRE_SIGNATURE=1|true|yes|on`, and
+//!   `MOMSORY_GPUI_PLUGIN_REQUIRE_SIGNED_VERSION=1|true|yes|on` additionally
+//!   requires the `version:` field. A declared signature that fails
+//!   verification always rejects the package.
 //! * Installation: the resulting `path -> bytes` map is validated and written
 //!   by `AppCore::install_user_plugin(expected_id, &files)` into
 //!   `<config>/plugins/<id>/` (manifest checked with `plugin-host`,
@@ -36,7 +47,8 @@
 //!       "kind": "visualizer",
 //!       "permissions": ["spectrum"],
 //!       "file": "plugins/pulse-lines.zip",
-//!       "sha256": "<optional 64-char hex>"
+//!       "sha256": "<optional 64-char hex>",
+//!       "signature": "<optional base64 of the minisign .sig text>"
 //!     }
 //!   ]
 //! }
@@ -48,12 +60,24 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use base64::Engine as _;
+use minisign_verify::{PublicKey, Signature};
 use serde::{Deserialize, Serialize};
 
 use crate::remote_themes::{self, cache_dir as themes_cache_dir, http_get, sha256_hex};
 
 /// Environment variable holding the full URL of the plugin index JSON.
 pub const PLUGIN_INDEX_ENV: &str = "MOMSORY_GPUI_PLUGIN_INDEX";
+/// Environment variable overriding the minisign public key for plugin packages
+/// (base64 of the `.pub` file). When unset the updater's configured key is
+/// used (`MOMSORY_UPDATER_PUBKEY`, else the Tauri config pubkey).
+pub const PUBKEY_ENV: &str = "MOMSORY_GPUI_PLUGIN_PUBKEY";
+/// `1|true|yes|on` → every remote plugin package must carry a minisign
+/// signature (`signature`) that verifies against [`configured_public_key`].
+pub const REQUIRE_SIGNATURE_ENV: &str = "MOMSORY_GPUI_PLUGIN_REQUIRE_SIGNATURE";
+/// `1|true|yes|on` → the signature's trusted comment must carry a `version:`
+/// field matching the index `version`.
+pub const REQUIRE_SIGNED_VERSION_ENV: &str = "MOMSORY_GPUI_PLUGIN_REQUIRE_SIGNED_VERSION";
 /// Placeholder GitHub Pages URL of the planned `momsory-plugins` repository.
 pub const DEFAULT_PLUGIN_INDEX_URL: &str = "https://zagk.github.io/momsory-plugins/index.json";
 /// Reject indexes larger than this (256 KiB).
@@ -108,6 +132,9 @@ pub struct RemotePluginEntry {
     pub file: String,
     /// Optional lowercase hex SHA-256 of the ZIP file.
     pub sha256: String,
+    /// Optional base64-wrapped minisign `.sig` over the raw ZIP bytes (same
+    /// format as the updater manifest's `signature`).
+    pub signature: String,
 }
 
 /// Result of [`fetch_index`].
@@ -263,10 +290,148 @@ pub fn parse_index(raw: &str) -> Result<PluginIndex, String> {
                 entry.id
             ));
         }
+        entry.signature = entry.signature.trim().to_string();
+        if !entry.signature.is_empty() {
+            let decoded = decode_base64_text(&entry.signature)
+                .map_err(|error| format!("플러그인 '{}'의 signature 오류: {error}", entry.id))?;
+            if let Err(error) = Signature::decode(&decoded) {
+                return Err(format!(
+                    "플러그인 '{}'의 signature가 올바른 minisign 서명이 아닙니다: {error}",
+                    entry.id
+                ));
+            }
+        }
         entries.push(entry);
     }
     index.plugins = entries;
     Ok(index)
+}
+
+/// Minisign public key for plugin packages: `MOMSORY_GPUI_PLUGIN_PUBKEY` when
+/// set and non-empty, otherwise the updater key
+/// (`MOMSORY_UPDATER_PUBKEY` / the Tauri config pubkey).
+pub fn configured_public_key() -> String {
+    std::env::var(PUBKEY_ENV)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(crate::updater::configured_public_key)
+}
+
+fn env_flag(name: &str) -> bool {
+    std::env::var(name)
+        .ok()
+        .map(|value| value.trim().to_ascii_lowercase())
+        .is_some_and(|value| matches!(value.as_str(), "1" | "true" | "yes" | "on"))
+}
+
+/// Whether unsigned plugin packages are rejected
+/// (`MOMSORY_GPUI_PLUGIN_REQUIRE_SIGNATURE=1|true|yes|on`).
+pub fn require_signature() -> bool {
+    env_flag(REQUIRE_SIGNATURE_ENV)
+}
+
+/// Whether signatures without a `version:` trusted-comment field are rejected
+/// (`MOMSORY_GPUI_PLUGIN_REQUIRE_SIGNED_VERSION=1|true|yes|on`).
+pub fn require_signed_version() -> bool {
+    env_flag(REQUIRE_SIGNED_VERSION_ENV)
+}
+
+/// Decodes a base64-wrapped minisign text value (whitespace is ignored).
+fn decode_base64_text(encoded: &str) -> Result<String, String> {
+    let cleaned: String = encoded.chars().filter(|ch| !ch.is_whitespace()).collect();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(cleaned.as_bytes())
+        .map_err(|error| format!("base64 디코딩 실패: {error}"))?;
+    String::from_utf8(bytes).map_err(|_| "base64 내용이 UTF-8 텍스트가 아닙니다".to_string())
+}
+
+/// Verifies `zip` against a base64-wrapped minisign `.sig` and `.pub`
+/// (legacy Ed25519 signatures accepted, like the updater) and returns the
+/// signature's trusted comment.
+pub fn verify_plugin_signature(
+    zip: &[u8],
+    signature_b64: &str,
+    pubkey_b64: &str,
+) -> Result<String, String> {
+    let pub_text =
+        decode_base64_text(pubkey_b64).map_err(|error| format!("플러그인 공개 키: {error}"))?;
+    let public_key = PublicKey::decode(&pub_text)
+        .map_err(|error| format!("플러그인 공개 키 파싱 실패: {error}"))?;
+    let signature_text =
+        decode_base64_text(signature_b64).map_err(|error| format!("플러그인 서명: {error}"))?;
+    let signature = Signature::decode(&signature_text)
+        .map_err(|error| format!("플러그인 서명 파싱 실패: {error}"))?;
+    public_key
+        .verify(zip, &signature, true)
+        .map_err(|error| format!("플러그인 서명 검증 실패: {error}"))?;
+    Ok(signature.trusted_comment().to_string())
+}
+
+/// Checks the `version:` field of a plugin signature's trusted comment
+/// against the index version (leading `v` ignored). Older signatures without
+/// the field are accepted unless `require_version` is set.
+pub fn verify_plugin_signed_version(
+    trusted_comment: &str,
+    index_version: &str,
+    require_version: bool,
+) -> Result<(), String> {
+    let signed = trusted_comment
+        .split('\t')
+        .find_map(|field| field.strip_prefix("version:"))
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let Some(signed) = signed else {
+        return if require_version {
+            Err("플러그인 서명에 버전 정보(version:)가 없습니다".to_string())
+        } else {
+            Ok(())
+        };
+    };
+    let normalized = |version: &str| version.trim().trim_start_matches(['v', 'V']).to_string();
+    if normalized(signed) == normalized(index_version) {
+        Ok(())
+    } else {
+        Err(format!(
+            "서명된 플러그인 버전({signed})이 인덱스 버전({index_version})과 다릅니다"
+        ))
+    }
+}
+
+/// Verifies a downloaded plugin ZIP against its index entry: optional SHA-256
+/// first, then the optional minisign `signature` (version-bound through its
+/// trusted comment). Returns `Ok(true)` when a signature was present and
+/// verified, `Ok(false)` for an unsigned package (allowed unless
+/// `require_signature` is set).
+pub fn verify_plugin_package(
+    entry: &RemotePluginEntry,
+    zip: &[u8],
+    pubkey_b64: &str,
+    require_signature: bool,
+    require_signed_version: bool,
+) -> Result<bool, String> {
+    if !entry.sha256.is_empty() {
+        let actual = sha256_hex(zip);
+        if !actual.eq_ignore_ascii_case(&entry.sha256) {
+            return Err(format!(
+                "플러그인 ZIP 해시가 인덱스와 다릅니다: 받음 {}… · 기대 {}…",
+                &actual[..12],
+                &entry.sha256[..entry.sha256.len().min(12)]
+            ));
+        }
+    }
+    if entry.signature.is_empty() {
+        if require_signature {
+            return Err(format!(
+                "플러그인 '{}' v{}에는 minisign 서명이 없습니다",
+                entry.id, entry.version
+            ));
+        }
+        return Ok(false);
+    }
+    let trusted_comment = verify_plugin_signature(zip, &entry.signature, pubkey_b64)?;
+    verify_plugin_signed_version(&trusted_comment, &entry.version, require_signed_version)?;
+    Ok(true)
 }
 
 /// Same kebab rule as plugin ids in `plugin-host`.
@@ -476,27 +641,33 @@ fn safe_archive_path(path: &str) -> bool {
     true
 }
 
-/// Downloads the plugin ZIP for `entry`, verifies `sha256` when the index
-/// supplies one, and returns the unpacked `relative path -> bytes` map ready
-/// for `AppCore::install_user_plugin`.
+/// A verified remote plugin package: the unpacked files plus whether the ZIP
+/// carried a minisign signature that verified against the configured key.
+#[derive(Clone, Debug)]
+pub struct PluginPackage {
+    pub files: BTreeMap<String, Vec<u8>>,
+    pub signed: bool,
+}
+
+/// Downloads the plugin ZIP for `entry`, verifies `sha256` and the minisign
+/// `signature` (see [`verify_plugin_package`]), and returns the unpacked
+/// `relative path -> bytes` map ready for `AppCore::install_user_plugin`.
 pub fn fetch_plugin_package(
     index_url: &str,
     entry: &RemotePluginEntry,
-) -> Result<BTreeMap<String, Vec<u8>>, String> {
+) -> Result<PluginPackage, String> {
     let url = remote_themes::resolve_theme_url(index_url, &entry.file)
         .map_err(|error| format!("플러그인 파일 URL 오류: {error}"))?;
     let bytes = http_get(&url, MAX_PLUGIN_ZIP_BYTES)?;
-    if !entry.sha256.is_empty() {
-        let actual = sha256_hex(&bytes);
-        if !actual.eq_ignore_ascii_case(&entry.sha256) {
-            return Err(format!(
-                "플러그인 ZIP 해시가 인덱스와 다릅니다: 받음 {}… · 기대 {}…",
-                &actual[..12],
-                &entry.sha256[..entry.sha256.len().min(12)]
-            ));
-        }
-    }
-    extract_plugin_zip(&bytes)
+    let signed = verify_plugin_package(
+        entry,
+        &bytes,
+        &configured_public_key(),
+        require_signature(),
+        require_signed_version(),
+    )?;
+    let files = extract_plugin_zip(&bytes)?;
+    Ok(PluginPackage { files, signed })
 }
 
 #[cfg(test)]
@@ -506,6 +677,7 @@ mod tests {
         fetch_plugin_package, load_cached_index, parse_index, resolve_index_url, save_cached_index,
         sha256_hex, valid_plugin_id,
     };
+    use base64::Engine as _;
     use std::fs;
     use std::io::{Cursor, Read, Write};
     use std::net::TcpListener;
@@ -781,7 +953,9 @@ mod tests {
 
         // Good package: hash verified then unpacked in memory.
         let good = &fetched.index.plugins[0];
-        let files = fetch_plugin_package(&index_url, good).expect("package downloads");
+        let package = fetch_plugin_package(&index_url, good).expect("package downloads");
+        assert!(!package.signed, "no signature in the index entry");
+        let files = package.files;
         assert_eq!(files["plugin.json"], PLUGIN_MANIFEST.as_bytes());
         assert_eq!(files["visualizer.js"], PLUGIN_JS.as_bytes());
 
@@ -834,5 +1008,235 @@ mod tests {
         };
         let error = fetch_plugin_package("http://127.0.0.1:9/index.json", &entry).unwrap_err();
         assert!(error.contains("URL"), "unexpected error: {error}");
+    }
+
+    /// Public minisign test vector shipped in the `minisign-verify` README
+    /// (signs the bytes `b"test"`), base64-wrapped like Tauri/updater values.
+    fn test_pubkey_and_signature() -> (String, String) {
+        let pub_text = "untrusted comment: minisign public key: TEST\nRWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3\n";
+        let sig_text = "untrusted comment: signature from minisign secret key\nRUQf6LRCGA9i559r3g7V1qNyJDApGip8MfqcadIgT9CuhV3EMhHoN1mGTkUidF/z7SrlQgXdy8ofjb7bNJJylDOocrCo8KLzZwo=\ntrusted comment: timestamp:1633700835\tfile:test\tprehashed\nwLMDjy9FLAuxZ3q4NlEvkgtyhrr0gtTu6KC4KBJdITbbOeAi1zBIYo0v4iTgt8jJpIidRJnp94ABQkJAgAooBQ==\n";
+        let engine = base64::engine::general_purpose::STANDARD;
+        (
+            engine.encode(pub_text.as_bytes()),
+            engine.encode(sig_text.as_bytes()),
+        )
+    }
+
+    #[test]
+    fn plugin_signature_verification_and_version_binding() {
+        use super::{verify_plugin_signature, verify_plugin_signed_version};
+        let (pubkey, signature) = test_pubkey_and_signature();
+        // The fixed vector signs exactly b"test" and extracts its trusted comment.
+        let comment = verify_plugin_signature(b"test", &signature, &pubkey).expect("valid");
+        assert_eq!(comment, "timestamp:1633700835\tfile:test\tprehashed");
+        let tampered = verify_plugin_signature(b"test!", &signature, &pubkey).unwrap_err();
+        assert!(tampered.contains("플러그인 서명 검증 실패"), "{tampered}");
+
+        // A different key (different key id) and malformed base64 are rejected.
+        let other_pub = "untrusted comment: minisign public key: OTHER\nRWRa7Xpp6Twbu5buj02cEspHetd/jEwd2FwK0hRiV0wmCyYOxwVZWmZN\n";
+        let other_pubkey = base64::engine::general_purpose::STANDARD.encode(other_pub.as_bytes());
+        assert!(verify_plugin_signature(b"test", &signature, &other_pubkey).is_err());
+        assert!(verify_plugin_signature(b"test", "not-base64!!", &pubkey).is_err());
+        assert!(verify_plugin_signature(b"test", &signature, "not-base64!!").is_err());
+        assert!(
+            verify_plugin_signature(b"test", &signature, &other_pubkey)
+                .unwrap_err()
+                .contains("서명")
+        );
+
+        // Version binding follows the updater rules (leading v ignored).
+        let with_version = "timestamp:1700000000\tfile:plugin.zip\tversion:1.2.3";
+        assert!(verify_plugin_signed_version(with_version, "1.2.3", true).is_ok());
+        assert!(verify_plugin_signed_version(with_version, "v1.2.3", true).is_ok());
+        assert!(verify_plugin_signed_version("version:v1.2.3", "1.2.3", true).is_ok());
+        let mismatch = verify_plugin_signed_version(with_version, "1.2.4", false).unwrap_err();
+        assert!(mismatch.contains("서명된 플러그인 버전"), "{mismatch}");
+        assert!(verify_plugin_signed_version("timestamp:1\tfile:a", "1.0.0", false).is_ok());
+        let missing =
+            verify_plugin_signed_version("timestamp:1\tfile:a", "1.0.0", true).unwrap_err();
+        assert!(missing.contains("버전 정보"), "{missing}");
+    }
+
+    #[test]
+    fn verify_plugin_package_policy_for_signed_unsigned_and_strict_modes() {
+        use super::verify_plugin_package;
+        let (pubkey, signature) = test_pubkey_and_signature();
+        let sha = sha256_hex(b"test");
+        let signed_entry = RemotePluginEntry {
+            id: "pulse-lines".to_string(),
+            version: "1.0.0".to_string(),
+            sha256: sha.clone(),
+            signature: signature.clone(),
+            ..Default::default()
+        };
+        // Signed package: hash + signature + trusted comment verified.
+        assert_eq!(
+            verify_plugin_package(&signed_entry, b"test", &pubkey, true, false),
+            Ok(true)
+        );
+        assert_eq!(
+            verify_plugin_package(&signed_entry, b"test", &pubkey, false, false),
+            Ok(true)
+        );
+        // Tampered bytes fail the hash check first, and the signature check
+        // when no hash is listed.
+        let hash_error =
+            verify_plugin_package(&signed_entry, b"test!", &pubkey, false, false).unwrap_err();
+        assert!(hash_error.contains("해시"), "{hash_error}");
+        let no_hash = RemotePluginEntry {
+            sha256: String::new(),
+            ..signed_entry.clone()
+        };
+        let sig_error =
+            verify_plugin_package(&no_hash, b"test!", &pubkey, false, false).unwrap_err();
+        assert!(sig_error.contains("서명 검증 실패"), "{sig_error}");
+        // Wrong key fails even when the hash matches.
+        let other_pub = "untrusted comment: minisign public key: OTHER\nRWRa7Xpp6Twbu5buj02cEspHetd/jEwd2FwK0hRiV0wmCyYOxwVZWmZN\n";
+        let other_pubkey = base64::engine::general_purpose::STANDARD.encode(other_pub.as_bytes());
+        assert!(
+            verify_plugin_package(&signed_entry, b"test", &other_pubkey, false, false).is_err()
+        );
+        // The test vector has no `version:` field: accepted normally, rejected
+        // when strict signed-version mode is on.
+        assert_eq!(
+            verify_plugin_package(&signed_entry, b"test", &pubkey, false, true),
+            Err("플러그인 서명에 버전 정보(version:)가 없습니다".to_string())
+        );
+
+        // Unsigned entry: allowed by default, rejected with require_signature.
+        let unsigned = RemotePluginEntry {
+            id: "pulse-lines".to_string(),
+            version: "1.0.0".to_string(),
+            sha256: sha.clone(),
+            ..Default::default()
+        };
+        assert_eq!(
+            verify_plugin_package(&unsigned, b"test", &pubkey, false, false),
+            Ok(false)
+        );
+        let required = verify_plugin_package(&unsigned, b"test", &pubkey, true, false).unwrap_err();
+        assert!(required.contains("minisign 서명이 없습니다"), "{required}");
+        assert!(required.contains("pulse-lines"), "{required}");
+
+        // Malformed signature base64 in an entry (bypassing parse_index) is a
+        // clean error, never a panic.
+        let broken = RemotePluginEntry {
+            signature: "not-base64!!".to_string(),
+            ..unsigned
+        };
+        let error = verify_plugin_package(&broken, b"test", &pubkey, false, false).unwrap_err();
+        assert!(error.contains("플러그인 서명"), "{error}");
+    }
+
+    #[test]
+    fn index_signature_field_is_validated_and_env_overrides_resolve() {
+        let (pubkey, signature) = test_pubkey_and_signature();
+        let index = serde_json::json!({
+            "version": 1,
+            "plugins": [
+                { "id": "pulse-lines", "version": "1.0.0", "kind": "visualizer", "file": "p.zip", "signature": format!("  {signature}  ") },
+                { "id": "plain-one", "version": "1.0.0", "kind": "action", "file": "a.zip" }
+            ]
+        })
+        .to_string();
+        let parsed = parse_index(&index).expect("signed and unsigned entries parse");
+        assert_eq!(parsed.plugins[0].signature, signature);
+        assert!(parsed.plugins[1].signature.is_empty());
+
+        for (signature_value, needle) in [
+            (serde_json::json!("not-base64!!"), "signature"),
+            (
+                serde_json::json!(base64::engine::general_purpose::STANDARD.encode(b"hello")),
+                "minisign",
+            ),
+            (serde_json::json!(7), "invalid type"),
+        ] {
+            let bad = serde_json::json!({
+                "version": 1,
+                "plugins": [{ "id": "pulse-lines", "version": "1.0.0", "kind": "visualizer", "file": "p.zip", "signature": signature_value }]
+            })
+            .to_string();
+            let error = parse_index(&bad).unwrap_err();
+            assert!(
+                error.contains(needle),
+                "signature={signature_value}: {error}"
+            );
+        }
+
+        // Env overrides: plugin pubkey falls back to the updater key, and the
+        // two strict flags parse the usual boolean spellings.
+        let saved = [
+            super::PUBKEY_ENV,
+            super::REQUIRE_SIGNATURE_ENV,
+            super::REQUIRE_SIGNED_VERSION_ENV,
+            crate::updater::PUBKEY_ENV,
+        ]
+        .map(|name| (name, std::env::var(name).ok()));
+        unsafe {
+            std::env::remove_var(super::PUBKEY_ENV);
+            std::env::remove_var(super::REQUIRE_SIGNATURE_ENV);
+            std::env::remove_var(super::REQUIRE_SIGNED_VERSION_ENV);
+            std::env::set_var(crate::updater::PUBKEY_ENV, &pubkey);
+            assert_eq!(
+                super::configured_public_key(),
+                pubkey,
+                "falls back to updater key"
+            );
+            std::env::set_var(super::PUBKEY_ENV, "  custom-key  ");
+            assert_eq!(super::configured_public_key(), "custom-key");
+            assert!(!super::require_signature());
+            assert!(!super::require_signed_version());
+            std::env::set_var(super::REQUIRE_SIGNATURE_ENV, " TRUE ");
+            std::env::set_var(super::REQUIRE_SIGNED_VERSION_ENV, "on");
+            assert!(super::require_signature());
+            assert!(super::require_signed_version());
+            std::env::set_var(super::REQUIRE_SIGNATURE_ENV, "0");
+            assert!(!super::require_signature());
+            for (name, value) in saved {
+                match value {
+                    Some(value) => std::env::set_var(name, value),
+                    None => std::env::remove_var(name),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fetch_plugin_package_verifies_declared_signature_over_download() {
+        // The only signing key available in unit tests signs b"test", so a
+        // real ZIP carrying that signature must be rejected as tampered:
+        // proves the signature is checked against the downloaded bytes.
+        let (pubkey, signature) = test_pubkey_and_signature();
+        let zip_bytes = valid_zip();
+        let index = format!(
+            r#"{{ "version": 1, "plugins": [ {{ "id": "pulse-lines", "version": "1.0.0", "kind": "visualizer", "file": "plugins/pulse-lines.zip", "signature": "{signature}" }} ] }}"#
+        );
+        let index_url = spawn_server(index, zip_bytes);
+        let fetched =
+            fetch_index(&index_url, &temp_dir("sigfetch").join("plugins")).expect("index fetch");
+        let entry = &fetched.index.plugins[0];
+        let saved_pub = std::env::var(super::PUBKEY_ENV).ok();
+        let saved_sig = std::env::var(super::REQUIRE_SIGNATURE_ENV).ok();
+        let saved_ver = std::env::var(super::REQUIRE_SIGNED_VERSION_ENV).ok();
+        unsafe {
+            std::env::set_var(super::PUBKEY_ENV, &pubkey);
+            std::env::remove_var(super::REQUIRE_SIGNATURE_ENV);
+            std::env::remove_var(super::REQUIRE_SIGNED_VERSION_ENV);
+        }
+        let result = fetch_plugin_package(&index_url, entry);
+        unsafe {
+            for (name, value) in [
+                (super::PUBKEY_ENV, saved_pub),
+                (super::REQUIRE_SIGNATURE_ENV, saved_sig),
+                (super::REQUIRE_SIGNED_VERSION_ENV, saved_ver),
+            ] {
+                match value {
+                    Some(value) => std::env::set_var(name, value),
+                    None => std::env::remove_var(name),
+                }
+            }
+        }
+        let error = result.expect_err("test-vector signature does not cover the ZIP");
+        assert!(error.contains("플러그인 서명 검증 실패"), "{error}");
     }
 }

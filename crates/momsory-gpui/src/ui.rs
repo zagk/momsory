@@ -2758,22 +2758,36 @@ impl MomsoryApp {
     fn finish_install_remote_plugin(
         &mut self,
         id: String,
-        outcome: Result<BTreeMap<String, Vec<u8>>, String>,
+        outcome: Result<remote_plugins::PluginPackage, String>,
         cx: &mut Context<Self>,
     ) {
         self.remote_plugins.installing = None;
-        let result = outcome.and_then(|files| {
-            let manifest = self.core.install_user_plugin(&id, &files)?;
-            Ok((manifest.id, manifest.name, manifest.version, manifest.kind))
+        let result = outcome.and_then(|package| {
+            let manifest = self.core.install_user_plugin(&id, &package.files)?;
+            Ok((
+                manifest.id,
+                manifest.name,
+                manifest.version,
+                manifest.kind,
+                package.signed,
+            ))
         });
         match result {
-            Ok((plugin_id, name, version, kind)) => {
+            Ok((plugin_id, name, version, kind, signed)) => {
                 self.remote_plugins.error = None;
                 self.state = self.core.state();
                 self.notice = Some(format!(
-                    "원격 플러그인 설치됨: {name} v{version} ({kind}) · 아래 로컬 카탈로그에서 켜고 끌 수 있습니다"
+                    "원격 플러그인 설치됨: {name} v{version} ({kind}){} · 아래 로컬 카탈로그에서 켜고 끌 수 있습니다",
+                    if signed {
+                        " · minisign 서명 검증됨"
+                    } else {
+                        ""
+                    }
                 ));
-                eprintln!("[plugins] 설치: {plugin_id} v{version} ({kind})");
+                eprintln!(
+                    "[plugins] 설치: {plugin_id} v{version} ({kind}){}",
+                    if signed { " [signed]" } else { "" }
+                );
             }
             Err(error) => {
                 self.remote_plugins.error = Some(error.clone());
@@ -15072,7 +15086,19 @@ impl MomsoryApp {
                             .text_color(c(p.dim))
                             .child("권한"),
                     )
-                    .children(permission_chips),
+                    .children(permission_chips)
+                    .when(!entry.signature.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .px(px(5.))
+                                .py(px(1.))
+                                .rounded(px(4.))
+                                .bg(c(p.accent).opacity(0.18))
+                                .text_size(px(9.))
+                                .text_color(c(p.accent))
+                                .child("서명 있음"),
+                        )
+                    }),
             )
             .child(
                 h_flex()
