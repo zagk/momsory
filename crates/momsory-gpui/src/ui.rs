@@ -30,7 +30,10 @@ use crate::skin_render::{
     knob_ring_polygon, lerp_color, load_skin, parse_css_color, parse_font, resolve_color,
     text_align_of,
 };
-use skin_core::{CoverPlaceholder, Element, MeterChannels, MeterOrientation, Skin as SkinModel};
+use skin_core::{
+    Anchor, ButtonElement, ContainerElement, CoverPlaceholder, Element, ImageElement,
+    MeterChannels, MeterOrientation, Skin as SkinModel, TextElement, TextStyle,
+};
 
 const TICK_MS: u64 = 33;
 
@@ -55,6 +58,22 @@ struct SkinEditorState {
     undo: Vec<SkinModel>,
     redo: Vec<SkinModel>,
     error: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EditorDragMode {
+    Move,
+    Resize,
+}
+
+#[derive(Clone)]
+struct EditorCanvasDrag {
+    id: String,
+    mode: EditorDragMode,
+    start_x: f32,
+    start_y: f32,
+    start_rect: [f32; 4],
+    parent_size: [f32; 2],
 }
 
 #[derive(Clone)]
@@ -139,6 +158,12 @@ pub struct MomsoryApp {
     state: PlayerState,
     skin: Option<LoadedSkin>,
     editor: Option<SkinEditorState>,
+    editor_name_input: Entity<InputState>,
+    editor_id_input: Entity<InputState>,
+    editor_text_input: Entity<InputState>,
+    editor_fallback_input: Entity<InputState>,
+    editor_syncing_inputs: bool,
+    editor_canvas_drag: Option<EditorCanvasDrag>,
     library_hidden: bool,
     playlist_hidden: bool,
     queue_menu_open: bool,
@@ -289,6 +314,65 @@ impl MomsoryApp {
             },
         ));
 
+        let editor_name_input = cx.new(|cx| InputState::new(window, cx).placeholder("스킨 이름"));
+        let editor_id_input = cx.new(|cx| InputState::new(window, cx).placeholder("skin-id"));
+        let editor_text_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("표시할 텍스트"));
+        let editor_fallback_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("바인딩이 비었을 때 표시"));
+        subscriptions.push(cx.subscribe_in(
+            &editor_name_input,
+            window,
+            |this: &mut Self, input, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) && !this.editor_syncing_inputs {
+                    let value = input.read(cx).value().to_string();
+                    if let Some(editor) = this.editor.as_mut() {
+                        if editor.draft.name != value {
+                            editor.draft.name = value;
+                            editor.error = None;
+                            cx.notify();
+                        }
+                    }
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &editor_id_input,
+            window,
+            |this: &mut Self, input, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) && !this.editor_syncing_inputs {
+                    let value = input.read(cx).value().to_string();
+                    if let Some(editor) = this.editor.as_mut() {
+                        if editor.draft.id != value {
+                            editor.draft.id = value;
+                            editor.error = None;
+                            cx.notify();
+                        }
+                    }
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &editor_text_input,
+            window,
+            |this: &mut Self, input, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) && !this.editor_syncing_inputs {
+                    let value = input.read(cx).value().to_string();
+                    this.editor_set_text_field(value, true, cx);
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &editor_fallback_input,
+            window,
+            |this: &mut Self, input, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) && !this.editor_syncing_inputs {
+                    let value = input.read(cx).value().to_string();
+                    this.editor_set_text_field(value, false, cx);
+                }
+            },
+        ));
+
         let queue_search =
             cx.new(|cx| InputState::new(window, cx).placeholder("검색 · artist:값 -제외"));
         subscriptions.push(cx.subscribe_in(
@@ -376,6 +460,12 @@ impl MomsoryApp {
             state,
             skin: None,
             editor: None,
+            editor_name_input,
+            editor_id_input,
+            editor_text_input,
+            editor_fallback_input,
+            editor_syncing_inputs: false,
+            editor_canvas_drag: None,
             library_hidden: false,
             playlist_hidden: false,
             queue_menu_open: false,
@@ -859,7 +949,7 @@ impl MomsoryApp {
         cx.notify();
     }
 
-    fn open_skin_editor(&mut self, cx: &mut Context<Self>) {
+    fn open_skin_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.editor.is_some() {
             return;
         }
@@ -898,12 +988,246 @@ impl MomsoryApp {
             redo: Vec::new(),
             error: None,
         });
+        self.sync_editor_inputs(window, cx);
         cx.notify();
     }
 
-    fn editor_reset_draft(&mut self, cx: &mut Context<Self>) {
+    fn editor_reset_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editor = None;
-        self.open_skin_editor(cx);
+        self.editor_canvas_drag = None;
+        self.open_skin_editor(window, cx);
+    }
+
+    fn sync_editor_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.as_ref() else {
+            return;
+        };
+        let name = editor.draft.name.clone();
+        let id = editor.draft.id.clone();
+        let (text, fallback) = match editor
+            .selected_id
+            .as_deref()
+            .and_then(|selected| find_element(&editor.draft.elements, selected))
+        {
+            Some(Element::Text(item)) => (
+                item.text.clone().unwrap_or_default(),
+                item.fallback.clone().unwrap_or_default(),
+            ),
+            _ => (String::new(), String::new()),
+        };
+        self.editor_syncing_inputs = true;
+        self.editor_name_input
+            .update(cx, |input, cx| input.set_value(name, window, cx));
+        self.editor_id_input
+            .update(cx, |input, cx| input.set_value(id, window, cx));
+        self.editor_text_input
+            .update(cx, |input, cx| input.set_value(text, window, cx));
+        self.editor_fallback_input
+            .update(cx, |input, cx| input.set_value(fallback, window, cx));
+        self.editor_syncing_inputs = false;
+    }
+
+    fn editor_set_text_field(&mut self, value: String, is_text: bool, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.as_mut() else {
+            return;
+        };
+        let Some(id) = editor.selected_id.clone() else {
+            return;
+        };
+        let Some(Element::Text(item)) = find_element_mut(&mut editor.draft.elements, &id) else {
+            return;
+        };
+        let next = if value.is_empty() { None } else { Some(value) };
+        let field = if is_text {
+            &mut item.text
+        } else {
+            &mut item.fallback
+        };
+        if *field != next {
+            *field = next;
+            editor.error = None;
+            cx.notify();
+        }
+    }
+
+    fn editor_add_element(&mut self, kind: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.as_ref() else {
+            return;
+        };
+        let prefix = match kind {
+            "Text" => "text",
+            "Image" => "image",
+            "Button" => "button",
+            "Container" => "container",
+            _ => "element",
+        };
+        let id = unique_element_id(&editor.draft.elements, prefix);
+        let Some(element) = create_default_element(kind, id.clone(), &editor.draft) else {
+            self.notice = Some(format!("{kind} 요소를 추가할 리소스가 없습니다"));
+            cx.notify();
+            return;
+        };
+        self.editor_push_undo();
+        if let Some(editor) = self.editor.as_mut() {
+            let parent_id = editor.selected_id.clone();
+            let mut inserted = false;
+            if let Some(parent_id) = parent_id {
+                if let Some(Element::Container(container)) =
+                    find_element_mut(&mut editor.draft.elements, &parent_id)
+                {
+                    let rect = element.rect();
+                    let width = rect[2].min(container.rect[2]).max(4.0);
+                    let height = rect[3].min(container.rect[3]).max(4.0);
+                    let x = 8.0_f32.min((container.rect[2] - width).max(0.0));
+                    let y = 8.0_f32.min((container.rect[3] - height).max(0.0));
+                    let mut child = element.clone();
+                    child.set_rect([x, y, width, height]);
+                    container.children.push(child);
+                    inserted = true;
+                }
+            }
+            if !inserted {
+                editor.draft.elements.push(element);
+            }
+            editor.selected_id = Some(id);
+            editor.error = None;
+        }
+        self.sync_editor_inputs(window, cx);
+        cx.notify();
+    }
+
+    fn editor_delete_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self
+            .editor
+            .as_ref()
+            .and_then(|editor| editor.selected_id.clone())
+        else {
+            return;
+        };
+        self.editor_push_undo();
+        if let Some(editor) = self.editor.as_mut() {
+            remove_element(&mut editor.draft.elements, &id);
+            editor.selected_id = None;
+            editor.error = None;
+        }
+        self.editor_canvas_drag = None;
+        self.sync_editor_inputs(window, cx);
+        cx.notify();
+    }
+
+    fn editor_move_layer(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let Some(id) = self
+            .editor
+            .as_ref()
+            .and_then(|editor| editor.selected_id.clone())
+        else {
+            return;
+        };
+        self.editor_push_undo();
+        let moved = self
+            .editor
+            .as_mut()
+            .is_some_and(|editor| move_element_in_z(&mut editor.draft.elements, &id, delta));
+        if !moved {
+            if let Some(editor) = self.editor.as_mut() {
+                editor.undo.pop();
+            }
+        }
+        cx.notify();
+    }
+
+    fn editor_cycle_image_color(&mut self, direction: i32, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.as_ref() else {
+            return;
+        };
+        let tokens: Vec<&str> = editor
+            .draft
+            .theme
+            .colors
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let Some(Element::Image(item)) = self.editor_selected().cloned() else {
+            return;
+        };
+        let next = cycle_name(&tokens, item.color.as_deref(), direction, None).map(str::to_string);
+        self.editor_push_undo();
+        if let Some(Element::Image(item)) = self.editor_selected_mut() {
+            item.color = next;
+        }
+        cx.notify();
+    }
+
+    fn begin_editor_drag(
+        &mut self,
+        id: String,
+        mode: EditorDragMode,
+        x: f32,
+        y: f32,
+        start_rect: [f32; 4],
+        parent_size: [f32; 2],
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.editor.as_ref() else {
+            return;
+        };
+        if find_element(&editor.draft.elements, &id).is_none() {
+            return;
+        }
+        self.editor_push_undo();
+        self.editor_canvas_drag = Some(EditorCanvasDrag {
+            id,
+            mode,
+            start_x: x,
+            start_y: y,
+            start_rect,
+            parent_size,
+        });
+        cx.notify();
+    }
+
+    fn update_editor_drag(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
+        let Some(drag) = self.editor_canvas_drag.clone() else {
+            return;
+        };
+        let dx = x - drag.start_x;
+        let dy = y - drag.start_y;
+        let mut rect = drag.start_rect;
+        match drag.mode {
+            EditorDragMode::Move => {
+                rect[0] = (drag.start_rect[0] + dx)
+                    .round()
+                    .clamp(0.0, (drag.parent_size[0] - rect[2]).max(0.0));
+                rect[1] = (drag.start_rect[1] + dy)
+                    .round()
+                    .clamp(0.0, (drag.parent_size[1] - rect[3]).max(0.0));
+            }
+            EditorDragMode::Resize => {
+                rect[2] = (drag.start_rect[2] + dx)
+                    .round()
+                    .clamp(4.0, (drag.parent_size[0] - drag.start_rect[0]).max(4.0));
+                rect[3] = (drag.start_rect[3] + dy)
+                    .round()
+                    .clamp(4.0, (drag.parent_size[1] - drag.start_rect[1]).max(4.0));
+            }
+        }
+        let Some(editor) = self.editor.as_mut() else {
+            return;
+        };
+        let Some(element) = find_element_mut(&mut editor.draft.elements, &drag.id) else {
+            return;
+        };
+        if element.rect() == rect {
+            return;
+        }
+        element.set_rect(rect);
+        editor.error = None;
+        cx.notify();
+    }
+
+    fn finish_editor_drag(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_canvas_drag = None;
+        cx.notify();
     }
 
     fn editor_push_undo(&mut self) {
@@ -918,7 +1242,7 @@ impl MomsoryApp {
         }
     }
 
-    fn editor_undo(&mut self, cx: &mut Context<Self>) {
+    fn editor_undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = &mut self.editor {
             if let Some(previous) = editor.undo.pop() {
                 let current = std::mem::replace(&mut editor.draft, previous);
@@ -926,10 +1250,11 @@ impl MomsoryApp {
                 editor.error = None;
             }
         }
+        self.sync_editor_inputs(window, cx);
         cx.notify();
     }
 
-    fn editor_redo(&mut self, cx: &mut Context<Self>) {
+    fn editor_redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = &mut self.editor {
             if let Some(next) = editor.redo.pop() {
                 let current = std::mem::replace(&mut editor.draft, next);
@@ -937,14 +1262,16 @@ impl MomsoryApp {
                 editor.error = None;
             }
         }
+        self.sync_editor_inputs(window, cx);
         cx.notify();
     }
 
-    fn editor_select(&mut self, id: String, cx: &mut Context<Self>) {
+    fn editor_select(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = &mut self.editor {
             editor.selected_id = Some(id);
             editor.error = None;
         }
+        self.sync_editor_inputs(window, cx);
         cx.notify();
     }
 
@@ -1315,12 +1642,12 @@ impl MomsoryApp {
                 .child(
                     h_flex()
                         .gap(px(6.))
-                        .child(self.editor_action_button(
+                        .child(self.editor_action_button_window(
                             "editor-open".to_string(),
                             "스킨 편집기 열기",
                             true,
                             cx,
-                            |this, cx| this.open_skin_editor(cx),
+                            |this, window, cx| this.open_skin_editor(window, cx),
                         ))
                         .child(self.editor_action_button(
                             "editor-back".to_string(),
@@ -1356,8 +1683,8 @@ impl MomsoryApp {
                     .cursor_pointer()
                     .when(active, |el| el.bg(c(p.panel_alt)))
                     .when(!active, |el| el.hover(|style| style.bg(c(p.panel_alt))))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                        this.editor_select(id_click.clone(), cx);
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.editor_select(id_click.clone(), window, cx);
                     }))
                     .child(
                         div()
@@ -1382,11 +1709,16 @@ impl MomsoryApp {
             .collect();
 
         let preview_elements = self.skin_elements(&draft.elements, draft, cx);
-        let selection_overlay = selected_id
-            .as_deref()
-            .and_then(|id| absolute_rect_for(&draft.elements, id))
-            .map(|rect| {
+        let selection_overlay = selected_id.as_deref().and_then(|id| {
+            let rect = absolute_rect_for(&draft.elements, id)?;
+            let start_rect = find_element(&draft.elements, id)?.rect();
+            let parent_size =
+                editor_parent_size(&draft.elements, id, [draft.size.width, draft.size.height]);
+            let move_id = id.to_string();
+            let resize_id = id.to_string();
+            Some(
                 div()
+                    .id("editor-selection")
                     .absolute()
                     .left(px(rect[0]))
                     .top(px(rect[1]))
@@ -1395,8 +1727,53 @@ impl MomsoryApp {
                     .border_2()
                     .border_color(c(p.accent))
                     .rounded(px(3.))
-                    .into_any_element()
-            });
+                    .cursor(CursorStyle::OpenHand)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+                            cx.stop_propagation();
+                            this.begin_editor_drag(
+                                move_id.clone(),
+                                EditorDragMode::Move,
+                                event.position.x.as_f32(),
+                                event.position.y.as_f32(),
+                                start_rect,
+                                parent_size,
+                                cx,
+                            );
+                        }),
+                    )
+                    .child(
+                        div()
+                            .id("editor-resize-handle")
+                            .absolute()
+                            .right(px(-5.))
+                            .bottom(px(-5.))
+                            .size(px(12.))
+                            .rounded(px(3.))
+                            .bg(c(p.accent))
+                            .border_1()
+                            .border_color(c(p.cover_bg))
+                            .cursor(CursorStyle::ResizeUpDown)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+                                    cx.stop_propagation();
+                                    this.begin_editor_drag(
+                                        resize_id.clone(),
+                                        EditorDragMode::Resize,
+                                        event.position.x.as_f32(),
+                                        event.position.y.as_f32(),
+                                        start_rect,
+                                        parent_size,
+                                        cx,
+                                    );
+                                }),
+                            ),
+                    )
+                    .into_any_element(),
+            )
+        });
 
         let undo_disabled = editor.undo.is_empty();
         let redo_disabled = editor.redo.is_empty();
@@ -1407,8 +1784,8 @@ impl MomsoryApp {
             .tooltip("실행 취소")
             .disabled(undo_disabled);
         if !undo_disabled {
-            undo_button = undo_button.on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
-                this.editor_undo(cx);
+            undo_button = undo_button.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.editor_undo(window, cx);
             }));
         }
         let mut redo_button = Button::new("editor-redo")
@@ -1418,8 +1795,8 @@ impl MomsoryApp {
             .tooltip("다시 실행")
             .disabled(redo_disabled);
         if !redo_disabled {
-            redo_button = redo_button.on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
-                this.editor_redo(cx);
+            redo_button = redo_button.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.editor_redo(window, cx);
             }));
         }
 
@@ -1494,12 +1871,12 @@ impl MomsoryApp {
                             .border_color(c(p.border_soft))
                             .child(undo_button)
                             .child(redo_button)
-                            .child(self.editor_action_button(
+                            .child(self.editor_action_button_window(
                                 "editor-reset".to_string(),
                                 "초안",
                                 false,
                                 cx,
-                                |this, cx| this.editor_reset_draft(cx),
+                                |this, window, cx| this.editor_reset_draft(window, cx),
                             )),
                     )
                     .child(
@@ -1512,18 +1889,77 @@ impl MomsoryApp {
                             .children(layer_rows),
                     )
                     .child(
-                        div()
+                        v_flex()
                             .flex_none()
-                            .px(px(10.))
-                            .py(px(8.))
+                            .gap(px(4.))
+                            .px(px(8.))
+                            .py(px(7.))
                             .border_t_1()
                             .border_color(c(p.border_soft))
-                            .text_size(px(10.))
-                            .text_color(c(p.dim))
-                            .child(format!(
-                                "복사본으로 저장됩니다: {} ({})",
-                                draft.name, draft.id
-                            )),
+                            .child(
+                                div()
+                                    .rounded(px(6.))
+                                    .bg(c(p.cover_bg))
+                                    .child(Input::new(&self.editor_name_input).cleanable(false)),
+                            )
+                            .child(
+                                div()
+                                    .rounded(px(6.))
+                                    .bg(c(p.cover_bg))
+                                    .child(Input::new(&self.editor_id_input).cleanable(false)),
+                            )
+                            .child(
+                                h_flex()
+                                    .flex_wrap()
+                                    .gap(px(4.))
+                                    .child(self.editor_action_button_window(
+                                        "editor-add-text".to_string(),
+                                        "+ Text",
+                                        false,
+                                        cx,
+                                        |this, window, cx| {
+                                            this.editor_add_element("Text", window, cx)
+                                        },
+                                    ))
+                                    .child(self.editor_action_button_window(
+                                        "editor-add-image".to_string(),
+                                        "+ Image",
+                                        false,
+                                        cx,
+                                        |this, window, cx| {
+                                            this.editor_add_element("Image", window, cx)
+                                        },
+                                    ))
+                                    .child(self.editor_action_button_window(
+                                        "editor-add-container".to_string(),
+                                        "+ Box",
+                                        false,
+                                        cx,
+                                        |this, window, cx| {
+                                            this.editor_add_element("Container", window, cx)
+                                        },
+                                    ))
+                                    .when(!draft.resources.is_empty(), |el| {
+                                        el.child(self.editor_action_button_window(
+                                            "editor-add-button".to_string(),
+                                            "+ Button",
+                                            false,
+                                            cx,
+                                            |this, window, cx| {
+                                                this.editor_add_element("Button", window, cx)
+                                            },
+                                        ))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(9.5))
+                                    .text_color(c(p.dim))
+                                    .child(format!(
+                                        "복사본으로 저장: {} ({})",
+                                        draft.name, draft.id
+                                    )),
+                            ),
                     ),
             )
             .child(
@@ -1560,7 +1996,7 @@ impl MomsoryApp {
                                             .text_size(px(10.))
                                             .text_color(c(p.muted))
                                             .child(
-                                                "레이어를 선택하고 오른쪽 인스펙터에서 수정하세요. 미리보기는 실제 스킨 렌더러로 그립니다.",
+                                                "레이어를 선택해 인스펙터에서 수정하거나, 캔버스에서 드래그해 이동·크기 조절하세요.",
                                             ),
                                     ),
                             )
@@ -1679,6 +2115,33 @@ impl MomsoryApp {
                 )
                 .into_any_element(),
         );
+        rows.push(
+            h_flex()
+                .gap(px(4.))
+                .items_center()
+                .child(self.editor_action_button(
+                    "ed-layer-front".to_string(),
+                    "▲ 앞으로",
+                    false,
+                    cx,
+                    |this, cx| this.editor_move_layer(1, cx),
+                ))
+                .child(self.editor_action_button(
+                    "ed-layer-back".to_string(),
+                    "▼ 뒤로",
+                    false,
+                    cx,
+                    |this, cx| this.editor_move_layer(-1, cx),
+                ))
+                .child(self.editor_action_button_window(
+                    "ed-delete".to_string(),
+                    "삭제",
+                    false,
+                    cx,
+                    |this, window, cx| this.editor_delete_selected(window, cx),
+                ))
+                .into_any_element(),
+        );
 
         let labels = ["X", "Y", "W", "H"];
         let mut rect_rows: Vec<AnyElement> = Vec::new();
@@ -1743,6 +2206,37 @@ impl MomsoryApp {
 
         match element {
             Element::Text(item) => {
+                rows.push(
+                    v_flex()
+                        .gap(px(3.))
+                        .child(
+                            div()
+                                .text_size(px(9.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c(p.muted))
+                                .child("표시 텍스트 (bind가 없을 때)"),
+                        )
+                        .child(
+                            div()
+                                .rounded(px(7.))
+                                .bg(c(p.panel_alt))
+                                .child(Input::new(&self.editor_text_input).cleanable(true)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(9.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c(p.muted))
+                                .child("대체 텍스트 (fallback)"),
+                        )
+                        .child(
+                            div()
+                                .rounded(px(7.))
+                                .bg(c(p.panel_alt))
+                                .child(Input::new(&self.editor_fallback_input).cleanable(true)),
+                        )
+                        .into_any_element(),
+                );
                 let bind = item.bind.clone().unwrap_or_else(|| "(없음)".to_string());
                 rows.push(self.editor_cycle_row(
                     "바인딩",
@@ -1846,6 +2340,14 @@ impl MomsoryApp {
                         |this, cx| this.editor_cycle_resource(1, cx),
                     ),
                 );
+                rows.push(self.editor_cycle_row(
+                    "단색 토큰",
+                    item.color.clone().unwrap_or_else(|| "(없음)".to_string()),
+                    "ed-image-color",
+                    cx,
+                    |this, cx| this.editor_cycle_image_color(-1, cx),
+                    |this, cx| this.editor_cycle_image_color(1, cx),
+                ));
             }
             Element::Slider(item) | Element::SeekBar(item) | Element::Knob(item) => {
                 rows.push(
@@ -2480,9 +2982,9 @@ impl MomsoryApp {
         cx.notify();
     }
 
-    fn open_editor_from_options(&mut self, cx: &mut Context<Self>) {
+    fn open_editor_from_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.options_open = false;
-        self.open_skin_editor(cx);
+        self.open_skin_editor(window, cx);
         self.view = MarketView::Editor;
         cx.notify();
     }
@@ -2849,12 +3351,12 @@ impl MomsoryApp {
                 .w_full()
                 .gap(px(8.))
                 .items_center()
-                .child(self.editor_action_button(
+                .child(self.editor_action_button_window(
                     "opt-open-editor".to_string(),
                     "Skin Maker 열기",
                     true,
                     cx,
-                    |this, cx| this.open_editor_from_options(cx),
+                    |this, window, cx| this.open_editor_from_options(window, cx),
                 ))
                 .child(
                     div()
@@ -4056,6 +4558,29 @@ impl Render for MomsoryApp {
                         ),
                 )
             })
+            .when(self.editor_canvas_drag.is_some(), |el| {
+                el.child(
+                    div()
+                        .id("editor-drag-overlay")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .cursor(CursorStyle::OpenHand)
+                        .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
+                            this.update_editor_drag(
+                                event.position.x.as_f32(),
+                                event.position.y.as_f32(),
+                                cx,
+                            );
+                        }))
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(|this, _event: &MouseUpEvent, window, cx| {
+                                this.finish_editor_drag(window, cx);
+                            }),
+                        ),
+                )
+            })
     }
 }
 
@@ -5026,9 +5551,9 @@ impl MomsoryApp {
             .cursor_pointer()
             .when(active, |el| el.bg(c(p.panel_alt)))
             .when(!active, |el| el.hover(|style| style.bg(c(p.panel_alt))))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 if target == MarketView::Editor {
-                    this.open_skin_editor(cx);
+                    this.open_skin_editor(window, cx);
                 }
                 this.view = target;
                 cx.notify();
@@ -8484,6 +9009,150 @@ fn reorder_folder_order(
     Some(next)
 }
 
+fn unique_element_id(elements: &[Element], prefix: &str) -> String {
+    for index in 1..10_000 {
+        let candidate = format!("{prefix}-{index}");
+        if find_element(elements, &candidate).is_none() {
+            return candidate;
+        }
+    }
+    format!("{prefix}-{}", elements.len() + 1)
+}
+
+fn editor_default_rect(skin: &SkinModel, width: f32, height: f32) -> [f32; 4] {
+    let max_w = skin.size.width.max(4.0);
+    let max_h = skin.size.height.max(4.0);
+    let w = width.min(max_w).max(4.0);
+    let h = height.min(max_h).max(4.0);
+    let x = 16.0_f32.min((max_w - w).max(0.0));
+    let y = 16.0_f32.min((max_h - h).max(0.0));
+    [x, y, w, h]
+}
+
+fn create_default_element(kind: &str, id: String, skin: &SkinModel) -> Option<Element> {
+    match kind {
+        "Text" => {
+            let font = skin.theme.fonts.keys().next().cloned();
+            let color = skin.theme.colors.keys().next().cloned();
+            Some(Element::Text(TextElement {
+                id,
+                rect: editor_default_rect(skin, 160.0, 26.0),
+                anchor: Anchor::default(),
+                bind: None,
+                text: Some("새 텍스트".to_string()),
+                fallback: None,
+                style: Some(TextStyle {
+                    font,
+                    font_size: None,
+                    color,
+                    align: None,
+                    letter_spacing: None,
+                    uppercase: None,
+                    opacity: None,
+                }),
+            }))
+        }
+        "Image" => {
+            let color = skin.theme.colors.keys().next().cloned();
+            Some(Element::Image(ImageElement {
+                id,
+                rect: editor_default_rect(skin, 88.0, 88.0),
+                anchor: Anchor::default(),
+                resource: None,
+                color,
+                color_playing: None,
+                color_paused: None,
+                visible_when: None,
+                opacity: None,
+                radius: Some(8.0),
+                inset: None,
+            }))
+        }
+        "Button" => {
+            let (resource, _) = skin.resources.iter().next()?;
+            Some(Element::Button(ButtonElement {
+                id,
+                rect: editor_default_rect(skin, 44.0, 44.0),
+                anchor: Anchor::default(),
+                resource: resource.clone(),
+                action: "player.togglePlay".to_string(),
+                hover_resource: None,
+                pressed_resource: None,
+                disabled_resource: None,
+                alternate: None,
+                tooltip: None,
+                disabled_when: None,
+                active_when: None,
+            }))
+        }
+        "Container" => Some(Element::Container(ContainerElement {
+            id,
+            rect: editor_default_rect(skin, 200.0, 90.0),
+            anchor: Anchor::default(),
+            clip: Some(true),
+            radius: Some(8.0),
+            children: Vec::new(),
+        })),
+        _ => None,
+    }
+}
+
+fn element_parent_list_mut<'a>(
+    elements: &'a mut Vec<Element>,
+    id: &str,
+) -> Option<&'a mut Vec<Element>> {
+    if elements.iter().any(|element| element.id() == id) {
+        return Some(elements);
+    }
+    let index = elements.iter().position(|element| {
+        element
+            .children()
+            .is_some_and(|children| find_element(children, id).is_some())
+    })?;
+    let children = elements[index].children_mut()?;
+    element_parent_list_mut(children, id)
+}
+
+fn remove_element(elements: &mut Vec<Element>, id: &str) -> bool {
+    let Some(list) = element_parent_list_mut(elements, id) else {
+        return false;
+    };
+    let before = list.len();
+    list.retain(|element| element.id() != id);
+    list.len() != before
+}
+
+fn move_element_in_z(elements: &mut Vec<Element>, id: &str, delta: i32) -> bool {
+    let Some(list) = element_parent_list_mut(elements, id) else {
+        return false;
+    };
+    let Some(index) = list.iter().position(|element| element.id() == id) else {
+        return false;
+    };
+    let target = index as i32 + delta;
+    if target < 0 || target >= list.len() as i32 {
+        return false;
+    }
+    list.swap(index, target as usize);
+    true
+}
+
+fn editor_parent_size(elements: &[Element], id: &str, skin_size: [f32; 2]) -> [f32; 2] {
+    if elements.iter().any(|element| element.id() == id) {
+        return skin_size;
+    }
+    for element in elements {
+        let Some(children) = element.children() else {
+            continue;
+        };
+        if find_element(children, id).is_some() {
+            let rect = element.rect();
+            return editor_parent_size(children, id, [rect[2], rect[3]]);
+        }
+    }
+    skin_size
+}
+
 /// Plans a track drag inside the folder-grouped playlist.
 ///
 /// `None` means the folder's tracks are contiguous in the flat queue, so one
@@ -8584,9 +9253,11 @@ pub fn run(core: AppCore, settings_root: PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::{
-        EQ_PRESETS, absolute_rect_for, contains_animator, cycle_name, element_type_name,
-        eq_preset_for, find_element, find_element_mut, flatten_editor_elements, format_gain,
-        group_reorder_swaps, reorder_folder_order, unique_skin_copy_id, unique_skin_copy_name,
+        EQ_PRESETS, absolute_rect_for, contains_animator, create_default_element, cycle_name,
+        editor_parent_size, element_type_name, eq_preset_for, find_element, find_element_mut,
+        flatten_editor_elements, format_gain, group_reorder_swaps, move_element_in_z,
+        remove_element, reorder_folder_order, unique_element_id, unique_skin_copy_id,
+        unique_skin_copy_name,
     };
     use skin_core::{Element, Skin as SkinModel};
 
@@ -8620,6 +9291,63 @@ mod tests {
         assert_eq!(reorder_folder_order(&order, "a", "a"), None);
         assert_eq!(reorder_folder_order(&order, "a", "zzz"), None);
         assert_eq!(reorder_folder_order(&order, "zzz", "a"), None);
+    }
+
+    #[test]
+    fn editor_layer_helpers_add_remove_and_reorder_elements() {
+        let mut skin = sample_skin();
+        assert!(remove_element(&mut skin.elements, "label"));
+        assert!(find_element(&skin.elements, "label").is_none());
+        assert!(!remove_element(&mut skin.elements, "label"));
+
+        let mut skin = sample_skin();
+        let first_id = unique_element_id(&skin.elements, "text");
+        assert_eq!(first_id, "text-1");
+        let first = create_default_element("Text", first_id.clone(), &skin).expect("text");
+        let second = create_default_element("Text", "text-2".to_string(), &skin).expect("text");
+        skin.elements.push(first);
+        skin.elements.push(second);
+        assert_eq!(unique_element_id(&skin.elements, "text"), "text-3");
+        let before: Vec<String> = skin
+            .elements
+            .iter()
+            .map(|element| element.id().to_string())
+            .collect();
+        assert_eq!(before, vec!["bg", "box", "text-1", "text-2"]);
+        assert!(move_element_in_z(&mut skin.elements, "text-1", -1));
+        let after: Vec<String> = skin
+            .elements
+            .iter()
+            .map(|element| element.id().to_string())
+            .collect();
+        assert_eq!(after, vec!["bg", "text-1", "box", "text-2"]);
+        assert!(!move_element_in_z(&mut skin.elements, "text-1", -5));
+        assert!(!move_element_in_z(&mut skin.elements, "missing", 1));
+
+        let sample = sample_skin();
+        assert_eq!(
+            editor_parent_size(&sample.elements, "label", [200.0, 100.0]),
+            [100.0, 50.0]
+        );
+        assert_eq!(
+            editor_parent_size(&sample.elements, "bg", [200.0, 100.0]),
+            [200.0, 100.0]
+        );
+        let image = create_default_element("Image", "image-1".to_string(), &sample).expect("image");
+        let rect = image.rect();
+        assert!(rect[0] >= 0.0 && rect[1] >= 0.0);
+        assert!(rect[0] + rect[2] <= sample.size.width);
+        assert!(rect[1] + rect[3] <= sample.size.height);
+        // the sample skin has no resources, so a Button cannot be created
+        assert!(create_default_element("Button", "button-1".to_string(), &sample).is_none());
+        assert!(create_default_element("Unknown", "x".to_string(), &sample).is_none());
+        let container =
+            create_default_element("Container", "box-2".to_string(), &sample).expect("container");
+        assert!(
+            container
+                .children()
+                .is_some_and(|children| children.is_empty())
+        );
     }
 
     fn sample_skin() -> SkinModel {

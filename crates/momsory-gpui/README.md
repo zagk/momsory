@@ -152,18 +152,27 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     enable/disable toggles, plus mock community-market cards
   - **Skin Maker**: the sidebar `Skin Maker` row opens a full-window editor
     (library sidebar hidden) that works on a copy of the active skin:
-    - left layer tree (containers indented) + 50-step undo/redo and draft reset
-    - center live preview drawn by the same `SkinRenderer`, with an accent
-      selection outline around the selected element
-    - right inspector: `X/Y/W/H` ±1 px nudges; text binding, font token,
-      per-element font size (±1 px, clears back to token), color token,
-      text-align cycle and uppercase toggle; button action/resource cycles;
-      image resource cycle
+    - left layer tree (containers indented) + 50-step undo/redo and draft reset;
+      footer holds the skin **name** and **id** inputs, element add buttons
+      (`+ Text`, `+ Image`, `+ Box`, `+ Button` when the skin has resources;
+      added into the selected Container or at the root, with unique ids and
+      defaults clamped inside the parent) and the save caption
+    - center live preview drawn by the same `SkinRenderer`, with a draggable
+      accent selection outline: drag inside the outline to **move** the element
+      and drag the bottom-right handle to **resize** it (clamped to the parent
+      bounds, 1 px steps, each gesture is one undo step); a full-window drag
+      overlay captures the pointer while dragging
+    - right inspector: `▲ 앞으로` / `▼ 뒤로` layer order buttons and `삭제`
+      (layer tree order = paint order); `X/Y/W/H` ±1 px nudges; for `Text`
+      free-form `표시 텍스트` (`text`) and `대체 텍스트` (`fallback`) inputs plus
+      text binding, font token, per-element font size (±1 px, clears back to
+      token), color token, text-align cycle and uppercase toggle; button
+      action/resource cycles; image resource cycle and flat color token cycle
     - **"복사본으로 저장"** validates the draft with `skin_core`, writes it to
-      `<config dir>/skins/<id>/` via `AppCore::save_user_skin` (copy gets a
-      unique id/name such as `modern-copy` / `Modern 복사본`), activates it with
-      `AppCore::set_skin`, reloads the native renderer and returns to Player
-      (persisted + verified across restart)
+      `<config dir>/skins/<id>/` via `AppCore::save_user_skin` (new id/name or
+      the edited name/id, e.g. `my-test-skin` / `My Test Skin`), activates it
+      with `AppCore::set_skin`, reloads the native renderer and returns to
+      Player (persisted + verified across restart)
 
 Measured on the development machine (debug build, 3-track fixture):
 
@@ -178,9 +187,9 @@ cover-heavy libraries.
 
 ## Not ported yet
 
-- Skin Maker niceties: free-form text/id inputs, color pickers, adding/removing
-  or reordering layers, drag-on-canvas editing and per-resource replacement
-  (editing is stepper/cycler based today)
+- Skin Maker extras: color pickers, per-resource image replacement/upload,
+  element rename/duplicate, multi-select and canvas zoom/pan; text/id input
+  edits are not part of the undo stack (canvas/stepper edits are)
 - Text `letterSpacing` (GPUI 0.3 has no letter-spacing style) and bitmap
   9-slice (the built-in Modern/Odyssey skins use none of these except their
   9-sliced `module.svg`, which works)
@@ -306,8 +315,8 @@ permissions and screenshots before install.
 
 ## Next milestones
 
-1. Expand Skin Maker editing (text inputs, overlay add/delete/reorder, drag on
-   canvas) and optional Knob keyboard focus.
+1. Skin Maker polish (color pickers, resource replace/upload, duplicate/rename,
+   canvas zoom) and optional Knob keyboard focus.
 2. Library track drag reorder, playlist context menus (track colors, delete
    confirmations) and smart-playlist management polish.
 3. Port the remaining options (appearance sizes/colors, autostart/portable
