@@ -28,8 +28,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::palette::{
-    MixPartMode, MixParts, Palette, apply_to_gpui_kit, color as c, import_theme_json,
-    is_builtin_theme, load_themes, mix_palettes_with_parts, relative_luminance, theme_to_json,
+    MIX_SLOT_KEYS, MixOverrides, MixPartMode, MixParts, Palette, apply_to_gpui_kit, color as c,
+    import_theme_json, is_builtin_theme, load_themes, mix_palettes_custom, mix_slot_get,
+    relative_luminance, theme_to_json,
 };
 use crate::remote_themes::{self, RemoteThemeEntry, RemoteThemePreview, ThemeIndex};
 use crate::single_instance::{self, SingleInstanceGuard};
@@ -342,6 +343,9 @@ pub struct MomsoryApp {
     theme_mix_accent: usize,
     theme_mix_ratio: f32,
     theme_mix_parts: MixParts,
+    theme_mix_overrides: MixOverrides,
+    theme_mix_slot: usize,
+    theme_mix_color_input: Entity<InputState>,
     theme_mix_preview: Option<Palette>,
     theme_confirm_delete: Option<String>,
     themes_dir: PathBuf,
@@ -591,6 +595,16 @@ impl MomsoryApp {
                 }
             },
         ));
+        let theme_mix_color_input = cx.new(|cx| InputState::new(window, cx).placeholder("#rrggbb"));
+        subscriptions.push(cx.subscribe_in(
+            &theme_mix_color_input,
+            window,
+            |this: &mut Self, _input, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.apply_theme_mix_override(window, cx);
+                }
+            },
+        ));
         let knob_focus = cx.focus_handle();
         subscriptions.push(cx.subscribe_in(
             &editor_element_id_input,
@@ -834,6 +848,9 @@ impl MomsoryApp {
             theme_mix_accent: 1,
             theme_mix_ratio: 0.5,
             theme_mix_parts: MixParts::default(),
+            theme_mix_overrides: MixOverrides::default(),
+            theme_mix_slot: 0,
+            theme_mix_color_input,
             theme_mix_preview: None,
             theme_confirm_delete: None,
             themes_dir,
@@ -859,6 +876,7 @@ impl MomsoryApp {
         app.sync_from_state(window, cx);
         app.ensure_cover(cx);
         app.init_window_shell(window, cx);
+        app.sync_theme_mix_color_input(window, cx);
 
         // Plays the role of Tauri's 30 Hz host loop: pump the audio engine and
         // push fresh state into the GPUI view.
@@ -1642,15 +1660,126 @@ impl MomsoryApp {
         }
         let base = self.themes[self.theme_mix_base.min(len - 1)];
         let accent = self.themes[self.theme_mix_accent.min(len - 1)];
-        let mixed =
-            mix_palettes_with_parts(&base, &accent, self.theme_mix_ratio, self.theme_mix_parts);
+        let mixed = mix_palettes_custom(
+            &base,
+            &accent,
+            self.theme_mix_ratio,
+            self.theme_mix_parts,
+            &self.theme_mix_overrides,
+        );
         apply_to_gpui_kit(cx, &mixed);
+        let override_note = if self.theme_mix_overrides.is_empty() {
+            String::new()
+        } else {
+            self.theme_mix_overrides.summary()
+        };
         self.notice = Some(format!(
-            "Mix Try on: {} · {}% — Keep it으로 사용자 테마 저장, Take it off로 취소",
+            "Mix Try on: {} · {}%{} — Keep it으로 사용자 테마 저장, Take it off로 취소",
             mixed.name,
-            (self.theme_mix_ratio * 100.0).round() as i32
+            (self.theme_mix_ratio * 100.0).round() as i32,
+            override_note
         ));
         self.theme_mix_preview = Some(mixed);
+        cx.notify();
+    }
+
+    /// Color of `key` in the current Mix (preview if present, otherwise the
+    /// blend that `Mix Try on` would produce right now).
+    fn theme_mix_slot_color(&self, key: &str) -> Option<u32> {
+        if let Some(preview) = self.theme_mix_preview.as_ref() {
+            return mix_slot_get(preview, key);
+        }
+        let len = self.themes.len();
+        if len == 0 {
+            return None;
+        }
+        let base = self.themes[self.theme_mix_base.min(len - 1)];
+        let accent = self.themes[self.theme_mix_accent.min(len - 1)];
+        let mixed = mix_palettes_custom(
+            &base,
+            &accent,
+            self.theme_mix_ratio,
+            self.theme_mix_parts,
+            &self.theme_mix_overrides,
+        );
+        mix_slot_get(&mixed, key)
+    }
+
+    /// Pre-fills the override input with the slot's current color (override
+    /// if one exists, otherwise the blended color).
+    fn sync_theme_mix_color_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let key = MIX_SLOT_KEYS[self.theme_mix_slot.min(MIX_SLOT_KEYS.len() - 1)];
+        let value = self
+            .theme_mix_overrides
+            .get(key)
+            .or_else(|| self.theme_mix_slot_color(key))
+            .map(|value| format!("#{value:06x}"))
+            .unwrap_or_default();
+        self.theme_mix_color_input
+            .update(cx, |input, cx| input.set_value(value, window, cx));
+    }
+
+    /// Cycles the single slot targeted by the override row. With a Mix
+    /// preview active the input shows the preview's actual color for that slot.
+    fn cycle_theme_mix_slot(
+        &mut self,
+        direction: i32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let len = MIX_SLOT_KEYS.len();
+        let current = self.theme_mix_slot.min(len - 1) as i32;
+        self.theme_mix_slot = (current + direction).rem_euclid(len as i32) as usize;
+        self.sync_theme_mix_color_input(window, cx);
+        cx.notify();
+    }
+
+    /// Applies the typed `#rgb`/`#rrggbb` color as an override on the selected
+    /// slot and immediately (re)starts the Mix preview so the change is live.
+    fn apply_theme_mix_override(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let key = MIX_SLOT_KEYS[self.theme_mix_slot.min(MIX_SLOT_KEYS.len() - 1)];
+        let raw = self
+            .theme_mix_color_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let Some(normalized) = normalize_hex_input(&raw) else {
+            self.notice = Some(format!(
+                "색상 형식이 올바르지 않습니다: '{raw}' — #rgb 또는 #rrggbb"
+            ));
+            cx.notify();
+            return;
+        };
+        let Some(value) = u32::from_str_radix(normalized.trim_start_matches('#'), 16).ok() else {
+            self.notice = Some(format!("색상 형식이 올바르지 않습니다: '{raw}'"));
+            cx.notify();
+            return;
+        };
+        self.theme_mix_overrides.set(key, value);
+        self.start_theme_mix(cx);
+        self.theme_mix_color_input.update(cx, |input, cx| {
+            input.set_value(normalized.clone(), window, cx)
+        });
+        self.notice = Some(format!(
+            "Mix 단일 색상 덮어쓰기: {key} {normalized} — Try on 중 · Keep it으로 저장, Take it off로 취소"
+        ));
+        cx.notify();
+    }
+
+    /// Removes the override for the selected slot (re-blends if previewing).
+    fn clear_theme_mix_override(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let key = MIX_SLOT_KEYS[self.theme_mix_slot.min(MIX_SLOT_KEYS.len() - 1)];
+        if !self.theme_mix_overrides.remove(key) {
+            self.notice = Some(format!("{key} 슬롯에는 덮어쓴 색상이 없습니다"));
+            cx.notify();
+            return;
+        }
+        if self.theme_mix_preview.is_some() {
+            self.start_theme_mix(cx);
+            self.notice = Some(format!("Mix 덮어쓰기 해제: {key}"));
+        }
+        self.sync_theme_mix_color_input(window, cx);
         cx.notify();
     }
 
@@ -4521,6 +4650,85 @@ impl MomsoryApp {
                     .child(self.theme_mix_part_control("text", "텍스트", cx))
                     .child(self.theme_mix_part_control("accents", "포인트", cx)),
             )
+            .child({
+                let slot_key = MIX_SLOT_KEYS[self.theme_mix_slot.min(MIX_SLOT_KEYS.len() - 1)];
+                let slot_override = self.theme_mix_overrides.get(slot_key);
+                let slot_current = self.theme_mix_slot_color(slot_key);
+                let value_badge: AnyElement = if let Some(value) = slot_override {
+                    h_flex()
+                        .gap(px(4.))
+                        .items_center()
+                        .child(
+                            div()
+                                .size(px(11.))
+                                .rounded(px(3.))
+                                .bg(c(value))
+                                .border_1()
+                                .border_color(c(p.border)),
+                        )
+                        .child(
+                            div()
+                                .font_family("Cascadia Mono")
+                                .text_size(px(9.5))
+                                .text_color(c(p.accent))
+                                .child(format!("덮어씀 #{value:06x}")),
+                        )
+                        .into_any_element()
+                } else {
+                    div()
+                        .font_family("Cascadia Mono")
+                        .text_size(px(9.5))
+                        .text_color(c(p.dim))
+                        .child(
+                            slot_current
+                                .map(|value| format!("자동 #{value:06x}"))
+                                .unwrap_or_default(),
+                        )
+                        .into_any_element()
+                };
+                h_flex()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .text_color(c(p.dim))
+                            .child("단일 색상 덮어쓰기"),
+                    )
+                    .child(self.theme_pick_cycler(
+                        "theme-mix-slot",
+                        "슬롯",
+                        slot_key.to_string(),
+                        cx,
+                        |this, window, cx| this.cycle_theme_mix_slot(-1, window, cx),
+                        |this, window, cx| this.cycle_theme_mix_slot(1, window, cx),
+                    ))
+                    .child(
+                        div()
+                            .w(px(98.))
+                            .rounded(px(7.))
+                            .bg(c(p.panel_alt))
+                            .border_1()
+                            .border_color(c(p.border_soft))
+                            .child(Input::new(&self.theme_mix_color_input).cleanable(false)),
+                    )
+                    .child(self.editor_action_button_window(
+                        "theme-mix-override-apply".to_string(),
+                        "색상 적용",
+                        false,
+                        cx,
+                        |this, window, cx| this.apply_theme_mix_override(window, cx),
+                    ))
+                    .child(self.editor_action_button_window(
+                        "theme-mix-override-clear".to_string(),
+                        "해제",
+                        false,
+                        cx,
+                        |this, window, cx| this.clear_theme_mix_override(window, cx),
+                    ))
+                    .child(value_badge)
+            })
             .into_any_element()
     }
 

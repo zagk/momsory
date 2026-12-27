@@ -314,6 +314,22 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
       `mode` from the accent surfaces, and record the selection in the
       description (`… · 파츠: 표면 Accent · 텍스트 Base · 포인트 Base`) and
       the `parts` tag in the saved theme
+    - **단일 색상 덮어쓰기** row in the Mix panel: a slot cycler over all 14
+      theme color keys (`bg`, `panel`, `panelAlt`, `border`, `borderSoft`,
+      `text`, `muted`, `dim`, `accent`, `accentAlt`, `control`, `onControl`,
+      `coverBg`, `glow`), a hex input pre-filled with the slot's current
+      color (override or blended value, `자동 #rrggbb` / `덮어씀 #rrggbb`
+      badge) and `색상 적용` / `해제` buttons (Enter also applies). Applying a
+      `#rgb`/`#rrggbb` color stores it in `MixOverrides` and immediately
+      (re)starts the Mix preview, so the override is live; `mix_palettes_custom`
+      applies overrides after the part blend and its contrast repair (the
+      picked color is kept verbatim), records them in the description
+      (`… · 덮어쓰기: panelAlt #ff00aa`) and adds the `override` tag. `Keep it`
+      saves the overridden colors in the user theme JSON (verified: saved
+      `mix-midnight-studio-odyssey-paper.json` with `panelAlt: "#ff00aa"`,
+      tags `["mix","override"]`, persisted `activeTheme`); `해제` removes the
+      slot override and re-blends. Invalid hex input shows a notice and
+      changes nothing
     - **JSON** button on every card copies that theme as portable Glint-style
       JSON (all 14 colors) to the clipboard; **JSON 가져오기** in the header
       validates the clipboard JSON (schema, kebab file id from the name with
@@ -541,9 +557,9 @@ cover-heavy libraries.
   section has no pagination, category filter, search or download counts, only
   one index/theme request runs at a time (WinHTTP timeouts 2.5–6 s; there is
   no cancel button), and previews depend on the index's optional `preview`
-  colors (the theme file itself is only parsed after download). Mix has no
-  per-slot (single color) overrides or font mixing yet and import/export uses
-  the clipboard rather than a native file picker
+  colors (the theme file itself is only parsed after download). Theme files
+  are color-only (no font tokens), so Mix has no font mixing yet, and
+  import/export uses the clipboard rather than a native file picker
 - Real remote plugin installation; only the local catalog, toggles and DSP
   parameter controls exist (VU-meter skins are not selectable yet)
 
@@ -609,10 +625,11 @@ Minimal user theme (`<config dir>/themes/sunrise-clay.json` — works as-is):
   restores the last kept theme. Nothing is written until **Keep it**.
 - **Keep it** — saves `activeTheme` to `<config dir>/gpui-state.json`; the
   kept theme is applied on the next launch.
-- **Mix parts** — *done for color groups*: Base × Accent blend at 10–90%
-  with contrast repair (Mix & Match panel), plus per-part sources
-  (배경·표면 / 텍스트 / 포인트 → Mix · Base · Accent), saved as a user theme
-  JSON. Single-slot overrides and fonts from a third theme are still planned.
+- **Mix parts** — *done for color groups and single slots*: Base × Accent
+  blend at 10–90% with contrast repair (Mix & Match panel), per-part sources
+  (배경·표면 / 텍스트 / 포인트 → Mix · Base · Accent) and per-slot color
+  overrides applied last (14 keys, hex input), saved as a user theme JSON.
+  Font mixing is still planned.
 - **Import / Export** — *done as clipboard JSON*: `JSON` copies a card's
   portable theme JSON, `JSON 가져오기` validates pasted JSON (Momsory theme,
   VS Code color theme or Windows Terminal scheme — external ones are converted
@@ -694,5 +711,5 @@ permissions and screenshots before install.
    point the remote gallery default URL at it.
 2. Auto-updater install flow (download, minisign verification, NSIS hand-off)
    and SMTC integration.
-3. Theme Mix single-slot overrides/font mixing, then the plugin market (remote
-   index, install, update, permissions).
+3. Theme font tokens / font mixing, then the plugin market (remote index,
+   install, update, permissions).

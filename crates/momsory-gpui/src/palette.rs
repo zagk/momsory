@@ -615,6 +615,126 @@ impl MixParts {
     }
 }
 
+/// All color slots a Mix & Match result can override individually (theme JSON
+/// `colors` keys, in display order).
+pub const MIX_SLOT_KEYS: [&str; 14] = [
+    "bg",
+    "panel",
+    "panelAlt",
+    "border",
+    "borderSoft",
+    "text",
+    "muted",
+    "dim",
+    "accent",
+    "accentAlt",
+    "control",
+    "onControl",
+    "coverBg",
+    "glow",
+];
+
+/// Per-slot single-color overrides applied after a Mix blend (and after its
+/// contrast repair, so explicit user picks are kept verbatim).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MixOverrides {
+    pub slots: Vec<(&'static str, u32)>,
+}
+
+impl MixOverrides {
+    pub fn get(&self, key: &str) -> Option<u32> {
+        self.slots
+            .iter()
+            .find(|(slot, _)| *slot == key)
+            .map(|(_, value)| *value)
+    }
+
+    /// Sets (or replaces) the override for `key`; the slot list keeps a stable
+    /// order (first override of a slot, later ones replace in place).
+    pub fn set(&mut self, key: &'static str, value: u32) {
+        if let Some(entry) = self.slots.iter_mut().find(|(slot, _)| *slot == key) {
+            entry.1 = value;
+        } else {
+            self.slots.push((key, value));
+        }
+    }
+
+    pub fn remove(&mut self, key: &str) -> bool {
+        let before = self.slots.len();
+        self.slots.retain(|(slot, _)| *slot != key);
+        self.slots.len() != before
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+
+    /// Short Korean summary appended to the mixed theme's description, e.g.
+    /// ` · 덮어쓰기: text #ff0000, accent #00ff88`.
+    pub fn summary(&self) -> String {
+        if self.slots.is_empty() {
+            return String::new();
+        }
+        let list: Vec<String> = self
+            .slots
+            .iter()
+            .map(|(slot, value)| format!("{slot} #{value:06x}"))
+            .collect();
+        format!(" · 덮어쓰기: {}", list.join(", "))
+    }
+}
+
+/// Reads one color slot of a palette by its theme JSON key.
+pub fn mix_slot_get(palette: &Palette, key: &str) -> Option<u32> {
+    Some(match key {
+        "bg" => palette.bg,
+        "panel" => palette.panel,
+        "panelAlt" => palette.panel_alt,
+        "border" => palette.border,
+        "borderSoft" => palette.border_soft,
+        "text" => palette.text,
+        "muted" => palette.muted,
+        "dim" => palette.dim,
+        "accent" => palette.accent,
+        "accentAlt" => palette.accent_alt,
+        "control" => palette.control,
+        "onControl" => palette.on_control,
+        "coverBg" => palette.cover_bg,
+        "glow" => palette.glow,
+        _ => return None,
+    })
+}
+
+/// Writes one color slot of a palette by its theme JSON key.
+pub fn mix_slot_set(palette: &mut Palette, key: &str, value: u32) -> bool {
+    match key {
+        "bg" => palette.bg = value,
+        "panel" => palette.panel = value,
+        "panelAlt" => palette.panel_alt = value,
+        "border" => palette.border = value,
+        "borderSoft" => palette.border_soft = value,
+        "text" => palette.text = value,
+        "muted" => palette.muted = value,
+        "dim" => palette.dim = value,
+        "accent" => palette.accent = value,
+        "accentAlt" => palette.accent_alt = value,
+        "control" => palette.control = value,
+        "onControl" => palette.on_control = value,
+        "coverBg" => palette.cover_bg = value,
+        "glow" => palette.glow = value,
+        _ => return false,
+    }
+    true
+}
+
+fn truncate_chars(text: String, max: usize) -> String {
+    if text.chars().count() <= max {
+        text
+    } else {
+        text.chars().take(max).collect()
+    }
+}
+
 /// Blends every color slot of two themes by `amount` (0 = base, 1 = accent)
 /// and returns a preview palette named `Mix: A × B`.
 #[allow(dead_code)]
@@ -630,6 +750,19 @@ pub fn mix_palettes_with_parts(
     amount: f32,
     parts: MixParts,
 ) -> Palette {
+    mix_palettes_custom(base, accent, amount, parts, &MixOverrides::default())
+}
+
+/// Full Mix & Match pipeline: part blend → contrast repair → per-slot
+/// overrides (applied last, verbatim). The description (`about`) is kept
+/// within the 160-character theme limit.
+pub fn mix_palettes_custom(
+    base: &Palette,
+    accent: &Palette,
+    amount: f32,
+    parts: MixParts,
+    overrides: &MixOverrides,
+) -> Palette {
     let t = amount.clamp(0.0, 1.0);
     let ts = parts.surfaces.factor(t);
     let tx = parts.text.factor(t);
@@ -638,17 +771,25 @@ pub fn mix_palettes_with_parts(
     let base_name = short(base.name);
     let accent_name = short(accent.name);
     let name = leak(format!("Mix: {base_name} × {accent_name}"));
-    let summary = parts.summary();
-    let about = leak(format!(
-        "{base_name} × {accent_name} · {}% {}{}",
-        (t * 100.0).round() as i32,
-        accent.name,
-        summary
+    let summary = format!("{}{}", parts.summary(), overrides.summary());
+    let about = leak(truncate_chars(
+        format!(
+            "{base_name} × {accent_name} · {}% {}{}",
+            (t * 100.0).round() as i32,
+            accent.name,
+            summary
+        ),
+        160,
     ));
-    let tags: Vec<&'static str> = if parts.is_all_blend() {
-        vec![leak("mix".to_string())]
-    } else {
-        vec![leak("mix".to_string()), leak("parts".to_string())]
+    let tags: Vec<&'static str> = {
+        let mut tags = vec![leak("mix".to_string())];
+        if !parts.is_all_blend() {
+            tags.push(leak("parts".to_string()));
+        }
+        if !overrides.is_empty() {
+            tags.push(leak("override".to_string()));
+        }
+        tags
     };
     let mut palette = Palette {
         id: leak(mix_theme_id(base.id, accent.id)),
@@ -679,6 +820,9 @@ pub fn mix_palettes_with_parts(
         ensure_legible(&mut palette);
     } else {
         ensure_text_legible(&mut palette);
+    }
+    for (key, value) in &overrides.slots {
+        mix_slot_set(&mut palette, key, *value);
     }
     palette
 }
@@ -1509,5 +1653,98 @@ mod tests {
         assert!(!custom.is_all_blend());
         assert!(custom.summary().contains("텍스트 Accent"));
         assert_eq!(MixPartMode::Base.label(), "Base");
+    }
+
+    #[test]
+    fn mix_single_slot_overrides_apply_last_and_stay_exportable() {
+        let library = load_themes(None);
+        let midnight = *library
+            .themes
+            .iter()
+            .find(|theme| theme.id == "midnight-studio")
+            .expect("midnight");
+        let odyssey = *library
+            .themes
+            .iter()
+            .find(|theme| theme.id == "odyssey-paper")
+            .expect("odyssey");
+
+        // Every slot key round-trips through mix_slot_get / mix_slot_set.
+        let mut probe = midnight;
+        for key in super::MIX_SLOT_KEYS {
+            let original = super::mix_slot_get(&probe, key).expect(key);
+            assert!(super::mix_slot_set(&mut probe, key, 0x123456));
+            assert_eq!(super::mix_slot_get(&probe, key), Some(0x123456));
+            assert!(super::mix_slot_set(&mut probe, key, original));
+        }
+        assert!(!super::mix_slot_set(&mut probe, "nope", 1));
+        assert_eq!(super::mix_slot_get(&probe, "nope"), None);
+
+        let mut overrides = MixOverrides::default();
+        assert!(overrides.is_empty());
+        assert_eq!(overrides.summary(), "");
+        assert_eq!(overrides.get("accent"), None);
+        overrides.set("accent", 0x00ff88);
+        overrides.set("text", 0xff00aa);
+        assert_eq!(overrides.get("accent"), Some(0x00ff88));
+        overrides.set("accent", 0x0000ff);
+        assert_eq!(overrides.get("accent"), Some(0x0000ff));
+        assert_eq!(overrides.slots.len(), 2, "replace in place");
+        assert_eq!(overrides.slots[0].0, "accent");
+        assert!(overrides.summary().contains("accent #0000ff"));
+        assert!(overrides.summary().contains("text #ff00aa"));
+
+        // The override is applied after contrast repair, so it stays verbatim
+        // even when it hurts contrast (mixing cream panels + accent may repair
+        // the text otherwise).
+        let parts = MixParts {
+            surfaces: MixPartMode::Accent,
+            text: MixPartMode::Base,
+            accents: MixPartMode::Base,
+        };
+        let repaired = mix_palettes_with_parts(&midnight, &odyssey, 0.5, parts);
+        assert_ne!(repaired.text, 0xff00aa);
+        let custom = super::mix_palettes_custom(&midnight, &odyssey, 0.5, parts, &overrides);
+        assert_eq!(custom.accent, 0x0000ff);
+        assert_eq!(custom.text, 0xff00aa);
+        // Everything else matches the part-blended result.
+        assert_eq!(custom.bg, repaired.bg);
+        assert_eq!(custom.panel, repaired.panel);
+        assert_eq!(custom.muted, repaired.muted);
+        assert_eq!(custom.accent_alt, repaired.accent_alt);
+        assert!(custom.tags.contains(&"mix"));
+        assert!(custom.tags.contains(&"parts"));
+        assert!(custom.tags.contains(&"override"));
+        assert!(
+            custom
+                .about
+                .contains("덮어쓰기: accent #0000ff, text #ff00aa"),
+            "{}",
+            custom.about
+        );
+        assert!(custom.about.chars().count() <= 160);
+
+        // Without parts, overrides still get the override tag but no parts tag.
+        let only_override =
+            super::mix_palettes_custom(&midnight, &odyssey, 0.5, MixParts::default(), &overrides);
+        assert_eq!(only_override.accent, 0x0000ff);
+        assert_eq!(only_override.text, 0xff00aa);
+        assert!(only_override.tags.contains(&"override"));
+        assert!(!only_override.tags.contains(&"parts"));
+
+        // Export → import round-trips the overridden colors (valid theme JSON).
+        let json = theme_to_json(&custom);
+        let parsed: serde_json::Value = serde_json::from_str(&json).expect("json");
+        assert_eq!(parsed["colors"]["accent"], "#0000ff");
+        assert_eq!(parsed["colors"]["text"], "#ff00aa");
+        let parsed_theme = parse_theme(&json, "mix-override-test").expect("valid theme");
+        assert_eq!(parsed_theme.accent, 0x0000ff);
+        assert_eq!(parsed_theme.text, 0xff00aa);
+
+        // remove() drops one slot and keeps the rest.
+        assert!(overrides.remove("accent"));
+        assert_eq!(overrides.get("accent"), None);
+        assert_eq!(overrides.get("text"), Some(0xff00aa));
+        assert!(!overrides.remove("accent"));
     }
 }
