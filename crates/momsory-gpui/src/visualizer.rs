@@ -19,6 +19,9 @@
 //! Supported commands match `src/components/VisualizerCanvas.svelte`:
 //! `rect`, `vgradient`, `circle`, `ring`, `line`, `polyline`, `text`.
 
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::time::Duration;
+
 use boa_engine::{Context, Source};
 use gpui_kit::*;
 use serde_json::Value;
@@ -40,6 +43,11 @@ pub const STACK_SIZE_LIMIT: usize = 256 * 1024;
 /// Reference size the plugin draws against (the skin `Spectrum` host size).
 pub const DESIGN_WIDTH: f32 = 200.0;
 pub const DESIGN_HEIGHT: f32 = 78.0;
+/// How long [`VisualizerWorker::start`] waits for the plugin script to load.
+pub const WORKER_INIT_TIMEOUT: Duration = Duration::from_millis(1500);
+/// How long a single `onFrame` call may take before the host abandons the
+/// worker and falls back to the built-in spectrum bars.
+pub const WORKER_FRAME_TIMEOUT: Duration = Duration::from_millis(1200);
 
 /// One parsed draw command returned by a visualizer plugin.
 #[derive(Clone, Debug, PartialEq)]
@@ -194,6 +202,85 @@ impl VisualizerHost {
         let parsed: Value = serde_json::from_str(&text)
             .map_err(|error| format!("onFrame returned non-JSON commands: {error}"))?;
         Ok(parse_commands(&parsed))
+    }
+}
+
+/// Off-UI-thread plugin executor: a dedicated `momsory-visualizer` thread owns
+/// the Boa context and evaluates `onFrame` for each frame sent to it, mirroring
+/// the web build's Web Worker. The GPUI tick keeps at most one frame in flight
+/// and enforces [`WORKER_FRAME_TIMEOUT`], so a plugin that hangs only costs
+/// its own worker thread (which is abandoned) and the built-in bars return.
+pub struct VisualizerWorker {
+    frame_tx: Option<Sender<VisualizerFrame>>,
+    result_rx: Receiver<Result<Vec<VisualizerCommand>, String>>,
+}
+
+impl VisualizerWorker {
+    /// Spawns the worker thread, evaluates `script` there and waits up to
+    /// [`WORKER_INIT_TIMEOUT`] for it to define `onFrame`.
+    pub fn start(script: String) -> Result<Self, String> {
+        Self::start_with_timeout(script, WORKER_INIT_TIMEOUT)
+    }
+
+    /// Same as [`VisualizerWorker::start`] with an explicit init timeout.
+    pub fn start_with_timeout(script: String, init_timeout: Duration) -> Result<Self, String> {
+        let (frame_tx, frame_rx) = mpsc::channel::<VisualizerFrame>();
+        let (result_tx, result_rx) = mpsc::channel::<Result<Vec<VisualizerCommand>, String>>();
+        let (init_tx, init_rx) = mpsc::channel::<Result<(), String>>();
+        std::thread::Builder::new()
+            .name("momsory-visualizer".to_string())
+            .spawn(move || {
+                let mut host = match VisualizerHost::new(&script) {
+                    Ok(host) => {
+                        let _ = init_tx.send(Ok(()));
+                        host
+                    }
+                    Err(error) => {
+                        let _ = init_tx.send(Err(error));
+                        return;
+                    }
+                };
+                while let Ok(frame) = frame_rx.recv() {
+                    if result_tx.send(host.frame(&frame)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map_err(|error| format!("visualizer worker thread: {error}"))?;
+        match init_rx.recv_timeout(init_timeout) {
+            Ok(Ok(())) => Ok(Self {
+                frame_tx: Some(frame_tx),
+                result_rx,
+            }),
+            Ok(Err(error)) => Err(error),
+            Err(_) => Err("visualizer plugin load timed out".to_string()),
+        }
+    }
+
+    /// Queues one frame (the caller keeps at most one frame in flight). Returns
+    /// false when the worker thread is no longer running.
+    pub fn send_frame(&mut self, frame: VisualizerFrame) -> bool {
+        let Some(tx) = self.frame_tx.as_ref() else {
+            return false;
+        };
+        tx.send(frame).is_ok()
+    }
+
+    /// Non-blocking poll for the in-flight frame result.
+    pub fn poll(&mut self) -> Option<Result<Vec<VisualizerCommand>, String>> {
+        match self.result_rx.try_recv() {
+            Ok(result) => Some(result),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err("visualizer worker stopped".to_string())),
+        }
+    }
+}
+
+impl Drop for VisualizerWorker {
+    fn drop(&mut self) {
+        // Closing the frame channel lets the worker thread exit after the
+        // frame it is currently evaluating (if any).
+        self.frame_tx.take();
     }
 }
 
@@ -640,8 +727,8 @@ pub fn paint_visualizer(
 mod tests {
     use super::{
         DESIGN_HEIGHT, DESIGN_WIDTH, MAX_COMMANDS, MAX_POLYLINE_POINTS, MAX_TEXT_CHARS,
-        TextCommandAlign, VisualizerCommand, VisualizerFrame, VisualizerHost, css_color,
-        parse_commands, parse_font_spec,
+        TextCommandAlign, VisualizerCommand, VisualizerFrame, VisualizerHost, VisualizerWorker,
+        css_color, parse_commands, parse_font_spec,
     };
     use crate::skin_render::parse_css_color;
     use gpui_kit::hsla;
@@ -840,6 +927,91 @@ mod tests {
         )
         .expect("console shim works");
         assert_eq!(console_ok.frame(&frame).unwrap().len(), 1);
+    }
+
+    fn wait_worker(
+        worker: &mut VisualizerWorker,
+        timeout: std::time::Duration,
+    ) -> Option<Result<Vec<VisualizerCommand>, String>> {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            if let Some(result) = worker.poll() {
+                return Some(result);
+            }
+            if std::time::Instant::now() >= deadline {
+                return None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(4));
+        }
+    }
+
+    #[test]
+    fn worker_thread_evaluates_plugin_frames_and_reports_errors() {
+        let frame = VisualizerFrame {
+            bars: [0.5; 32],
+            width: DESIGN_WIDTH,
+            height: DESIGN_HEIGHT,
+            dpr: 1.0,
+            playing: true,
+            time: 0.25,
+        };
+        let script = include_str!("../../../plugins/example-visualizer/visualizer.js");
+        let mut worker = VisualizerWorker::start(script.to_string()).expect("worker starts");
+        assert!(worker.poll().is_none());
+        assert!(worker.send_frame(frame.clone()));
+        let commands = wait_worker(&mut worker, std::time::Duration::from_secs(2))
+            .expect("frame result arrives")
+            .expect("frame renders");
+        assert_eq!(commands.len(), 6);
+        // A second frame reuses the same worker/context.
+        assert!(worker.send_frame(frame.clone()));
+        let second = wait_worker(&mut worker, std::time::Duration::from_secs(2))
+            .expect("second frame")
+            .expect("second frame renders");
+        assert_eq!(second.len(), 6);
+        drop(worker);
+
+        // Scripts that fail to load never reach the worker loop.
+        assert!(VisualizerWorker::start("var x = 1;".to_string()).is_err());
+        assert!(VisualizerWorker::start("function onFrame( {".to_string()).is_err());
+
+        // Throws inside onFrame surface as frame errors, not init errors.
+        let mut throwing =
+            VisualizerWorker::start("function onFrame() { throw new Error('boom'); }".to_string())
+                .expect("throwing plugin starts");
+        assert!(throwing.send_frame(frame.clone()));
+        let error = wait_worker(&mut throwing, std::time::Duration::from_secs(2))
+            .expect("error result")
+            .unwrap_err();
+        assert!(error.contains("boom"), "unexpected error: {error}");
+
+        // Infinite loops are stopped by Boa's per-call loop limit.
+        let mut looping =
+            VisualizerWorker::start("function onFrame() { while (true) {} }".to_string())
+                .expect("looping plugin starts");
+        assert!(looping.send_frame(frame.clone()));
+        assert!(
+            wait_worker(&mut looping, std::time::Duration::from_secs(2))
+                .expect("loop error result")
+                .is_err()
+        );
+
+        // A top-level infinite loop is stopped by the loop limit at load time.
+        assert!(VisualizerWorker::start("while (true) {}".to_string()).is_err());
+
+        // A slow script that exceeds the init timeout is abandoned instead of
+        // blocking the caller; the worker thread finishes on its own.
+        let slow = "let acc = 0; for (let i = 0; i < 999999; i++) { acc += Math.sin(i); } function onFrame() { return []; }";
+        let start = std::time::Instant::now();
+        let timed_out = VisualizerWorker::start_with_timeout(
+            slow.to_string(),
+            std::time::Duration::from_millis(1),
+        );
+        match timed_out {
+            Err(error) => assert!(error.contains("timed out"), "unexpected error: {error}"),
+            Ok(_) => panic!("slow script should exceed a 1 ms init timeout"),
+        }
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
     }
 
     #[test]

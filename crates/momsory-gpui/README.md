@@ -312,24 +312,31 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     remain for the future remote index
   - **Native visualizer plugin host** (`src/visualizer.rs`): activating a
     `kind: "visualizer"` plugin in the Plugin Market replaces the skin's first
-    `Spectrum` element with a native GPUI canvas that replays the plugin's
-    draw commands. The plugin source (`AppCore::get_visualizer_script`) is
-    evaluated in **Boa**, a pure-Rust JavaScript engine (the
-    `superui_boa_engine` 0.3.3 fork of Boa 0.21, the version line that resolves
-    against GPUI's `icu_properties 2.4`), so there is no JS engine C toolchain,
-    browser or WebView: `onFrame(data)` receives
+    `Spectrum` element (and the inline spectrum of the skinless player card,
+    200×78) with a native GPUI canvas that replays the plugin's draw commands.
+    The plugin source (`AppCore::get_visualizer_script`) is evaluated in
+    **Boa**, a pure-Rust JavaScript engine (the `superui_boa_engine` 0.3.3 fork
+    of Boa 0.21, the version line that resolves against GPUI's
+    `icu_properties 2.4`), so there is no JS engine C toolchain, browser or
+    WebView. The Boa context lives on a dedicated **`momsory-visualizer`
+    worker thread** (`VisualizerWorker`, like the web build's Web Worker):
+    script load/`onFrame` definition must finish within 1500 ms, the GPUI tick
+    keeps at most one frame in flight and abandons the worker if a frame takes
+    longer than 1200 ms, and a hung script therefore never blocks the UI
+    thread. `onFrame(data)` receives
     `{ bars: number[32], width: 200, height: 78, dpr: 1, playing, time }` and
-    its return value crosses the sandbox boundary only as
+    its return value crosses the worker boundary only as
     `JSON.stringify(...)`. Sandbox limits: loop iterations 1,000,000 per call
     frame, recursion 64, stack 256 KiB, and a no-op `console` shim. Commands
     are parsed with the web host's defaults/limits (512 commands, 64-point
     polylines, 200-char text) for `rect`, `vgradient` (16 horizontal bands),
     `circle`, `ring`, `line`, `polyline` and `text` (shaped GPUI line, CSS
-    `font` size/weight/family), painted scaled from 200×78 into the skin's
-    spectrum rect. Toggling the plugin off, a script error or a runtime throw
-    falls back to the built-in spectrum bars (a failed plugin is remembered
-    until another plugin is selected, with a notice/toast). `#hex`,
-    `rgb()/rgba()` and the common named CSS colors are accepted
+    `font` size/weight/family), painted scaled from 200×78 into the host rect.
+    Toggling the plugin off, a script error, a runtime throw, an init/frame
+    timeout or a dead worker falls back to the built-in spectrum bars (a failed
+    plugin is remembered until another plugin is selected, with a
+    notice/toast). `#hex`, `rgb()/rgba()` and the common named CSS colors are
+    accepted
   - **Skin Maker**: the sidebar `Skin Maker` row opens a full-window editor
     (library sidebar hidden) that works on a copy of the active skin:
     - left layer tree (containers indented) + 50-step undo/redo and draft reset;
@@ -479,9 +486,10 @@ cover-heavy libraries.
   not the sidebar width
 - Analog VU meter rendering (VU meter plugin skins are not selectable); the
   visualizer host has no Web Worker `postMessage` protocol, timers or DOM/Web
-  APIs (plugins that only define `onFrame` work), no wall-clock timeout on a
-  pathological non-looping script, and visualizer plugins only replace the
-  skin's `Spectrum` element (the skin-less card keeps its built-in bars)
+  APIs (plugins that only define `onFrame` work). Timed-out workers are
+  abandoned rather than killed: a pathological script that never yields to
+  Boa's loop limit keeps its thread alive until the process exits (it no
+  longer blocks the UI or the built-in bars)
 - Native dialogs, auto-updater, SMTC
 - GitHub Pages remote theme gallery: the **prototype is implemented** (below),
   but the `momsory-themes` repository / GitHub Pages `index.json` is not
@@ -629,9 +637,7 @@ permissions and screenshots before install.
 
 ## Next milestones
 
-1. Visualizer host follow-ups (worker-style timeout/off-main-thread eval,
-   now-playing spectrum rect in the skinless card) and tray polish (balloon
-   notifications, now-playing tooltip).
+1. Tray polish (balloon notifications, now-playing tooltip).
 2. Publish the `momsory-themes` GitHub Pages index and point the remote
    gallery default URL at it (async fetch, previews in remote cards).
 3. Update dialog, auto-updater and SMTC integrations (native file/folder

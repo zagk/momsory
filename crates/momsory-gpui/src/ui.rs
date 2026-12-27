@@ -40,8 +40,8 @@ use crate::skin_render::{
 };
 use crate::tray::{TrayAction, TrayHandle};
 use crate::visualizer::{
-    DESIGN_HEIGHT, DESIGN_WIDTH, VisualizerCommand, VisualizerFrame, VisualizerHost,
-    paint_visualizer,
+    DESIGN_HEIGHT, DESIGN_WIDTH, VisualizerCommand, VisualizerFrame, VisualizerWorker,
+    WORKER_FRAME_TIMEOUT, paint_visualizer,
 };
 use skin_core::{
     Anchor, ButtonElement, ContainerElement, CoverPlaceholder, Element, ImageElement,
@@ -111,10 +111,12 @@ struct KnobKeyboardState {
 
 struct VisualizerRuntime {
     id: String,
-    host: VisualizerHost,
+    worker: VisualizerWorker,
     commands: Vec<VisualizerCommand>,
     started: Instant,
     design_size: [f32; 2],
+    /// When the currently in-flight frame was sent to the worker thread.
+    frame_sent_at: Option<Instant>,
 }
 
 struct RemoteGalleryState {
@@ -1051,27 +1053,46 @@ impl MomsoryApp {
         }
         let mut visualizer_dirty = self.sync_visualizer();
         if self.visualizer.is_some() {
-            let (time, design) = self
-                .visualizer
-                .as_ref()
-                .map(|runtime| (runtime.started.elapsed().as_secs_f64(), runtime.design_size))
-                .unwrap_or((0.0, [DESIGN_WIDTH, DESIGN_HEIGHT]));
-            let frame = VisualizerFrame {
-                bars: self.spectrum,
-                width: design[0],
-                height: design[1],
-                dpr: 1.0,
-                playing: self.state.status == PlaybackStatus::Playing,
-                time,
-            };
             let mut failure: Option<(String, String)> = None;
             if let Some(runtime) = self.visualizer.as_mut() {
-                match runtime.host.frame(&frame) {
-                    Ok(commands) => {
+                // Drain the in-flight frame result (if any) before deciding
+                // whether to send the next frame; at most one stays in flight.
+                match runtime.worker.poll() {
+                    Some(Ok(commands)) => {
                         runtime.commands = commands;
+                        runtime.frame_sent_at = None;
                         visualizer_dirty = true;
                     }
-                    Err(error) => failure = Some((runtime.id.clone(), error)),
+                    Some(Err(error)) => failure = Some((runtime.id.clone(), error)),
+                    None => {}
+                }
+                if failure.is_none() {
+                    if let Some(sent_at) = runtime.frame_sent_at {
+                        if sent_at.elapsed() > WORKER_FRAME_TIMEOUT {
+                            failure = Some((
+                                runtime.id.clone(),
+                                format!(
+                                    "onFrame exceeded {} ms (worker abandoned)",
+                                    WORKER_FRAME_TIMEOUT.as_millis()
+                                ),
+                            ));
+                        }
+                    } else {
+                        let frame = VisualizerFrame {
+                            bars: self.spectrum,
+                            width: runtime.design_size[0],
+                            height: runtime.design_size[1],
+                            dpr: 1.0,
+                            playing: self.state.status == PlaybackStatus::Playing,
+                            time: runtime.started.elapsed().as_secs_f64(),
+                        };
+                        if runtime.worker.send_frame(frame) {
+                            runtime.frame_sent_at = Some(Instant::now());
+                        } else {
+                            failure =
+                                Some((runtime.id.clone(), "visualizer worker stopped".to_string()));
+                        }
+                    }
                 }
             }
             if let Some((id, error)) = failure {
@@ -1183,15 +1204,16 @@ impl MomsoryApp {
         match self
             .core
             .get_visualizer_script(&id)
-            .and_then(|script| VisualizerHost::new(&script))
+            .and_then(VisualizerWorker::start)
         {
-            Ok(host) => {
+            Ok(worker) => {
                 self.visualizer = Some(VisualizerRuntime {
                     id,
-                    host,
+                    worker,
                     commands: Vec::new(),
                     started: Instant::now(),
                     design_size: [DESIGN_WIDTH, DESIGN_HEIGHT],
+                    frame_sent_at: None,
                 });
                 true
             }
@@ -1209,7 +1231,9 @@ impl MomsoryApp {
 
     /// Native canvas that replays the active visualizer plugin's draw commands
     /// over the skin's `Spectrum` element rect; `None` keeps the built-in bars.
-    fn visualizer_overlay(&self, rect: [f32; 4]) -> Option<AnyElement> {
+    /// Native canvas replaying the active visualizer plugin's last commands at
+    /// a fixed size (used by the skin's Spectrum rect and the skinless card).
+    fn visualizer_canvas(&self, width: f32, height: f32) -> Option<AnyElement> {
         let runtime = self.visualizer.as_ref()?;
         let commands = runtime.commands.clone();
         let design = runtime.design_size;
@@ -1217,12 +1241,9 @@ impl MomsoryApp {
         let fallback = c(p.accent_alt);
         Some(
             div()
-                .id("skin-visualizer-plugin")
-                .absolute()
-                .left(px(rect[0]))
-                .top(px(rect[1]))
-                .w(px(rect[2]))
-                .h(px(rect[3]))
+                .w(px(width))
+                .h(px(height))
+                .flex_none()
                 .overflow_hidden()
                 .child(
                     canvas(
@@ -1233,6 +1254,23 @@ impl MomsoryApp {
                     )
                     .size_full(),
                 )
+                .into_any_element(),
+        )
+    }
+
+    fn visualizer_overlay(&self, rect: [f32; 4]) -> Option<AnyElement> {
+        self.visualizer.as_ref()?;
+        let canvas = self.visualizer_canvas(rect[2], rect[3])?;
+        Some(
+            div()
+                .id("skin-visualizer-plugin")
+                .absolute()
+                .left(px(rect[0]))
+                .top(px(rect[1]))
+                .w(px(rect[2]))
+                .h(px(rect[3]))
+                .overflow_hidden()
+                .child(canvas)
                 .into_any_element(),
         )
     }
@@ -9373,22 +9411,30 @@ impl MomsoryApp {
                 .into_any_element(),
         };
 
-        let spectrum = h_flex().h(px(46.)).items_end().gap(px(2.)).children(
-            self.spectrum.iter().enumerate().map(|(index, value)| {
-                let height = 5.0 + value.clamp(0.0, 1.0) * 40.0;
-                let bar_color = if index % 7 == 0 {
-                    p.accent
-                } else {
-                    p.accent_alt
-                };
-                div()
-                    .w(px(5.))
-                    .h(px(height))
-                    .rounded(px(2.))
-                    .bg(c(bar_color))
-                    .opacity(0.9)
-            }),
-        );
+        let spectrum: AnyElement =
+            if let Some(canvas) = self.visualizer_canvas(DESIGN_WIDTH, DESIGN_HEIGHT) {
+                canvas
+            } else {
+                h_flex()
+                    .h(px(46.))
+                    .items_end()
+                    .gap(px(2.))
+                    .children(self.spectrum.iter().enumerate().map(|(index, value)| {
+                        let height = 5.0 + value.clamp(0.0, 1.0) * 40.0;
+                        let bar_color = if index % 7 == 0 {
+                            p.accent
+                        } else {
+                            p.accent_alt
+                        };
+                        div()
+                            .w(px(5.))
+                            .h(px(height))
+                            .rounded(px(2.))
+                            .bg(c(bar_color))
+                            .opacity(0.9)
+                    }))
+                    .into_any_element()
+            };
 
         v_flex()
             .flex_none()
