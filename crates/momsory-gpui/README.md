@@ -450,7 +450,11 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     enabled its manifest parameters appear as `− value +` rows with the unit
     and range (`set_plugin_param`, persisted in `pluginParams`) plus a `↺`
     reset button (`default`); disabled DSP cards show a hint instead of the
-    controls. Visualizer toggles set the active visualizer and start the
+    controls. User (non-built-in) cards in the local catalog also have a
+    two-step `삭제` / `삭제 확인` button that removes the plugin folder and its
+    state via `AppCore::remove_user_plugin` (verified with a manually
+    installed `local-test` visualizer: armed label, second click deleted the
+    folder). Visualizer toggles set the active visualizer and start the
     **native visualizer plugin host** (below). The former mock
     community-market cards are replaced by the **remote plugin market**
     section at the top of the page (below)

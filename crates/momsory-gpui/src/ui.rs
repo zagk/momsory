@@ -382,6 +382,7 @@ pub struct MomsoryApp {
     themes_dir: PathBuf,
     remote_gallery: RemoteGalleryState,
     remote_plugins: PluginGalleryState,
+    plugin_confirm_delete: Option<String>,
     update_state: UpdateState,
     flags: Arc<UiShellFlags>,
     tray: Option<TrayHandle>,
@@ -894,6 +895,7 @@ impl MomsoryApp {
             themes,
             remote_gallery,
             remote_plugins,
+            plugin_confirm_delete: None,
             update_state: UpdateState::default(),
             flags,
             tray: None,
@@ -2736,9 +2738,22 @@ impl MomsoryApp {
         cx.notify();
     }
 
+    /// Local catalog delete button (two-step): the first click arms
+    /// `삭제 확인`, the second removes the user plugin.
+    fn confirm_remove_user_plugin(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.plugin_confirm_delete.as_deref() != Some(id) {
+            self.plugin_confirm_delete = Some(id.to_string());
+            cx.notify();
+            return;
+        }
+        self.plugin_confirm_delete = None;
+        self.remove_user_plugin(id, cx);
+    }
+
     /// Deletes an installed user plugin (folder + persisted state) through
     /// `AppCore::remove_user_plugin` and refreshes the local catalog.
     fn remove_user_plugin(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.plugin_confirm_delete = None;
         match self.core.remove_user_plugin(id) {
             Ok(()) => {
                 self.state = self.core.state();
@@ -15046,6 +15061,8 @@ impl MomsoryApp {
         let enabled = plugin.enabled;
         let id = plugin.id.clone();
         let toggle_id = SharedString::from(format!("plugin-toggle-{}", plugin.id));
+        let delete_id = plugin.id.clone();
+        let delete_armed = self.plugin_confirm_delete.as_deref() == Some(plugin.id.as_str());
         let params = if plugin.params.is_empty() {
             String::new()
         } else {
@@ -15224,18 +15241,45 @@ impl MomsoryApp {
                             ),
                     )
                     .child(
-                        Button::new(toggle_id)
-                            .when(enabled, |button| button.primary())
-                            .when(!enabled, |button| button.secondary())
-                            .icon(if enabled {
-                                IconName::Check
-                            } else {
-                                IconName::Plus
+                        h_flex()
+                            .flex_none()
+                            .gap(px(4.))
+                            .items_center()
+                            .when(!plugin.built_in, |el| {
+                                el.child(
+                                    Button::new(SharedString::from(format!(
+                                        "plugin-delete-{}",
+                                        plugin.id
+                                    )))
+                                    .compact()
+                                    .secondary()
+                                    .label(if delete_armed { "삭제 확인" } else { "삭제" })
+                                    .tooltip(
+                                        "사용자 플러그인 폴더와 관련 설정을 삭제합니다 (한 번 더 클릭하면 삭제)",
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _: &ClickEvent, _window, cx| {
+                                            this.confirm_remove_user_plugin(&delete_id, cx);
+                                        },
+                                    )),
+                                )
                             })
-                            .label(if enabled { "사용 중" } else { "사용" })
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                                this.toggle_plugin(&id, !enabled, cx);
-                            })),
+                            .child(
+                                Button::new(toggle_id)
+                                    .when(enabled, |button| button.primary())
+                                    .when(!enabled, |button| button.secondary())
+                                    .icon(if enabled {
+                                        IconName::Check
+                                    } else {
+                                        IconName::Plus
+                                    })
+                                    .label(if enabled { "사용 중" } else { "사용" })
+                                    .on_click(cx.listener(
+                                        move |this, _: &ClickEvent, _window, cx| {
+                                            this.toggle_plugin(&id, !enabled, cx);
+                                        },
+                                    )),
+                            ),
                     ),
             )
             .when(!param_rows.is_empty(), |el| {
