@@ -33,6 +33,10 @@ use crate::skin_render::{
     knob_ring_polygon, lerp_color, load_skin, parse_css_color, parse_font, resolve_color,
     text_align_of,
 };
+use crate::visualizer::{
+    DESIGN_HEIGHT, DESIGN_WIDTH, VisualizerCommand, VisualizerFrame, VisualizerHost,
+    paint_visualizer,
+};
 use skin_core::{
     Anchor, ButtonElement, ContainerElement, CoverPlaceholder, Element, ImageElement,
     MeterChannels, MeterOrientation, Skin as SkinModel, TextElement, TextStyle,
@@ -97,6 +101,14 @@ struct EditorPanDrag {
 #[derive(Clone)]
 struct KnobKeyboardState {
     id: String,
+}
+
+struct VisualizerRuntime {
+    id: String,
+    host: VisualizerHost,
+    commands: Vec<VisualizerCommand>,
+    started: Instant,
+    design_size: [f32; 2],
 }
 
 const TRACK_COLOR_PRESETS: &[(&str, &str)] = &[
@@ -268,6 +280,8 @@ pub struct MomsoryApp {
     knob_focus: FocusHandle,
     knob_keyboard: Option<KnobKeyboardState>,
     knob_wheel_id: Option<String>,
+    visualizer: Option<VisualizerRuntime>,
+    visualizer_failed_id: Option<String>,
     knob_wheel_accum: f32,
     vu_shown: [f32; 2],
     vu_peak: [f32; 2],
@@ -711,6 +725,8 @@ impl MomsoryApp {
             knob_drag: None,
             knob_keyboard: None,
             knob_wheel_id: None,
+            visualizer: None,
+            visualizer_failed_id: None,
             knob_wheel_accum: 0.0,
             vu_shown: [0.0; 2],
             vu_peak: [0.0; 2],
@@ -948,12 +964,122 @@ impl MomsoryApp {
             self.spectrum = spectrum;
             dirty = true;
         }
+        let mut visualizer_dirty = self.sync_visualizer();
+        if self.visualizer.is_some() {
+            let (time, design) = self
+                .visualizer
+                .as_ref()
+                .map(|runtime| (runtime.started.elapsed().as_secs_f64(), runtime.design_size))
+                .unwrap_or((0.0, [DESIGN_WIDTH, DESIGN_HEIGHT]));
+            let frame = VisualizerFrame {
+                bars: self.spectrum,
+                width: design[0],
+                height: design[1],
+                dpr: 1.0,
+                playing: self.state.status == PlaybackStatus::Playing,
+                time,
+            };
+            let mut failure: Option<(String, String)> = None;
+            if let Some(runtime) = self.visualizer.as_mut() {
+                match runtime.host.frame(&frame) {
+                    Ok(commands) => {
+                        runtime.commands = commands;
+                        visualizer_dirty = true;
+                    }
+                    Err(error) => failure = Some((runtime.id.clone(), error)),
+                }
+            }
+            if let Some((id, error)) = failure {
+                self.visualizer = None;
+                self.visualizer_failed_id = Some(id.clone());
+                self.notice = Some(format!(
+                    "시각화 플러그인 실행 실패: {id} — 기본 스펙트럼으로 전환"
+                ));
+                eprintln!("[visualizer] {id}: {error}");
+                visualizer_dirty = true;
+            }
+        }
         let vu_dirty = self.update_vu_meters(tick.levels);
         self.ensure_cover(cx);
         self.sync_seek_slider(window, cx);
-        if dirty || vu_dirty || self.has_animator {
+        if dirty || vu_dirty || visualizer_dirty || self.has_animator {
             cx.notify();
         }
+    }
+
+    /// Loads the active visualizer plugin script into the native Boa host when
+    /// `PlayerState.active_visualizer` changes (and drops it when deactivated).
+    /// A plugin that fails to load is remembered until another plugin is picked
+    /// so the built-in spectrum stays visible without retrying every tick.
+    fn sync_visualizer(&mut self) -> bool {
+        let active = self.state.active_visualizer.clone();
+        let current = self.visualizer.as_ref().map(|runtime| runtime.id.clone());
+        if active == current {
+            return false;
+        }
+        if current.is_none() && active.is_some() && self.visualizer_failed_id == active {
+            return false;
+        }
+        self.visualizer_failed_id = None;
+        let Some(id) = active else {
+            self.visualizer = None;
+            return true;
+        };
+        match self
+            .core
+            .get_visualizer_script(&id)
+            .and_then(|script| VisualizerHost::new(&script))
+        {
+            Ok(host) => {
+                self.visualizer = Some(VisualizerRuntime {
+                    id,
+                    host,
+                    commands: Vec::new(),
+                    started: Instant::now(),
+                    design_size: [DESIGN_WIDTH, DESIGN_HEIGHT],
+                });
+                true
+            }
+            Err(error) => {
+                self.notice = Some(format!(
+                    "시각화 플러그인을 불러오지 못했습니다: {id} — 기본 스펙트럼으로 전환"
+                ));
+                eprintln!("[visualizer] {id}: {error}");
+                self.visualizer = None;
+                self.visualizer_failed_id = Some(id);
+                true
+            }
+        }
+    }
+
+    /// Native canvas that replays the active visualizer plugin's draw commands
+    /// over the skin's `Spectrum` element rect; `None` keeps the built-in bars.
+    fn visualizer_overlay(&self, rect: [f32; 4]) -> Option<AnyElement> {
+        let runtime = self.visualizer.as_ref()?;
+        let commands = runtime.commands.clone();
+        let design = runtime.design_size;
+        let p = *self.palette();
+        let fallback = c(p.accent_alt);
+        Some(
+            div()
+                .id("skin-visualizer-plugin")
+                .absolute()
+                .left(px(rect[0]))
+                .top(px(rect[1]))
+                .w(px(rect[2]))
+                .h(px(rect[3]))
+                .overflow_hidden()
+                .child(
+                    canvas(
+                        |_bounds, _window, _cx| {},
+                        move |bounds, _state, window, cx| {
+                            paint_visualizer(window, cx, bounds, &commands, design, fallback);
+                        },
+                    )
+                    .size_full(),
+                )
+                .into_any_element(),
+        )
     }
 
     fn play_library_path(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -6767,6 +6893,9 @@ impl MomsoryApp {
             }
             Element::Spectrum(item) => {
                 let rect = item.rect;
+                if let Some(overlay) = self.visualizer_overlay(rect) {
+                    return Some(overlay);
+                }
                 let bars = item.bars.unwrap_or(24).clamp(8, 64) as usize;
                 let gap = item
                     .style

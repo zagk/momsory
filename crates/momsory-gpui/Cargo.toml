@@ -17,3 +17,4 @@ skin-core = { path = "../skin-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 resvg = "0.51"
+superui_boa_engine = { version = "=0.3.3", default-features = false }

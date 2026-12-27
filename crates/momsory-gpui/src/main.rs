@@ -9,10 +9,13 @@
 //! (or next to the executable when portable storage is on) so it never touches
 //! the real Tauri app's `%APPDATA%\com.momsory.desktop` data.
 
+#![recursion_limit = "512"]
+
 mod autostart;
 mod palette;
 mod skin_render;
 mod ui;
+mod visualizer;
 
 use std::env;
 use std::fs;
