@@ -296,6 +296,21 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
       slider metrics and text font sizes scaled) while inspector coordinates
       and drag/resize deltas stay in authoring pixels (pointer deltas are
       divided by the zoom, so dragging at 150% moves the element 2/3 as far)
+    - **요소 색상** section in the selected element's inspector (shown for
+      elements with color slots): `Image` 단색/재생 중/일시정지, `Text` 글자 색,
+      `Slider`/`SeekBar`/`Knob` 트랙/채움/썸, `Spectrum` 저역/고역 색,
+      `VuMeter` 저음/중음/고음/꺼짐/피크. Slot chips show a swatch and the
+      current value; picking a slot pre-fills the input with its token, Enter
+      or `색상 적용` accepts an existing theme token name or a literal CSS color
+      (`#rgb`/`#rrggbb`/`#rrggbbaa`/`rgb()`/`rgba()`), and `기본값` clears the
+      slot. Text color keeps literal CSS colors directly (the only slot the
+      skin format allows literals in); for every other slot a literal color
+      reuses an existing token with the same value or auto-creates a fresh
+      `color-N` theme token holding that color and assigns the slot to it
+      (`요소 색상: id.slot = color-1 (#22cc88, 새 테마 색상 자동 추가)`), so
+      saved skins stay valid. Invalid input shows an error banner; every
+      apply/reset is one undo step (undo removes an auto-created token again)
+      and the preview updates immediately
     - **테마 색상** editor at the bottom of the inspector (also shown when no
       element is selected): compact token chips (color swatch + token name,
       scrollable list), the selected token shows a preview swatch, how many
@@ -354,11 +369,10 @@ cover-heavy libraries.
 
 ## Not ported yet
 
-- Skin Maker extras: multi-select and canvas pan, per-element literal color
-  entry (element colors pick theme tokens) and editing a resource's `src`
-  directly; skin name/id, element id and
-  text/fallback input edits are not part of the undo stack, while
-  canvas/stepper/toolbar/theme-color/resource edits are
+- Skin Maker extras: multi-select and canvas pan, editing a resource's `src`
+  directly; skin name/id, element id and text/fallback input edits are not
+  part of the undo stack, while canvas/stepper/toolbar/theme-color/resource/
+  element-color edits are
 - Text `letterSpacing` (GPUI 0.3 has no letter-spacing style) and bitmap
   9-slice (the built-in Modern/Odyssey skins use none of these except their
   9-sliced `module.svg`, which works)
@@ -491,8 +505,8 @@ permissions and screenshots before install.
 
 ## Next milestones
 
-1. Skin Maker polish (multi-select/canvas pan, per-element literal color entry)
-   and optional Knob keyboard focus.
+1. Skin Maker polish (multi-select/canvas pan, resource `src` editing) and
+   optional Knob keyboard focus.
 2. Visualizer plugin host, update dialog and tray/single-instance/auto-updater/
    SMTC integrations.
 3. Theme JSON GitHub Pages gallery (single-slot overrides and font mixing are

@@ -59,6 +59,7 @@ struct SkinEditorState {
     selected_id: Option<String>,
     selected_color: Option<String>,
     selected_resource: Option<String>,
+    selected_slot: Option<String>,
     assets: BTreeMap<String, String>,
     preview_skin: LoadedSkin,
     zoom: f32,
@@ -218,6 +219,7 @@ pub struct MomsoryApp {
     editor_new_resource_input: Entity<InputState>,
     editor_color_name_input: Entity<InputState>,
     editor_resource_name_input: Entity<InputState>,
+    editor_element_color_input: Entity<InputState>,
     editor_syncing_inputs: bool,
     editor_canvas_drag: Option<EditorCanvasDrag>,
     track_menu: Option<TrackMenuState>,
@@ -453,6 +455,17 @@ impl MomsoryApp {
                 }
             },
         ));
+        let editor_element_color_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("토큰 이름 또는 #rrggbb"));
+        subscriptions.push(cx.subscribe_in(
+            &editor_element_color_input,
+            window,
+            |this: &mut Self, _input, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.editor_set_element_color(window, cx);
+                }
+            },
+        ));
         subscriptions.push(cx.subscribe_in(
             &editor_element_id_input,
             window,
@@ -633,6 +646,7 @@ impl MomsoryApp {
             editor_new_resource_input,
             editor_color_name_input,
             editor_resource_name_input,
+            editor_element_color_input,
             editor_syncing_inputs: false,
             editor_canvas_drag: None,
             track_menu: None,
@@ -1377,6 +1391,7 @@ impl MomsoryApp {
             selected_id,
             selected_color,
             selected_resource,
+            selected_slot: None,
             assets,
             preview_skin: LoadedSkin::from_bundle(preview_bundle),
             zoom: 1.0,
@@ -1446,6 +1461,27 @@ impl MomsoryApp {
             .or_else(|| editor.draft.resources.keys().next().cloned());
         let color_name_value = color_selected.clone().unwrap_or_default();
         let resource_name_value = resource_selected.clone().unwrap_or_default();
+        let (slot_selected, slot_value) = match editor
+            .selected_id
+            .as_deref()
+            .and_then(|id| find_element(&editor.draft.elements, id))
+        {
+            Some(element) => {
+                let slots = element_color_slots(element);
+                let chosen = editor
+                    .selected_slot
+                    .as_deref()
+                    .filter(|slot| slots.iter().any(|item| item.id == *slot))
+                    .map(str::to_string)
+                    .or_else(|| slots.first().map(|slot| slot.id.to_string()));
+                let value = chosen
+                    .as_deref()
+                    .and_then(|slot| element_color_slot_value(element, slot))
+                    .unwrap_or_default();
+                (chosen, value)
+            }
+            None => (None, String::new()),
+        };
         self.editor_syncing_inputs = true;
         self.editor_name_input
             .update(cx, |input, cx| input.set_value(name, window, cx));
@@ -1465,10 +1501,13 @@ impl MomsoryApp {
         self.editor_resource_name_input.update(cx, |input, cx| {
             input.set_value(resource_name_value, window, cx)
         });
+        self.editor_element_color_input
+            .update(cx, |input, cx| input.set_value(slot_value, window, cx));
         self.editor_syncing_inputs = false;
         if let Some(editor) = self.editor.as_mut() {
             editor.selected_color = color_selected;
             editor.selected_resource = resource_selected;
+            editor.selected_slot = slot_selected;
         }
     }
 
@@ -1882,6 +1921,11 @@ impl MomsoryApp {
 
     fn editor_select(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = &mut self.editor {
+            editor.selected_slot = find_element(&editor.draft.elements, &id).and_then(|element| {
+                element_color_slots(element)
+                    .first()
+                    .map(|slot| slot.id.to_string())
+            });
             editor.selected_id = Some(id);
             editor.error = None;
         }
@@ -2166,17 +2210,7 @@ impl MomsoryApp {
         let Some(editor) = self.editor.as_ref() else {
             return;
         };
-        let mut index = 1usize;
-        let name = loop {
-            let candidate = format!("color-{index}");
-            if !editor.draft.theme.colors.contains_key(&candidate) {
-                break candidate;
-            }
-            index += 1;
-            if index > 9_999 {
-                return;
-            }
-        };
+        let name = next_color_token_name(&editor.draft.theme.colors);
         self.editor_push_undo();
         if let Some(editor) = self.editor.as_mut() {
             editor
@@ -2860,6 +2894,272 @@ impl MomsoryApp {
             "리소스 이름 변경: {old} → {raw} (요소 참조 {updated}곳)"
         ));
         cx.notify();
+    }
+
+    fn editor_select_color_slot(
+        &mut self,
+        slot: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(editor) = self.editor.as_mut() {
+            editor.selected_slot = Some(slot);
+            editor.error = None;
+        }
+        self.sync_editor_inputs(window, cx);
+        cx.notify();
+    }
+
+    fn editor_set_element_color(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self
+            .editor_element_color_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let Some(editor) = self.editor.as_ref() else {
+            return;
+        };
+        let Some(id) = editor.selected_id.clone() else {
+            return;
+        };
+        let Some(slot) = editor.selected_slot.clone() else {
+            return;
+        };
+        let Some(normalized) = normalize_element_color(&raw, &editor.draft) else {
+            if let Some(editor) = self.editor.as_mut() {
+                editor.error = Some(format!(
+                    "색상이 올바르지 않습니다: '{raw}' — 테마 토큰 이름 또는 #rgb/#rrggbb/#rrggbbaa/rgb()/rgba()"
+                ));
+            }
+            cx.notify();
+            return;
+        };
+        let allow_literal = matches!(
+            editor
+                .selected_id
+                .as_deref()
+                .and_then(|id| find_element(&editor.draft.elements, id)),
+            Some(Element::Text(_))
+        ) && slot == "color";
+        let mut created_token: Option<(String, String)> = None;
+        let target_value = if editor.draft.theme.colors.contains_key(&normalized) || allow_literal {
+            normalized.clone()
+        } else if let Some((existing, _)) = editor
+            .draft
+            .theme
+            .colors
+            .iter()
+            .find(|(_, value)| value.eq_ignore_ascii_case(&normalized))
+        {
+            existing.clone()
+        } else {
+            // Only Text colors accept literals in skin JSON; other slots need a
+            // theme token, so a literal color becomes a fresh color-N token in
+            // the same undo step.
+            let token = next_color_token_name(&editor.draft.theme.colors);
+            created_token = Some((token.clone(), normalized.clone()));
+            token
+        };
+        let current = editor
+            .selected_id
+            .as_deref()
+            .and_then(|id| find_element(&editor.draft.elements, id))
+            .and_then(|element| element_color_slot_value(element, &slot));
+        if current.as_deref() == Some(target_value.as_str()) && created_token.is_none() {
+            if let Some(editor) = self.editor.as_mut() {
+                editor.error = None;
+            }
+            cx.notify();
+            return;
+        }
+        self.editor_push_undo();
+        if let Some(editor) = self.editor.as_mut() {
+            if let Some((token, value)) = &created_token {
+                editor
+                    .draft
+                    .theme
+                    .colors
+                    .insert(token.clone(), value.clone());
+                editor.selected_color = Some(token.clone());
+            }
+            if let Some(element) = find_element_mut(&mut editor.draft.elements, &id) {
+                set_element_color_slot(element, &slot, Some(target_value.clone()));
+            }
+            editor.error = None;
+        }
+        self.sync_editor_inputs(window, cx);
+        self.notice = Some(match &created_token {
+            Some((token, value)) => {
+                format!("요소 색상: {id}.{slot} = {token} ({value}, 새 테마 색상 자동 추가)")
+            }
+            None => format!("요소 색상: {id}.{slot} = {target_value}"),
+        });
+        cx.notify();
+    }
+
+    fn editor_reset_element_color(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.as_ref() else {
+            return;
+        };
+        let Some(id) = editor.selected_id.clone() else {
+            return;
+        };
+        let Some(slot) = editor.selected_slot.clone() else {
+            return;
+        };
+        let current = editor
+            .selected_id
+            .as_deref()
+            .and_then(|id| find_element(&editor.draft.elements, id))
+            .and_then(|element| element_color_slot_value(element, &slot));
+        if current.is_none() {
+            if let Some(editor) = self.editor.as_mut() {
+                editor.error = None;
+            }
+            cx.notify();
+            return;
+        }
+        self.editor_push_undo();
+        if let Some(editor) = self.editor.as_mut() {
+            if let Some(element) = find_element_mut(&mut editor.draft.elements, &id) {
+                set_element_color_slot(element, &slot, None);
+            }
+            editor.error = None;
+        }
+        self.sync_editor_inputs(window, cx);
+        self.notice = Some(format!("요소 색상 기본값: {id}.{slot}"));
+        cx.notify();
+    }
+
+    fn editor_element_colors_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = *self.palette();
+        let Some(editor) = self.editor.as_ref() else {
+            return div().into_any_element();
+        };
+        let Some(element) = editor
+            .selected_id
+            .as_deref()
+            .and_then(|id| find_element(&editor.draft.elements, id))
+        else {
+            return div().into_any_element();
+        };
+        let slots = element_color_slots(element);
+        if slots.is_empty() {
+            return div().into_any_element();
+        }
+        let selected_slot = editor.selected_slot.clone();
+        let mut chips: Vec<AnyElement> = Vec::new();
+        for slot in &slots {
+            let active = selected_slot.as_deref() == Some(slot.id);
+            let value = element_color_slot_value(element, slot.id);
+            let swatch = resolve_color(&editor.draft, value.as_deref(), c(p.panel_alt));
+            let id_click = slot.id.to_string();
+            chips.push(
+                h_flex()
+                    .id(SharedString::from(format!("ed-elcolor-slot-{}", slot.id)))
+                    .gap(px(4.))
+                    .items_center()
+                    .px(px(5.))
+                    .py(px(3.))
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .bg(if active { c(p.border) } else { c(p.panel_alt) })
+                    .border_1()
+                    .border_color(if active {
+                        c(p.accent)
+                    } else {
+                        c(p.border_soft)
+                    })
+                    .hover(|style| style.border_color(c(p.accent)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.editor_select_color_slot(id_click.clone(), window, cx);
+                    }))
+                    .child(
+                        div()
+                            .size(px(10.))
+                            .flex_none()
+                            .rounded(px(3.))
+                            .bg(swatch)
+                            .border_1()
+                            .border_color(c(p.border)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(9.))
+                            .text_color(if active { c(p.text) } else { c(p.muted) })
+                            .child(slot.label),
+                    )
+                    .when_some(value, |el, value| {
+                        el.child(
+                            div()
+                                .font_family("Cascadia Mono")
+                                .text_size(px(8.))
+                                .text_color(c(p.dim))
+                                .child(value),
+                        )
+                    })
+                    .into_any_element(),
+            );
+        }
+        let selected = slots
+            .iter()
+            .find(|slot| selected_slot.as_deref() == Some(slot.id))
+            .or_else(|| slots.first())
+            .copied();
+        let current_label = selected
+            .map(|slot| {
+                let value = element_color_slot_value(element, slot.id)
+                    .unwrap_or_else(|| "(기본값)".to_string());
+                format!("{}: {value}", slot.label)
+            })
+            .unwrap_or_default();
+        v_flex()
+            .w_full()
+            .gap(px(5.))
+            .child(
+                div()
+                    .text_size(px(9.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c(p.muted))
+                    .child("요소 색상 (토큰 또는 직접 색상)"),
+            )
+            .child(h_flex().flex_wrap().gap(px(4.)).children(chips))
+            .child(
+                div()
+                    .truncate()
+                    .font_family("Cascadia Mono")
+                    .text_size(px(9.))
+                    .text_color(c(p.dim))
+                    .child(current_label),
+            )
+            .child(
+                div()
+                    .rounded(px(7.))
+                    .bg(c(p.panel_alt))
+                    .border_1()
+                    .border_color(c(p.border_soft))
+                    .child(Input::new(&self.editor_element_color_input).cleanable(true)),
+            )
+            .child(
+                h_flex()
+                    .gap(px(4.))
+                    .child(self.editor_action_button_window(
+                        "ed-elcolor-apply".to_string(),
+                        "색상 적용",
+                        true,
+                        cx,
+                        |this, window, cx| this.editor_set_element_color(window, cx),
+                    ))
+                    .child(self.editor_action_button_window(
+                        "ed-elcolor-reset".to_string(),
+                        "기본값",
+                        false,
+                        cx,
+                        |this, window, cx| this.editor_reset_element_color(window, cx),
+                    )),
+            )
+            .into_any_element()
     }
 
     fn editor_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4109,6 +4409,7 @@ impl MomsoryApp {
             }
             _ => {}
         }
+        rows.push(self.editor_element_colors_section(cx));
         let resource_key = self.editor_selected().and_then(|element| match element {
             Element::Image(item) => item.resource.clone(),
             Element::Button(item) => Some(item.resource.clone()),
@@ -12814,6 +13115,16 @@ fn reorder_path_order(order: &[String], dragged: &str, target: &str) -> Option<V
     Some(next)
 }
 
+fn next_color_token_name(colors: &BTreeMap<String, String>) -> String {
+    for index in 1..10_000 {
+        let candidate = format!("color-{index}");
+        if !colors.contains_key(&candidate) {
+            return candidate;
+        }
+    }
+    "color-new".to_string()
+}
+
 fn valid_skin_color(value: &str) -> bool {
     let trimmed = value.trim();
     !trimmed.is_empty() && parse_css_color(trimmed).is_some()
@@ -13057,6 +13368,198 @@ fn rename_resource_refs(elements: &mut [Element], old: &str, new: &str) -> usize
         }
     }
     updated
+}
+
+#[derive(Clone, Copy)]
+struct ElementColorSlot {
+    id: &'static str,
+    label: &'static str,
+}
+
+/// Editable color slots of one element (token or literal CSS color).
+fn element_color_slots(element: &Element) -> Vec<ElementColorSlot> {
+    match element {
+        Element::Image(_) => vec![
+            ElementColorSlot {
+                id: "color",
+                label: "단색",
+            },
+            ElementColorSlot {
+                id: "color_playing",
+                label: "재생 중",
+            },
+            ElementColorSlot {
+                id: "color_paused",
+                label: "일시정지",
+            },
+        ],
+        Element::Text(_) => vec![ElementColorSlot {
+            id: "color",
+            label: "글자 색",
+        }],
+        Element::Slider(_) | Element::SeekBar(_) | Element::Knob(_) => vec![
+            ElementColorSlot {
+                id: "track",
+                label: "트랙",
+            },
+            ElementColorSlot {
+                id: "fill",
+                label: "채움",
+            },
+            ElementColorSlot {
+                id: "thumb",
+                label: "썸",
+            },
+        ],
+        Element::Spectrum(_) => vec![
+            ElementColorSlot {
+                id: "low",
+                label: "저역 색",
+            },
+            ElementColorSlot {
+                id: "high",
+                label: "고역 색",
+            },
+        ],
+        Element::VuMeter(_) => vec![
+            ElementColorSlot {
+                id: "low",
+                label: "저음",
+            },
+            ElementColorSlot {
+                id: "mid",
+                label: "중음",
+            },
+            ElementColorSlot {
+                id: "high",
+                label: "고음",
+            },
+            ElementColorSlot {
+                id: "off",
+                label: "꺼짐",
+            },
+            ElementColorSlot {
+                id: "peak",
+                label: "피크",
+            },
+        ],
+        _ => Vec::new(),
+    }
+}
+
+fn element_color_slot_value(element: &Element, slot: &str) -> Option<String> {
+    match (element, slot) {
+        (Element::Image(item), "color") => item.color.clone(),
+        (Element::Image(item), "color_playing") => item.color_playing.clone(),
+        (Element::Image(item), "color_paused") => item.color_paused.clone(),
+        (Element::Text(item), "color") => item.style.as_ref().and_then(|style| style.color.clone()),
+        (Element::Slider(item) | Element::SeekBar(item) | Element::Knob(item), "track") => item
+            .style
+            .as_ref()
+            .and_then(|style| style.track_color.clone()),
+        (Element::Slider(item) | Element::SeekBar(item) | Element::Knob(item), "fill") => item
+            .style
+            .as_ref()
+            .and_then(|style| style.fill_color.clone()),
+        (Element::Slider(item) | Element::SeekBar(item) | Element::Knob(item), "thumb") => item
+            .style
+            .as_ref()
+            .and_then(|style| style.thumb_color.clone()),
+        (Element::Spectrum(item), "low") => item
+            .style
+            .as_ref()
+            .and_then(|style| style.low_color.clone()),
+        (Element::Spectrum(item), "high") => item
+            .style
+            .as_ref()
+            .and_then(|style| style.high_color.clone()),
+        (Element::VuMeter(item), "low") => item
+            .style
+            .as_ref()
+            .and_then(|style| style.low_color.clone()),
+        (Element::VuMeter(item), "mid") => item
+            .style
+            .as_ref()
+            .and_then(|style| style.mid_color.clone()),
+        (Element::VuMeter(item), "high") => item
+            .style
+            .as_ref()
+            .and_then(|style| style.high_color.clone()),
+        (Element::VuMeter(item), "off") => item
+            .style
+            .as_ref()
+            .and_then(|style| style.off_color.clone()),
+        (Element::VuMeter(item), "peak") => item
+            .style
+            .as_ref()
+            .and_then(|style| style.peak_color.clone()),
+        _ => None,
+    }
+}
+
+fn set_element_color_slot(element: &mut Element, slot: &str, value: Option<String>) -> bool {
+    match (element, slot) {
+        (Element::Image(item), "color") => item.color = value,
+        (Element::Image(item), "color_playing") => item.color_playing = value,
+        (Element::Image(item), "color_paused") => item.color_paused = value,
+        (Element::Text(item), "color") => {
+            if value.is_some() || item.style.is_some() {
+                item.style.get_or_insert_with(Default::default).color = value;
+            }
+        }
+        (
+            Element::Slider(item) | Element::SeekBar(item) | Element::Knob(item),
+            "track" | "fill" | "thumb",
+        ) => {
+            if value.is_some() || item.style.is_some() {
+                let style = item.style.get_or_insert_with(Default::default);
+                match slot {
+                    "track" => style.track_color = value,
+                    "fill" => style.fill_color = value,
+                    _ => style.thumb_color = value,
+                }
+            }
+        }
+        (Element::Spectrum(item), "low" | "high") => {
+            if value.is_some() || item.style.is_some() {
+                let style = item.style.get_or_insert_with(Default::default);
+                if slot == "low" {
+                    style.low_color = value;
+                } else {
+                    style.high_color = value;
+                }
+            }
+        }
+        (Element::VuMeter(item), "low" | "mid" | "high" | "off" | "peak") => {
+            if value.is_some() || item.style.is_some() {
+                let style = item.style.get_or_insert_with(Default::default);
+                match slot {
+                    "low" => style.low_color = value,
+                    "mid" => style.mid_color = value,
+                    "high" => style.high_color = value,
+                    "off" => style.off_color = value,
+                    _ => style.peak_color = value,
+                }
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// Accepts an existing theme token name or a literal CSS color.
+fn normalize_element_color(raw: &str, skin: &SkinModel) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if skin.theme.colors.contains_key(trimmed) {
+        return Some(trimmed.to_string());
+    }
+    if valid_skin_color(trimmed) {
+        return Some(trimmed.to_string());
+    }
+    None
 }
 
 fn unique_element_id(elements: &[Element], prefix: &str) -> String {
@@ -13322,13 +13825,14 @@ mod tests {
         AppearanceScope, AppearanceSettings, EQ_PRESETS, TRACK_COLOR_PRESETS, absolute_rect_for,
         appearance_color_key, appearance_target, clamp_menu_position, color_token_usage_count,
         contains_animator, create_default_element, custom_track_color_luminance, cycle_name,
-        duplicate_element, editor_parent_size, element_type_name, eq_preset_for,
-        explorer_select_arg, find_element, find_element_mut, flatten_editor_elements,
-        format_appearance_size, format_gain, format_param_value, group_reorder_swaps,
-        move_element_in_z, normalize_hex_input, parse_css_color, remove_element,
-        rename_color_token_refs, rename_element, rename_resource_refs, reorder_folder_order,
-        reorder_path_order, replacement_asset_src, resource_key_slug, resource_usage_count,
-        scale_skin_preview, unique_element_id, unique_resource_key, unique_skin_copy_id,
+        duplicate_element, editor_parent_size, element_color_slot_value, element_color_slots,
+        element_type_name, eq_preset_for, explorer_select_arg, find_element, find_element_mut,
+        flatten_editor_elements, format_appearance_size, format_gain, format_param_value,
+        group_reorder_swaps, move_element_in_z, next_color_token_name, normalize_element_color,
+        normalize_hex_input, parse_css_color, remove_element, rename_color_token_refs,
+        rename_element, rename_resource_refs, reorder_folder_order, reorder_path_order,
+        replacement_asset_src, resource_key_slug, resource_usage_count, scale_skin_preview,
+        set_element_color_slot, unique_element_id, unique_resource_key, unique_skin_copy_id,
         unique_skin_copy_name, valid_element_id, valid_skin_color,
     };
     use skin_core::{Element, Skin as SkinModel};
@@ -14045,5 +14549,121 @@ mod tests {
             0
         );
         assert_eq!(rename_resource_refs(&mut skin.elements, "missing", "x"), 0);
+    }
+    #[test]
+    fn element_color_slots_get_set_and_normalize() {
+        let mut skin: SkinModel = serde_json::from_str(
+            r##"{
+                "formatVersion": 1, "id": "elcolor-sample", "name": "ElColor",
+                "size": { "width": 200, "height": 100 },
+                "theme": { "colors": { "accent": "#ff8800" }, "fonts": {} },
+                "elements": [
+                    { "type": "Image", "id": "img", "rect": [0, 0, 20, 20], "color": "accent" },
+                    { "type": "Text", "id": "t", "rect": [0, 0, 50, 20] },
+                    { "type": "Slider", "id": "s", "rect": [0, 30, 80, 12], "bind": "player.volume", "action": "player.setVolume" },
+                    { "type": "Spectrum", "id": "sp", "rect": [0, 50, 80, 20] },
+                    { "type": "VuMeter", "id": "vu", "rect": [0, 70, 80, 10] },
+                    { "type": "Button", "id": "b", "rect": [90, 0, 20, 20], "resource": "x", "action": "player.togglePlay" }
+                ]
+            }"##,
+        )
+        .expect("elcolor skin");
+        let ids = |id: &str| -> Vec<&'static str> {
+            element_color_slots(find_element(&skin.elements, id).expect("element"))
+                .iter()
+                .map(|slot| slot.id)
+                .collect()
+        };
+        assert_eq!(ids("img"), vec!["color", "color_playing", "color_paused"]);
+        assert_eq!(ids("t"), vec!["color"]);
+        assert_eq!(ids("s"), vec!["track", "fill", "thumb"]);
+        assert_eq!(ids("sp"), vec!["low", "high"]);
+        assert_eq!(ids("vu"), vec!["low", "mid", "high", "off", "peak"]);
+        assert!(ids("b").is_empty());
+
+        if let Some(element) = find_element_mut(&mut skin.elements, "img") {
+            assert_eq!(
+                element_color_slot_value(element, "color"),
+                Some("accent".to_string())
+            );
+            assert!(set_element_color_slot(
+                element,
+                "color_playing",
+                Some("#22cc88".into())
+            ));
+            assert!(set_element_color_slot(element, "color", None));
+            assert_eq!(element_color_slot_value(element, "color"), None);
+            assert_eq!(
+                element_color_slot_value(element, "color_playing"),
+                Some("#22cc88".to_string())
+            );
+            assert!(!set_element_color_slot(
+                element,
+                "missing",
+                Some("x".into())
+            ));
+        }
+        // Optional style objects are created on demand.
+        if let Some(element) = find_element_mut(&mut skin.elements, "s") {
+            assert_eq!(element_color_slot_value(element, "fill"), None);
+            assert!(set_element_color_slot(
+                element,
+                "fill",
+                Some("accent".into())
+            ));
+            assert_eq!(
+                element_color_slot_value(element, "fill"),
+                Some("accent".to_string())
+            );
+            assert!(set_element_color_slot(element, "fill", None));
+            assert_eq!(element_color_slot_value(element, "fill"), None);
+        }
+        if let Some(element) = find_element_mut(&mut skin.elements, "vu") {
+            assert!(set_element_color_slot(
+                element,
+                "peak",
+                Some("#ff66cc".into())
+            ));
+            assert_eq!(
+                element_color_slot_value(element, "peak"),
+                Some("#ff66cc".to_string())
+            );
+        }
+        if let Some(element) = find_element_mut(&mut skin.elements, "t") {
+            assert!(set_element_color_slot(
+                element,
+                "color",
+                Some("accent".into())
+            ));
+            assert_eq!(
+                element_color_slot_value(element, "color"),
+                Some("accent".to_string())
+            );
+        }
+        // Input normalization accepts existing tokens or literal CSS colors.
+        assert_eq!(
+            normalize_element_color(" accent ", &skin),
+            Some("accent".to_string())
+        );
+        assert_eq!(
+            normalize_element_color("#22CC88", &skin),
+            Some("#22CC88".to_string())
+        );
+        assert_eq!(
+            normalize_element_color("rgb(1, 2, 3)", &skin),
+            Some("rgb(1, 2, 3)".to_string())
+        );
+        assert_eq!(normalize_element_color("missing-token", &skin), None);
+        assert_eq!(normalize_element_color("", &skin), None);
+    }
+    #[test]
+    fn next_color_token_name_picks_first_free_color_slot() {
+        let mut colors = std::collections::BTreeMap::new();
+        assert_eq!(next_color_token_name(&colors), "color-1");
+        colors.insert("color-1".to_string(), "#111111".to_string());
+        colors.insert("color-2".to_string(), "#222222".to_string());
+        assert_eq!(next_color_token_name(&colors), "color-3");
+        colors.remove("color-1");
+        assert_eq!(next_color_token_name(&colors), "color-1");
     }
 }
