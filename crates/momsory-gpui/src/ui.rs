@@ -2513,7 +2513,9 @@ impl MomsoryApp {
         self.update_state.install_error = None;
         self.update_state.staged = None;
         let version = info.version.clone();
+        let announced_version = info.version.clone();
         let url = info.url.clone();
+        let require_signed_version = updater::require_signed_version();
         let task = cx.background_executor().spawn(async move {
             let progress = progress_shared.clone();
             let result = updater::download_installer(
@@ -2521,6 +2523,8 @@ impl MomsoryApp {
                 &path,
                 &signature,
                 &pubkey,
+                &announced_version,
+                require_signed_version,
                 &mut move |downloaded, total| {
                     if let Ok(mut guard) = progress.lock() {
                         *guard = Some((downloaded, total));

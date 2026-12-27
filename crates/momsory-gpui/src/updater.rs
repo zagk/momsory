@@ -25,8 +25,10 @@
 //! verified against the embedded Tauri minisign public key (or
 //! `MOMSORY_UPDATER_PUBKEY` for local testing) before it is moved into place;
 //! a verified installer is launched detached with `/P /UPDATE` (NSIS passive
-//! update, mirroring tauri-plugin-updater) and the app exits. Tauri's signed
-//! version binding in the trusted comment is not enforced here yet.
+//! update, mirroring tauri-plugin-updater) and the app exits. The signature's
+//! trusted comment is also checked for Tauri's `version:` field and must match
+//! the manifest version when present (`MOMSORY_UPDATER_REQUIRE_SIGNED_VERSION`
+//! turns a missing field into an error, like `require_signed_version`).
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -43,6 +45,10 @@ pub const ENDPOINT_ENV: &str = "MOMSORY_UPDATER_ENDPOINT";
 /// Environment variable overriding the minisign public key (base64 of the
 /// `.pub` file, same format as the Tauri config value). Mainly for tests.
 pub const PUBKEY_ENV: &str = "MOMSORY_UPDATER_PUBKEY";
+/// Environment variable mirroring Tauri's `require_signed_version` updater
+/// option (`1`/`true` rejects signatures whose trusted comment carries no
+/// `version:` field).
+pub const REQUIRE_SIGNED_VERSION_ENV: &str = "MOMSORY_UPDATER_REQUIRE_SIGNED_VERSION";
 /// Default manifest URL (same as `src-tauri/tauri.conf.json`).
 pub const DEFAULT_ENDPOINT: &str =
     "https://github.com/zagk/momsory/releases/latest/download/latest.json";
@@ -233,13 +239,64 @@ fn decode_base64_text(encoded: &str) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| "base64 내용이 UTF-8 텍스트가 아닙니다".to_string())
 }
 
+/// Whether signatures without a `version:` trusted-comment field are rejected
+/// (`MOMSORY_UPDATER_REQUIRE_SIGNED_VERSION=1|true|yes`), mirroring Tauri's
+/// `require_signed_version` option (default off for older signatures).
+pub fn require_signed_version() -> bool {
+    std::env::var(REQUIRE_SIGNED_VERSION_ENV)
+        .ok()
+        .map(|value| value.trim().to_ascii_lowercase())
+        .is_some_and(|value| matches!(value.as_str(), "1" | "true" | "yes" | "on"))
+}
+
+/// Reads the `version` field out of a signature's trusted comment, which the
+/// Tauri CLI writes as tab-separated `key:value` pairs, e.g.
+/// `timestamp:1700000000\tfile:app.exe\tversion:1.2.3`.
+pub fn signed_version(trusted_comment: &str) -> Option<&str> {
+    trusted_comment
+        .split('\t')
+        .find_map(|field| field.strip_prefix("version:"))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+fn normalized_version(version: &str) -> &str {
+    version.trim().trim_start_matches(['v', 'V'])
+}
+
+/// Mirrors `verify_signed_version` from tauri-plugin-updater: when the
+/// signature's trusted comment records a version it must equal the announced
+/// manifest version (leading `v` ignored); older signatures without one are
+/// accepted unless `require_signed_version` is set.
+pub fn verify_signed_version(
+    trusted_comment: &str,
+    announced_version: &str,
+    require_signed_version: bool,
+) -> Result<(), String> {
+    let Some(signed) = signed_version(trusted_comment) else {
+        return if require_signed_version {
+            Err("업데이트 서명에 버전 정보(version:)가 없습니다".to_string())
+        } else {
+            Ok(())
+        };
+    };
+    if normalized_version(signed) == normalized_version(announced_version) {
+        Ok(())
+    } else {
+        Err(format!(
+            "서명된 버전({signed})이 매니페스트 버전({announced_version})과 다릅니다"
+        ))
+    }
+}
+
 /// Verifies `data` against a base64-wrapped minisign `.sig` and `.pub`
-/// (Ed25519 / pre-hashed, legacy signatures accepted like tauri-plugin-updater).
-pub fn verify_minisign(
+/// (Ed25519 / pre-hashed, legacy signatures accepted like tauri-plugin-updater)
+/// and returns the signature's trusted comment for version binding.
+fn verify_minisign_signature(
     data: &[u8],
     release_signature_b64: &str,
     pubkey_b64: &str,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let pub_text = decode_base64_text(pubkey_b64)?;
     let public_key = PublicKey::decode(&pub_text)
         .map_err(|error| format!("업데이트 공개 키 파싱 실패: {error}"))?;
@@ -248,7 +305,21 @@ pub fn verify_minisign(
         .map_err(|error| format!("업데이트 서명 파싱 실패: {error}"))?;
     public_key
         .verify(data, &signature, true)
-        .map_err(|error| format!("업데이트 서명 검증 실패: {error}"))
+        .map_err(|error| format!("업데이트 서명 검증 실패: {error}"))?;
+    Ok(signature.trusted_comment().to_string())
+}
+
+/// Full updater verification: minisign signature, then signed-version binding
+/// against `announced_version` (the manifest version).
+pub fn verify_update_signature(
+    data: &[u8],
+    release_signature_b64: &str,
+    pubkey_b64: &str,
+    announced_version: &str,
+    require_signed_version: bool,
+) -> Result<(), String> {
+    let trusted_comment = verify_minisign_signature(data, release_signature_b64, pubkey_b64)?;
+    verify_signed_version(&trusted_comment, announced_version, require_signed_version)
 }
 
 fn sanitize_file_component(value: &str) -> String {
@@ -315,13 +386,15 @@ pub fn launch_installer(path: &Path) -> Result<u32, String> {
 }
 
 /// Downloads `url` to `dest` (via a `.part` file), verifies it against the
-/// manifest's minisign signature and only then moves it into place. Returns
-/// the verified installer size in bytes.
+/// manifest's minisign signature and signed version (`announced_version`),
+/// and only then moves it into place. Returns the verified installer size.
 pub fn download_installer(
     url: &str,
     dest: &Path,
     signature_b64: &str,
     pubkey_b64: &str,
+    announced_version: &str,
+    require_signed_version: bool,
     on_progress: &mut dyn FnMut(u64, Option<u64>),
 ) -> Result<u64, String> {
     if !valid_http_url(url) {
@@ -355,7 +428,13 @@ pub fn download_installer(
             return Err(format!("내려받은 설치 파일을 읽을 수 없습니다: {error}"));
         }
     };
-    if let Err(error) = verify_minisign(&bytes, signature_b64, pubkey_b64) {
+    if let Err(error) = verify_update_signature(
+        &bytes,
+        signature_b64,
+        pubkey_b64,
+        announced_version,
+        require_signed_version,
+    ) {
         let _ = std::fs::remove_file(&part);
         return Err(error);
     }
@@ -829,8 +908,11 @@ mod tests {
     #[test]
     fn minisign_verification_accepts_valid_and_rejects_tampered() {
         let (pubkey, signature) = test_pubkey_and_signature();
-        assert!(super::verify_minisign(b"test", &signature, &pubkey).is_ok());
-        let error = super::verify_minisign(b"test!", &signature, &pubkey).unwrap_err();
+        let verify = |data: &[u8], signature: &str, pubkey: &str| {
+            super::verify_update_signature(data, signature, pubkey, "1.0.0", false)
+        };
+        assert!(verify(b"test", &signature, &pubkey).is_ok());
+        let error = verify(b"test!", &signature, &pubkey).unwrap_err();
         assert!(error.contains("서명"), "unexpected error: {error}");
         let (other_pubkey, _) = {
             let pub_text = "untrusted comment: minisign public key: OTHER\nRWRa7Xpp6Twbu5buj02cEspHetd/jEwd2FwK0hRiV0wmCyYOxwVZWmZN\n";
@@ -839,15 +921,62 @@ mod tests {
                 String::new(),
             )
         };
-        assert!(super::verify_minisign(b"test", &signature, &other_pubkey).is_err());
-        assert!(super::verify_minisign(b"test", "not-base64!!", &pubkey).is_err());
-        assert!(super::verify_minisign(b"test", &signature, "not-base64!!").is_err());
+        assert!(verify(b"test", &signature, &other_pubkey).is_err());
+        assert!(verify(b"test", "not-base64!!", &pubkey).is_err());
+        assert!(verify(b"test", &signature, "not-base64!!").is_err());
 
         // The embedded Tauri public key from tauri.conf.json parses as a
         // valid minisign public key.
         let embedded = super::decode_base64_text(super::DEFAULT_PUBKEY_B64).expect("base64");
         assert!(embedded.starts_with("untrusted comment: minisign public key"));
         assert!(minisign_verify::PublicKey::decode(&embedded).is_ok());
+    }
+
+    #[test]
+    fn signed_version_binding_mirrors_tauri_rules() {
+        use super::{signed_version, verify_signed_version, verify_update_signature};
+        let with_version = "timestamp:1700000000\tfile:app.exe\tversion:1.2.3";
+        assert_eq!(signed_version(with_version), Some("1.2.3"));
+        assert_eq!(signed_version("timestamp:1\tfile:a"), None);
+        assert_eq!(signed_version("timestamp:1\tversion:  "), None);
+        // Matching versions accept an optional leading v on either side.
+        assert!(verify_signed_version(with_version, "1.2.3", true).is_ok());
+        assert!(verify_signed_version(with_version, "v1.2.3", true).is_ok());
+        assert!(verify_signed_version("version:v1.2.3", "1.2.3", true).is_ok());
+        // Mismatch is always rejected, even when the field is optional.
+        let mismatch = verify_signed_version(with_version, "1.2.4", false).unwrap_err();
+        assert!(mismatch.contains("서명된 버전"), "{mismatch}");
+        assert!(verify_signed_version(with_version, "1.2.4", true).is_err());
+        // Missing field: allowed by default, rejected when required (Tauri option).
+        assert!(verify_signed_version("timestamp:1\tfile:test", "1.0.0", false).is_ok());
+        let missing = verify_signed_version("timestamp:1\tfile:test", "1.0.0", true).unwrap_err();
+        assert!(missing.contains("버전 정보"), "{missing}");
+
+        // The fixed minisign test vector carries no `version:` field, so its
+        // signature is accepted in optional mode and rejected in strict mode.
+        let (pubkey, signature) = test_pubkey_and_signature();
+        assert!(verify_update_signature(b"test", &signature, &pubkey, "1.0.0", false).is_ok());
+        let strict =
+            verify_update_signature(b"test", &signature, &pubkey, "1.0.0", true).unwrap_err();
+        assert!(strict.contains("버전 정보"), "{strict}");
+        // Tampered data still fails before the version check.
+        let tampered =
+            verify_update_signature(b"test!", &signature, &pubkey, "1.0.0", false).unwrap_err();
+        assert!(tampered.contains("서명"), "{tampered}");
+
+        let previous = std::env::var(super::REQUIRE_SIGNED_VERSION_ENV).ok();
+        unsafe {
+            std::env::remove_var(super::REQUIRE_SIGNED_VERSION_ENV);
+            assert!(!super::require_signed_version());
+            std::env::set_var(super::REQUIRE_SIGNED_VERSION_ENV, " TRUE ");
+            assert!(super::require_signed_version());
+            std::env::set_var(super::REQUIRE_SIGNED_VERSION_ENV, "0");
+            assert!(!super::require_signed_version());
+            match previous {
+                Some(previous) => std::env::set_var(super::REQUIRE_SIGNED_VERSION_ENV, previous),
+                None => std::env::remove_var(super::REQUIRE_SIGNED_VERSION_ENV),
+            }
+        }
     }
 
     #[test]
@@ -935,6 +1064,8 @@ mod tests {
             &dest,
             &signature,
             &pubkey,
+            "9.9.9",
+            false,
             &mut |downloaded, total| progress.push((downloaded, total)),
         )
         .expect("valid signed installer downloads");
@@ -958,6 +1089,8 @@ mod tests {
             &bad_dest,
             &signature,
             &pubkey,
+            "9.9.9",
+            false,
             &mut |_, _| {},
         )
         .unwrap_err();
@@ -973,6 +1106,8 @@ mod tests {
                 &missing_sig_dest,
                 "",
                 &pubkey,
+                "9.9.9",
+                false,
                 &mut |_, _| {},
             )
             .err()
@@ -985,6 +1120,8 @@ mod tests {
                 &missing_sig_dest,
                 &signature,
                 &pubkey,
+                "9.9.9",
+                false,
                 &mut |_, _| {},
             )
             .err()
@@ -997,6 +1134,8 @@ mod tests {
             &big_dest,
             &signature,
             &pubkey,
+            "9.9.9",
+            false,
             &mut |_, _| {},
         )
         .unwrap_err();

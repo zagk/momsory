@@ -287,14 +287,21 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `MOMSORY_UPDATER_PUBKEY` overrides the key for local testing) are
     base64-wrapped minisign documents: the installer bytes are verified with
     `minisign-verify` (Ed25519 / pre-hashed, legacy accepted, like
-    `tauri-plugin-updater`). A bad/missing signature deletes the `.part` file,
+    `tauri-plugin-updater`). After the signature check the signature's trusted
+    comment is inspected for the Tauri CLI's tab-separated `version:` field
+    (`timestamp:…\tfile:…\tversion:1.2.3`): when present it must equal the
+    manifest version (leading `v` ignored, mismatch →
+    `서명된 버전(…)이 매니페스트 버전(…)과 다릅니다`); older signatures without
+    the field are accepted by default and rejected when
+    `MOMSORY_UPDATER_REQUIRE_SIGNED_VERSION=1|true|yes`, mirroring Tauri's
+    `require_signed_version` option. A bad/missing signature deletes the `.part` file,
     shows `업데이트 설치 준비 실패: …` and offers `다시 다운로드`; success
     moves the file into place and shows `minisign 서명 검증 완료 · vX · size ·
     path` with a `설치 시작` button. `설치 시작` spawns the verified installer
     detached with `/P /UPDATE` (passive NSIS + update mode, mirroring Tauri),
-    sets the quitting flag and exits the app. Not enforced yet: Tauri's signed
-    version in the trusted comment (rollback binding) and E2E execution of a
-    real NSIS installer.
+    sets the quitting flag and exits the app. Signed-version binding in the
+    trusted comment is checked (see above); E2E execution of a real NSIS
+    installer is not automated.
   - Verified with Win32 automation: folder picker opens, Esc cancels cleanly,
     pasting `music-extra` + Enter twice adds the folder (6 tracks / 2 sources,
     new sidebar folder); update check against a local manifest server shows
@@ -643,10 +650,11 @@ cover-heavy libraries.
   abandoned rather than killed: a pathological script that never yields to
   Boa's loop limit keeps its thread alive until the process exits (it no
   longer blocks the UI or the built-in bars)
-- Updater extras: minisign signed-version binding (rollback protection from
-  the trusted comment), resumable downloads and a real NSIS end-to-end run
-  (launch is argument-tested only). SMTC hardware-key handling is exercised by
-  the OS only (see the SMTC section)
+- Updater extras: resumable downloads and a real NSIS end-to-end run (launch
+  is argument-tested only). Signed-version binding is implemented, but
+  `MOMSORY_UPDATER_REQUIRE_SIGNED_VERSION` defaults to off for older
+  signatures. SMTC hardware-key handling is exercised by the OS only (see the
+  SMTC section)
 - GitHub Pages remote theme gallery: the **prototype is implemented** (below),
   but the `momsory-themes` repository / GitHub Pages `index.json` is not
   published yet, so the default URL is a placeholder and the gallery is tested
@@ -812,6 +820,5 @@ permissions and screenshots before install.
 1. Publish the `momsory-themes` (with `preview` colors) and
    `momsory-plugins` GitHub Pages indexes and point the gallery/market default
    URLs at them; add minisign signatures for plugin packages.
-2. Updater hardening (signed-version binding, resumable downloads, real
-   installer E2E).
+2. Resumable update downloads and a real NSIS installer E2E run.
 3. Theme font tokens / font mixing.
