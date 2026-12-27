@@ -39,6 +39,7 @@ use crate::skin_render::{
     text_align_of,
 };
 use crate::tray::{TrayAction, TrayClient, TrayHandle};
+use crate::updater::{self, UpdateInfo};
 use crate::visualizer::{
     DESIGN_HEIGHT, DESIGN_WIDTH, VisualizerCommand, VisualizerFrame, VisualizerWorker,
     WORKER_FRAME_TIMEOUT, paint_visualizer,
@@ -127,6 +128,14 @@ struct RemoteGalleryState {
     loading: bool,
     installing: Option<String>,
     status: Option<String>,
+    error: Option<String>,
+}
+
+#[derive(Default)]
+struct UpdateState {
+    loading: bool,
+    checked: bool,
+    info: Option<UpdateInfo>,
     error: Option<String>,
 }
 
@@ -337,6 +346,7 @@ pub struct MomsoryApp {
     theme_confirm_delete: Option<String>,
     themes_dir: PathBuf,
     remote_gallery: RemoteGalleryState,
+    update_state: UpdateState,
     flags: Arc<UiShellFlags>,
     tray: Option<TrayHandle>,
     tray_tooltip: String,
@@ -811,6 +821,7 @@ impl MomsoryApp {
             collapsed_queue: BTreeSet::new(),
             themes,
             remote_gallery,
+            update_state: UpdateState::default(),
             flags,
             tray: None,
             tray_tooltip: "momsory".to_string(),
@@ -1846,6 +1857,258 @@ impl MomsoryApp {
                 self.remote_gallery.error = Some(error.clone());
                 self.notice = Some(format!("원격 테마 받기 실패: {id}: {error}"));
             }
+        }
+        cx.notify();
+    }
+
+    /// Runs GPUI's native open dialog (`IFileOpenDialog` via the platform)
+    /// and forwards the picked paths (if any) back on the UI thread.
+    fn prompt_paths(
+        &mut self,
+        window: &mut Window,
+        options: PathPromptOptions,
+        cx: &mut Context<Self>,
+        on_picked: impl FnOnce(&mut Self, Vec<PathBuf>, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let receiver = cx.prompt_for_paths(options);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = receiver.await;
+            let _ = this.update_in(cx, |app, window, cx| match result {
+                Ok(Ok(Some(paths))) if !paths.is_empty() => on_picked(app, paths, window, cx),
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => {
+                    app.notice = Some(format!("파일 대화상자 오류: {error}"));
+                    cx.notify();
+                }
+                Err(_) => {
+                    app.notice = Some("파일 대화상자가 취소되었습니다".to_string());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Native multi-folder picker for Options → 음악 폴더.
+    fn options_browse_sources(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.prompt_paths(
+            window,
+            PathPromptOptions {
+                files: false,
+                directories: true,
+                multiple: true,
+                prompt: Some("음악 폴더 선택".into()),
+            },
+            cx,
+            |app, paths, window, cx| {
+                let paths: Vec<String> = paths
+                    .iter()
+                    .map(|path| path.to_string_lossy().to_string())
+                    .collect();
+                app.add_music_paths(paths, window, cx);
+            },
+        );
+    }
+
+    /// Adds one or more music folders/files to the core and refreshes the UI.
+    fn add_music_paths(&mut self, paths: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            self.notice = Some("추가할 음악 폴더가 없습니다".to_string());
+            cx.notify();
+            return;
+        }
+        match self.core.add_paths(&paths) {
+            Ok(tracks) => {
+                self.notice = Some(if paths.len() == 1 {
+                    format!("음악 폴더 추가: {}곡 불러옴", tracks.len())
+                } else {
+                    format!(
+                        "음악 폴더 {}개 추가: {}곡 불러옴",
+                        paths.len(),
+                        tracks.len()
+                    )
+                });
+                self.options_source_input
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+                self.after_core_change(window, cx);
+            }
+            Err(error) => {
+                self.notice = Some(error);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Native image picker that fills the Skin Maker "리소스 교체" input and
+    /// applies it immediately.
+    fn editor_browse_resource_replace(
+        &mut self,
+        resource_key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = resource_key.to_string();
+        self.prompt_paths(
+            window,
+            PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("교체할 이미지 파일 선택".into()),
+            },
+            cx,
+            move |app, paths, window, cx| {
+                let Some(path) = paths.first() else {
+                    return;
+                };
+                let text = path.to_string_lossy().to_string();
+                app.editor_resource_path_input
+                    .update(cx, |input, cx| input.set_value(text, window, cx));
+                app.editor_replace_resource(&key, cx);
+            },
+        );
+    }
+
+    /// Native image picker that fills the Skin Maker "리소스 추가" input and
+    /// adds the image immediately.
+    fn editor_browse_resource_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.prompt_paths(
+            window,
+            PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("추가할 이미지 파일 선택".into()),
+            },
+            cx,
+            |app, paths, window, cx| {
+                let Some(path) = paths.first() else {
+                    return;
+                };
+                let text = path.to_string_lossy().to_string();
+                app.editor_new_resource_input
+                    .update(cx, |input, cx| input.set_value(text, window, cx));
+                app.editor_add_resource(window, cx);
+            },
+        );
+    }
+
+    /// Native "save as" dialog for the queue M3U export.
+    fn m3u_browse_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.m3u_input.read(cx).value().trim().to_string();
+        let current_path = std::path::Path::new(&current);
+        let directory = current_path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty() && parent.is_dir())
+            .map(std::path::Path::to_path_buf)
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let suggested = current_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .unwrap_or("momsory.m3u")
+            .to_string();
+        let receiver = cx.prompt_for_new_path(&directory, Some(&suggested));
+        cx.spawn_in(window, async move |this, cx| {
+            let result = receiver.await;
+            let _ = this.update_in(cx, |app, window, cx| match result {
+                Ok(Ok(Some(path))) => {
+                    let text = path.to_string_lossy().to_string();
+                    app.m3u_input
+                        .update(cx, |input, cx| input.set_value(text, window, cx));
+                    app.export_queue_m3u(cx);
+                }
+                Ok(Ok(None)) => {}
+                Ok(Err(error)) => {
+                    app.notice = Some(format!("저장 대화상자 오류: {error}"));
+                    cx.notify();
+                }
+                Err(_) => {
+                    app.notice = Some("저장 대화상자가 취소되었습니다".to_string());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Native file picker for the queue M3U import.
+    fn m3u_browse_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.prompt_paths(
+            window,
+            PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("M3U 파일 열기".into()),
+            },
+            cx,
+            |app, paths, window, cx| {
+                let Some(path) = paths.first() else {
+                    return;
+                };
+                let text = path.to_string_lossy().to_string();
+                app.m3u_input
+                    .update(cx, |input, cx| input.set_value(text, window, cx));
+                app.import_queue_m3u(window, cx);
+            },
+        );
+    }
+
+    /// Checks the updater manifest on the background executor.
+    fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        if self.update_state.loading {
+            return;
+        }
+        self.update_state.loading = true;
+        self.update_state.error = None;
+        let endpoint = updater::resolve_endpoint();
+        let target = updater::platform_key();
+        let task = cx
+            .background_executor()
+            .spawn(async move { updater::check_update_from(&endpoint, target) });
+        cx.spawn(async move |this, cx| {
+            let outcome = task.await;
+            let _ = this.update(cx, |app, cx| app.finish_update_check(outcome, cx));
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn finish_update_check(
+        &mut self,
+        outcome: Result<Option<UpdateInfo>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_state.loading = false;
+        self.update_state.checked = true;
+        match outcome {
+            Ok(info) => {
+                self.update_state.error = None;
+                self.notice = Some(match info.as_ref() {
+                    Some(info) => format!(
+                        "업데이트 발견: v{} (현재 v{})",
+                        info.version, info.current_version
+                    ),
+                    None => format!("최신 버전입니다: v{}", updater::CURRENT_VERSION),
+                });
+                self.update_state.info = info;
+            }
+            Err(error) => {
+                self.update_state.info = None;
+                self.update_state.error = Some(error.clone());
+                self.notice = Some(format!("업데이트 확인 실패: {error}"));
+            }
+        }
+        cx.notify();
+    }
+
+    fn open_update_url(&mut self, url: String, cx: &mut Context<Self>) {
+        if updater::open_url(&url) {
+            self.notice = Some(format!("브라우저에서 설치 파일 URL을 열었습니다: {url}"));
+        } else {
+            self.notice = Some(format!("URL을 열 수 없습니다: {url}"));
         }
         cx.notify();
     }
@@ -3589,6 +3852,13 @@ impl MomsoryApp {
                             .child(Input::new(&self.editor_new_resource_input).cleanable(true)),
                     )
                     .child(self.editor_action_button_window(
+                        "ed-resource-browse-add".to_string(),
+                        "파일 선택…",
+                        false,
+                        cx,
+                        |this, window, cx| this.editor_browse_resource_add(window, cx),
+                    ))
+                    .child(self.editor_action_button_window(
                         "ed-resource-add".to_string(),
                         "추가",
                         false,
@@ -5325,6 +5595,7 @@ impl MomsoryApp {
                 .map(|resource| resource.src.clone())
                 .unwrap_or_default();
             let key_click = key.clone();
+            let key_browse = key.clone();
             rows.push(
                 v_flex()
                     .gap(px(3.))
@@ -5354,6 +5625,15 @@ impl MomsoryApp {
                         false,
                         cx,
                         move |this, cx| this.editor_replace_resource(&key_click, cx),
+                    ))
+                    .child(self.editor_action_button_window(
+                        "ed-resource-browse".to_string(),
+                        "파일 선택…",
+                        false,
+                        cx,
+                        move |this, window, cx| {
+                            this.editor_browse_resource_replace(&key_browse, window, cx)
+                        },
                     ))
                     .into_any_element(),
             );
@@ -5929,18 +6209,7 @@ impl MomsoryApp {
             cx.notify();
             return;
         }
-        match self.core.add_paths(&[path]) {
-            Ok(tracks) => {
-                self.notice = Some(format!("음악 폴더 추가: {}곡 불러옴", tracks.len()));
-                self.options_source_input
-                    .update(cx, |input, cx| input.set_value("", window, cx));
-                self.after_core_change(window, cx);
-            }
-            Err(error) => {
-                self.notice = Some(error);
-                cx.notify();
-            }
-        }
+        self.add_music_paths(vec![path], window, cx);
     }
 
     fn options_remove_source(&mut self, source: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -6520,6 +6789,124 @@ impl MomsoryApp {
             .into_any_element()
     }
 
+    /// Options → 업데이트: checks the Tauri static updater manifest (same
+    /// endpoint as the Tauri app, `MOMSORY_UPDATER_ENDPOINT` overrides it) and
+    /// offers to open the installer URL; no installer download/verification.
+    fn options_update_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = *self.palette();
+        let state = &self.update_state;
+        let mut status = v_flex().flex_1().min_w(px(0.)).gap(px(3.));
+        if let Some(error) = state.error.as_ref() {
+            status = status.child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(c(p.accent_alt))
+                    .child(format!("업데이트 확인 실패: {error}")),
+            );
+        } else if state.loading {
+            status = status.child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(c(p.muted))
+                    .child("업데이트 매니페스트를 확인하는 중…"),
+            );
+        } else if let Some(info) = state.info.as_ref() {
+            status = status.child(
+                div()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c(p.accent))
+                    .child(format!(
+                        "새 버전 v{} 사용 가능 (현재 v{})",
+                        info.version, info.current_version
+                    )),
+            );
+            if !info.notes.is_empty() {
+                status = status.child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(c(p.muted))
+                        .child(info.notes.clone()),
+                );
+            }
+            if !info.pub_date.is_empty() {
+                status = status.child(
+                    div()
+                        .text_size(px(9.5))
+                        .text_color(c(p.dim))
+                        .child(format!("게시: {}", info.pub_date)),
+                );
+            }
+        } else if state.checked {
+            status = status.child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(c(p.muted))
+                    .child(format!(
+                        "최신 버전을 사용 중입니다: v{}",
+                        updater::CURRENT_VERSION
+                    )),
+            );
+        } else {
+            status = status.child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(c(p.muted))
+                    .child(format!(
+                        "현재 버전 v{} · GitHub Releases의 최신 매니페스트와 비교합니다",
+                        updater::CURRENT_VERSION
+                    )),
+            );
+        }
+        let mut row = h_flex()
+            .w_full()
+            .gap(px(8.))
+            .items_center()
+            .child(status)
+            .child(
+                Button::new("options-update-check")
+                    .secondary()
+                    .compact()
+                    .icon(IconName::RefreshCw)
+                    .loading(state.loading)
+                    .label(if state.loading {
+                        "확인 중…"
+                    } else {
+                        "업데이트 확인"
+                    })
+                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                        this.check_for_updates(cx);
+                    })),
+            );
+        if let Some(info) = state.info.as_ref() {
+            let url = info.url.clone();
+            row = row.child(
+                Button::new("options-update-open")
+                    .primary()
+                    .compact()
+                    .label("설치 파일 열기")
+                    .tooltip("기본 브라우저에서 최신 릴리스의 설치 파일 URL을 엽니다")
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        this.open_update_url(url.clone(), cx);
+                    })),
+            );
+        }
+        let hint = format!(
+            "매니페스트: {} · 환경 변수 {} 로 변경 · 프로토타입은 설치 파일을 직접 내려받거나 서명을 검증하지 않고 브라우저로 안내합니다",
+            updater::resolve_endpoint(),
+            updater::ENDPOINT_ENV
+        );
+        let children = vec![
+            row.into_any_element(),
+            div()
+                .text_size(px(9.5))
+                .text_color(c(p.dim))
+                .child(hint)
+                .into_any_element(),
+        ];
+        self.options_section("업데이트", None, children)
+    }
+
     fn render_options(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = *self.palette();
         let mut body: Vec<AnyElement> = Vec::new();
@@ -6539,6 +6926,13 @@ impl MomsoryApp {
                         .bg(c(p.panel))
                         .child(Input::new(&self.options_source_input).cleanable(true)),
                 )
+                .child(self.editor_action_button_window(
+                    "opt-source-browse".to_string(),
+                    "폴더 선택…",
+                    false,
+                    cx,
+                    |this, window, cx| this.options_browse_sources(window, cx),
+                ))
                 .child(self.editor_action_button_window(
                     "opt-source-add".to_string(),
                     "경로 추가",
@@ -6844,6 +7238,7 @@ impl MomsoryApp {
                 .into_any_element(),
         ];
         body.push(self.options_section("플러그인 · 테마", None, shortcuts));
+        body.push(self.options_update_section(cx));
         body.push(
             div()
                 .text_size(px(10.))
@@ -11447,6 +11842,7 @@ impl MomsoryApp {
                     )
                     .child(
                         h_flex()
+                            .flex_wrap()
                             .gap(px(6.))
                             .child(self.editor_action_button(
                                 "m3u-export".to_string(),
@@ -11456,11 +11852,25 @@ impl MomsoryApp {
                                 |this, cx| this.export_queue_m3u(cx),
                             ))
                             .child(self.editor_action_button_window(
+                                "m3u-browse-save".to_string(),
+                                "저장 위치…",
+                                false,
+                                cx,
+                                |this, window, cx| this.m3u_browse_export(window, cx),
+                            ))
+                            .child(self.editor_action_button_window(
                                 "m3u-import".to_string(),
                                 "M3U 열기",
                                 false,
                                 cx,
                                 |this, window, cx| this.import_queue_m3u(window, cx),
+                            ))
+                            .child(self.editor_action_button_window(
+                                "m3u-browse-open".to_string(),
+                                "파일 찾기…",
+                                false,
+                                cx,
+                                |this, window, cx| this.m3u_browse_import(window, cx),
                             )),
                     ),
             )

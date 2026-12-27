@@ -252,6 +252,39 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     play state, the balloon is shown only for the first hide (Windows may
     silence notifications via Focus Assist / notification settings), and the
     single-instance mutex is per config folder rather than per user session
+- **Native dialogs and update check** (`updater.rs` + GPUI platform prompts):
+  - **음악 폴더** in Options has a `폴더 선택…` button that opens GPUI's
+    native folder picker (`prompt_for_paths` with `directories: true,
+    multiple: true` → Windows `IFileOpenDialog` owned by the window) and adds
+    every picked folder through the same `AppCore::add_paths` path as the
+    text input (clears the input, refreshes library/sources, toast
+    `음악 폴더 추가: N곡 불러옴`).
+  - **Skin Maker** `리소스 추가` and `리소스 교체 (로컬 이미지 파일)` each have a
+    `파일 선택…` button (`prompt_for_paths` with `files: true`) that fills the
+    existing path input and immediately runs the same add/replace logic (no
+    new code path for validation or undo).
+  - **Queue M3U menu**: `저장 위치…` opens the native save dialog
+    (`prompt_for_new_path`, suggested `momsory.m3u` in the current folder) and
+    exports there; `파일 찾기…` opens the native file picker and imports the
+    chosen `.m3u`. The editable path input and quick `M3U 저장`/`M3U 열기`
+    buttons remain.
+  - **Options → 업데이트**: `업데이트 확인` fetches the Tauri static updater
+    manifest (same default
+    `https://github.com/zagk/momsory/releases/latest/download/latest.json`;
+    `MOMSORY_UPDATER_ENDPOINT` overrides with a comma-separated list like the
+    Tauri plugin) on the background executor via WinHTTP (128 KiB cap),
+    validates `version` / platform entry / installer URL, compares versions
+    numerically (`0.1.10` > `0.1.9`, leading `v`, `-pre` ignored) with
+    `CARGO_PKG_VERSION` and shows either `최신 버전을 사용 중입니다: vX`, the
+    new version + `notes` + `pub_date` and a `설치 파일 열기` button (opens the
+    installer URL in the default browser with `ShellExecuteW`, http/https
+    only), or a red error row. The prototype intentionally does not download
+    or minisign-verify the installer itself; the Tauri build keeps that flow.
+  - Verified with Win32 automation: folder picker opens, Esc cancels cleanly,
+    pasting `music-extra` + Enter twice adds the folder (6 tracks / 2 sources,
+    new sidebar folder); update check against a local manifest server shows
+    `새 버전 v99.0.0 사용 가능 (현재 v0.1.4)` with notes and the open button;
+    malformed manifests show an error row without crashing
 - Glint-style market surfaces:
   - **Theme Gallery**: `themes/*.json` files (5 embedded built-ins, embedded with
     `include_str!`) plus user themes in `<config dir>/themes/*.json` and
@@ -487,18 +520,20 @@ cover-heavy libraries.
 - Library grid view is folder-only (track reorder applies to the list and
   thumbnail-track views); playlist search results are always shown as a flat
   list
-- M3U pick/save through a native file dialog (the M3U menu uses an editable
-  path input today)
-- Options extras: update dialog; music folders are added through a path input
-  (no native folder picker yet), and thumbnail scale changes layout sizes but
-  not the sidebar width
+- Native dialogs are generic open/save dialogs from GPUI's Windows platform
+  (no file-type filters yet, e.g. `.m3u` / image extensions are not pre-filtered
+  in the dialog; validation happens after picking)
+- Theme JSON import/export still uses the clipboard rather than a file dialog;
+  thumbnail scale changes layout sizes but not the sidebar width
 - Analog VU meter rendering (VU meter plugin skins are not selectable); the
   visualizer host has no Web Worker `postMessage` protocol, timers or DOM/Web
   APIs (plugins that only define `onFrame` work). Timed-out workers are
   abandoned rather than killed: a pathological script that never yields to
   Boa's loop limit keeps its thread alive until the process exits (it no
   longer blocks the UI or the built-in bars)
-- Native dialogs, auto-updater, SMTC
+- Auto-updater install flow (in-app download, minisign verification and NSIS
+  hand-off — the GPUI prototype only checks the manifest and opens the
+  installer URL in the browser) and SMTC (System Media Transport Controls)
 - GitHub Pages remote theme gallery: the **prototype is implemented** (below),
   but the `momsory-themes` repository / GitHub Pages `index.json` is not
   published yet, so the default URL is a placeholder and the gallery is tested
@@ -657,7 +692,7 @@ permissions and screenshots before install.
 
 1. Publish the `momsory-themes` GitHub Pages index (with `preview` colors) and
    point the remote gallery default URL at it.
-2. Update dialog, auto-updater and SMTC integrations (native file/folder
-   dialogs).
+2. Auto-updater install flow (download, minisign verification, NSIS hand-off)
+   and SMTC integration.
 3. Theme Mix single-slot overrides/font mixing, then the plugin market (remote
    index, install, update, permissions).

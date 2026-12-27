@@ -18,6 +18,7 @@ mod single_instance;
 mod skin_render;
 mod tray;
 mod ui;
+mod updater;
 mod visualizer;
 
 use std::env;
