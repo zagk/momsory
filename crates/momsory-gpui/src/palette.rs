@@ -420,6 +420,58 @@ pub fn ensure_legible(p: &mut Palette) {
     }
 }
 
+/// Repairs only the text ramp / accent contrast for part-mixed palettes:
+/// surfaces stay exactly as chosen, ink polarity follows the panel luminance.
+fn ensure_text_legible(p: &mut Palette) {
+    if relative_luminance(p.panel) >= 0.45 {
+        let ink = 0x14161b;
+        if contrast_ratio(p.text, p.panel) < 4.5 {
+            p.text = blend_color(ink, p.text, 0.12);
+        }
+        if contrast_ratio(p.muted, p.panel) < 3.0 {
+            p.muted = blend_color(p.text, p.panel, 0.35);
+        }
+        if contrast_ratio(p.dim, p.panel) < 2.2 {
+            p.dim = blend_color(p.text, p.panel, 0.52);
+        }
+        if contrast_ratio(p.on_control, p.control) < 3.0 {
+            p.on_control = blend_color(ink, p.on_control, 0.12);
+        }
+        if contrast_ratio(p.accent, p.panel) < 2.2 {
+            p.accent = fit_luminance(p.accent, 0x000000, 0.16);
+        }
+        if contrast_ratio(p.accent_alt, p.panel) < 2.2 {
+            p.accent_alt = fit_luminance(p.accent_alt, 0x000000, 0.16);
+        }
+        if contrast_ratio(p.cover_bg, p.accent) < 3.0 {
+            p.cover_bg = lift_luminance(p.cover_bg, 0xffffff, 0.55);
+        }
+    } else {
+        let ink = 0xf2f4f7;
+        if contrast_ratio(p.text, p.panel) < 4.5 || contrast_ratio(p.text, p.bg) < 4.5 {
+            p.text = blend_color(ink, p.text, 0.12);
+        }
+        if contrast_ratio(p.muted, p.panel) < 3.0 {
+            p.muted = blend_color(p.text, p.panel, 0.35);
+        }
+        if contrast_ratio(p.dim, p.panel) < 2.2 {
+            p.dim = blend_color(p.text, p.panel, 0.52);
+        }
+        if contrast_ratio(p.on_control, p.control) < 3.0 {
+            p.on_control = blend_color(ink, p.on_control, 0.12);
+        }
+        if contrast_ratio(p.accent, p.panel) < 3.0 {
+            p.accent = lift_luminance(p.accent, 0xffffff, 0.35);
+        }
+        if contrast_ratio(p.accent_alt, p.panel) < 2.2 {
+            p.accent_alt = lift_luminance(p.accent_alt, 0xffffff, 0.28);
+        }
+        if contrast_ratio(p.cover_bg, p.accent) < 3.0 {
+            p.cover_bg = blend_color(0x101216, p.cover_bg, 0.2);
+        }
+    }
+}
+
 /// Linear RGB blend: 0.0 = `base`, 1.0 = `accent`.
 pub fn blend_color(base: u32, accent: u32, amount: f32) -> u32 {
     let t = amount.clamp(0.0, 1.0);
@@ -474,43 +526,160 @@ pub fn mix_theme_id(base_id: &str, accent_id: &str) -> String {
     }
 }
 
+/// How one part (group of color slots) is sourced when mixing two themes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MixPartMode {
+    /// Blend the two themes' slots with the Mix ratio.
+    Blend,
+    /// Always take the slots from the Base theme.
+    Base,
+    /// Always take the slots from the Accent theme.
+    Accent,
+}
+
+impl MixPartMode {
+    fn factor(self, t: f32) -> f32 {
+        match self {
+            MixPartMode::Blend => t,
+            MixPartMode::Base => 0.0,
+            MixPartMode::Accent => 1.0,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MixPartMode::Blend => "Mix",
+            MixPartMode::Base => "Base",
+            MixPartMode::Accent => "Accent",
+        }
+    }
+}
+
+/// Per-part sources for a Mix & Match theme: surfaces (bg/panel/border/control
+/// /coverBg), text ramp (text/muted/dim/onControl) and accents
+/// (accent/accentAlt/glow). Defaults to blending every part.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MixParts {
+    pub surfaces: MixPartMode,
+    pub text: MixPartMode,
+    pub accents: MixPartMode,
+}
+
+impl Default for MixParts {
+    fn default() -> Self {
+        Self {
+            surfaces: MixPartMode::Blend,
+            text: MixPartMode::Blend,
+            accents: MixPartMode::Blend,
+        }
+    }
+}
+
+impl MixParts {
+    pub fn is_all_blend(&self) -> bool {
+        self.surfaces == MixPartMode::Blend
+            && self.text == MixPartMode::Blend
+            && self.accents == MixPartMode::Blend
+    }
+
+    pub fn mode(&self, part: &str) -> MixPartMode {
+        match part {
+            "surfaces" => self.surfaces,
+            "text" => self.text,
+            "accents" => self.accents,
+            _ => MixPartMode::Blend,
+        }
+    }
+
+    pub fn set(&mut self, part: &str, mode: MixPartMode) {
+        match part {
+            "surfaces" => self.surfaces = mode,
+            "text" => self.text = mode,
+            "accents" => self.accents = mode,
+            _ => {}
+        }
+    }
+
+    /// Short Korean summary appended to the mixed theme's description
+    /// (empty when everything is blended).
+    pub fn summary(&self) -> String {
+        if self.is_all_blend() {
+            return String::new();
+        }
+        format!(
+            " · 파츠: 표면 {} · 텍스트 {} · 포인트 {}",
+            self.surfaces.label(),
+            self.text.label(),
+            self.accents.label()
+        )
+    }
+}
+
 /// Blends every color slot of two themes by `amount` (0 = base, 1 = accent)
 /// and returns a preview palette named `Mix: A × B`.
+#[allow(dead_code)]
 pub fn mix_palettes(base: &Palette, accent: &Palette, amount: f32) -> Palette {
+    mix_palettes_with_parts(base, accent, amount, MixParts::default())
+}
+
+/// Part-aware variant of [`mix_palettes`]: each part (surfaces, text ramp,
+/// accents) can blend with the ratio or be pinned to the Base or Accent theme.
+pub fn mix_palettes_with_parts(
+    base: &Palette,
+    accent: &Palette,
+    amount: f32,
+    parts: MixParts,
+) -> Palette {
     let t = amount.clamp(0.0, 1.0);
+    let ts = parts.surfaces.factor(t);
+    let tx = parts.text.factor(t);
+    let ta = parts.accents.factor(t);
     let short = |name: &str| -> String { name.chars().take(16).collect() };
     let base_name = short(base.name);
     let accent_name = short(accent.name);
     let name = leak(format!("Mix: {base_name} × {accent_name}"));
+    let summary = parts.summary();
     let about = leak(format!(
-        "{base_name} × {accent_name} · {}% {}",
+        "{base_name} × {accent_name} · {}% {}{}",
         (t * 100.0).round() as i32,
-        accent.name
+        accent.name,
+        summary
     ));
-    let tags: Vec<&'static str> = vec![leak("mix".to_string())];
+    let tags: Vec<&'static str> = if parts.is_all_blend() {
+        vec![leak("mix".to_string())]
+    } else {
+        vec![leak("mix".to_string()), leak("parts".to_string())]
+    };
     let mut palette = Palette {
         id: leak(mix_theme_id(base.id, accent.id)),
         name,
         author: leak("momsory".to_string()),
         about,
         tags: Box::leak(tags.into_boxed_slice()),
-        mode: base.mode,
-        bg: blend_color(base.bg, accent.bg, t),
-        panel: blend_color(base.panel, accent.panel, t),
-        panel_alt: blend_color(base.panel_alt, accent.panel_alt, t),
-        border: blend_color(base.border, accent.border, t),
-        border_soft: blend_color(base.border_soft, accent.border_soft, t),
-        text: blend_color(base.text, accent.text, t),
-        muted: blend_color(base.muted, accent.muted, t),
-        dim: blend_color(base.dim, accent.dim, t),
-        accent: blend_color(base.accent, accent.accent, t),
-        accent_alt: blend_color(base.accent_alt, accent.accent_alt, t),
-        control: blend_color(base.control, accent.control, t),
-        on_control: blend_color(base.on_control, accent.on_control, t),
-        cover_bg: blend_color(base.cover_bg, accent.cover_bg, t),
-        glow: blend_color(base.glow, accent.glow, t),
+        mode: match parts.surfaces {
+            MixPartMode::Accent => accent.mode,
+            _ => base.mode,
+        },
+        bg: blend_color(base.bg, accent.bg, ts),
+        panel: blend_color(base.panel, accent.panel, ts),
+        panel_alt: blend_color(base.panel_alt, accent.panel_alt, ts),
+        border: blend_color(base.border, accent.border, ts),
+        border_soft: blend_color(base.border_soft, accent.border_soft, ts),
+        control: blend_color(base.control, accent.control, ts),
+        cover_bg: blend_color(base.cover_bg, accent.cover_bg, ts),
+        text: blend_color(base.text, accent.text, tx),
+        muted: blend_color(base.muted, accent.muted, tx),
+        dim: blend_color(base.dim, accent.dim, tx),
+        on_control: blend_color(base.on_control, accent.on_control, tx),
+        accent: blend_color(base.accent, accent.accent, ta),
+        accent_alt: blend_color(base.accent_alt, accent.accent_alt, ta),
+        glow: blend_color(base.glow, accent.glow, ta),
     };
-    ensure_legible(&mut palette);
+    if parts.is_all_blend() {
+        ensure_legible(&mut palette);
+    } else {
+        ensure_text_legible(&mut palette);
+    }
     palette
 }
 
@@ -1243,5 +1412,92 @@ mod tests {
         assert_eq!(parse_external_color("#abc"), Some(0xaabbcc));
         assert_eq!(parse_external_color("red"), None);
         let _ = fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn mix_parts_pin_groups_to_base_or_accent_and_repair_text() {
+        let library = load_themes(None);
+        let midnight = *library
+            .themes
+            .iter()
+            .find(|theme| theme.id == "midnight-studio")
+            .expect("midnight");
+        let odyssey = *library
+            .themes
+            .iter()
+            .find(|theme| theme.id == "odyssey-paper")
+            .expect("odyssey");
+
+        // Default parts reproduce the plain blend exactly.
+        let plain = mix_palettes(&midnight, &odyssey, 0.5);
+        let default_parts = mix_palettes_with_parts(&midnight, &odyssey, 0.5, MixParts::default());
+        assert_eq!(default_parts.bg, plain.bg);
+        assert_eq!(default_parts.panel, plain.panel);
+        assert_eq!(default_parts.text, plain.text);
+        assert_eq!(default_parts.accent, plain.accent);
+        assert_eq!(default_parts.mode, midnight.mode);
+        assert_eq!(default_parts.tags, &["mix"]);
+
+        // Accent surfaces (Odyssey's cream panels + dark bg), Base text and
+        // Base accents: panels/accent stay verbatim, text is repaired to dark
+        // ink on the light panels, accent is darkened to stay legible.
+        let parts = MixParts {
+            surfaces: MixPartMode::Accent,
+            text: MixPartMode::Base,
+            accents: MixPartMode::Base,
+        };
+        let themed = mix_palettes_with_parts(&midnight, &odyssey, 0.5, parts);
+        assert_eq!(themed.bg, odyssey.bg);
+        assert_eq!(themed.panel, odyssey.panel);
+        assert_eq!(themed.panel_alt, odyssey.panel_alt);
+        assert_eq!(themed.border, odyssey.border);
+        assert_eq!(themed.control, odyssey.control);
+        assert_eq!(themed.cover_bg, odyssey.cover_bg);
+        assert_eq!(themed.mode, "light");
+        assert_eq!(themed.tags, &["mix", "parts"]);
+        assert!(themed.about.contains("표면 Accent"), "{}", themed.about);
+        assert!(themed.about.contains("텍스트 Base"), "{}", themed.about);
+        assert!(themed.about.contains("포인트 Base"), "{}", themed.about);
+        assert!(themed.about.chars().count() <= 160);
+        assert!(contrast_ratio(themed.text, themed.panel) >= 4.5);
+        assert!(
+            relative_luminance(themed.text) < 0.3,
+            "dark ink on cream panel"
+        );
+        assert!(contrast_ratio(themed.muted, themed.panel) >= 3.0);
+        assert!(contrast_ratio(themed.dim, themed.panel) >= 2.2);
+        assert!(relative_luminance(themed.accent) < relative_luminance(midnight.accent));
+
+        // Base surfaces (dark), Accent text and Accent accents: the light
+        // surfaces stay, dark text is repaired to light ink, Odyssey's orange
+        // accent survives on the dark panel.
+        let parts = MixParts {
+            surfaces: MixPartMode::Base,
+            text: MixPartMode::Accent,
+            accents: MixPartMode::Accent,
+        };
+        let dark = mix_palettes_with_parts(&midnight, &odyssey, 0.5, parts);
+        assert_eq!(dark.bg, midnight.bg);
+        assert_eq!(dark.panel, midnight.panel);
+        assert_eq!(dark.panel_alt, midnight.panel_alt);
+        assert_eq!(dark.accent, odyssey.accent);
+        assert_eq!(dark.accent_alt, odyssey.accent_alt);
+        assert_eq!(dark.mode, midnight.mode);
+        assert!(contrast_ratio(dark.text, dark.panel) >= 4.5);
+        assert!(
+            relative_luminance(dark.text) > 0.6,
+            "light ink on dark panel"
+        );
+        assert!(contrast_ratio(dark.muted, dark.panel) >= 3.0);
+        assert!(contrast_ratio(dark.accent, dark.panel) >= 3.0);
+
+        // Setting parts by name and summary text.
+        let mut custom = MixParts::default();
+        assert!(custom.is_all_blend());
+        assert_eq!(custom.summary(), "");
+        custom.set("text", MixPartMode::Accent);
+        assert_eq!(custom.mode("text"), MixPartMode::Accent);
+        assert!(!custom.is_all_blend());
+        assert!(custom.summary().contains("텍스트 Accent"));
+        assert_eq!(MixPartMode::Base.label(), "Base");
     }
 }

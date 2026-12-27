@@ -25,8 +25,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::palette::{
-    Palette, apply_to_gpui_kit, color as c, import_theme_json, is_builtin_theme, load_themes,
-    mix_palettes, relative_luminance, theme_to_json,
+    MixPartMode, MixParts, Palette, apply_to_gpui_kit, color as c, import_theme_json,
+    is_builtin_theme, load_themes, mix_palettes_with_parts, relative_luminance, theme_to_json,
 };
 use crate::skin_render::{
     LoadedSkin, eval_bool_binding, eval_text_binding, knob_circle_polygon, knob_line_quad,
@@ -258,6 +258,7 @@ pub struct MomsoryApp {
     theme_mix_base: usize,
     theme_mix_accent: usize,
     theme_mix_ratio: f32,
+    theme_mix_parts: MixParts,
     theme_mix_preview: Option<Palette>,
     theme_confirm_delete: Option<String>,
     themes_dir: PathBuf,
@@ -622,6 +623,7 @@ impl MomsoryApp {
             theme_mix_base: 0,
             theme_mix_accent: 1,
             theme_mix_ratio: 0.5,
+            theme_mix_parts: MixParts::default(),
             theme_mix_preview: None,
             theme_confirm_delete: None,
             themes_dir,
@@ -1127,6 +1129,23 @@ impl MomsoryApp {
         }
     }
 
+    fn set_theme_mix_part(
+        &mut self,
+        part: &'static str,
+        mode: MixPartMode,
+        cx: &mut Context<Self>,
+    ) {
+        if self.theme_mix_parts.mode(part) == mode {
+            return;
+        }
+        self.theme_mix_parts.set(part, mode);
+        if self.theme_mix_preview.is_some() {
+            self.start_theme_mix(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
     fn start_theme_mix(&mut self, cx: &mut Context<Self>) {
         let len = self.themes.len();
         if len == 0 {
@@ -1134,7 +1153,8 @@ impl MomsoryApp {
         }
         let base = self.themes[self.theme_mix_base.min(len - 1)];
         let accent = self.themes[self.theme_mix_accent.min(len - 1)];
-        let mixed = mix_palettes(&base, &accent, self.theme_mix_ratio);
+        let mixed =
+            mix_palettes_with_parts(&base, &accent, self.theme_mix_ratio, self.theme_mix_parts);
         apply_to_gpui_kit(cx, &mixed);
         self.notice = Some(format!(
             "Mix Try on: {} · {}% — Keep it으로 사용자 테마 저장, Take it off로 취소",
@@ -2093,6 +2113,63 @@ impl MomsoryApp {
             .into_any_element()
     }
 
+    fn theme_mix_part_control(
+        &self,
+        part: &'static str,
+        label: &'static str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = *self.palette();
+        let current = self.theme_mix_parts.mode(part);
+        let mut chips: Vec<AnyElement> = Vec::new();
+        for (text, mode, key) in [
+            ("Mix", MixPartMode::Blend, "mix"),
+            ("Base", MixPartMode::Base, "base"),
+            ("Accent", MixPartMode::Accent, "accent"),
+        ] {
+            let active = current == mode;
+            chips.push(
+                div()
+                    .id(SharedString::from(format!("theme-mix-part-{part}-{key}")))
+                    .px(px(7.))
+                    .py(px(2.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .bg(if active { c(p.accent) } else { c(p.panel_alt) })
+                    .border_1()
+                    .border_color(if active {
+                        c(p.accent)
+                    } else {
+                        c(p.border_soft)
+                    })
+                    .hover(|style| style.border_color(c(p.accent)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        this.set_theme_mix_part(part, mode, cx);
+                    }))
+                    .child(
+                        div()
+                            .text_size(px(9.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if active { c(p.cover_bg) } else { c(p.text) })
+                            .child(text),
+                    )
+                    .into_any_element(),
+            );
+        }
+        h_flex()
+            .gap(px(4.))
+            .items_center()
+            .child(
+                div()
+                    .text_size(px(10.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c(p.muted))
+                    .child(label),
+            )
+            .children(chips)
+            .into_any_element()
+    }
+
     fn theme_mix_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = *self.palette();
         let len = self.themes.len();
@@ -2191,6 +2268,21 @@ impl MomsoryApp {
                         cx,
                         |this, _window, cx| this.start_theme_mix(cx),
                     )),
+            )
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap(px(12.))
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .text_color(c(p.dim))
+                            .child("파츠별 소스 (Mix는 비율 적용)"),
+                    )
+                    .child(self.theme_mix_part_control("surfaces", "배경·표면", cx))
+                    .child(self.theme_mix_part_control("text", "텍스트", cx))
+                    .child(self.theme_mix_part_control("accents", "포인트", cx)),
             )
             .into_any_element()
     }

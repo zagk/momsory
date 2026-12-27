@@ -206,7 +206,17 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
       **Take it off** to discard it. Blended palettes are contrast-repaired
       (`palette::ensure_legible`) so mixing dark, light or hybrid themes keeps
       surfaces in the background's polarity and text/muted/dim readable
-      (e.g. `Midnight Studio × Odyssey Paper` at 50%).
+      (e.g. `Midnight Studio × Odyssey Paper` at 50%). A **파츠별 소스** row
+      adds per-part sources (`MixParts`): **배경·표면** (bg/panel/panelAlt/
+      border/control/coverBg), **텍스트** (text/muted/dim/onControl) and
+      **포인트** (accent/accentAlt/glow) each have `Mix` (use the ratio) /
+      `Base` / `Accent` chips; changing a chip while Try-on is active
+      recomputes the mix immediately (`mix_palettes_with_parts`). Part mixes
+      keep the chosen surfaces verbatim and only repair the text ramp/accent
+      contrast against the resulting panel (`ensure_text_legible`), set
+      `mode` from the accent surfaces, and record the selection in the
+      description (`… · 파츠: 표면 Accent · 텍스트 Base · 포인트 Base`) and
+      the `parts` tag in the saved theme
     - **JSON** button on every card copies that theme as portable Glint-style
       JSON (all 14 colors) to the clipboard; **JSON 가져오기** in the header
       validates the clipboard JSON (schema, kebab file id from the name with
@@ -321,9 +331,10 @@ cover-heavy libraries.
   host
 - Tray, single instance, native dialogs, auto-updater, SMTC
 - GitHub Pages remote theme gallery (local theme JSON files, clipboard
-  copy/import, Mix & Match and VS Code / Windows Terminal palette import
-  work); Mix blends color slots only (no per-slot parts or font mixing) and
-  import/export uses the clipboard rather than a native file picker
+  copy/import, Mix & Match with per-part sources and VS Code / Windows Terminal
+  palette import work); Mix has no per-slot (single color) overrides or font
+  mixing yet and import/export uses the clipboard rather than a native file
+  picker
 - Real remote plugin installation; only the local catalog, toggles and DSP
   parameter controls exist (VU-meter skins are not selectable yet)
 
@@ -389,10 +400,10 @@ Minimal user theme (`<config dir>/themes/sunrise-clay.json` — works as-is):
   restores the last kept theme. Nothing is written until **Keep it**.
 - **Keep it** — saves `activeTheme` to `<config dir>/gpui-state.json`; the
   kept theme is applied on the next launch.
-- **Mix parts** — *done for colors*: Base × Accent blend at 10–90% with
-  contrast repair (Mix & Match panel, saved as a user theme JSON).
-  Per-slot parts (background from a second theme, fonts from a third) are
-  still planned.
+- **Mix parts** — *done for color groups*: Base × Accent blend at 10–90%
+  with contrast repair (Mix & Match panel), plus per-part sources
+  (배경·표면 / 텍스트 / 포인트 → Mix · Base · Accent), saved as a user theme
+  JSON. Single-slot overrides and fonts from a third theme are still planned.
 - **Import / Export** — *done as clipboard JSON*: `JSON` copies a card's
   portable theme JSON, `JSON 가져오기` validates pasted JSON (Momsory theme,
   VS Code color theme or Windows Terminal scheme — external ones are converted
@@ -440,5 +451,6 @@ permissions and screenshots before install.
 2. Smart-playlist rename prompt and remaining playlist/queue polish.
 3. Visualizer plugin host, update dialog and tray/single-instance/auto-updater/
    SMTC integrations.
-4. Theme JSON GitHub Pages gallery and per-slot theme mixing (fonts/parts).
+4. Theme JSON GitHub Pages gallery (single-slot overrides and font mixing are
+   optional follow-ups).
 5. Plugin market (index, install, update, permissions).
