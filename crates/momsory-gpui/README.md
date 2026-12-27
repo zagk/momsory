@@ -301,6 +301,21 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
       unused tokens only (tokens referenced by any Image/Text/Slider/Spectrum/
       VU meter color slot are refused with the usage count). Saved skin JSON
       and the undo/redo stack cover all token edits
+    - **리소스** manager below the theme colors: paste a new image path
+      (`svg/png/jpg/jpeg/webp/gif/bmp`) and press `추가` (or Enter) to add a
+      resource — the key is slugged from the file stem (`My Logo.png` →
+      `my-logo`, `-2`… on collisions, non-ASCII → `resource`), the `src` is
+      `assets/<key>.<ext>`, the file is stored as a `data:` URL in the editor
+      assets, the preview is rebuilt and the edit is one undo step. Token
+      chips show each resource key with its usage count (`·N`); the selected
+      resource shows key, `src`, usage text (`요소 N개에서 사용 중` /
+      `사용 중인 요소 없음 (삭제 가능)`) and `리소스 삭제`, which removes
+      unused resources only (references from Image, Button
+      default/hover/pressed/disabled/alternate, Slider/SeekBar/Knob
+      track/fill/thumb/cap and Animator are counted; used ones show an error
+      banner with the count). Invalid/empty/missing files show the same error
+      handling as replace. Saving writes every resource asset (including
+      newly added ones) into the user skin folder
     - **"복사본으로 저장"** validates the draft with `skin_core`, writes it to
       `<config dir>/skins/<id>/` via `AppCore::save_user_skin` (new id/name or
       the edited name/id, e.g. `my-test-skin` / `My Test Skin`), activates it
@@ -320,11 +335,11 @@ cover-heavy libraries.
 
 ## Not ported yet
 
-- Skin Maker extras: adding/deleting resources (only replacing the selected
-  element's resource is supported), multi-select and canvas pan, per-element
-  literal color entry (element colors pick theme tokens); skin name/id, element
-  id and text/fallback input edits are not part of the undo stack, while
-  canvas/stepper/toolbar/theme-color edits are
+- Skin Maker extras: multi-select and canvas pan, per-element literal color
+  entry (element colors pick theme tokens), renaming color tokens/resources and
+  editing a resource's `src` directly; skin name/id, element id and
+  text/fallback input edits are not part of the undo stack, while
+  canvas/stepper/toolbar/theme-color/resource edits are
 - Text `letterSpacing` (GPUI 0.3 has no letter-spacing style) and bitmap
   9-slice (the built-in Modern/Odyssey skins use none of these except their
   9-sliced `module.svg`, which works)
@@ -458,8 +473,8 @@ permissions and screenshots before install.
 
 ## Next milestones
 
-1. Skin Maker polish (resource list add/delete, multi-select/canvas pan,
-   per-element literal color entry) and optional Knob keyboard focus.
+1. Skin Maker polish (multi-select/canvas pan, per-element literal color entry,
+   token/resource rename) and optional Knob keyboard focus.
 2. Smart-playlist rename prompt and remaining playlist/queue polish.
 3. Visualizer plugin host, update dialog and tray/single-instance/auto-updater/
    SMTC integrations.

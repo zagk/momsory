@@ -58,6 +58,7 @@ struct SkinEditorState {
     draft: SkinModel,
     selected_id: Option<String>,
     selected_color: Option<String>,
+    selected_resource: Option<String>,
     assets: BTreeMap<String, String>,
     preview_skin: LoadedSkin,
     zoom: f32,
@@ -214,6 +215,7 @@ pub struct MomsoryApp {
     editor_element_id_input: Entity<InputState>,
     editor_resource_path_input: Entity<InputState>,
     editor_color_input: Entity<InputState>,
+    editor_new_resource_input: Entity<InputState>,
     editor_syncing_inputs: bool,
     editor_canvas_drag: Option<EditorCanvasDrag>,
     track_menu: Option<TrackMenuState>,
@@ -414,6 +416,18 @@ impl MomsoryApp {
                 }
             },
         ));
+        let editor_new_resource_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("새 이미지 경로 (PNG/JPG/SVG/WEBP/GIF/BMP)")
+        });
+        subscriptions.push(cx.subscribe_in(
+            &editor_new_resource_input,
+            window,
+            |this: &mut Self, _input, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.editor_add_resource(window, cx);
+                }
+            },
+        ));
         subscriptions.push(cx.subscribe_in(
             &editor_element_id_input,
             window,
@@ -591,6 +605,7 @@ impl MomsoryApp {
             editor_element_id_input,
             editor_resource_path_input,
             editor_color_input,
+            editor_new_resource_input,
             editor_syncing_inputs: false,
             editor_canvas_drag: None,
             track_menu: None,
@@ -1328,10 +1343,12 @@ impl MomsoryApp {
             assets: assets.clone(),
         };
         let selected_color = draft.theme.colors.keys().next().cloned();
+        let selected_resource = draft.resources.keys().next().cloned();
         self.editor = Some(SkinEditorState {
             draft,
             selected_id,
             selected_color,
+            selected_resource,
             assets,
             preview_skin: LoadedSkin::from_bundle(preview_bundle),
             zoom: 1.0,
@@ -1393,6 +1410,12 @@ impl MomsoryApp {
             .and_then(|token| editor.draft.theme.colors.get(token))
             .cloned()
             .unwrap_or_default();
+        let resource_selected = editor
+            .selected_resource
+            .as_deref()
+            .filter(|key| editor.draft.resources.contains_key(*key))
+            .map(str::to_string)
+            .or_else(|| editor.draft.resources.keys().next().cloned());
         self.editor_syncing_inputs = true;
         self.editor_name_input
             .update(cx, |input, cx| input.set_value(name, window, cx));
@@ -1409,6 +1432,7 @@ impl MomsoryApp {
         self.editor_syncing_inputs = false;
         if let Some(editor) = self.editor.as_mut() {
             editor.selected_color = color_selected;
+            editor.selected_resource = resource_selected;
         }
     }
 
@@ -2348,6 +2372,295 @@ impl MomsoryApp {
             .into_any_element()
     }
 
+    fn editor_select_resource(&mut self, name: String, cx: &mut Context<Self>) {
+        if let Some(editor) = self.editor.as_mut() {
+            if editor.draft.resources.contains_key(&name) {
+                editor.selected_resource = Some(name);
+                editor.error = None;
+            }
+        }
+        cx.notify();
+    }
+
+    fn editor_add_resource(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self
+            .editor_new_resource_input
+            .read(cx)
+            .value()
+            .trim()
+            .trim_matches('"')
+            .to_string();
+        if raw.is_empty() {
+            if let Some(editor) = self.editor.as_mut() {
+                editor.error = Some("추가할 이미지 파일 경로를 입력하세요".to_string());
+            }
+            cx.notify();
+            return;
+        }
+        let path = std::path::Path::new(&raw);
+        let Some(ext) = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| ext.to_ascii_lowercase())
+        else {
+            if let Some(editor) = self.editor.as_mut() {
+                editor.error = Some(format!("파일 확장자를 찾을 수 없습니다: {raw}"));
+            }
+            cx.notify();
+            return;
+        };
+        if !matches!(
+            ext.as_str(),
+            "svg" | "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp"
+        ) {
+            if let Some(editor) = self.editor.as_mut() {
+                editor.error = Some(format!(
+                    "지원하지 않는 이미지 형식 '.{ext}' (svg/png/jpg/jpeg/webp/gif/bmp)"
+                ));
+            }
+            cx.notify();
+            return;
+        }
+        let bytes = match fs::read(path) {
+            Ok(bytes) if !bytes.is_empty() => bytes,
+            Ok(_) => {
+                if let Some(editor) = self.editor.as_mut() {
+                    editor.error = Some(format!("빈 파일입니다: {raw}"));
+                }
+                cx.notify();
+                return;
+            }
+            Err(error) => {
+                if let Some(editor) = self.editor.as_mut() {
+                    editor.error = Some(format!("이미지 파일을 읽을 수 없습니다: {error}"));
+                }
+                cx.notify();
+                return;
+            }
+        };
+        let Some(editor) = self.editor.as_ref() else {
+            return;
+        };
+        let stem = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("resource");
+        let base = resource_key_slug(stem);
+        let key = unique_resource_key(&editor.draft.resources, &base);
+        let src = format!("assets/{key}.{ext}");
+        let data_url = skin_core::data_url(&src, &bytes);
+        self.editor_push_undo();
+        if let Some(editor) = self.editor.as_mut() {
+            editor
+                .draft
+                .resources
+                .insert(key.clone(), skin_core::Resource { src: src.clone() });
+            editor.assets.insert(src.clone(), data_url);
+            editor.selected_resource = Some(key.clone());
+            editor.error = None;
+        }
+        self.rebuild_editor_preview();
+        self.sync_editor_inputs(window, cx);
+        let file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(&raw)
+            .to_string();
+        self.notice = Some(format!("리소스 추가: {key} ← {file_name} ({src})"));
+        cx.notify();
+    }
+
+    fn editor_delete_resource(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.as_ref() else {
+            return;
+        };
+        if !editor.draft.resources.contains_key(key) {
+            return;
+        }
+        let usage = resource_usage_count(&editor.draft.elements, key);
+        if usage > 0 {
+            if let Some(editor) = self.editor.as_mut() {
+                editor.error = Some(format!(
+                    "'{key}' 리소스는 요소 {usage}개에서 사용 중이라 삭제할 수 없습니다"
+                ));
+            }
+            cx.notify();
+            return;
+        }
+        self.editor_push_undo();
+        if let Some(editor) = self.editor.as_mut() {
+            editor.draft.resources.remove(key);
+            if editor.selected_resource.as_deref() == Some(key) {
+                editor.selected_resource = None;
+            }
+            editor.error = None;
+        }
+        self.rebuild_editor_preview();
+        self.sync_editor_inputs(window, cx);
+        self.notice = Some(format!("리소스 삭제: {key}"));
+        cx.notify();
+    }
+
+    fn editor_resources_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = *self.palette();
+        let Some(editor) = self.editor.as_ref() else {
+            return div().into_any_element();
+        };
+        let draft = &editor.draft;
+        let selected = editor.selected_resource.clone();
+        let mut chips: Vec<AnyElement> = Vec::new();
+        for key in draft.resources.keys() {
+            let active = selected.as_deref() == Some(key.as_str());
+            let usage = resource_usage_count(&draft.elements, key);
+            let key_click = key.clone();
+            chips.push(
+                h_flex()
+                    .id(SharedString::from(format!("ed-resource-{key}")))
+                    .gap(px(3.))
+                    .items_center()
+                    .px(px(5.))
+                    .py(px(3.))
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .bg(if active { c(p.border) } else { c(p.panel_alt) })
+                    .border_1()
+                    .border_color(if active {
+                        c(p.accent)
+                    } else {
+                        c(p.border_soft)
+                    })
+                    .hover(|style| style.border_color(c(p.accent)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        this.editor_select_resource(key_click.clone(), cx);
+                    }))
+                    .child(
+                        div()
+                            .font_family("Cascadia Mono")
+                            .text_size(px(9.))
+                            .text_color(if active { c(p.text) } else { c(p.muted) })
+                            .child(key.clone()),
+                    )
+                    .when(usage > 0, |el| {
+                        el.child(
+                            div()
+                                .font_family("Cascadia Mono")
+                                .text_size(px(8.))
+                                .text_color(c(p.accent))
+                                .child(format!("·{usage}")),
+                        )
+                    })
+                    .into_any_element(),
+            );
+        }
+        let selected_info: AnyElement = match selected.as_deref().and_then(|key| {
+            draft
+                .resources
+                .get(key)
+                .map(|resource| (key.to_string(), resource.src.clone()))
+        }) {
+            Some((key, src)) => {
+                let usage = resource_usage_count(&draft.elements, &key);
+                let key_delete = key.clone();
+                v_flex()
+                    .gap(px(3.))
+                    .child(
+                        div()
+                            .font_family("Cascadia Mono")
+                            .text_size(px(10.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(p.text))
+                            .child(key.clone()),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .font_family("Cascadia Mono")
+                            .text_size(px(9.))
+                            .text_color(c(p.dim))
+                            .child(src),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(9.))
+                            .text_color(c(p.dim))
+                            .child(if usage > 0 {
+                                format!("요소 {usage}개에서 사용 중")
+                            } else {
+                                "사용 중인 요소 없음 (삭제 가능)".to_string()
+                            }),
+                    )
+                    .child(self.editor_action_button_window(
+                        "ed-resource-delete".to_string(),
+                        "리소스 삭제",
+                        false,
+                        cx,
+                        move |this, window, cx| {
+                            this.editor_delete_resource(&key_delete, window, cx)
+                        },
+                    ))
+                    .into_any_element()
+            }
+            None => div()
+                .text_size(px(10.))
+                .text_color(c(p.dim))
+                .child("리소스를 선택하거나 아래에서 새 이미지를 추가하세요.")
+                .into_any_element(),
+        };
+        let chips_box: AnyElement = if chips.is_empty() {
+            div()
+                .text_size(px(9.5))
+                .text_color(c(p.dim))
+                .child("등록된 리소스가 없습니다.")
+                .into_any_element()
+        } else {
+            div()
+                .id("editor-resource-list")
+                .w_full()
+                .max_h(px(110.))
+                .overflow_y_scroll()
+                .child(h_flex().flex_wrap().gap(px(4.)).children(chips))
+                .into_any_element()
+        };
+        v_flex()
+            .w_full()
+            .gap(px(6.))
+            .pt(px(8.))
+            .border_t_1()
+            .border_color(c(p.border_soft))
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(c(p.text))
+                    .child("리소스"),
+            )
+            .child(
+                h_flex()
+                    .gap(px(4.))
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .rounded(px(7.))
+                            .bg(c(p.panel_alt))
+                            .border_1()
+                            .border_color(c(p.border_soft))
+                            .child(Input::new(&self.editor_new_resource_input).cleanable(true)),
+                    )
+                    .child(self.editor_action_button_window(
+                        "ed-resource-add".to_string(),
+                        "추가",
+                        false,
+                        cx,
+                        |this, window, cx| this.editor_add_resource(window, cx),
+                    )),
+            )
+            .child(selected_info)
+            .child(chips_box)
+            .into_any_element()
+    }
+
     fn editor_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.editor.as_ref() else {
             return;
@@ -3243,6 +3556,7 @@ impl MomsoryApp {
                         .child("왼쪽 레이어 목록에서 요소를 선택하세요."),
                 )
                 .child(self.editor_theme_colors_section(cx))
+                .child(self.editor_resources_section(cx))
                 .into_any_element();
         };
         let kind = element_type_name(element);
@@ -3650,6 +3964,7 @@ impl MomsoryApp {
                 .into_any_element(),
         );
         rows.push(self.editor_theme_colors_section(cx));
+        rows.push(self.editor_resources_section(cx));
         v_flex().gap(px(9.)).children(rows).into_any_element()
     }
 
@@ -12247,6 +12562,82 @@ fn color_token_usage_count(elements: &[Element], token: &str) -> usize {
         .sum()
 }
 
+fn resource_key_slug(stem: &str) -> String {
+    let mut slug = String::new();
+    let mut last_dash = true;
+    for ch in stem.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !last_dash {
+            slug.push('-');
+            last_dash = true;
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    slug.truncate(40);
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    if slug.is_empty() {
+        "resource".to_string()
+    } else {
+        slug
+    }
+}
+
+fn unique_resource_key(resources: &BTreeMap<String, skin_core::Resource>, base: &str) -> String {
+    if !resources.contains_key(base) {
+        return base.to_string();
+    }
+    for index in 2..10_000 {
+        let candidate = format!("{base}-{index}");
+        if !resources.contains_key(&candidate) {
+            return candidate;
+        }
+    }
+    format!("{base}-new")
+}
+
+/// Number of element slots that reference resource `key`: Image resources,
+/// Button default/hover/pressed/disabled/alternate resources, Slider/SeekBar/
+/// Knob track/fill/thumb/cap resources and Animator strips.
+fn resource_usage_count(elements: &[Element], key: &str) -> usize {
+    let is_key = |value: Option<&str>| value.is_some_and(|value| value == key);
+    elements
+        .iter()
+        .map(|element| match element {
+            Element::Image(item) => usize::from(is_key(item.resource.as_deref())),
+            Element::Button(item) => {
+                usize::from(item.resource == key)
+                    + usize::from(is_key(item.hover_resource.as_deref()))
+                    + usize::from(is_key(item.pressed_resource.as_deref()))
+                    + usize::from(is_key(item.disabled_resource.as_deref()))
+                    + usize::from(
+                        item.alternate
+                            .as_ref()
+                            .is_some_and(|alternate| alternate.resource == key),
+                    )
+            }
+            Element::Slider(item) | Element::SeekBar(item) | Element::Knob(item) => item
+                .style
+                .as_ref()
+                .map(|style| {
+                    usize::from(is_key(style.track_resource.as_deref()))
+                        + usize::from(is_key(style.fill_resource.as_deref()))
+                        + usize::from(is_key(style.thumb_resource.as_deref()))
+                        + usize::from(is_key(style.cap_resource.as_deref()))
+                })
+                .unwrap_or(0),
+            Element::Animator(item) => usize::from(item.resource == key),
+            Element::Container(item) => resource_usage_count(&item.children, key),
+            _ => 0,
+        })
+        .sum()
+}
+
 fn unique_element_id(elements: &[Element], prefix: &str) -> String {
     for index in 1..10_000 {
         let candidate = format!("{prefix}-{index}");
@@ -12514,9 +12905,9 @@ mod tests {
         explorer_select_arg, find_element, find_element_mut, flatten_editor_elements,
         format_appearance_size, format_gain, format_param_value, group_reorder_swaps,
         move_element_in_z, normalize_hex_input, parse_css_color, remove_element, rename_element,
-        reorder_folder_order, reorder_path_order, replacement_asset_src, scale_skin_preview,
-        unique_element_id, unique_skin_copy_id, unique_skin_copy_name, valid_element_id,
-        valid_skin_color,
+        reorder_folder_order, reorder_path_order, replacement_asset_src, resource_key_slug,
+        resource_usage_count, scale_skin_preview, unique_element_id, unique_resource_key,
+        unique_skin_copy_id, unique_skin_copy_name, valid_element_id, valid_skin_color,
     };
     use skin_core::{Element, Skin as SkinModel};
 
@@ -13101,5 +13492,71 @@ mod tests {
         // colors never collide with a token name.
         assert_eq!(color_token_usage_count(&skin.elements, "#fff"), 1);
         assert_eq!(color_token_usage_count(&skin.elements, "#ffffff"), 1);
+    }
+    #[test]
+    fn skin_resource_helpers_slug_count_and_uniqueness() {
+        assert_eq!(resource_key_slug("My Logo 2"), "my-logo-2");
+        assert_eq!(resource_key_slug("  --Weird__Name!! "), "weird-name");
+        assert_eq!(resource_key_slug("로고"), "resource");
+        assert_eq!(resource_key_slug(""), "resource");
+        let mut resources = std::collections::BTreeMap::new();
+        resources.insert(
+            "logo".to_string(),
+            skin_core::Resource {
+                src: "assets/logo.png".to_string(),
+            },
+        );
+        resources.insert(
+            "logo-2".to_string(),
+            skin_core::Resource {
+                src: "assets/logo-2.png".to_string(),
+            },
+        );
+        assert_eq!(unique_resource_key(&resources, "logo"), "logo-3");
+        assert_eq!(unique_resource_key(&resources, "fresh"), "fresh");
+
+        let skin: SkinModel = serde_json::from_str(
+            r##"{
+                "formatVersion": 1,
+                "id": "res-sample",
+                "name": "Res Sample",
+                "size": { "width": 200, "height": 100 },
+                "theme": { "colors": {}, "fonts": {} },
+                "resources": {
+                    "logo": { "src": "assets/logo.png" },
+                    "btn": { "src": "assets/btn.svg" },
+                    "btn-hover": { "src": "assets/btn-hover.svg" },
+                    "track": { "src": "assets/track.svg" },
+                    "strip": { "src": "assets/strip.png" }
+                },
+                "elements": [
+                    { "type": "Image", "id": "img", "rect": [0, 0, 20, 20], "resource": "logo" },
+                    {
+                        "type": "Button", "id": "b", "rect": [20, 0, 20, 20],
+                        "resource": "btn", "action": "player.togglePlay", "hoverResource": "btn-hover",
+                        "alternate": { "when": "player.playing", "resource": "logo" }
+                    },
+                    {
+                        "type": "Container", "id": "box", "rect": [0, 0, 200, 100],
+                        "children": [
+                            {
+                                "type": "Knob", "id": "k", "rect": [0, 40, 30, 30],
+                                "bind": "player.volume", "action": "player.setVolume",
+                                "style": { "trackResource": "track", "capResource": "logo" }
+                            },
+                            { "type": "Animator", "id": "a", "rect": [40, 40, 30, 30], "resource": "strip", "frames": 4 }
+                        ]
+                    }
+                ]
+            }"##,
+        )
+        .expect("resource skin");
+        // Image + Button alternate + Knob cap resource.
+        assert_eq!(resource_usage_count(&skin.elements, "logo"), 3);
+        assert_eq!(resource_usage_count(&skin.elements, "btn"), 1);
+        assert_eq!(resource_usage_count(&skin.elements, "btn-hover"), 1);
+        assert_eq!(resource_usage_count(&skin.elements, "track"), 1);
+        assert_eq!(resource_usage_count(&skin.elements, "strip"), 1);
+        assert_eq!(resource_usage_count(&skin.elements, "unused"), 0);
     }
 }
