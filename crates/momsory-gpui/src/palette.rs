@@ -1119,6 +1119,16 @@ pub fn import_theme_json(source: &str, user_dir: &Path) -> Result<Palette, Strin
     Ok(theme)
 }
 
+/// Validates a remote gallery theme JSON whose id is already known (from the
+/// gallery index entry / file name) without writing anything. Used before a
+/// downloaded theme is installed into `<user>/<id>.json`.
+pub fn validate_theme_file(source: &str, id: &str) -> Result<Palette, String> {
+    if !is_kebab_id(id) {
+        return Err(format!("테마 id가 올바르지 않습니다: '{id}'"));
+    }
+    parse_theme(source, id)
+}
+
 pub fn color(value: u32) -> Hsla {
     rgb(value).into()
 }

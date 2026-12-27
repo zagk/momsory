@@ -1,0 +1,974 @@
+//! Remote theme gallery prototype.
+//!
+//! * Index URL: `MOMSORY_GPUI_THEME_INDEX` (full URL of an `index.json`)
+//!   falling back to [`DEFAULT_THEME_INDEX_URL`] (the planned GitHub Pages
+//!   host of the `momsory-themes` repository, not published yet).
+//! * Index fetch: plain HTTP(S) GET through WinHTTP (`http.dll`, system TLS and
+//!   proxy support, no extra TLS crate). The last successfully fetched index
+//!   is cached at `<config>/theme-gallery/index.json` keyed by its URL; when a
+//!   later fetch fails (offline / server error / bad JSON) the cached index is
+//!   returned instead with `from_cache = true`.
+//! * Theme download: `file` from the index is resolved relative to the index
+//!   URL (or used as-is when absolute `http(s)://`), downloaded with a 64 KiB
+//!   cap, verified against `sha256` when the index provides one, validated as
+//!   a Momsory theme (`palette::validate_theme_file`) and written atomically to
+//!   `<config>/themes/<id>.json`, where the normal local theme loader picks it
+//!   up (Try on / Keep it / delete work exactly like any user theme).
+//!
+//! Index schema (`version: 1`):
+//! ```json
+//! {
+//!   "version": 1,
+//!   "name": "Momsory Themes",
+//!   "updated": "2026-12-27",
+//!   "themes": [
+//!     {
+//!       "id": "aurora-dusk",
+//!       "name": "Aurora Dusk",
+//!       "author": "momsory",
+//!       "about": "…",
+//!       "tags": ["dark", "aurora"],
+//!       "mode": "dark",
+//!       "version": "1.0.0",
+//!       "file": "themes/aurora-dusk.json",
+//!       "sha256": "<optional 64-char hex>"
+//!     }
+//!   ]
+//! }
+//! ```
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::palette::{is_builtin_theme, validate_theme_file};
+
+/// Environment variable holding the full URL of the gallery index JSON.
+pub const THEME_INDEX_ENV: &str = "MOMSORY_GPUI_THEME_INDEX";
+/// Placeholder GitHub Pages URL of the planned `momsory-themes` repository.
+pub const DEFAULT_THEME_INDEX_URL: &str = "https://zagk.github.io/momsory-themes/index.json";
+/// Reject indexes larger than this (256 KiB).
+pub const MAX_INDEX_BYTES: usize = 256 * 1024;
+/// Reject theme files larger than this (64 KiB).
+pub const MAX_THEME_BYTES: usize = 64 * 1024;
+/// Folder name created next to the user `themes` folder for the index cache.
+pub const CACHE_DIR_NAME: &str = "theme-gallery";
+
+/// A remote theme gallery index (`index.json`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ThemeIndex {
+    pub version: u32,
+    pub name: String,
+    pub updated: String,
+    pub themes: Vec<RemoteThemeEntry>,
+}
+
+impl Default for ThemeIndex {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            name: String::new(),
+            updated: String::new(),
+            themes: Vec::new(),
+        }
+    }
+}
+
+/// One theme listed in a remote index.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RemoteThemeEntry {
+    pub id: String,
+    pub name: String,
+    pub author: String,
+    #[serde(alias = "description")]
+    pub about: String,
+    pub tags: Vec<String>,
+    pub mode: String,
+    pub version: String,
+    /// Theme JSON path relative to the index URL, or an absolute http(s) URL.
+    pub file: String,
+    /// Optional lowercase hex SHA-256 of the theme file.
+    pub sha256: String,
+}
+
+/// Result of [`fetch_index`].
+#[derive(Clone, Debug)]
+pub struct IndexFetch {
+    pub index: ThemeIndex,
+    /// True when the network fetch failed and the cached index was returned.
+    pub from_cache: bool,
+    /// Fetch error that caused the cache fallback.
+    pub warning: Option<String>,
+}
+
+/// Result of a successful theme install.
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+pub struct InstalledTheme {
+    pub id: String,
+    pub name: String,
+    pub path: PathBuf,
+    pub bytes: usize,
+    pub sha256: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CachedIndex {
+    url: String,
+    fetched_at: u64,
+    index: ThemeIndex,
+}
+
+/// Returns the configured index URL: `MOMSORY_GPUI_THEME_INDEX` when set and
+/// non-empty, otherwise [`DEFAULT_THEME_INDEX_URL`].
+pub fn resolve_index_url() -> String {
+    std::env::var(THEME_INDEX_ENV)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| DEFAULT_THEME_INDEX_URL.to_string())
+}
+
+/// Cache folder for the index (`<config>/theme-gallery`), derived from the
+/// user theme folder (`<config>/themes`).
+pub fn cache_dir(themes_dir: &Path) -> PathBuf {
+    themes_dir
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(|parent| parent.join(CACHE_DIR_NAME))
+        .unwrap_or_else(|| themes_dir.join(CACHE_DIR_NAME))
+}
+
+/// Same kebab-case rule the theme loader uses for user theme file names.
+pub fn valid_theme_id(id: &str) -> bool {
+    (2..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        && !id.starts_with('-')
+        && !id.ends_with('-')
+        && !id.contains("--")
+}
+
+/// Lowercase hex SHA-256 of `bytes`.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+/// Parses and validates an index JSON string. Rejects wrong versions, bad or
+/// built-in-colliding ids, duplicate ids, missing `file` values and malformed
+/// `sha256` digests, so the gallery UI can trust every listed entry.
+pub fn parse_index(raw: &str) -> Result<ThemeIndex, String> {
+    let mut index: ThemeIndex = serde_json::from_str(raw)
+        .map_err(|error| format!("원격 인덱스 JSON 파싱 실패: {error}"))?;
+    if index.version == 0 {
+        index.version = 1;
+    }
+    if index.version != 1 {
+        return Err(format!(
+            "지원하지 않는 원격 인덱스 버전입니다: {} (version 1만 지원)",
+            index.version
+        ));
+    }
+    if index.name.trim().is_empty() {
+        index.name = "Momsory Themes".to_string();
+    }
+    let mut seen = BTreeSet::new();
+    let mut entries = Vec::with_capacity(index.themes.len());
+    for mut entry in index.themes {
+        entry.id = entry.id.trim().to_string();
+        if !valid_theme_id(&entry.id) {
+            return Err(format!(
+                "원격 인덱스에 잘못된 테마 id가 있습니다: '{}' (소문자·숫자·-, 2~64자)",
+                entry.id
+            ));
+        }
+        if is_builtin_theme(&entry.id) {
+            return Err(format!("원격 테마 id가 내장 테마와 겹칩니다: {}", entry.id));
+        }
+        if !seen.insert(entry.id.clone()) {
+            return Err(format!(
+                "원격 인덱스에 중복된 테마 id가 있습니다: {}",
+                entry.id
+            ));
+        }
+        entry.name = entry.name.trim().to_string();
+        if entry.name.is_empty() {
+            entry.name = entry.id.clone();
+        }
+        entry.author = entry.author.trim().to_string();
+        entry.about = entry.about.trim().to_string();
+        entry.mode = entry.mode.trim().to_ascii_lowercase();
+        entry.version = entry.version.trim().to_string();
+        entry.tags = entry
+            .tags
+            .into_iter()
+            .map(|tag| tag.trim().to_string())
+            .filter(|tag| !tag.is_empty())
+            .take(8)
+            .collect();
+        entry.file = entry.file.trim().to_string();
+        if entry.file.is_empty() {
+            return Err(format!("테마 '{}'에 file 경로가 없습니다", entry.id));
+        }
+        entry.sha256 = entry.sha256.trim().to_ascii_lowercase();
+        if !entry.sha256.is_empty()
+            && (entry.sha256.len() != 64
+                || !entry.sha256.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        {
+            return Err(format!(
+                "테마 '{}'의 sha256이 64자리 16진수가 아닙니다",
+                entry.id
+            ));
+        }
+        entries.push(entry);
+    }
+    index.themes = entries;
+    Ok(index)
+}
+
+/// Resolves an entry's `file` against the index URL: absolute `http(s)://`
+/// URLs are returned unchanged, anything else is joined to the directory of
+/// the index URL. Other schemes, `..` segments and protocol-relative URLs are
+/// rejected so a gallery index cannot point the downloader at local files.
+pub fn resolve_theme_url(index_url: &str, file: &str) -> Result<String, String> {
+    let file = file.trim();
+    if file.is_empty() {
+        return Err("테마 파일 경로가 비어 있습니다".to_string());
+    }
+    if file.contains(char::is_whitespace) {
+        return Err(format!("테마 파일 URL에 공백이 있습니다: '{file}'"));
+    }
+    let lower = file.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return Ok(file.to_string());
+    }
+    if file.contains("://") || file.starts_with("//") {
+        return Err(format!("지원하지 않는 테마 파일 URL입니다: '{file}'"));
+    }
+    if file.starts_with('/') || file.starts_with('\\') || file.contains('\\') {
+        return Err(format!("테마 파일 경로는 상대 경로여야 합니다: '{file}'"));
+    }
+    let index_lower = index_url.to_ascii_lowercase();
+    if !index_lower.starts_with("http://") && !index_lower.starts_with("https://") {
+        return Err(format!("인덱스 URL이 http(s)가 아닙니다: '{index_url}'"));
+    }
+    let (head, _) = index_url
+        .rsplit_once('/')
+        .ok_or_else(|| format!("인덱스 URL에서 기준 경로를 찾지 못했습니다: '{index_url}'"))?;
+    let head_lower = head.to_ascii_lowercase();
+    let scheme_len = if head_lower.starts_with("https://") {
+        "https://".len()
+    } else if head_lower.starts_with("http://") {
+        "http://".len()
+    } else {
+        return Err(format!("인덱스 URL에 호스트가 없습니다: '{index_url}'"));
+    };
+    if head.len() <= scheme_len {
+        return Err(format!("인덱스 URL에 호스트가 없습니다: '{index_url}'"));
+    }
+    let relative = file.strip_prefix("./").unwrap_or(file);
+    for segment in relative.split('/') {
+        if segment == ".." || segment == "." {
+            return Err(format!(
+                "테마 파일 경로에 '..' 세그먼트를 쓸 수 없습니다: '{file}'"
+            ));
+        }
+    }
+    Ok(format!("{head}/{relative}"))
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("폴더를 찾을 수 없습니다: {}", path.display()))?;
+    fs::create_dir_all(parent)
+        .map_err(|error| format!("폴더를 만들 수 없습니다 ({}): {error}", parent.display()))?;
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("file");
+    let tmp = parent.join(format!(".{file_name}.tmp"));
+    fs::write(&tmp, bytes)
+        .map_err(|error| format!("파일을 쓸 수 없습니다 ({}): {error}", tmp.display()))?;
+    fs::rename(&tmp, path)
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&tmp);
+        })
+        .map_err(|error| format!("파일을 교체할 수 없습니다 ({}): {error}", path.display()))
+}
+
+/// Writes the cached index (`<config>/theme-gallery/index.json`) together
+/// with the URL it was fetched from.
+pub fn save_cached_index(
+    themes_dir: &Path,
+    url: &str,
+    index: &ThemeIndex,
+    fetched_at: u64,
+) -> Result<(), String> {
+    let payload = CachedIndex {
+        url: url.to_string(),
+        fetched_at,
+        index: index.clone(),
+    };
+    let json = serde_json::to_string_pretty(&payload)
+        .map_err(|error| format!("캐시 인덱스 직렬화 실패: {error}"))?;
+    let path = cache_dir(themes_dir).join("index.json");
+    write_atomic(&path, json.as_bytes())
+}
+
+/// Loads the cached index when it was fetched from the same URL.
+pub fn load_cached_index(themes_dir: &Path, url: &str) -> Result<(ThemeIndex, u64), String> {
+    let path = cache_dir(themes_dir).join("index.json");
+    let raw = fs::read_to_string(&path)
+        .map_err(|error| format!("캐시된 인덱스가 없습니다 ({}): {error}", path.display()))?;
+    let payload: CachedIndex =
+        serde_json::from_str(&raw).map_err(|error| format!("캐시된 인덱스 파싱 실패: {error}"))?;
+    if payload.url != url {
+        return Err(format!("캐시된 인덱스는 다른 URL용입니다: {}", payload.url));
+    }
+    let normalized = parse_index(
+        &serde_json::to_string(&payload.index)
+            .map_err(|error| format!("캐시된 인덱스 직렬화 실패: {error}"))?,
+    )?;
+    Ok((normalized, payload.fetched_at))
+}
+
+/// Fetches `url`, validates it, caches it, and falls back to the cached index
+/// for the same URL when the network fetch or validation fails.
+pub fn fetch_index(url: &str, themes_dir: &Path) -> Result<IndexFetch, String> {
+    let fetched = http_get(url, MAX_INDEX_BYTES).and_then(|bytes| {
+        let text = String::from_utf8(bytes)
+            .map_err(|_| "원격 인덱스가 UTF-8 텍스트가 아닙니다".to_string())?;
+        parse_index(&text)
+    });
+    match fetched {
+        Ok(index) => {
+            let _ = save_cached_index(themes_dir, url, &index, now_unix());
+            Ok(IndexFetch {
+                index,
+                from_cache: false,
+                warning: None,
+            })
+        }
+        Err(error) => match load_cached_index(themes_dir, url) {
+            Ok((index, fetched_at)) => Ok(IndexFetch {
+                index,
+                from_cache: true,
+                warning: Some(format!("{error} · 캐시 시각 {fetched_at}")),
+            }),
+            Err(_) => Err(format!("원격 인덱스를 불러오지 못했습니다: {error}")),
+        },
+    }
+}
+
+/// Downloads the theme file for `entry` and installs it as
+/// `<themes_dir>/<id>.json` after SHA-256 (when supplied) and theme schema
+/// validation. Returns the installed theme's metadata.
+pub fn download_theme(
+    index_url: &str,
+    entry: &RemoteThemeEntry,
+    themes_dir: &Path,
+) -> Result<InstalledTheme, String> {
+    let url = resolve_theme_url(index_url, &entry.file)?;
+    let bytes = http_get(&url, MAX_THEME_BYTES)?;
+    install_theme_bytes(&entry.id, &entry.sha256, &bytes, themes_dir)
+}
+
+/// Validates downloaded theme bytes (UTF-8, SHA-256 when `expected_sha256` is
+/// non-empty, Momsory theme schema) and writes `<themes_dir>/<id>.json`.
+pub fn install_theme_bytes(
+    id: &str,
+    expected_sha256: &str,
+    bytes: &[u8],
+    themes_dir: &Path,
+) -> Result<InstalledTheme, String> {
+    if !valid_theme_id(id) {
+        return Err(format!("테마 id가 올바르지 않습니다: '{id}'"));
+    }
+    if is_builtin_theme(id) {
+        return Err(format!("내장 테마 id로는 설치할 수 없습니다: {id}"));
+    }
+    let actual = sha256_hex(bytes);
+    if !expected_sha256.is_empty() && !actual.eq_ignore_ascii_case(expected_sha256) {
+        return Err(format!(
+            "테마 파일 해시가 인덱스와 다릅니다: 받음 {}… · 기대 {}…",
+            &actual[..12],
+            &expected_sha256[..expected_sha256.len().min(12)]
+        ));
+    }
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| "테마 파일이 UTF-8 텍스트가 아닙니다".to_string())?;
+    let theme =
+        validate_theme_file(text, id).map_err(|error| format!("테마 JSON 검증 실패: {error}"))?;
+    let path = themes_dir.join(format!("{id}.json"));
+    write_atomic(&path, bytes)?;
+    Ok(InstalledTheme {
+        id: id.to_string(),
+        name: theme.name.to_string(),
+        path,
+        bytes: bytes.len(),
+        sha256: actual,
+    })
+}
+
+/// HTTP(S) GET with a body size cap. Uses WinHTTP on Windows.
+pub fn http_get(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+    #[cfg(windows)]
+    {
+        winhttp_get(url, max_bytes)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (url, max_bytes);
+        Err("원격 테마 갤러리는 Windows(WinHTTP)에서만 지원합니다".to_string())
+    }
+}
+
+#[cfg(windows)]
+fn winhttp_get(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+    use std::ffi::c_void;
+    use windows_sys::Win32::Networking::WinHttp::{
+        URL_COMPONENTS, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+        WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+        WinHttpCloseHandle, WinHttpConnect, WinHttpCrackUrl, WinHttpOpen, WinHttpOpenRequest,
+        WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
+        WinHttpSendRequest, WinHttpSetTimeouts,
+    };
+
+    struct Handle(*mut c_void);
+    impl Drop for Handle {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { WinHttpCloseHandle(self.0) };
+            }
+        }
+    }
+
+    let lower = url.to_ascii_lowercase();
+    if !lower.starts_with("http://") && !lower.starts_with("https://") {
+        return Err(format!("지원하지 않는 URL입니다: {url}"));
+    }
+    let url_w: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut parts: URL_COMPONENTS = unsafe { std::mem::zeroed() };
+    parts.dwStructSize = std::mem::size_of::<URL_COMPONENTS>() as u32;
+    parts.dwSchemeLength = u32::MAX;
+    parts.dwHostNameLength = u32::MAX;
+    parts.dwUrlPathLength = u32::MAX;
+    parts.dwExtraInfoLength = u32::MAX;
+    if unsafe { WinHttpCrackUrl(url_w.as_ptr(), 0, 0, &mut parts) } == 0 {
+        return Err(format!("URL을 해석할 수 없습니다: {url}"));
+    }
+    let slice = |ptr: *const u16, len: u32| -> String {
+        if ptr.is_null() || len == 0 || len == u32::MAX {
+            String::new()
+        } else {
+            String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(ptr, len as usize) })
+        }
+    };
+    let scheme = slice(parts.lpszScheme, parts.dwSchemeLength);
+    let host = slice(parts.lpszHostName, parts.dwHostNameLength);
+    let mut path = slice(parts.lpszUrlPath, parts.dwUrlPathLength);
+    path.push_str(&slice(parts.lpszExtraInfo, parts.dwExtraInfoLength));
+    if path.is_empty() {
+        path.push('/');
+    }
+    if host.is_empty() {
+        return Err(format!("URL에 호스트가 없습니다: {url}"));
+    }
+    let secure = scheme.eq_ignore_ascii_case("https");
+    let port = if parts.nPort != 0 {
+        parts.nPort
+    } else if secure {
+        443
+    } else {
+        80
+    };
+
+    let agent: Vec<u16> = "momsory-gpui-theme-gallery/0.1\0".encode_utf16().collect();
+    let mut session = unsafe {
+        WinHttpOpen(
+            agent.as_ptr(),
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        )
+    };
+    if session.is_null() {
+        session = unsafe {
+            WinHttpOpen(
+                agent.as_ptr(),
+                WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+            )
+        };
+    }
+    if session.is_null() {
+        return Err("WinHTTP 세션을 열 수 없습니다".to_string());
+    }
+    let session = Handle(session);
+    unsafe { WinHttpSetTimeouts(session.0, 2500, 3000, 3000, 6000) };
+
+    let host_w: Vec<u16> = host.encode_utf16().chain(std::iter::once(0)).collect();
+    let connection = unsafe { WinHttpConnect(session.0, host_w.as_ptr(), port, 0) };
+    if connection.is_null() {
+        return Err(format!("서버에 연결할 수 없습니다: {host}:{port}"));
+    }
+    let connection = Handle(connection);
+
+    let verb: Vec<u16> = "GET\0".encode_utf16().collect();
+    let path_w: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+    let flags = if secure { WINHTTP_FLAG_SECURE } else { 0 };
+    let request = unsafe {
+        WinHttpOpenRequest(
+            connection.0,
+            verb.as_ptr(),
+            path_w.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            flags,
+        )
+    };
+    if request.is_null() {
+        return Err("WinHTTP 요청을 만들 수 없습니다".to_string());
+    }
+    let request = Handle(request);
+
+    let sent =
+        unsafe { WinHttpSendRequest(request.0, std::ptr::null(), 0, std::ptr::null(), 0, 0, 0) };
+    if sent == 0 {
+        return Err(format!("요청을 보내지 못했습니다: {url}"));
+    }
+    if unsafe { WinHttpReceiveResponse(request.0, std::ptr::null_mut()) } == 0 {
+        return Err(format!("응답을 받지 못했습니다: {url}"));
+    }
+
+    let mut status: u32 = 0;
+    let mut status_len = std::mem::size_of::<u32>() as u32;
+    let status_ok = unsafe {
+        WinHttpQueryHeaders(
+            request.0,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            std::ptr::null(),
+            &mut status as *mut u32 as *mut c_void,
+            &mut status_len,
+            std::ptr::null_mut(),
+        )
+    };
+    if status_ok == 0 {
+        return Err(format!("HTTP 상태를 읽지 못했습니다: {url}"));
+    }
+    if status != 200 {
+        return Err(format!("HTTP {status}: {url}"));
+    }
+
+    let mut body = Vec::new();
+    loop {
+        let mut available: u32 = 0;
+        if unsafe { WinHttpQueryDataAvailable(request.0, &mut available) } == 0 {
+            return Err(format!("응답 데이터를 확인하지 못했습니다: {url}"));
+        }
+        if available == 0 {
+            break;
+        }
+        let chunk_len = available.min(16 * 1024) as usize;
+        let mut chunk = vec![0u8; chunk_len];
+        let mut read: u32 = 0;
+        if unsafe {
+            WinHttpReadData(
+                request.0,
+                chunk.as_mut_ptr() as *mut c_void,
+                chunk_len as u32,
+                &mut read,
+            )
+        } == 0
+        {
+            return Err(format!("응답을 읽지 못했습니다: {url}"));
+        }
+        if read == 0 {
+            break;
+        }
+        if body.len() + read as usize > max_bytes {
+            return Err(format!(
+                "응답이 너무 큽니다 ({}바이트 초과): {url}",
+                max_bytes
+            ));
+        }
+        body.extend_from_slice(&chunk[..read as usize]);
+    }
+    Ok(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        MAX_INDEX_BYTES, cache_dir, download_theme, fetch_index, install_theme_bytes,
+        load_cached_index, parse_index, resolve_index_url, resolve_theme_url, save_cached_index,
+        sha256_hex, valid_theme_id,
+    };
+    use crate::palette::{is_builtin_theme, load_themes};
+    use std::fs;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::thread;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    const THEME_A: &str = r##"{
+  "momsory": "theme",
+  "version": 1,
+  "name": "Aurora Dusk",
+  "author": "tester",
+  "about": "Remote gallery fixture theme.",
+  "tags": ["dark", "aurora"],
+  "mode": "dark",
+  "colors": { "bg": "#0d1117", "panel": "#161b22", "text": "#e6edf3", "accent": "#39d353" }
+}"##;
+
+    const THEME_B: &str = r##"{
+  "momsory": "theme",
+  "version": 1,
+  "name": "Broken Hash",
+  "colors": { "bg": "#101010", "panel": "#181818", "text": "#f0f0f0", "accent": "#ff5555" }
+}"##;
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "momsory-remote-themes-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(dir.join("themes")).expect("temp themes dir");
+        dir
+    }
+
+    fn spawn_gallery_server(index_json: String) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
+        let addr = listener.local_addr().expect("local addr");
+        let requests = Arc::new(AtomicUsize::new(0));
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
+                let mut buffer = [0u8; 4096];
+                let read = stream.read(&mut buffer).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buffer[..read]);
+                let path = request
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                let count = requests.fetch_add(1, Ordering::SeqCst);
+                let (status, body): (&str, Vec<u8>) = if count >= 4 {
+                    ("500 Internal Server Error", b"gallery offline".to_vec())
+                } else {
+                    match path {
+                        "/index.json" => ("200 OK", index_json.clone().into_bytes()),
+                        "/themes/aurora-dusk.json" => ("200 OK", THEME_A.as_bytes().to_vec()),
+                        "/themes/bad-sha.json" => ("200 OK", THEME_B.as_bytes().to_vec()),
+                        _ => ("404 Not Found", b"not found".to_vec()),
+                    }
+                };
+                let header = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(&body);
+                let _ = stream.flush();
+            }
+        });
+        format!("http://{addr}/index.json")
+    }
+
+    fn gallery_index_json() -> String {
+        let sha = sha256_hex(THEME_A.as_bytes());
+        format!(
+            r#"{{
+  "version": 1,
+  "name": "Momsory Themes (test)",
+  "updated": "2026-12-27",
+  "themes": [
+    {{ "id": "aurora-dusk", "name": "Aurora Dusk", "author": "tester", "about": "초록 오로라", "tags": ["dark", "aurora"], "mode": "dark", "version": "1.0.0", "file": "themes/aurora-dusk.json", "sha256": "{sha}" }},
+    {{ "id": "bad-sha", "name": "Broken Hash", "file": "themes/bad-sha.json", "sha256": "{}" }},
+    {{ "id": "missing-theme", "name": "Missing Theme", "file": "themes/missing.json" }}
+  ]
+}}"#,
+            "0".repeat(64)
+        )
+    }
+
+    #[test]
+    fn index_url_prefers_environment_override() {
+        // This test only mutates its own process env var and restores it.
+        let previous = std::env::var(super::THEME_INDEX_ENV).ok();
+        unsafe {
+            std::env::remove_var(super::THEME_INDEX_ENV);
+            assert_eq!(resolve_index_url(), super::DEFAULT_THEME_INDEX_URL);
+            std::env::set_var(super::THEME_INDEX_ENV, "  http://127.0.0.1:9/index.json ");
+            assert_eq!(resolve_index_url(), "http://127.0.0.1:9/index.json");
+            std::env::set_var(super::THEME_INDEX_ENV, "   ");
+            assert_eq!(resolve_index_url(), super::DEFAULT_THEME_INDEX_URL);
+            if let Some(previous) = previous {
+                std::env::set_var(super::THEME_INDEX_ENV, previous);
+            }
+        }
+    }
+
+    #[test]
+    fn theme_ids_follow_the_kebab_rule() {
+        assert!(valid_theme_id("aurora-dusk"));
+        assert!(valid_theme_id("ab"));
+        assert!(!valid_theme_id("a"));
+        assert!(!valid_theme_id("Aurora-Dusk"));
+        assert!(!valid_theme_id("-aurora"));
+        assert!(!valid_theme_id("aurora-"));
+        assert!(!valid_theme_id("aurora--dusk"));
+        assert!(!valid_theme_id("aurora_dusk"));
+        assert!(!valid_theme_id(&"a".repeat(65)));
+    }
+
+    #[test]
+    fn parse_index_normalizes_entries_and_rejects_invalid_ones() {
+        let parsed = parse_index(&gallery_index_json()).expect("valid index");
+        assert_eq!(parsed.version, 1);
+        assert_eq!(parsed.themes.len(), 3);
+        assert_eq!(parsed.themes[0].id, "aurora-dusk");
+        assert_eq!(parsed.themes[1].name, "Broken Hash");
+        assert_eq!(parsed.themes[1].sha256, "0".repeat(64));
+        // `description` is accepted as an alias for `about`; empty names fall back to the id.
+        let aliased = parse_index(
+            r#"{"themes":[{"id":"soft-sky","description":"하늘 테마","file":"soft-sky.json"}]}"#,
+        )
+        .expect("aliased index");
+        assert_eq!(aliased.version, 1);
+        assert_eq!(aliased.name, "Momsory Themes");
+        assert_eq!(aliased.themes[0].about, "하늘 테마");
+        assert_eq!(aliased.themes[0].name, "soft-sky");
+
+        assert!(parse_index("not json").is_err());
+        assert!(
+            parse_index(r#"{"version":2,"themes":[]}"#)
+                .unwrap_err()
+                .contains("버전")
+        );
+        assert!(
+            parse_index(r#"{"themes":[{"id":"Bad_ID","file":"a.json"}]}"#)
+                .unwrap_err()
+                .contains("id")
+        );
+        assert!(
+            parse_index(&format!(
+                r#"{{"themes":[{{"id":"midnight-studio","file":"a.json"}}]}}"#
+            ))
+            .unwrap_err()
+            .contains("내장")
+        );
+        assert!(parse_index(
+            r#"{"themes":[{"id":"one-theme","file":"a.json"},{"id":"one-theme","file":"b.json"}]}"#
+        )
+        .unwrap_err()
+        .contains("중복"));
+        assert!(
+            parse_index(r#"{"themes":[{"id":"no-file","file":"  "}]}"#)
+                .unwrap_err()
+                .contains("file")
+        );
+        assert!(
+            parse_index(r#"{"themes":[{"id":"bad-sha","file":"a.json","sha256":"xyz"}]}"#)
+                .unwrap_err()
+                .contains("sha256")
+        );
+    }
+
+    #[test]
+    fn theme_urls_resolve_relative_and_reject_local_paths() {
+        let index = "https://example.test/momsory-themes/index.json";
+        assert_eq!(
+            resolve_theme_url(index, "themes/aurora-dusk.json").unwrap(),
+            "https://example.test/momsory-themes/themes/aurora-dusk.json"
+        );
+        assert_eq!(
+            resolve_theme_url(index, "./themes/aurora-dusk.json").unwrap(),
+            "https://example.test/momsory-themes/themes/aurora-dusk.json"
+        );
+        assert_eq!(
+            resolve_theme_url(index, "https://cdn.example.test/a.json").unwrap(),
+            "https://cdn.example.test/a.json"
+        );
+        assert!(resolve_theme_url(index, "file:///C:/secret.json").is_err());
+        assert!(resolve_theme_url(index, "//evil.test/a.json").is_err());
+        assert!(resolve_theme_url(index, "/abs/a.json").is_err());
+        assert!(resolve_theme_url(index, "themes\\a.json").is_err());
+        assert!(resolve_theme_url(index, "../a.json").is_err());
+        assert!(resolve_theme_url(index, "themes/../a.json").is_err());
+        assert!(resolve_theme_url(index, "themes/a b.json").is_err());
+        assert!(resolve_theme_url(index, "").is_err());
+        assert!(resolve_theme_url("ftp://example.test/index.json", "a.json").is_err());
+    }
+
+    #[test]
+    fn cache_round_trip_is_scoped_to_the_index_url() {
+        let root = temp_dir("cache");
+        let themes = root.join("themes");
+        assert_eq!(cache_dir(&themes), root.join("theme-gallery"));
+        let index = parse_index(&gallery_index_json()).unwrap();
+        save_cached_index(&themes, "http://a.test/index.json", &index, 1234).unwrap();
+        assert!(root.join("theme-gallery").join("index.json").is_file());
+        let (loaded, fetched_at) = load_cached_index(&themes, "http://a.test/index.json").unwrap();
+        assert_eq!(fetched_at, 1234);
+        assert_eq!(loaded, index);
+        assert!(load_cached_index(&themes, "http://b.test/index.json").is_err());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn install_theme_bytes_validates_hash_and_schema_atomically() {
+        let root = temp_dir("install");
+        let themes = root.join("themes");
+        let sha = sha256_hex(THEME_A.as_bytes());
+        let installed = install_theme_bytes("aurora-dusk", &sha, THEME_A.as_bytes(), &themes)
+            .expect("valid theme installs");
+        assert_eq!(installed.id, "aurora-dusk");
+        assert_eq!(installed.name, "Aurora Dusk");
+        assert_eq!(installed.path, themes.join("aurora-dusk.json"));
+        assert_eq!(
+            fs::read(themes.join("aurora-dusk.json")).unwrap(),
+            THEME_A.as_bytes()
+        );
+        // No temp files are left behind.
+        let leftovers: Vec<_> = fs::read_dir(&themes)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|name| name.ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "temp files left: {leftovers:?}");
+        // The normal theme loader picks the installed file up.
+        let library = load_themes(Some(&themes));
+        assert!(
+            library.warnings.is_empty(),
+            "warnings: {:?}",
+            library.warnings
+        );
+        assert!(
+            library
+                .themes
+                .iter()
+                .any(|theme| theme.id == "aurora-dusk" && theme.name == "Aurora Dusk")
+        );
+
+        // Wrong hash / schema / builtin id / bad id leave the folder untouched.
+        assert!(
+            install_theme_bytes("bad-sha", &"0".repeat(64), THEME_B.as_bytes(), &themes)
+                .unwrap_err()
+                .contains("해시")
+        );
+        assert!(!themes.join("bad-sha.json").exists());
+        assert!(install_theme_bytes("not-a-theme", "", br#"{"hello":"world"}"#, &themes).is_err());
+        assert!(!themes.join("not-a-theme.json").exists());
+        assert!(
+            install_theme_bytes("midnight-studio", "", THEME_A.as_bytes(), &themes)
+                .unwrap_err()
+                .contains("내장")
+        );
+        assert!(install_theme_bytes("Bad_ID", "", THEME_A.as_bytes(), &themes).is_err());
+        // A literal CSS color in a theme is invalid (themes are hex-only).
+        let bad_color = THEME_A.replace("#39d353", "green");
+        assert!(install_theme_bytes("bad-color", "", bad_color.as_bytes(), &themes).is_err());
+        assert!(!is_builtin_theme("aurora-dusk"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn fetch_index_download_theme_and_offline_cache_fallback() {
+        let root = temp_dir("net");
+        let themes = root.join("themes");
+        let index_url = spawn_gallery_server(gallery_index_json());
+
+        let fetched = fetch_index(&index_url, &themes).expect("index fetch");
+        assert!(!fetched.from_cache);
+        assert!(fetched.warning.is_none());
+        assert_eq!(fetched.index.name, "Momsory Themes (test)");
+        assert_eq!(fetched.index.themes.len(), 3);
+        assert!(root.join("theme-gallery").join("index.json").is_file());
+
+        let good = &fetched.index.themes[0];
+        let installed = download_theme(&index_url, good, &themes).expect("theme download");
+        assert_eq!(installed.id, "aurora-dusk");
+        assert!(themes.join("aurora-dusk.json").is_file());
+
+        let bad_sha = &fetched.index.themes[1];
+        let error = download_theme(&index_url, bad_sha, &themes).unwrap_err();
+        assert!(error.contains("해시"), "unexpected error: {error}");
+        assert!(!themes.join("bad-sha.json").exists());
+
+        let missing = &fetched.index.themes[2];
+        let error = download_theme(&index_url, missing, &themes).unwrap_err();
+        assert!(error.contains("404"), "unexpected error: {error}");
+
+        // The test server answers 500 from the 5th request on: same URL falls
+        // back to the cached index, another URL has no cache and fails.
+        let cached = fetch_index(&index_url, &themes).expect("cached fallback");
+        assert!(cached.from_cache);
+        assert!(cached.warning.as_deref().is_some_and(|w| w.contains("500")));
+        assert_eq!(cached.index, fetched.index);
+        let other_url = index_url.replace("/index.json", "/other-index.json");
+        let error = fetch_index(&other_url, &themes).unwrap_err();
+        assert!(error.contains("500"), "unexpected error: {error}");
+
+        // A connection-refused URL without cache is a clean error too.
+        let dead = TcpListener::bind("127.0.0.1:0")
+            .expect("bind")
+            .local_addr()
+            .unwrap();
+        let dead_url = format!("http://{dead}/index.json");
+        assert!(fetch_index(&dead_url, &themes).is_err());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn download_rejects_oversized_theme_files() {
+        // Byte-level guard used by http_get (MAX_THEME_BYTES = 64 KiB) plus
+        // ensure the constant is exported for the UI copy.
+        assert!(MAX_INDEX_BYTES >= 64 * 1024);
+        let big = vec![b' '; super::MAX_THEME_BYTES + 1];
+        assert!(
+            super::install_theme_bytes(
+                "too-big",
+                "",
+                &big,
+                &std::env::temp_dir().join("momsory-unused-theme-dir")
+            )
+            .is_err()
+        );
+    }
+}

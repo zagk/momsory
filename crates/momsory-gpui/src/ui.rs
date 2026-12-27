@@ -1,4 +1,4 @@
-﻿//! momsory native GPUI prototype.
+//! momsory native GPUI prototype.
 //!
 //! Reuses the existing Rust core (`app-core`, `audio-core`, `skin-core`) and
 //! draws the window with GPUI Kit (no WebView2, no Svelte). The first milestone
@@ -28,6 +28,7 @@ use crate::palette::{
     MixPartMode, MixParts, Palette, apply_to_gpui_kit, color as c, import_theme_json,
     is_builtin_theme, load_themes, mix_palettes_with_parts, relative_luminance, theme_to_json,
 };
+use crate::remote_themes::{self, RemoteThemeEntry, ThemeIndex};
 use crate::skin_render::{
     LoadedSkin, eval_bool_binding, eval_text_binding, knob_circle_polygon, knob_line_quad,
     knob_ring_polygon, lerp_color, load_skin, parse_css_color, parse_font, resolve_color,
@@ -109,6 +110,15 @@ struct VisualizerRuntime {
     commands: Vec<VisualizerCommand>,
     started: Instant,
     design_size: [f32; 2],
+}
+
+struct RemoteGalleryState {
+    index_url: String,
+    entries: Vec<RemoteThemeEntry>,
+    loaded: bool,
+    from_cache: bool,
+    status: Option<String>,
+    error: Option<String>,
 }
 
 const TRACK_COLOR_PRESETS: &[(&str, &str)] = &[
@@ -303,6 +313,7 @@ pub struct MomsoryApp {
     theme_mix_preview: Option<Palette>,
     theme_confirm_delete: Option<String>,
     themes_dir: PathBuf,
+    remote_gallery: RemoteGalleryState,
     state_path: PathBuf,
     theme_warnings: Vec<String>,
     view: MarketView,
@@ -354,6 +365,27 @@ impl MomsoryApp {
         if let Some(palette) = themes.get(theme_idx) {
             apply_to_gpui_kit(cx, palette);
         }
+        let remote_gallery = {
+            let index_url = remote_themes::resolve_index_url();
+            let mut gallery = RemoteGalleryState {
+                index_url: index_url.clone(),
+                entries: Vec::new(),
+                loaded: false,
+                from_cache: false,
+                status: None,
+                error: None,
+            };
+            if let Ok((index, _fetched_at)) =
+                remote_themes::load_cached_index(&themes_dir, &index_url)
+            {
+                let count = index.themes.len();
+                gallery.entries = index.themes;
+                gallery.loaded = true;
+                gallery.from_cache = true;
+                gallery.status = Some(format!("오프라인 캐시 · {count}개 테마"));
+            }
+            gallery
+        };
 
         let volume_value = (state.volume * 100.0).round();
         let volume = cx.new(|_| {
@@ -738,6 +770,7 @@ impl MomsoryApp {
             collapsed_library: BTreeSet::new(),
             collapsed_queue: BTreeSet::new(),
             themes,
+            remote_gallery,
             theme_idx,
             saved_theme_idx,
             saved_theme_id,
@@ -1465,6 +1498,84 @@ impl MomsoryApp {
                 self.notice = Some(format!("사용자 테마 삭제됨: {id}"));
             }
             Err(error) => self.notice = Some(format!("테마 삭제 실패: {error}")),
+        }
+        cx.notify();
+    }
+
+    fn refresh_remote_themes(&mut self, cx: &mut Context<Self>) {
+        let url = remote_themes::resolve_index_url();
+        self.remote_gallery.index_url = url.clone();
+        match remote_themes::fetch_index(&url, &self.themes_dir) {
+            Ok(fetch) => {
+                let remote_themes::IndexFetch {
+                    index,
+                    from_cache,
+                    warning,
+                } = fetch;
+                let ThemeIndex {
+                    name,
+                    themes: entries,
+                    ..
+                } = index;
+                let count = entries.len();
+                self.remote_gallery.entries = entries;
+                self.remote_gallery.loaded = true;
+                self.remote_gallery.from_cache = from_cache;
+                self.remote_gallery.error = None;
+                self.remote_gallery.status = Some(if from_cache {
+                    format!(
+                        "오프라인 캐시 사용 · {count}개 테마{}",
+                        warning
+                            .map(|warning| format!(" ({warning})"))
+                            .unwrap_or_default()
+                    )
+                } else {
+                    format!("{name} · {count}개 테마")
+                });
+                self.notice = Some(format!(
+                    "원격 테마 인덱스 불러옴: {count}개{}",
+                    if from_cache { " (캐시)" } else { "" }
+                ));
+            }
+            Err(error) => {
+                self.remote_gallery.loaded = true;
+                self.remote_gallery.error = Some(error.clone());
+                self.notice = Some(format!("원격 테마 인덱스 실패: {error}"));
+            }
+        }
+        cx.notify();
+    }
+
+    fn install_remote_theme(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(entry) = self
+            .remote_gallery
+            .entries
+            .iter()
+            .find(|entry| entry.id == id)
+            .cloned()
+        else {
+            return;
+        };
+        let index_url = self.remote_gallery.index_url.clone();
+        match remote_themes::download_theme(&index_url, &entry, &self.themes_dir) {
+            Ok(installed) => {
+                self.remote_gallery.error = None;
+                self.theme_mix_preview = None;
+                self.reload_themes_keeping(Some(&installed.id), cx);
+                if let Some(index) = self.themes.iter().position(|item| item.id == installed.id) {
+                    self.theme_idx = index;
+                    let active = self.themes[index];
+                    apply_to_gpui_kit(cx, &active);
+                    self.notice = Some(format!(
+                        "원격 테마 받음: {} ({}) — Try on 중 · Keep it으로 유지",
+                        active.name, installed.id
+                    ));
+                }
+            }
+            Err(error) => {
+                self.remote_gallery.error = Some(error.clone());
+                self.notice = Some(format!("원격 테마 받기 실패: {error}"));
+            }
         }
         cx.notify();
     }
@@ -12179,7 +12290,8 @@ impl MomsoryApp {
         let themes_dir = self.themes_dir.display().to_string();
         let footer = if self.theme_warnings.is_empty() {
             format!(
-                "내장 5종 + 사용자 {user_count}종 · JSON 복사/가져오기 지원 · {themes_dir} (GitHub Pages 갤러리 연동은 다음 단계)"
+                "내장 5종 + 사용자 {user_count}종 · JSON 복사/가져오기 · 원격 갤러리({remote_env}) · {themes_dir}",
+                remote_env = remote_themes::THEME_INDEX_ENV,
             )
         } else {
             format!(
@@ -12346,11 +12458,18 @@ impl MomsoryApp {
                     .min_h(px(0.))
                     .overflow_y_scroll()
                     .child(
-                        h_flex()
-                            .flex_wrap()
+                        v_flex()
+                            .w_full()
                             .gap(px(14.))
                             .items_start()
-                            .children(cards),
+                            .child(self.remote_themes_section(cx))
+                            .child(
+                                h_flex()
+                                    .flex_wrap()
+                                    .gap(px(14.))
+                                    .items_start()
+                                    .children(cards),
+                            ),
                     ),
             )
             .child(
@@ -12378,6 +12497,277 @@ impl MomsoryApp {
                             .child(footer),
                     ),
             )
+    }
+
+    fn remote_themes_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = *self.palette();
+        let gallery = &self.remote_gallery;
+        let installed_ids: Vec<String> = self
+            .themes
+            .iter()
+            .filter(|theme| !is_builtin_theme(theme.id))
+            .map(|theme| theme.id.to_string())
+            .collect();
+        let cards: Vec<AnyElement> = gallery
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                let installed = installed_ids.iter().any(|id| id == &entry.id);
+                self.remote_theme_card(index, entry, installed, cx)
+            })
+            .collect();
+        let body: AnyElement = if !cards.is_empty() {
+            h_flex()
+                .flex_wrap()
+                .gap(px(10.))
+                .items_start()
+                .children(cards)
+                .into_any_element()
+        } else {
+            div()
+                .text_size(px(11.))
+                .text_color(c(p.muted))
+                .child(if gallery.loaded && gallery.error.is_none() {
+                    "원격 인덱스에 등록된 테마가 없습니다."
+                } else {
+                    "‘원격 새로고침’을 누르면 인덱스를 받아오고, 성공한 인덱스는 캐시되어 오프라인에서도 표시됩니다."
+                })
+                .into_any_element()
+        };
+        let status_line: AnyElement = if let Some(error) = gallery.error.as_ref() {
+            h_flex()
+                .gap(px(6.))
+                .items_start()
+                .child(
+                    Icon::new(IconName::CircleAlert)
+                        .size(px(13.))
+                        .text_color(c(p.accent_alt)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .text_size(px(10.5))
+                        .text_color(c(p.accent_alt))
+                        .child(error.clone()),
+                )
+                .into_any_element()
+        } else if let Some(status) = gallery.status.as_ref() {
+            div()
+                .text_size(px(10.5))
+                .text_color(c(p.muted))
+                .child(status.clone())
+                .into_any_element()
+        } else {
+            div()
+                .text_size(px(10.5))
+                .text_color(c(p.dim))
+                .child(format!(
+                    "인덱스 URL: {} · 다른 서버를 쓰려면 {} 환경 변수를 설정하세요",
+                    gallery.index_url,
+                    remote_themes::THEME_INDEX_ENV
+                ))
+                .into_any_element()
+        };
+        v_flex()
+            .w_full()
+            .flex_none()
+            .gap(px(8.))
+            .p(px(12.))
+            .rounded(px(12.))
+            .bg(c(p.panel))
+            .border_1()
+            .border_color(c(p.border))
+            .child(
+                h_flex()
+                    .gap(px(8.))
+                    .items_center()
+                    .child(
+                        Icon::new(IconName::Store)
+                            .size(px(15.))
+                            .text_color(c(p.accent)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(p.text))
+                            .child("원격 테마 갤러리"),
+                    )
+                    .when(gallery.from_cache, |el| {
+                        el.child(
+                            div()
+                                .px(px(6.))
+                                .py(px(2.))
+                                .rounded(px(999.))
+                                .bg(c(p.accent_alt))
+                                .text_size(px(9.))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(c(p.bg))
+                                .child("캐시"),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .font_family("Cascadia Mono")
+                            .text_size(px(9.5))
+                            .text_color(c(p.dim))
+                            .child(gallery.index_url.clone()),
+                    )
+                    .child(
+                        Button::new("remote-themes-refresh")
+                            .secondary()
+                            .compact()
+                            .icon(IconName::RefreshCw)
+                            .label("원격 새로고침")
+                            .tooltip(format!(
+                                "{} (또는 기본 GitHub Pages 주소)에서 index.json을 받아 테마 목록을 갱신합니다",
+                                remote_themes::THEME_INDEX_ENV
+                            ))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                this.refresh_remote_themes(cx);
+                            })),
+                    ),
+            )
+            .child(status_line)
+            .child(body)
+            .into_any_element()
+    }
+
+    fn remote_theme_card(
+        &self,
+        index: usize,
+        entry: &RemoteThemeEntry,
+        installed: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = *self.palette();
+        let id_click = entry.id.clone();
+        let meta = if entry.author.is_empty() {
+            entry.id.clone()
+        } else {
+            format!("{} · {}", entry.id, entry.author)
+        };
+        let detail = if entry.version.is_empty() {
+            entry.file.clone()
+        } else {
+            format!("v{} · {}", entry.version, entry.file)
+        };
+        let tags: Vec<AnyElement> = entry
+            .tags
+            .iter()
+            .take(4)
+            .map(|tag| {
+                div()
+                    .px(px(5.))
+                    .py(px(1.))
+                    .rounded(px(4.))
+                    .bg(c(p.control))
+                    .text_size(px(9.))
+                    .text_color(c(p.muted))
+                    .child(tag.clone())
+                    .into_any_element()
+            })
+            .collect();
+        v_flex()
+            .w(px(262.))
+            .flex_none()
+            .gap(px(4.))
+            .p(px(10.))
+            .rounded(px(10.))
+            .bg(c(p.panel_alt))
+            .border_1()
+            .border_color(if installed {
+                c(p.accent)
+            } else {
+                c(p.border_soft)
+            })
+            .child(
+                h_flex()
+                    .gap(px(6.))
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(p.text))
+                            .child(entry.name.clone()),
+                    )
+                    .when(installed, |el| {
+                        el.child(
+                            div()
+                                .px(px(6.))
+                                .py(px(1.))
+                                .rounded(px(999.))
+                                .bg(c(p.accent))
+                                .text_size(px(8.5))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(c(p.bg))
+                                .child("설치됨"),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .truncate()
+                    .font_family("Cascadia Mono")
+                    .text_size(px(9.5))
+                    .text_color(c(p.dim))
+                    .child(meta),
+            )
+            .child(
+                div()
+                    .truncate()
+                    .text_size(px(10.5))
+                    .text_color(c(p.muted))
+                    .child(if entry.about.is_empty() {
+                        entry.name.clone()
+                    } else {
+                        entry.about.clone()
+                    }),
+            )
+            .when(!tags.is_empty(), |el| {
+                el.child(h_flex().gap(px(4.)).items_center().children(tags))
+            })
+            .child(
+                h_flex()
+                    .gap(px(6.))
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .font_family("Cascadia Mono")
+                            .text_size(px(9.))
+                            .text_color(c(p.dim))
+                            .child(detail),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("remote-theme-install-{index}")))
+                            .compact()
+                            .when(installed, |button| button.secondary())
+                            .when(!installed, |button| button.primary())
+                            .label(if installed { "다시 받기" } else { "받기" })
+                            .tooltip(if installed {
+                                "테마 파일을 다시 받아 덮어쓰고 Try on 합니다"
+                            } else {
+                                "테마 파일을 받아 검증한 뒤 사용자 테마로 설치하고 Try on 합니다"
+                            })
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                this.install_remote_theme(&id_click, cx);
+                            })),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn theme_card(

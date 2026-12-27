@@ -437,11 +437,15 @@ cover-heavy libraries.
   pathological non-looping script, and visualizer plugins only replace the
   skin's `Spectrum` element (the skin-less card keeps its built-in bars)
 - Tray, single instance, native dialogs, auto-updater, SMTC
-- GitHub Pages remote theme gallery (local theme JSON files, clipboard
-  copy/import, Mix & Match with per-part sources and VS Code / Windows Terminal
-  palette import work); Mix has no per-slot (single color) overrides or font
-  mixing yet and import/export uses the clipboard rather than a native file
-  picker
+- GitHub Pages remote theme gallery: the **prototype is implemented** (below),
+  but the `momsory-themes` repository / GitHub Pages `index.json` is not
+  published yet, so the default URL is a placeholder and the gallery is tested
+  against a local HTTP server via `MOMSORY_GPUI_THEME_INDEX`. The remote
+  section has no pagination, category filter or search, does not show color
+  previews before install, and fetches synchronously with WinHTTP (the UI
+  waits for the index/theme response; timeouts are 2.5–6 s). Mix has no
+  per-slot (single color) overrides or font mixing yet and import/export uses
+  the clipboard rather than a native file picker
 - Real remote plugin installation; only the local catalog, toggles and DSP
   parameter controls exist (VU-meter skins are not selectable yet)
 
@@ -515,6 +519,32 @@ Minimal user theme (`<config dir>/themes/sunrise-clay.json` — works as-is):
   portable theme JSON, `JSON 가져오기` validates pasted JSON (Momsory theme,
   VS Code color theme or Windows Terminal scheme — external ones are converted
   to Momsory theme JSON), dedupes the file id and Try-ons the result.
+- **Remote gallery (prototype, `src/remote_themes.rs`)** — *done against a
+  local HTTP server*: the Theme Gallery starts with a `원격 테마 갤러리`
+  section above the local cards. The index URL comes from
+  `MOMSORY_GPUI_THEME_INDEX` (full URL of `index.json`, e.g.
+  `http://127.0.0.1:8765/index.json`) or the placeholder
+  `https://zagk.github.io/momsory-themes/index.json`. `원격 새로고침` fetches
+  the index with WinHTTP (HTTP/HTTPS, system TLS/proxy, 256 KiB cap),
+  validates it (version 1, kebab-case ids, no built-in id collisions, no
+  duplicates, 64-hex `sha256`), shows `name · N개 테마` and caches it at
+  `<config>/theme-gallery/index.json` keyed by URL; on the next launch the
+  cached index is shown immediately (with a `캐시` badge) and a failed refresh
+  (offline/server error/bad JSON) falls back to the cache with
+  `오프라인 캐시 사용 · N개 테마 (...)`. Each remote card shows name, id,
+  author, about, tags, version/file and a `받기` button (`다시 받기` once
+  installed): the `file` path is resolved relative to the index URL (or used
+  as-is for absolute `http(s)://`; `..`, absolute paths and other schemes are
+  rejected), downloaded with a 64 KiB cap, SHA-256 verified when the index
+  lists `sha256` (mismatch shows `테마 파일 해시가 인덱스와 다릅니다…` and
+  installs nothing), validated as a Momsory theme without writing, then
+  written atomically to `<config>/themes/<id>.json`. The local theme list is
+  reloaded and the downloaded theme is **Try on** immediately (Keep it / Take
+  it off / delete then work like any user theme). Index schema:
+  `{"version":1,"name","updated","themes":[{"id","name","author","about"
+  (or `description`),"tags","mode","version","file","sha256"}]}`. Verified
+  end-to-end against a local Node HTTP server (fetch, install, hash failure,
+  restart with cached offline index)
 - **Gallery** — a separate `momsory-themes` repository hosts `themes/*.json`, a
   GitHub Pages site renders previews, and the app fetches an `index.json`
   (cached offline). Downloads are counted through GitHub Release assets.
@@ -554,9 +584,10 @@ permissions and screenshots before install.
 ## Next milestones
 
 1. Visualizer host follow-ups (worker-style timeout/off-main-thread eval,
-   now-playing spectrum rect in the skinless card), remote theme gallery
-   prototype, and tray/single-instance Win32 integration.
-2. Update dialog, auto-updater and SMTC integrations.
-3. Theme JSON GitHub Pages hosting (single-slot overrides and font mixing are
-   optional follow-ups).
-4. Plugin market (remote index, install, update, permissions).
+   now-playing spectrum rect in the skinless card) and tray/single-instance
+   Win32 integration.
+2. Publish the `momsory-themes` GitHub Pages index and point the remote
+   gallery default URL at it (async fetch, previews in remote cards).
+3. Update dialog, auto-updater and SMTC integrations.
+4. Theme Mix single-slot overrides/font mixing, then the plugin market (remote
+   index, install, update, permissions).

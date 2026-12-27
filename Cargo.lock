@@ -5658,8 +5658,10 @@ dependencies = [
  "resvg 0.51.0",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "skin-core",
  "superui_boa_engine",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
