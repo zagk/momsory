@@ -25,6 +25,7 @@ mod ui;
 mod updater;
 mod visualizer;
 mod vu_analog;
+mod watcher;
 
 use std::env;
 use std::fs;

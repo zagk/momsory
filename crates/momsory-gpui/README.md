@@ -311,6 +311,24 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
   `사용자 지정` detection, `초기화`, and an ON/OFF power button
   (`set_eq_enabled`); band changes call `set_eq_gains` and persist to
   `eqGains`/`eqEnabled`
+- **Folder watching** (`src/watcher.rs`, port of `src-tauri/src/watcher.rs`):
+  when `watchFolders` is on (default) a dedicated `momsory-watch` thread uses
+  `notify` 9 to recursively watch every library source folder (the parent
+  folder for single-file sources). Events are debounced for 0.9 s (poll
+  0.2 s) and drained non-blockingly by the GPUI tick, which applies
+  incremental batches with `AppCore::apply_fs_changes(&paths)` on the UI
+  thread; a reconfigured watcher (sources added/removed, watching re-enabled,
+  backend overflow) sends a full batch that runs `AppCore::rescan_sources()`.
+  Each change refreshes the state, library covers and a notice
+  (`폴더 변경 반영: +N -M ~K`). Startup uses `watch_initial` (no redundant full
+  rescan); switching watching off syncs an empty watch list. Verified in the
+  GUI: copying `tone.wav` to `added.wav` while running added the track to the
+  library and playlist (`+1 -0 ~0`), deleting it removed it (`+0 -1 ~0`);
+  toggling `폴더 변경 감시` off and creating `toggle.wav` showed no change,
+  and re-enabling ran a full rescan that added `toggle` (`+1 -0 ~0`). Unit
+  test drives the real watcher thread (create/remove batches, the 0.9 s
+  full-rescan batch after `sync`, silence after `sync(vec![])`); a UI unit
+  test covers the `watch_sources` toggle mapping
 - **Options dialog** (sidebar `Options`, or any skin button with
   `ui.openOptions`, e.g. Modern's gear): scrollable modal with
   - **음악 폴더**: library/source counts, path input + `경로 추가`
@@ -320,7 +338,8 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     creates/removes the Win32 tray icon live and switches title-bar close
     between hide-to-tray and exit),
     삭제 시 확인 (`set_confirm_delete`), 삭제 시 휴지통 (`set_delete_to_trash`),
-    폴더 변경 감시 (`set_watch_folders`), **Windows 시작 시 자동 실행**
+    폴더 변경 감시 (`set_watch_folders` — drives the live folder watcher
+    above), **Windows 시작 시 자동 실행**
     (HKCU `Run` value `com.momsory.gpui` pointing at `"<exe>" --hidden`,
     written/removed with `reg.exe` — the Tauri app's own
     `com.momsory.desktop` value is never touched; state is queried from the OS

@@ -5659,6 +5659,7 @@ dependencies = [
  "gpui-kit",
  "image",
  "minisign-verify",
+ "notify",
  "raw-window-handle",
  "resvg 0.51.0",
  "serde",

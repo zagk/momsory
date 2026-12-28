@@ -51,6 +51,7 @@ use crate::visualizer::{
     WORKER_FRAME_TIMEOUT, paint_visualizer,
 };
 use crate::vu_analog;
+use crate::watcher::FolderWatcher;
 use skin_core::{
     Anchor, ButtonElement, ContainerElement, CoverPlaceholder, Element, ImageElement,
     MeterChannels, MeterOrientation, Skin as SkinModel, TextElement, TextStyle,
@@ -564,6 +565,12 @@ impl Render for DragPreview {
 pub struct MomsoryApp {
     core: AppCore,
     state: PlayerState,
+    /// Filesystem watcher for library sources (`watchFolders`): the worker
+    /// thread reports debounced batches; the tick applies them to `core` on
+    /// the UI thread.
+    watcher: FolderWatcher,
+    /// Source list last synced to the watcher (`None` before the startup sync).
+    watch_synced: Option<Vec<String>>,
     skin: Option<LoadedSkin>,
     editor: Option<SkinEditorState>,
     editor_name_input: Entity<InputState>,
@@ -970,6 +977,7 @@ impl MomsoryApp {
         ));
         let knob_focus = cx.focus_handle();
         let root_focus = cx.focus_handle();
+        let watcher = FolderWatcher::spawn();
         subscriptions.push(cx.subscribe_in(
             &editor_element_id_input,
             window,
@@ -1206,6 +1214,8 @@ impl MomsoryApp {
             editor_resource_src_input,
             knob_focus,
             root_focus,
+            watcher,
+            watch_synced: None,
             editor_syncing_inputs: false,
             editor_canvas_drag: None,
             editor_pan_drag: None,
@@ -1310,6 +1320,12 @@ impl MomsoryApp {
         app.init_window_shell(window, cx);
         app.sync_theme_mix_color_input(window, cx);
         app.root_focus.focus(window, cx);
+        // Start watching the library sources without scheduling a full rescan
+        // (the initial scan above already covered them); later source/watch
+        // changes sync with `rescan: true`.
+        let initial_watch = watch_sources(app.state.watch_folders, &app.state.sources);
+        app.watcher.watch_initial(initial_watch.clone());
+        app.watch_synced = Some(initial_watch);
 
         // Plays the role of Tauri's 30 Hz host loop: pump the audio engine and
         // push fresh state into the GPUI view.
@@ -1540,6 +1556,9 @@ impl MomsoryApp {
         }
         if let Some(spectrum) = tick.spectrum {
             self.spectrum = spectrum;
+            dirty = true;
+        }
+        if self.sync_and_apply_watch() {
             dirty = true;
         }
         let mut visualizer_dirty = self.sync_visualizer();
@@ -1990,6 +2009,39 @@ impl MomsoryApp {
     /// runtime). A plugin that fails to load is remembered until another
     /// plugin is picked so the built-in spectrum stays visible without
     /// retrying every tick.
+    /// Keeps the folder watcher in sync with `watchFolders` + the source list
+    /// and applies debounced filesystem batches from the UI thread. Returns
+    /// true when the library changed and the UI should repaint.
+    fn sync_and_apply_watch(&mut self) -> bool {
+        let desired = watch_sources(self.state.watch_folders, &self.state.sources);
+        if self.watch_synced.as_ref() != Some(&desired) {
+            self.watcher.sync(desired.clone());
+            self.watch_synced = Some(desired);
+        }
+        let updates = self.watcher.drain_updates();
+        if updates.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        for update in updates {
+            let summary = if update.full || update.paths.is_empty() {
+                self.core.rescan_sources()
+            } else {
+                self.core.apply_fs_changes(&update.paths)
+            };
+            if summary.changed {
+                self.state = self.core.state();
+                self.ensure_library_covers();
+                self.notice = Some(format!(
+                    "폴더 변경 반영: +{} -{} ~{}",
+                    summary.added, summary.removed, summary.updated
+                ));
+                changed = true;
+            }
+        }
+        changed
+    }
+
     fn sync_visualizer(&mut self) -> bool {
         let active = self.state.active_visualizer.clone();
         let active_kind = active.as_ref().and_then(|id| {
@@ -20041,6 +20093,16 @@ fn global_shortcut_for(
     None
 }
 
+/// Sources handed to the folder watcher: the configured library sources while
+/// `watchFolders` is enabled, otherwise none.
+fn watch_sources(watch_folders: bool, sources: &[String]) -> Vec<String> {
+    if watch_folders {
+        sources.to_vec()
+    } else {
+        Vec::new()
+    }
+}
+
 /// Host→worker `state` message for visualizer plugins: playback status plus
 /// the current track's metadata (or `null`). Sent whenever either changes and
 /// delivered to `self.onmessage` / `addEventListener("message", fn)` handlers.
@@ -20133,7 +20195,7 @@ mod tests {
         resource_key_slug, resource_usage_count, scale_skin_preview, selected_root_ids,
         set_element_color_slot, tray_tooltip_text, unique_element_id, unique_resource_key,
         unique_skin_copy_id, unique_skin_copy_name, valid_element_id, valid_skin_asset_path,
-        valid_skin_color, visualizer_host_state,
+        valid_skin_color, visualizer_host_state, watch_sources,
     };
     use skin_core::{Element, Skin as SkinModel};
 
@@ -21597,6 +21659,18 @@ mod tests {
             global_shortcut_for("w", &modifiers(true, false, false, false), false),
             None
         );
+    }
+
+    #[test]
+    fn watch_sources_follows_the_watch_folders_toggle() {
+        let sources = strings(&["C:/Music", "D:/Samples"]);
+        assert_eq!(
+            watch_sources(true, &sources),
+            strings(&["C:/Music", "D:/Samples"])
+        );
+        assert!(watch_sources(false, &sources).is_empty());
+        assert!(watch_sources(true, &[]).is_empty());
+        assert!(watch_sources(false, &[]).is_empty());
     }
 
     #[test]
