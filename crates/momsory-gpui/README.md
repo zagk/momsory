@@ -837,8 +837,21 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `now 1498`, `tick 2 boot` / `now 2093` and `tick 0 boot` / `now 2708`,
     with the yellow circle moving and the boot circle growing. Unit tests
     cover frame-clock timer ordering, cleared timers, extra callback args,
-    the 4 ms interval clamp, the 32-callback/64-timer limits, timer
-    exceptions and real-time firing in the worker thread. Commands
+    the 4 ms interval clamp, the 32-callback/64-timer limits, timer exceptions
+    and real-time firing in the worker thread.
+    The shim also
+    provides `self === globalThis`, `atob`/`btoa` (Latin-1, invalid input
+    throws `InvalidCharacterError`), UTF-8 `TextEncoder`/`TextDecoder`
+    (`fatal`, `ignoreBOM`, BOM stripping, U+FFFD for invalid bytes, only
+    utf-8/utf8/unicode-1-1-utf-8 labels) and `structuredClone` (primitives,
+    arrays, plain objects, Date, RegExp, Map, Set, ArrayBuffer and typed
+    arrays; functions/unsupported prototypes throw `DataCloneError`).
+    Verified in the GUI with a `webapi-visualizer` fixture plugin
+    (`new TextEncoder().encode("한글😀")` decoded by `TextDecoder`,
+    `structuredClone({label:"web"})`, `btoa("hi")`/`atob("aGk=")`): the skin
+    Spectrum slot rendered `한글 😀 10` and `aGk= hi web true`; unit tests
+    cover round-trips, UTF-8 bytes, BOM handling, cloning independence and the
+    error paths. Commands
     are parsed with the web host's defaults/limits (512 commands, 64-point
     polylines, 200-char text) for `rect`, `vgradient` (16 horizontal bands),
     `circle`, `ring`, `line`, `polyline` and `text` (shaped GPUI line, CSS
@@ -1067,9 +1080,11 @@ cover-heavy libraries.
   every 50 ms, 512 px long-side cap, instead of a GPU transform); the JS
   visualizer host supports `setTimeout`/`setInterval`/`clearTimeout`/
   `clearInterval`/`queueMicrotask` and `performance.now()` (worker thread,
-  bounded timers/callbacks, fail on timer throw) but has no Web Worker
-  `postMessage` protocol or DOM/Web APIs (plugins that only define `onFrame`
-  work). Timed-out workers are
+  bounded timers/callbacks, fail on timer throw), `self === globalThis`,
+  `atob`/`btoa`, UTF-8 `TextEncoder`/`TextDecoder` and `structuredClone`;
+  there is still no Web Worker `postMessage`/`onmessage` event protocol,
+  fetch/storage or DOM/Canvas API (plugins draw by returning commands from
+  `onFrame`). Timed-out workers are
   abandoned rather than killed: a pathological script that never yields to
   Boa's loop limit keeps its thread alive until the process exits (it no
   longer blocks the UI or the built-in bars)

@@ -15,8 +15,13 @@
 //!   `performance.now()`: due callbacks run in the worker thread right before
 //!   each `onFrame` using the frame clock (`data.time`), with bounded timers
 //!   ([`MAX_TIMERS`] active) and callbacks ([`MAX_TIMER_CALLBACKS_PER_FRAME`]
-//!   per frame, intervals clamped to ≥ 4 ms). A throwing timer callback fails
-//!   the frame like a throwing `onFrame`.
+//!   per frame, intervals clamped to ≥ 4 ms), a `self` alias for `globalThis`,
+//!   `atob`/`btoa` (Latin-1), UTF-8 `TextEncoder`/`TextDecoder` (`fatal`,
+//!   `ignoreBOM`, BOM stripping) and `structuredClone` (primitives, arrays,
+//!   plain objects, Date/RegExp/Map/Set, ArrayBuffer and typed arrays). A
+//!   throwing timer callback fails the frame like a throwing `onFrame`.
+//!   There is still no Worker `postMessage`/`onmessage` event loop, fetch,
+//!   storage or DOM/Canvas surface (`onFrame` draws by returning commands).
 //! * [`paint_visualizer`] replays those commands with GPUI painting primitives
 //!   (quads, paths, shaped text) inside the rect of the skin's `Spectrum`
 //!   element, so activating a visualizer plugin in the Plugin Market replaces
@@ -131,6 +136,183 @@ function __momsoryAdvance(nowMs) {
     current.fn.apply(undefined, current.args);
   }
   __momsoryCompact();
+}
+var self = globalThis;
+var __b64chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+function btoa(input) {
+  var text = String(input);
+  var out = "";
+  for (var i = 0; i < text.length; i += 3) {
+    var c0 = text.charCodeAt(i);
+    var c1 = i + 1 < text.length ? text.charCodeAt(i + 1) : -1;
+    var c2 = i + 2 < text.length ? text.charCodeAt(i + 2) : -1;
+    if (c0 > 255 || c1 > 255 || c2 > 255) {
+      throw new Error("InvalidCharacterError: btoa input must be Latin-1");
+    }
+    var triple = (c0 << 16) | ((c1 < 0 ? 0 : c1) << 8) | (c2 < 0 ? 0 : c2);
+    out += __b64chars.charAt((triple >> 18) & 63);
+    out += __b64chars.charAt((triple >> 12) & 63);
+    out += c1 < 0 ? "=" : __b64chars.charAt((triple >> 6) & 63);
+    out += c2 < 0 ? "=" : __b64chars.charAt(triple & 63);
+  }
+  return out;
+}
+function atob(input) {
+  var text = String(input).replace(/[\t\n\f\r ]+/g, "");
+  if (text.length % 4 === 1) throw new Error("InvalidCharacterError: invalid base64 length");
+  var pad = 0;
+  if (text.length >= 2 && text.charAt(text.length - 2) === "=") pad = 2;
+  else if (text.length >= 1 && text.charAt(text.length - 1) === "=") pad = 1;
+  var out = "";
+  var buffer = 0;
+  var bits = 0;
+  for (var i = 0; i < text.length; i++) {
+    var ch = text.charAt(i);
+    if (ch === "=") {
+      if (i < text.length - pad) throw new Error("InvalidCharacterError: unexpected padding");
+      continue;
+    }
+    var value = __b64chars.indexOf(ch);
+    if (value < 0) throw new Error("InvalidCharacterError: invalid base64 character");
+    buffer = (buffer << 6) | value;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out += String.fromCharCode((buffer >> bits) & 255);
+    }
+  }
+  return out;
+}
+function __utf8Encode(text) {
+  var bytes = [];
+  for (var i = 0; i < text.length; i++) {
+    var code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < text.length) {
+        var next = text.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          code = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+          i++;
+        } else {
+          code = 0xfffd;
+        }
+      } else {
+        code = 0xfffd;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      code = 0xfffd;
+    }
+    if (code < 0x80) bytes.push(code);
+    else if (code < 0x800) bytes.push(0xc0 | (code >> 6), 0x80 | (code & 63));
+    else if (code < 0x10000) bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 63), 0x80 | (code & 63));
+    else bytes.push(0xf0 | (code >> 18), 0x80 | ((code >> 12) & 63), 0x80 | ((code >> 6) & 63), 0x80 | (code & 63));
+  }
+  return new Uint8Array(bytes);
+}
+function TextEncoder() {}
+TextEncoder.prototype.encoding = "utf-8";
+TextEncoder.prototype.encode = function (input) {
+  return __utf8Encode(input === undefined ? "" : String(input));
+};
+function TextDecoder(label, options) {
+  var normalized = String(label === undefined ? "utf-8" : label).trim().toLowerCase();
+  if (normalized !== "utf-8" && normalized !== "utf8" && normalized !== "unicode-1-1-utf-8") {
+    throw new RangeError("Unsupported encoding: " + label);
+  }
+  this.encoding = "utf-8";
+  this.fatal = !!(options && options.fatal);
+  this.ignoreBOM = !!(options && options.ignoreBOM);
+}
+TextDecoder.prototype.decode = function (input) {
+  if (input === undefined) return "";
+  var bytes = input instanceof Uint8Array
+    ? input
+    : input instanceof ArrayBuffer
+      ? new Uint8Array(input)
+      : new Uint8Array(input.buffer, input.byteOffset || 0, input.byteLength);
+  var out = "";
+  var i = 0;
+  if (!this.ignoreBOM && bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) i = 3;
+  while (i < bytes.length) {
+    var b0 = bytes[i];
+    var cp = 0xfffd;
+    var need = 0;
+    var ok = true;
+    if (b0 < 0x80) cp = b0;
+    else if (b0 >= 0xc2 && b0 <= 0xdf) { cp = b0 & 31; need = 1; }
+    else if (b0 >= 0xe0 && b0 <= 0xef) { cp = b0 & 15; need = 2; }
+    else if (b0 >= 0xf0 && b0 <= 0xf4) { cp = b0 & 7; need = 3; }
+    else ok = false;
+    if (ok && need > 0) {
+      if (i + need >= bytes.length) ok = false;
+      for (var k = 1; ok && k <= need; k++) {
+        var bk = bytes[i + k];
+        if ((bk & 0xc0) !== 0x80) { ok = false; break; }
+        cp = (cp << 6) | (bk & 63);
+      }
+    }
+    var consumed = 1;
+    if (ok && need > 0) {
+      if ((need === 2 && cp < 0x800) || (need === 3 && (cp < 0x10000 || cp > 0x10ffff)) ||
+          (cp >= 0xd800 && cp <= 0xdfff)) ok = false;
+      if (ok) consumed = need + 1;
+    }
+    if (!ok) {
+      if (this.fatal) throw new TypeError("Invalid UTF-8 sequence");
+      cp = 0xfffd;
+      consumed = 1;
+    }
+    if (cp > 0xffff) {
+      cp -= 0x10000;
+      out += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 1023));
+    } else {
+      out += String.fromCharCode(cp);
+    }
+    i += consumed;
+  }
+  return out;
+};
+function structuredClone(value) {
+  if (value === null) return null;
+  var kind = typeof value;
+  if (kind === "function") throw new Error("DataCloneError: function cannot be cloned");
+  if (kind !== "object") return value;
+  if (value instanceof ArrayBuffer) return value.slice(0);
+  if (ArrayBuffer.isView(value)) {
+    if (value instanceof Uint8Array) return new Uint8Array(value);
+    if (value instanceof Uint16Array) return new Uint16Array(value);
+    if (value instanceof Uint32Array) return new Uint32Array(value);
+    if (value instanceof Int8Array) return new Int8Array(value);
+    if (value instanceof Int16Array) return new Int16Array(value);
+    if (value instanceof Int32Array) return new Int32Array(value);
+    if (value instanceof Float32Array) return new Float32Array(value);
+    if (value instanceof Float64Array) return new Float64Array(value);
+    return new DataView(value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength));
+  }
+  if (value instanceof Date) return new Date(value.getTime());
+  if (value instanceof RegExp) return new RegExp(value.source, value.flags);
+  if (value instanceof Map) {
+    var map = new Map();
+    value.forEach(function (v, k) { map.set(structuredClone(k), structuredClone(v)); });
+    return map;
+  }
+  if (value instanceof Set) {
+    var set = new Set();
+    value.forEach(function (v) { set.add(structuredClone(v)); });
+    return set;
+  }
+  if (Array.isArray(value)) {
+    var arr = [];
+    for (var a = 0; a < value.length; a++) arr.push(structuredClone(value[a]));
+    arr.length = value.length;
+    return arr;
+  }
+  var proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) throw new Error("DataCloneError: unsupported object");
+  var out = {};
+  var keys = Object.keys(value);
+  for (var j = 0; j < keys.length; j++) out[keys[j]] = structuredClone(value[keys[j]]);
+  return out;
 }
 "#;
 
@@ -1205,6 +1387,91 @@ mod tests {
             VisualizerCommand::Circle { x, .. } => assert_eq!(*x, super::MAX_TIMERS as f32),
             other => panic!("unexpected command: {other:?}"),
         }
+    }
+
+    #[test]
+    fn worker_web_api_shims_cover_base64_utf8_and_structured_clone() {
+        let script = r##"
+            var encoded = btoa("hello\u00ff");
+            var decoded = atob(encoded);
+            var utf8 = new TextEncoder().encode("\ud55c\uae00\ud83d\ude00");
+            var byteStr = "";
+            for (var bi = 0; bi < utf8.length; bi++) byteStr += (bi ? "," : "") + utf8[bi];
+            var decodedUtf8 = new TextDecoder().decode(utf8);
+            var withBom = new Uint8Array([0xef, 0xbb, 0xbf, 0x41]);
+            var roundtrip = new TextDecoder("utf-8").decode(withBom);
+            var ignoreBom = new TextDecoder("utf-8", { ignoreBOM: true }).decode(withBom);
+            var cloned = structuredClone({ a: 1, list: [2, { b: "x" }], bytes: new Uint8Array([7, 8]) });
+            cloned.list[1].b = "changed";
+            var selfOk = self === globalThis;
+            function onFrame() {
+                return [
+                    ["text", encoded, 0, 0, "10px monospace", "#fff"],
+                    ["text", decoded, 0, 0, "10px monospace", "#fff"],
+                    ["text", byteStr, 0, 0, "10px monospace", "#fff"],
+                    ["circle", utf8.length, 0, 1, "#fff"],
+                    ["text", decodedUtf8, 0, 0, "10px monospace", "#fff"],
+                    ["text", roundtrip + "|" + ignoreBom, 0, 0, "10px monospace", "#fff"],
+                    ["text", cloned.a + ":" + cloned.list[1].b + ":" + cloned.bytes[1], 0, 0, "10px monospace", "#fff"],
+                    ["circle", selfOk ? 1 : 0, 0, 1, "#fff"]
+                ];
+            }
+        "##;
+        let mut host = VisualizerHost::new(script).expect("web API shim plugin loads");
+        let frame = VisualizerFrame {
+            bars: [0.0; 32],
+            width: DESIGN_WIDTH,
+            height: DESIGN_HEIGHT,
+            dpr: 1.0,
+            playing: true,
+            time: 0.0,
+        };
+        let commands = host.frame(&frame).expect("web API frame renders");
+        let text_at = |index: usize| match &commands[index] {
+            VisualizerCommand::Text { text, .. } => text.clone(),
+            other => panic!("expected text at {index}, got {other:?}"),
+        };
+        let base64 = base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            [b'h', b'e', b'l', b'l', b'o', 0xff],
+        );
+        assert_eq!(text_at(0), base64);
+        assert_eq!(text_at(1), "hello\u{ff}");
+        // Uint8Array of "한글😀": 3 + 3 + 4 bytes.
+        assert_eq!(text_at(2), "237,149,156,234,184,128,240,159,152,128");
+        match &commands[3] {
+            VisualizerCommand::Circle { x, .. } => assert_eq!(*x, 10.0),
+            other => panic!("expected circle, got {other:?}"),
+        }
+        assert_eq!(text_at(4), "한글😀");
+        assert_eq!(text_at(5), "A|\u{feff}A");
+        assert_eq!(text_at(6), "1:changed:8");
+        match &commands[7] {
+            VisualizerCommand::Circle { x, .. } => assert_eq!(*x, 1.0),
+            other => panic!("expected circle, got {other:?}"),
+        }
+
+        // Errors surface as script/frame errors instead of panicking.
+        let error =
+            VisualizerHost::new("new TextDecoder('utf-16'); function onFrame() { return []; }")
+                .err()
+                .expect("unsupported decoder label rejected");
+        assert!(error.contains("Unsupported encoding"), "{error}");
+        let mut invalid_atob =
+            VisualizerHost::new("function onFrame() { atob('!!!'); return []; }").expect("loads");
+        let error = invalid_atob.frame(&frame).unwrap_err();
+        assert!(error.contains("InvalidCharacterError"), "{error}");
+        let mut invalid_btoa =
+            VisualizerHost::new("function onFrame() { btoa('\\u0100'); return []; }")
+                .expect("loads");
+        let error = invalid_btoa.frame(&frame).unwrap_err();
+        assert!(error.contains("InvalidCharacterError"), "{error}");
+        let mut fatal_utf8 = VisualizerHost::new(
+            "function onFrame() { new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array([0xff])); return []; }",
+        )
+        .expect("loads");
+        let error = fatal_utf8.frame(&frame).unwrap_err();
+        assert!(error.contains("Invalid UTF-8"), "{error}");
     }
 
     #[test]
