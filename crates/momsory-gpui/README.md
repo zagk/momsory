@@ -929,7 +929,18 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     Unit tests cover inbox/outbox ordering, clone snapshots, listener
     add/remove/dedupe, inbox/outbox/callback limits, handler and clone errors,
     and the worker-thread exchange (frame, reply message, timer-posted
-    message, handler error). `fetch(input, init)` returns a Promise for a
+    message, handler error). The GPUI tick also acts as a host→worker
+    **message producer**: whenever the play/pause status or the current track
+    changes (including the initial state when a visualizer starts) it sends
+    `{ type: "state", playing, track: { id, title, artist, album, durationMs }
+    | null }` to the active visualizer's `onmessage` / `message` listeners —
+    only on change, and as a GPUI extension (the web bootstrap owns
+    `onmessage` for frames); `visualizer_host_state` builds the payload.
+    Verified in the GUI with a `state-visualizer` fixture: clicking the `tone`
+    track showed `state: tone / playing` + `frame playing:true`, and Space
+    pause updated it to `state: tone / paused` + `frame playing:false`. The
+    host still has no consumer for plugin→host `self.postMessage` output (it
+    is drained to bound the channel). `fetch(input, init)` returns a Promise for a
     Response-like object (`url`, `status`, `statusText`, `ok`, `bodyUsed`,
     `text()`, `json()`, `arrayBuffer()`, `bytes()`, `clone()`; a second body
     read rejects with TypeError and `clone()` rejects after consumption):
@@ -1187,9 +1198,10 @@ cover-heavy libraries.
   host; host→worker inbox dispatched to `onmessage`/`message` listeners), and
   `fetch` (`data:` URLs always; background HTTP(S) GETs with 2 MiB cap and 16
   pending limit only when `MOMSORY_GPUI_VISUALIZER_FETCH=1|true|yes|on`);
-  the GPUI UI has no message producer or consumer yet, and there is still no
-  storage or DOM/Canvas API (plugins draw by returning commands from
-  `onFrame`). Timed-out workers are
+  the GPUI UI produces player-state messages (`type: "state"`, playing +
+  current track) for `onmessage` handlers but has no consumer for plugin
+  `self.postMessage` output yet, and there is still no storage or DOM/Canvas
+  API (plugins draw by returning commands from `onFrame`). Timed-out workers are
   abandoned rather than killed: a pathological script that never yields to
   Boa's loop limit keeps its thread alive until the process exits (it no
   longer blocks the UI or the built-in bars)
@@ -1207,7 +1219,12 @@ cover-heavy libraries.
   `preview` colors and SHA-256, plus a static gallery page); local tests use
   `MOMSORY_GPUI_THEME_INDEX`. The live Pages index, theme files and font were
   fetched and matched every `sha256`, and those exact bytes passed the app's
-  `parse_index` / `validate_theme_file` checks. The remote
+  `parse_index` / `validate_theme_file` checks. Live GUI E2E against the
+  default URL: `원격 새로고침` showed `Momsory Themes · 5개 테마` with preview
+  cards, and installing `Abel Editorial` wrote
+  `themes/abel-editorial.json` + `themes/abel-editorial/fonts/Abel-Regular.woff2`,
+  showed the `설치됨` badge and Try-on'd the cream theme with the Abel font
+  (notice `… 번들 폰트 1개 등록 — Try on 중 · Keep it으로 유지`). The remote
   section has client-side search, mode chips, 정렬 (기본/이름/작성자) and
   "더 보기" paging (no server-side query or download counts; sorting is
   client-side only), only one index/theme request
@@ -1239,7 +1256,12 @@ cover-heavy libraries.
   matched the index SHA-256/signature fields, and those exact bytes passed
   strict `verify_plugin_package_with_delegations` (root delegation + delegated
   publisher key, version-bound `1.0.0`, `require_signature` and
-  `require_signed_version` on) and in-memory ZIP extraction. Minisign
+  `require_signed_version` on) and in-memory ZIP extraction. Live GUI E2E
+  against the default URL: `원격 새로고침` listed 2 plugins (`서명 있음`,
+  `게시자 zagk` chips); installing `Coral Rings` reported `minisign 서명
+  검증됨 (게시자 zagk 위임 키)`, wrote `plugins/coral-rings/{plugin.json,visualizer.js}`,
+  and activating it from the local catalog rendered the coral rings in the
+  Modern skin Spectrum slot. Minisign
   signatures are verified when an
   entry lists `signature` (or when the strict env flags are set); key
   rotation (several trusted keys in `MOMSORY_GPUI_PLUGIN_PUBKEY`) and

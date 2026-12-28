@@ -212,6 +212,9 @@ struct VisualizerRuntime {
     design_size: [f32; 2],
     /// When the currently in-flight frame was sent to the worker thread.
     frame_sent_at: Option<Instant>,
+    /// Last host→worker `state` message sent (JSON key), so metadata/playback
+    /// messages go out only when they change.
+    last_host_message: Option<String>,
 }
 
 /// Remote theme / plugin cards shown per "더 보기" page (3 columns × 3 rows
@@ -1548,6 +1551,19 @@ impl MomsoryApp {
                 // messages yet (the web contract only paints returned
                 // commands).
                 let _outgoing = runtime.worker.poll_messages();
+                // Push play/pause and current-track metadata to the plugin's
+                // `onmessage`/`message` listeners whenever they change (GPUI
+                // extension; the web bootstrap owns onmessage for frames).
+                let host_message = visualizer_host_state(
+                    self.state.status == PlaybackStatus::Playing,
+                    self.state.current_track.as_ref(),
+                );
+                let host_key = host_message.to_string();
+                if runtime.last_host_message.as_deref() != Some(host_key.as_str())
+                    && runtime.worker.send_message(host_message)
+                {
+                    runtime.last_host_message = Some(host_key);
+                }
                 // Drain the in-flight frame result (if any) before deciding
                 // whether to send the next frame; at most one stays in flight.
                 match runtime.worker.poll() {
@@ -2055,6 +2071,7 @@ impl MomsoryApp {
                     started: Instant::now(),
                     design_size: [DESIGN_WIDTH, DESIGN_HEIGHT],
                     frame_sent_at: None,
+                    last_host_message: None,
                 });
                 true
             }
@@ -20024,6 +20041,27 @@ fn global_shortcut_for(
     None
 }
 
+/// Host→worker `state` message for visualizer plugins: playback status plus
+/// the current track's metadata (or `null`). Sent whenever either changes and
+/// delivered to `self.onmessage` / `addEventListener("message", fn)` handlers.
+fn visualizer_host_state(playing: bool, track: Option<&Track>) -> serde_json::Value {
+    let track = match track {
+        Some(track) => serde_json::json!({
+            "id": track.id,
+            "title": track.title,
+            "artist": track.artist,
+            "album": track.album,
+            "durationMs": track.duration_ms,
+        }),
+        None => serde_json::Value::Null,
+    };
+    serde_json::json!({
+        "type": "state",
+        "playing": playing,
+        "track": track,
+    })
+}
+
 pub fn run(
     core: AppCore,
     settings_root: PathBuf,
@@ -20095,7 +20133,7 @@ mod tests {
         resource_key_slug, resource_usage_count, scale_skin_preview, selected_root_ids,
         set_element_color_slot, tray_tooltip_text, unique_element_id, unique_resource_key,
         unique_skin_copy_id, unique_skin_copy_name, valid_element_id, valid_skin_asset_path,
-        valid_skin_color,
+        valid_skin_color, visualizer_host_state,
     };
     use skin_core::{Element, Skin as SkinModel};
 
@@ -21559,6 +21597,41 @@ mod tests {
             global_shortcut_for("w", &modifiers(true, false, false, false), false),
             None
         );
+    }
+
+    #[test]
+    fn visualizer_host_state_message_carries_playback_and_track_metadata() {
+        let track = super::Track {
+            id: "t1".into(),
+            path: "C:/music/a.wav".into(),
+            file_name: "a.wav".into(),
+            relative_path: "a.wav".into(),
+            folder_key: "C:/music".into(),
+            folder_label: ".".into(),
+            cover_path: None,
+            title: "Tone".into(),
+            artist: Some("Artist".into()),
+            album: Some("Album".into()),
+            duration_ms: 3000,
+            track_number: None,
+            replaygain_track_gain: None,
+            replaygain_track_peak: None,
+            replaygain_album_gain: None,
+            replaygain_album_peak: None,
+        };
+        let with_track = visualizer_host_state(true, Some(&track));
+        assert_eq!(with_track["type"], "state");
+        assert_eq!(with_track["playing"], true);
+        assert_eq!(with_track["track"]["id"], "t1");
+        assert_eq!(with_track["track"]["title"], "Tone");
+        assert_eq!(with_track["track"]["artist"], "Artist");
+        assert_eq!(with_track["track"]["album"], "Album");
+        assert_eq!(with_track["track"]["durationMs"], 3000);
+        let idle = visualizer_host_state(false, None);
+        assert_eq!(idle["type"], "state");
+        assert_eq!(idle["playing"], false);
+        assert!(idle["track"].is_null());
+        assert_ne!(with_track.to_string(), idle.to_string());
     }
 
     #[test]
