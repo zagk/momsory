@@ -2150,7 +2150,7 @@ impl MomsoryApp {
                     .absolute()
                     .right(px(6.))
                     .bottom(px(4.))
-                    .font_family(p.font_mono)
+                    .font(palette_mono_font(&p))
                     .text_size(px(8.))
                     .text_color(Hsla::from(rgb(0xffffff)).opacity(0.5))
                     .child(runtime.active_skin.clone()),
@@ -5096,7 +5096,7 @@ impl MomsoryApp {
                     )
                     .child(
                         div()
-                            .font_family(p.font_mono)
+                            .font(palette_mono_font(&p))
                             .text_size(px(9.))
                             .text_color(if active { c(p.text) } else { c(p.muted) })
                             .child(name.clone()),
@@ -5135,7 +5135,7 @@ impl MomsoryApp {
                                     .flex_1()
                                     .min_w(px(0.))
                                     .truncate()
-                                    .font_family(p.font_mono)
+                                    .font(palette_mono_font(&p))
                                     .text_size(px(10.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(c(p.text))
@@ -5415,7 +5415,7 @@ impl MomsoryApp {
                     }))
                     .child(
                         div()
-                            .font_family(p.font_mono)
+                            .font(palette_mono_font(&p))
                             .text_size(px(9.))
                             .text_color(if active { c(p.text) } else { c(p.muted) })
                             .child(key.clone()),
@@ -5423,7 +5423,7 @@ impl MomsoryApp {
                     .when(usage > 0, |el| {
                         el.child(
                             div()
-                                .font_family(p.font_mono)
+                                .font(palette_mono_font(&p))
                                 .text_size(px(8.))
                                 .text_color(c(p.accent))
                                 .child(format!("·{usage}")),
@@ -5445,7 +5445,7 @@ impl MomsoryApp {
                     .gap(px(3.))
                     .child(
                         div()
-                            .font_family(p.font_mono)
+                            .font(palette_mono_font(&p))
                             .text_size(px(10.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(p.text))
@@ -5903,7 +5903,7 @@ impl MomsoryApp {
                     .when_some(value, |el, value| {
                         el.child(
                             div()
-                                .font_family(p.font_mono)
+                                .font(palette_mono_font(&p))
                                 .text_size(px(8.))
                                 .text_color(c(p.dim))
                                 .child(value),
@@ -5938,7 +5938,7 @@ impl MomsoryApp {
             .child(
                 div()
                     .truncate()
-                    .font_family(p.font_mono)
+                    .font(palette_mono_font(&p))
                     .text_size(px(9.))
                     .text_color(c(p.dim))
                     .child(current_label),
@@ -6194,7 +6194,7 @@ impl MomsoryApp {
                         div()
                             .w(px(42.))
                             .text_align(gpui_kit::TextAlign::Center)
-                            .font_family(p.font_mono)
+                            .font(palette_mono_font(&p))
                             .text_size(px(11.))
                             .text_color(c(p.accent))
                             .child(format!("{:.0}%", self.theme_mix_ratio * 100.0)),
@@ -6270,7 +6270,7 @@ impl MomsoryApp {
                         )
                         .child(
                             div()
-                                .font_family(p.font_mono)
+                                .font(palette_mono_font(&p))
                                 .text_size(px(9.5))
                                 .text_color(c(p.accent))
                                 .child(format!("덮어씀 #{value:06x}")),
@@ -6278,7 +6278,7 @@ impl MomsoryApp {
                         .into_any_element()
                 } else {
                     div()
-                        .font_family(p.font_mono)
+                        .font(palette_mono_font(&p))
                         .text_size(px(9.5))
                         .text_color(c(p.dim))
                         .child(
@@ -6387,7 +6387,7 @@ impl MomsoryApp {
                     )
                     .child(
                         div()
-                            .font_family(tp.font_mono)
+                            .font(palette_mono_font(&tp))
                             .text_size(px(9.5))
                             .text_color(c(tp.dim))
                             .child(mix.id),
@@ -6451,7 +6451,7 @@ impl MomsoryApp {
                             .min_w(px(0.))
                             .truncate()
                             .text_align(gpui_kit::TextAlign::Center)
-                            .font_family(p.font_mono)
+                            .font(palette_mono_font(&p))
                             .text_size(px(10.))
                             .text_color(c(p.text))
                             .child(value),
@@ -6537,7 +6537,7 @@ impl MomsoryApp {
                         div()
                             .w(px(54.))
                             .flex_none()
-                            .font_family(p.font_mono)
+                            .font(palette_mono_font(&p))
                             .text_size(px(8.5))
                             .text_color(c(p.accent))
                             .child(*kind),
@@ -6742,7 +6742,7 @@ impl MomsoryApp {
                             .child(
                                 div()
                                     .truncate()
-                                    .font_family(p.font_mono)
+                                    .font(palette_mono_font(&p))
                                     .text_size(px(9.))
                                     .text_color(c(p.dim))
                                     .child(format!(
@@ -7079,7 +7079,7 @@ impl MomsoryApp {
                         .flex_1()
                         .min_w(px(0.))
                         .truncate()
-                        .font_family(p.font_mono)
+                        .font(palette_mono_font(&p))
                         .text_size(px(10.))
                         .text_color(c(p.text))
                         .child(id),
@@ -7192,7 +7192,7 @@ impl MomsoryApp {
                         div()
                             .flex_1()
                             .text_align(gpui_kit::TextAlign::Center)
-                            .font_family(p.font_mono)
+                            .font(palette_mono_font(&p))
                             .text_size(px(10.5))
                             .text_color(c(p.text))
                             .child(text),
@@ -7452,7 +7452,7 @@ impl MomsoryApp {
                     )
                     .child(
                         div()
-                            .font_family(p.font_mono)
+                            .font(palette_mono_font(&p))
                             .text_size(px(9.5))
                             .text_color(c(p.dim))
                             .child(format!("{key} · {src}")),
@@ -7863,7 +7863,7 @@ impl MomsoryApp {
                     .gap(px(3.))
                     .child(
                         div()
-                            .font_family(p.font_mono)
+                            .font(palette_mono_font(&p))
                             .text_size(px(9.5))
                             .text_color(gain_color)
                             .child(format_gain(gain)),
@@ -7884,7 +7884,7 @@ impl MomsoryApp {
                     )
                     .child(
                         div()
-                            .font_family(p.font_mono)
+                            .font(palette_mono_font(&p))
                             .text_size(px(9.))
                             .text_color(c(p.muted))
                             .child(*label),
@@ -7911,7 +7911,7 @@ impl MomsoryApp {
                             .py(px(1.))
                             .rounded(px(5.))
                             .bg(c(p.accent))
-                            .font_family(p.font_mono)
+                            .font(palette_mono_font(&p))
                             .text_size(px(9.5))
                             .font_weight(FontWeight::BOLD)
                             .text_color(c(p.cover_bg))
@@ -7926,7 +7926,7 @@ impl MomsoryApp {
                     )
                     .child(
                         div()
-                            .font_family(p.font_mono)
+                            .font(palette_mono_font(&p))
                             .text_size(px(9.5))
                             .text_color(c(p.dim))
                             .child("10밴드 · ±12dB"),
@@ -7958,7 +7958,7 @@ impl MomsoryApp {
                                     .border_color(c(p.border))
                                     .hover(|style| style.bg(c(p.cover_bg)))
                             })
-                            .font_family(p.font_mono)
+                            .font(palette_mono_font(&p))
                             .text_size(px(10.5))
                             .font_weight(FontWeight::BOLD)
                             .text_color(if enabled { c(p.cover_bg) } else { c(p.muted) })
@@ -8331,7 +8331,7 @@ impl MomsoryApp {
                     .flex_1()
                     .min_w(px(0.))
                     .text_align(gpui_kit::TextAlign::Center)
-                    .font_family(p.font_mono)
+                    .font(palette_mono_font(&p))
                     .text_size(px(10.5))
                     .text_color(c(p.accent))
                     .child(value),
@@ -8929,7 +8929,7 @@ impl MomsoryApp {
                 .items_center()
                 .child(
                     div()
-                        .font_family(p.font_mono)
+                        .font(palette_mono_font(&p))
                         .text_size(px(10.))
                         .text_color(c(p.dim))
                         .child(format!(
@@ -8983,7 +8983,7 @@ impl MomsoryApp {
                             .flex_1()
                             .min_w(px(0.))
                             .truncate()
-                            .font_family(p.font_mono)
+                            .font(palette_mono_font(&p))
                             .text_size(px(10.5))
                             .text_color(c(p.text))
                             .child(source.clone()),
@@ -9105,7 +9105,7 @@ impl MomsoryApp {
                         )
                         .child(
                             div()
-                                .font_family(p.font_mono)
+                                .font(palette_mono_font(&p))
                                 .text_size(px(9.5))
                                 .text_color(c(p.dim))
                                 .child(skin.id.clone()),
@@ -9260,7 +9260,7 @@ impl MomsoryApp {
                                     .py(px(2.))
                                     .rounded(px(6.))
                                     .bg(c(p.accent))
-                                    .font_family(p.font_mono)
+                                    .font(palette_mono_font(&p))
                                     .text_size(px(9.5))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(c(p.cover_bg))
@@ -10081,7 +10081,7 @@ impl MomsoryApp {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .font_family(p.font_mono)
+                            .font(palette_mono_font(&p))
                             .text_size(px(11.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(p.text))
@@ -10446,6 +10446,51 @@ impl MomsoryApp {
 /// or a theme bundle font registered with `add_fonts`). The comparison with
 /// an impossible family name keeps the probe honest on stub text systems,
 /// which resolve every family to the same fallback font.
+/// Builds the GPUI font for a resolved primary family with the remaining
+/// requested stack entries as per-glyph fallbacks (`FontFallbacks`, DirectWrite
+/// `SetFontFallback` mappings; DirectWrite skips names that are not installed
+/// system fonts and then appends its system fallbacks).
+fn palette_fallbacks(stack: &[&'static str], primary: &str) -> Option<gpui_kit::FontFallbacks> {
+    let fallbacks: Vec<String> = stack
+        .iter()
+        .filter(|family| !family.eq_ignore_ascii_case(primary))
+        .map(|family| family.to_string())
+        .collect();
+    (!fallbacks.is_empty()).then(|| gpui_kit::FontFallbacks::from_fonts(fallbacks))
+}
+
+/// Root UI font for a palette: resolved primary family + fallback stack.
+fn palette_ui_font(palette: &Palette) -> gpui_kit::Font {
+    let family = if palette.font_ui.is_empty() {
+        "Segoe UI"
+    } else {
+        palette.font_ui
+    };
+    gpui_kit::Font {
+        family: family.into(),
+        features: Default::default(),
+        fallbacks: palette_fallbacks(palette.font_ui_stack, family),
+        weight: FontWeight::default(),
+        style: Default::default(),
+    }
+}
+
+/// Mono label font for a palette: resolved monospace primary + fallback stack.
+fn palette_mono_font(palette: &Palette) -> gpui_kit::Font {
+    let family = if palette.font_mono.is_empty() {
+        "Cascadia Mono"
+    } else {
+        palette.font_mono
+    };
+    gpui_kit::Font {
+        family: family.into(),
+        features: Default::default(),
+        fallbacks: palette_fallbacks(palette.font_mono_stack, family),
+        weight: FontWeight::default(),
+        style: Default::default(),
+    }
+}
+
 fn font_family_available(cx: &App, family: &str) -> bool {
     let text_system = cx.text_system();
     text_system.resolve_font(&font(family)) != text_system.resolve_font(&font(MISSING_FONT_PROBE))
@@ -10486,11 +10531,6 @@ fn register_theme_bundle_fonts(
 impl Render for MomsoryApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *self.palette();
-        let ui_font = if p.font_ui.is_empty() {
-            "Segoe UI"
-        } else {
-            p.font_ui
-        };
         let content = match self.view {
             MarketView::Player => self.render_player(window, cx).into_any_element(),
             MarketView::Themes => self.render_themes(cx).into_any_element(),
@@ -10513,7 +10553,7 @@ impl Render for MomsoryApp {
             .relative()
             .bg(c(p.bg))
             .text_color(c(p.text))
-            .font_family(ui_font)
+            .font(palette_ui_font(&p))
             .child(
                 TitleBar::new().child(
                     h_flex()
@@ -10835,7 +10875,7 @@ impl MomsoryApp {
                         .p(px(8.))
                         .rounded(px(8.))
                         .bg(c(p.cover_bg))
-                        .font_family(p.font_mono)
+                        .font(palette_mono_font(&p))
                         .text_size(px(10.5))
                         .text_color(c(p.accent))
                         .child("momsory-gpui.exe \"C:\\Music\""),
@@ -10940,7 +10980,7 @@ impl MomsoryApp {
                             .flex_1()
                             .min_w(px(0.))
                             .truncate()
-                            .font_family(p.font_mono)
+                            .font(palette_mono_font(&p))
                             .text_size(px(9.5))
                             .text_color(c(p.dim))
                             .child(counts),
@@ -11217,7 +11257,7 @@ impl MomsoryApp {
                 div()
                     .w(px(15.))
                     .flex_none()
-                    .font_family(p.font_mono)
+                    .font(palette_mono_font(&p))
                     .text_size(px(9.5))
                     .text_color(ink_dim)
                     .child(if active { "▶" } else { "♪" }),
@@ -11250,7 +11290,7 @@ impl MomsoryApp {
             .child(
                 div()
                     .flex_none()
-                    .font_family(p.font_mono)
+                    .font(palette_mono_font(&p))
                     .text_size(px(9.5))
                     .text_color(ink_dim)
                     .child(time),
@@ -11535,7 +11575,7 @@ impl MomsoryApp {
                     )
                     .child(
                         div()
-                            .font_family(p.font_mono)
+                            .font(palette_mono_font(&p))
                             .text_size(px(10.))
                             .text_color(c(p.dim))
                             .child(format!("{count}곡")),
@@ -11700,7 +11740,7 @@ impl MomsoryApp {
                     .child(
                         div()
                             .truncate()
-                            .font_family(p.font_mono)
+                            .font(palette_mono_font(&p))
                             .text_size(px(sub_size))
                             .text_color(c(p.dim))
                             .child(format!("{} · {}곡", format_time(total_ms), tracks.len())),
@@ -11870,7 +11910,7 @@ impl MomsoryApp {
                                         .py(px(2.))
                                         .rounded(px(5.))
                                         .bg(c(p.bg).opacity(0.82))
-                                        .font_family(p.font_mono)
+                                        .font(palette_mono_font(&p))
                                         .text_size(px(9.))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(c(p.text))
@@ -11895,7 +11935,7 @@ impl MomsoryApp {
                         .child(
                             div()
                                 .truncate()
-                                .font_family(p.font_mono)
+                                .font(palette_mono_font(&p))
                                 .text_size(px(sub_size))
                                 .text_color(c(p.muted))
                                 .child(format!(
@@ -12023,7 +12063,7 @@ impl MomsoryApp {
                         )
                         .child(
                             div()
-                                .font_family(p.font_mono)
+                                .font(palette_mono_font(&p))
                                 .text_size(px((track_size - 3.0).max(8.0)))
                                 .text_color(c(p.muted))
                                 .child(format!("{}곡 · {}", tracks.len(), format_time(total_ms))),
@@ -12137,7 +12177,7 @@ impl MomsoryApp {
                                 div()
                                     .w(px(13.))
                                     .flex_none()
-                                    .font_family(p.font_mono)
+                                    .font(palette_mono_font(&p))
                                     .text_size(px(9.))
                                     .text_color(ink_dim)
                                     .child(if active { "▶" } else { "♪" }),
@@ -12154,7 +12194,7 @@ impl MomsoryApp {
                             .child(
                                 div()
                                     .flex_none()
-                                    .font_family(p.font_mono)
+                                    .font(palette_mono_font(&p))
                                     .text_size(px(9.5))
                                     .text_color(ink_dim)
                                     .child(format_time(track.duration_ms)),
@@ -12575,7 +12615,7 @@ impl MomsoryApp {
                     )
                     .child(
                         div()
-                            .font_family(p.font_mono)
+                            .font(palette_mono_font(&p))
                             .text_size(px(9.5))
                             .text_color(c(p.dim))
                             .child(layout_preset_label(&current_preset)),
@@ -12600,7 +12640,7 @@ impl MomsoryApp {
                     )
                     .child(
                         div()
-                            .font_family(p.font_mono)
+                            .font(palette_mono_font(&p))
                             .text_size(px(8.5))
                             .text_color(c(p.dim))
                             .child("너비는 사이드바 경계 드래그"),
@@ -12817,7 +12857,7 @@ impl MomsoryApp {
                             .child(
                                 div()
                                     .truncate()
-                                    .font_family(p.font_mono)
+                                    .font(palette_mono_font(&p))
                                     .text_size(px(10.5))
                                     .text_color(c(p.dim))
                                     .child(if file.is_empty() {
@@ -12837,7 +12877,7 @@ impl MomsoryApp {
                         div()
                             .w(px(46.))
                             .text_right()
-                            .font_family(p.font_mono)
+                            .font(palette_mono_font(&p))
                             .text_size(px(11.5))
                             .text_color(c(p.muted))
                             .child(format_time(position)),
@@ -12851,7 +12891,7 @@ impl MomsoryApp {
                     .child(
                         div()
                             .w(px(46.))
-                            .font_family(p.font_mono)
+                            .font(palette_mono_font(&p))
                             .text_size(px(11.5))
                             .text_color(c(p.muted))
                             .child(format_time(duration)),
@@ -12938,7 +12978,7 @@ impl MomsoryApp {
                                 div()
                                     .w(px(34.))
                                     .text_right()
-                                    .font_family(p.font_mono)
+                                    .font(palette_mono_font(&p))
                                     .text_size(px(11.))
                                     .text_color(c(p.muted))
                                     .child(format!("{volume_percent}")),
@@ -13380,7 +13420,7 @@ impl MomsoryApp {
                                 .border_1()
                                 .border_color(c(p.accent).opacity(0.3))
                                 .bg(c(p.accent).opacity(0.08))
-                                .font_family(p.font_mono)
+                                .font(palette_mono_font(&p))
                                 .text_size(px(8.5))
                                 .text_color(c(p.accent_alt))
                                 .child("내장"),
@@ -13424,7 +13464,7 @@ impl MomsoryApp {
                     )
                     .child(
                         div()
-                            .font_family(p.font_mono)
+                            .font(palette_mono_font(&p))
                             .text_size(px(9.))
                             .text_color(c(p.dim))
                             .child("plugins\\vumeter"),
@@ -13554,7 +13594,7 @@ impl MomsoryApp {
                     )
                     .child(
                         div()
-                            .font_family(p.font_mono)
+                            .font(palette_mono_font(&p))
                             .text_size(px(9.5))
                             .text_color(c(p.dim))
                             .child(match &current {
@@ -14134,7 +14174,7 @@ impl MomsoryApp {
                                     .child(
                                         div()
                                             .truncate()
-                                            .font_family(p.font_mono)
+                                            .font(palette_mono_font(&p))
                                             .text_size(px(9.))
                                             .text_color(c(p.dim))
                                             .child(item.query.clone()),
@@ -14541,7 +14581,7 @@ impl MomsoryApp {
                     )
                     .child(
                         div()
-                            .font_family(p.font_mono)
+                            .font(palette_mono_font(&p))
                             .text_size(px(10.))
                             .text_color(c(p.dim))
                             .child(counts),
@@ -14674,7 +14714,7 @@ impl MomsoryApp {
                             .child(
                                 div()
                                     .truncate()
-                                    .font_family(p.font_mono)
+                                    .font(palette_mono_font(&p))
                                     .text_size(px(9.))
                                     .text_color(c(p.dim))
                                     .child(dir),
@@ -14901,7 +14941,7 @@ impl MomsoryApp {
                     )
                     .child(
                         div()
-                            .font_family(p.font_mono)
+                            .font(palette_mono_font(&p))
                             .text_size(px(10.))
                             .text_color(c(p.dim))
                             .child(format!("{}곡 · {}", items.len(), format_time(total_ms))),
@@ -15045,7 +15085,7 @@ impl MomsoryApp {
                         div()
                             .w(px(24.))
                             .flex_none()
-                            .font_family(p.font_mono)
+                            .font(palette_mono_font(&p))
                             .text_size(px(10.))
                             .text_color(if active { c(p.accent) } else { ink_dim })
                             .child(if active {
@@ -15075,7 +15115,7 @@ impl MomsoryApp {
                     .child(
                         div()
                             .flex_none()
-                            .font_family(p.font_mono)
+                            .font(palette_mono_font(&p))
                             .text_size(px(10.))
                             .text_color(ink_dim)
                             .child(time),
@@ -15232,7 +15272,7 @@ impl MomsoryApp {
                             .py(px(2.))
                             .rounded(px(6.))
                             .bg(c(p.bg).opacity(0.82))
-                            .font_family(p.font_mono)
+                            .font(palette_mono_font(&p))
                             .text_size(px(9.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(p.text))
@@ -15266,7 +15306,7 @@ impl MomsoryApp {
                             .child(
                                 div()
                                     .truncate()
-                                    .font_family(p.font_mono)
+                                    .font(palette_mono_font(&p))
                                     .text_size(px(9.5))
                                     .text_color(c(p.dim))
                                     .child(format!(
@@ -15402,7 +15442,7 @@ impl MomsoryApp {
                         div()
                             .w(px(12.))
                             .flex_none()
-                            .font_family(p.font_mono)
+                            .font(palette_mono_font(&p))
                             .text_size(px(9.))
                             .text_color(if active { c(p.accent) } else { ink_dim })
                             .child(if active { "▶" } else { "♪" }),
@@ -15419,7 +15459,7 @@ impl MomsoryApp {
                     .child(
                         div()
                             .flex_none()
-                            .font_family(p.font_mono)
+                            .font(palette_mono_font(&p))
                             .text_size(px(9.5))
                             .text_color(ink_dim)
                             .child(time),
@@ -15644,7 +15684,7 @@ impl MomsoryApp {
                             )
                             .child(
                                 div()
-                                    .font_family(p.font_mono)
+                                    .font(palette_mono_font(&p))
                                     .text_size(px((track_size - 2.0).max(8.0)))
                                     .text_color(c(p.muted))
                                     .child(format!(
@@ -15812,7 +15852,7 @@ impl MomsoryApp {
                         div()
                             .w(px(24.))
                             .flex_none()
-                            .font_family(p.font_mono)
+                            .font(palette_mono_font(&p))
                             .text_size(px(10.))
                             .text_color(if active { c(p.accent) } else { ink_dim })
                             .child(if active {
@@ -15849,7 +15889,7 @@ impl MomsoryApp {
                     .child(
                         div()
                             .flex_none()
-                            .font_family(p.font_mono)
+                            .font(palette_mono_font(&p))
                             .text_size(px(10.))
                             .text_color(ink_dim)
                             .child(time),
@@ -16288,7 +16328,7 @@ impl MomsoryApp {
             .child(div().flex_1())
             .child(
                 div()
-                    .font_family(p.font_mono)
+                    .font(palette_mono_font(&p))
                     .text_size(px(9.5))
                     .text_color(c(p.dim))
                     .child(if filtering {
@@ -16377,7 +16417,7 @@ impl MomsoryApp {
                             .flex_1()
                             .min_w(px(0.))
                             .truncate()
-                            .font_family(p.font_mono)
+                            .font(palette_mono_font(&p))
                             .text_size(px(9.5))
                             .text_color(c(p.dim))
                             .child(gallery.index_url.clone()),
@@ -16505,7 +16545,7 @@ impl MomsoryApp {
             .child(
                 div()
                     .truncate()
-                    .font_family(p.font_mono)
+                    .font(palette_mono_font(&p))
                     .text_size(px(9.5))
                     .text_color(c(p.dim))
                     .child(meta),
@@ -16534,7 +16574,7 @@ impl MomsoryApp {
                             .flex_1()
                             .min_w(px(0.))
                             .truncate()
-                            .font_family(p.font_mono)
+                            .font(palette_mono_font(&p))
                             .text_size(px(9.))
                             .text_color(c(p.dim))
                             .child(detail),
@@ -16682,7 +16722,7 @@ impl MomsoryApp {
                                     .bg(c(tp.panel_alt))
                                     .border_1()
                                     .border_color(c(tp.border_soft))
-                                    .font_family(tp.font_mono)
+                                    .font(palette_mono_font(&tp))
                                     .text_size(px(9.5))
                                     .text_color(c(tp.muted))
                                     .child(*tag)
@@ -16763,7 +16803,7 @@ impl MomsoryApp {
                     )
                     .child(
                         div()
-                            .font_family(tp.font_mono)
+                            .font(palette_mono_font(&tp))
                             .text_size(px(9.5))
                             .text_color(c(tp.dim))
                             .child(theme.id),
@@ -17018,7 +17058,7 @@ impl MomsoryApp {
             .child(div().flex_1())
             .child(
                 div()
-                    .font_family(p.font_mono)
+                    .font(palette_mono_font(&p))
                     .text_size(px(9.5))
                     .text_color(c(p.dim))
                     .child(if filtering {
@@ -17107,7 +17147,7 @@ impl MomsoryApp {
                             .flex_1()
                             .min_w(px(0.))
                             .truncate()
-                            .font_family(p.font_mono)
+                            .font(palette_mono_font(&p))
                             .text_size(px(9.5))
                             .text_color(c(p.dim))
                             .child(gallery.index_url.clone()),
@@ -17229,7 +17269,7 @@ impl MomsoryApp {
                             .py(px(1.))
                             .rounded(px(4.))
                             .bg(c(p.control))
-                            .font_family(p.font_mono)
+                            .font(palette_mono_font(&p))
                             .text_size(px(8.5))
                             .text_color(c(p.accent_alt))
                             .child(plugin_kind_badge(&entry.kind)),
@@ -17261,7 +17301,7 @@ impl MomsoryApp {
             .child(
                 div()
                     .truncate()
-                    .font_family(p.font_mono)
+                    .font(palette_mono_font(&p))
                     .text_size(px(9.5))
                     .text_color(c(p.dim))
                     .child(meta),
@@ -17324,7 +17364,7 @@ impl MomsoryApp {
                             .flex_1()
                             .min_w(px(0.))
                             .truncate()
-                            .font_family(p.font_mono)
+                            .font(palette_mono_font(&p))
                             .text_size(px(9.))
                             .text_color(c(p.dim))
                             .child(entry.file.clone()),
@@ -17467,7 +17507,7 @@ impl MomsoryApp {
                                 .flex_1()
                                 .min_w(px(0.))
                                 .text_align(gpui_kit::TextAlign::Center)
-                                .font_family(p.font_mono)
+                                .font(palette_mono_font(&p))
                                 .text_size(px(10.5))
                                 .text_color(c(p.accent))
                                 .child(format_param_value(param.value, param.unit.as_deref())),
@@ -17491,7 +17531,7 @@ impl MomsoryApp {
                                 .w(px(92.))
                                 .flex_none()
                                 .text_align(gpui_kit::TextAlign::Right)
-                                .font_family(p.font_mono)
+                                .font(palette_mono_font(&p))
                                 .text_size(px(9.))
                                 .text_color(c(p.dim))
                                 .child(format!(
@@ -17537,7 +17577,7 @@ impl MomsoryApp {
                             .bg(c(p.panel_alt))
                             .border_1()
                             .border_color(c(p.border_soft))
-                            .font_family(p.font_mono)
+                            .font(palette_mono_font(&p))
                             .text_size(px(10.))
                             .font_weight(FontWeight::BOLD)
                             .text_color(c(kind_color))
@@ -17561,7 +17601,7 @@ impl MomsoryApp {
                                     )
                                     .child(
                                         div()
-                                            .font_family(p.font_mono)
+                                            .font(palette_mono_font(&p))
                                             .text_size(px(9.5))
                                             .text_color(c(p.dim))
                                             .child(format!("v{}", plugin.version)),
@@ -17587,7 +17627,7 @@ impl MomsoryApp {
                             )
                             .child(
                                 div()
-                                    .font_family(p.font_mono)
+                                    .font(palette_mono_font(&p))
                                     .text_size(px(9.5))
                                     .text_color(c(p.dim))
                                     .child(format!("{}{} · {}", author, params, plugin.id)),
@@ -19899,12 +19939,13 @@ mod tests {
         flatten_editor_elements, format_appearance_size, format_control_tooltip, format_gain,
         format_param_value, group_reorder_swaps, layout_for_preset, layout_library_on_right,
         layout_player_full_width, layout_preset_label, move_element_in_z, next_color_token_name,
-        normalize_element_color, normalize_hex_input, parse_css_color, remove_element,
-        rename_color_token_refs, rename_element, rename_resource_refs, reorder_folder_order,
-        reorder_path_order, replacement_asset_src, resource_key_slug, resource_usage_count,
-        scale_skin_preview, selected_root_ids, set_element_color_slot, tray_tooltip_text,
-        unique_element_id, unique_resource_key, unique_skin_copy_id, unique_skin_copy_name,
-        valid_element_id, valid_skin_asset_path, valid_skin_color,
+        normalize_element_color, normalize_hex_input, palette_fallbacks, palette_mono_font,
+        palette_ui_font, parse_css_color, remove_element, rename_color_token_refs, rename_element,
+        rename_resource_refs, reorder_folder_order, reorder_path_order, replacement_asset_src,
+        resource_key_slug, resource_usage_count, scale_skin_preview, selected_root_ids,
+        set_element_color_slot, tray_tooltip_text, unique_element_id, unique_resource_key,
+        unique_skin_copy_id, unique_skin_copy_name, valid_element_id, valid_skin_asset_path,
+        valid_skin_color,
     };
     use skin_core::{Element, Skin as SkinModel};
 
@@ -21267,6 +21308,55 @@ mod tests {
         // Library on the right: dragging the left-edge splitter left widens it.
         assert_eq!(clamped_sidebar_width(310.0, 900.0, 840.0, -1.0), 370.0);
         assert_eq!(clamped_sidebar_width(310.0, 900.0, 990.0, -1.0), 220.0);
+    }
+
+    #[test]
+    fn palette_fonts_carry_the_remaining_stack_as_glyph_fallbacks() {
+        let library = crate::palette::load_themes(None);
+        let mut palette = library.themes[0];
+        palette.font_ui = "Abel";
+        palette.font_ui_stack = &["Abel", "Malgun Gothic", "Segoe UI"];
+        palette.font_mono = "Courier New";
+        palette.font_mono_stack = &["Courier New", "Batang"];
+        let ui = palette_ui_font(&palette);
+        assert_eq!(ui.family.as_ref(), "Abel");
+        assert_eq!(
+            ui.fallbacks
+                .expect("fallback list")
+                .fallback_list()
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["Malgun Gothic", "Segoe UI"]
+        );
+        let mono = palette_mono_font(&palette);
+        assert_eq!(mono.family.as_ref(), "Courier New");
+        assert_eq!(
+            mono.fallbacks
+                .expect("mono fallback list")
+                .fallback_list()
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["Batang"]
+        );
+        // Primary-only / empty stacks need no explicit fallback list (the
+        // system fallback still applies), and the primary is matched
+        // case-insensitively.
+        assert!(palette_fallbacks(&["Abel"], "Abel").is_none());
+        assert!(palette_fallbacks(&[], "Segoe UI").is_none());
+        assert_eq!(
+            palette_fallbacks(&["abel", "ABEL", "Segoe UI"], "Abel")
+                .unwrap()
+                .fallback_list(),
+            &["Segoe UI".to_string()]
+        );
+        let mut empty = palette;
+        empty.font_ui = "";
+        empty.font_ui_stack = &[];
+        assert_eq!(palette_ui_font(&empty).family.as_ref(), "Segoe UI");
+        empty.font_mono = "";
+        assert_eq!(palette_mono_font(&empty).family.as_ref(), "Cascadia Mono");
     }
 
     #[test]

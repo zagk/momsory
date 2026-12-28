@@ -507,8 +507,21 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `Cascadia Mono` for mono). Each token is a family name or a **fallback
     stack** of 1–4 names: the first family the machine can resolve (installed
     system font or bundled theme font) becomes the primary; later entries are
-    used only when earlier ones are missing, and when nothing is available the
-    default is used. **Font bundles**: `<config dir>/themes/<id>/fonts/*.ttf` /
+    used when earlier ones are missing, and when nothing is available the
+    default is used. On Windows the remaining stack entries also become
+    per-glyph fallbacks: `palette_ui_font` / `palette_mono_font` build a GPUI
+    `Font` whose `fallbacks` is a `FontFallbacks` list (DirectWrite
+    `SetFontFallback` mappings), applied on the root element and on all 78
+    mono labels, so glyphs missing from the resolved primary render with the
+    next **installed** family of the stack before DirectWrite's system
+    fallback (bundled or uninstalled fallback names are skipped by
+    DirectWrite; `gpui-kit` widgets inherit the root font/fallback unless they
+    construct their own). Verified in the GUI with bundled Abel as primary and
+    `Batang` vs `Malgun Gothic` as the second entry: Latin text stayed in Abel
+    while Korean UI text rendered serif in Batang vs sans-serif in Malgun
+    Gothic. Unit test covers the fallback list (primary skipped
+    case-insensitively, order kept, empty/primary-only lists produce none).
+    **Font bundles**: `<config dir>/themes/<id>/fonts/*.ttf` /
     `*.otf` / `*.woff2` / `*.woff` (also for the `<id>/theme.json` folder
     layout; ≤ 8 files, ≤ 8 MiB each, ≤ 16 MiB total) are registered with
     GPUI's text system (`TextSystem::add_fonts`, one file per call) when
@@ -1079,9 +1092,12 @@ cover-heavy libraries.
   (nothing is cached either) and a cancelled download installs nothing, and
   previews depend on the index's optional `preview`
   colors (the theme file itself is only parsed after download). Theme font
-  stacks are resolved by GPUI (`resolve_font` + `add_fonts`), so `gpui-kit`
-  widgets (buttons, inputs, sliders) use only the resolved primary family
-  without a per-glyph fallback cascade; font bundles accept TTF/OTF/WOFF2/
+  stacks are resolved by GPUI (`resolve_font` + `add_fonts`); remaining stack
+  entries are passed as `FontFallbacks` so missing glyphs cascade through the
+  stack for installed system families (bundled fonts only work as the
+  resolved primary; DirectWrite skips them in fallback mappings and falls back
+  to its system fonts) and all mono labels + the root carry the fallback list;
+  font bundles accept TTF/OTF/WOFF2/
   WOFF (WOFF2 decoded with `woff2-rs`, WOFF 1.0 rebuilt into SFNT, decoded
   output capped at 32 MiB; TTC/OTC collections are rejected; variable fonts
   register at their default instance only — no axis controls), are registered
@@ -1135,7 +1151,12 @@ optional; omitted `ui` uses the app default `Segoe UI`, omitted `mono` uses
 of each stack that GPUI's text system can resolve (an installed font or a
 bundled theme font), so a theme written for a font the user does not have
 falls through to the next entry (or to the default); the requested stack is
-kept for export.
+kept for export. The remaining stack entries are also applied as GPUI
+`FontFallbacks` (DirectWrite per-glyph fallbacks for installed system
+families) on the root UI font and on every mono label (`palette_ui_font` /
+`palette_mono_font`), so e.g. a Korean caption in a Latin-first stack uses
+the second family (Batang / Malgun Gothic / …) instead of the generic system
+fallback.
 
 **Font bundles** let a theme ship its own fonts: put `*.ttf` / `*.otf` /
 `*.woff2` / `*.woff` files in `<config dir>/themes/<id>/fonts/` (works for
