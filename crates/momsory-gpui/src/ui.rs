@@ -4899,6 +4899,55 @@ impl MomsoryApp {
         cx.notify();
     }
 
+    /// Moves the selected element to the skin root (`None`) or into another
+    /// container (`Some(id)`), keeping its absolute position where it fits and
+    /// clamping into the new parent (one undo step; Tauri `moveSelectedTo`).
+    fn editor_move_to_container(&mut self, target: Option<String>, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.as_ref() else {
+            return;
+        };
+        let Some(id) = editor.selected_id.clone() else {
+            return;
+        };
+        let mut next = editor.draft.clone();
+        let outcome = move_element_to_parent(
+            &mut next.elements,
+            [next.size.width, next.size.height],
+            &id,
+            target.as_deref(),
+        );
+        match outcome {
+            Ok(true) => {
+                self.editor_push_undo();
+                if let Some(editor) = self.editor.as_mut() {
+                    editor.draft = next;
+                    editor.multi_selected = std::iter::once(id.clone()).collect();
+                    editor.selected_slot =
+                        find_element(&editor.draft.elements, &id).and_then(|element| {
+                            element_color_slots(element)
+                                .first()
+                                .map(|slot| slot.id.to_string())
+                        });
+                    editor.error = None;
+                }
+                self.rebuild_editor_preview();
+                self.notice = Some(match target.as_deref() {
+                    Some(container) => format!("요소 이동: {id} → 컨테이너 '{container}'"),
+                    None => format!("요소 이동: {id} → 최상위 (스킨)"),
+                });
+                cx.notify();
+            }
+            Ok(false) => {}
+            Err(error) => {
+                if let Some(editor) = self.editor.as_mut() {
+                    editor.error = Some(error.clone());
+                }
+                self.notice = Some(error);
+                cx.notify();
+            }
+        }
+    }
+
     fn editor_zoom_step(&mut self, direction: i32, cx: &mut Context<Self>) {
         let Some(editor) = self.editor.as_mut() else {
             return;
@@ -7937,6 +7986,16 @@ impl MomsoryApp {
         let kind = element_type_name(element);
         let id = element.id().to_string();
         let rect = element.rect();
+        let (skin_size, parent_pill) = self
+            .editor
+            .as_ref()
+            .map(|editor| {
+                (
+                    [editor.draft.size.width, editor.draft.size.height],
+                    parent_container_id(&editor.draft.elements, &id),
+                )
+            })
+            .unwrap_or(([0.0, 0.0], None));
         let mut rows: Vec<AnyElement> = Vec::new();
         rows.push(
             h_flex()
@@ -7961,8 +8020,21 @@ impl MomsoryApp {
                         .font(palette_mono_font(&p))
                         .text_size(px(10.))
                         .text_color(c(p.text))
-                        .child(id),
+                        .child(id.clone()),
                 )
+                .when_some(parent_pill.clone(), |el, parent| {
+                    el.child(
+                        div()
+                            .flex_none()
+                            .px(px(6.))
+                            .py(px(2.))
+                            .rounded(px(5.))
+                            .bg(c(p.panel_alt))
+                            .text_size(px(9.))
+                            .text_color(c(p.muted))
+                            .child(format!("↳ {parent}")),
+                    )
+                })
                 .into_any_element(),
         );
         if let Some(editor) = self.editor.as_ref() {
@@ -8086,6 +8158,30 @@ impl MomsoryApp {
                     .into_any_element(),
             );
         }
+        let parent_size = self
+            .editor
+            .as_ref()
+            .map(|editor| editor_parent_size(&editor.draft.elements, &id, skin_size))
+            .unwrap_or(skin_size);
+        let fmt_dim = |value: f32| {
+            if (value - value.round()).abs() < 0.05 {
+                format!("{:.0}", value)
+            } else {
+                format!("{:.1}", value)
+            }
+        };
+        let rect_hint = match parent_pill.as_deref() {
+            Some(parent) => format!(
+                "컨테이너 '{parent}' 기준 상대 좌표 ({}×{})",
+                fmt_dim(parent_size[0]),
+                fmt_dim(parent_size[1])
+            ),
+            None => format!(
+                "스킨 기준 좌표 ({}×{})",
+                fmt_dim(skin_size[0]),
+                fmt_dim(skin_size[1])
+            ),
+        };
         rows.push(
             v_flex()
                 .gap(px(4.))
@@ -8097,8 +8193,41 @@ impl MomsoryApp {
                         .child("위치 / 크기 (px)"),
                 )
                 .children(rect_rows)
+                .child(
+                    div()
+                        .text_size(px(9.))
+                        .text_color(c(p.dim))
+                        .child(rect_hint),
+                )
                 .into_any_element(),
         );
+        if let Some(editor) = self.editor.as_ref() {
+            let mut move_targets: Vec<Option<String>> = vec![None];
+            move_targets.extend(
+                container_targets(&editor.draft.elements, &id)
+                    .into_iter()
+                    .map(|(target, _)| Some(target)),
+            );
+            let current_index = move_targets
+                .iter()
+                .position(|target| target.as_deref() == parent_pill.as_deref())
+                .unwrap_or(0);
+            let previous_target =
+                move_targets[(current_index + move_targets.len() - 1) % move_targets.len()].clone();
+            let next_target = move_targets[(current_index + 1) % move_targets.len()].clone();
+            rows.push(
+                self.editor_cycle_row(
+                    "컨테이너로 이동",
+                    parent_pill
+                        .clone()
+                        .unwrap_or_else(|| "최상위 (스킨)".to_string()),
+                    "ed-move-container",
+                    cx,
+                    move |this, cx| this.editor_move_to_container(previous_target.clone(), cx),
+                    move |this, cx| this.editor_move_to_container(next_target.clone(), cx),
+                ),
+            );
+        }
 
         match element {
             Element::Text(item) => {
@@ -19731,6 +19860,167 @@ fn parent_container_id(elements: &[Element], target: &str) -> Option<String> {
     None
 }
 
+/// Every element id in `element`'s subtree (including itself), used to exclude
+/// an element and its descendants from container move targets.
+fn collect_subtree_ids(element: &Element, out: &mut BTreeSet<String>) {
+    out.insert(element.id().to_string());
+    if let Some(children) = element.children() {
+        for child in children {
+            collect_subtree_ids(child, out);
+        }
+    }
+}
+
+/// Containers the selected element may be moved into as `(id, label)` pairs in
+/// draw order (depth-first, `· ` indentation per depth), excluding the element
+/// itself and its descendants. Mirrors the web SkinEditor `containerTargets()`;
+/// the skin root is implicit.
+fn container_targets(elements: &[Element], selected_id: &str) -> Vec<(String, String)> {
+    let Some(selected) = find_element(elements, selected_id) else {
+        return Vec::new();
+    };
+    let mut excluded = BTreeSet::new();
+    collect_subtree_ids(selected, &mut excluded);
+    fn walk(
+        elements: &[Element],
+        depth: usize,
+        excluded: &BTreeSet<String>,
+        out: &mut Vec<(String, String)>,
+    ) {
+        for element in elements {
+            if let Element::Container(container) = element {
+                if !excluded.contains(&container.id) {
+                    out.push((
+                        container.id.clone(),
+                        format!("{}{}", "· ".repeat(depth), container.id),
+                    ));
+                }
+                walk(&container.children, depth + 1, excluded, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(elements, 0, &excluded, &mut out);
+    out
+}
+
+/// Removes `id` from wherever it sits in the element tree and returns it.
+fn take_element(elements: &mut Vec<Element>, id: &str) -> Option<Element> {
+    if let Some(index) = elements.iter().position(|element| element.id() == id) {
+        return Some(elements.remove(index));
+    }
+    for element in elements.iter_mut() {
+        if let Element::Container(container) = element {
+            if let Some(found) = take_element(&mut container.children, id) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+/// Web `clampMove`: rounds, keeps at least 8×8 and clamps size position into
+/// the new parent bounds (a larger size shrinks to the parent).
+fn clamp_move_rect(rect: [f32; 4], width: f32, height: f32) -> [f32; 4] {
+    let w = rect[2].round().max(8.0).min(width);
+    let h = rect[3].round().max(8.0).min(height);
+    let x = rect[0].round().max(0.0).min((width - w).max(0.0));
+    let y = rect[1].round().max(0.0).min((height - h).max(0.0));
+    [x, y, w, h]
+}
+
+/// Web `clampRectToBounds`: rounds, minimum 1 px and clamps into the parent
+/// (used when a moved container re-clamps its children).
+fn clamp_child_rect(rect: [f32; 4], width: f32, height: f32) -> [f32; 4] {
+    let w = rect[2].round().max(1.0).min(width.round().max(1.0));
+    let h = rect[3].round().max(1.0).min(height.round().max(1.0));
+    let x = rect[0].round().max(0.0).min(((width - w).floor()).max(0.0));
+    let y = rect[1]
+        .round()
+        .max(0.0)
+        .min(((height - h).floor()).max(0.0));
+    [x, y, w, h]
+}
+
+fn clamp_children_to_bounds(children: &mut [Element], width: f32, height: f32) {
+    for child in children {
+        let rect = clamp_child_rect(child.rect(), width, height);
+        child.set_rect(rect);
+        if let Element::Container(container) = child {
+            clamp_children_to_bounds(&mut container.children, rect[2], rect[3]);
+        }
+    }
+}
+
+/// Moves element `id` to the skin root (`target == None`) or into container
+/// `target`, keeping its absolute position where it fits and clamping the rect
+/// into the new parent's bounds (a moved container also re-clamps its
+/// children). Mirrors the web SkinEditor `moveSelectedTo`; returns `Ok(false)`
+/// when the element already sits in the target parent.
+fn move_element_to_parent(
+    elements: &mut Vec<Element>,
+    skin_size: [f32; 2],
+    id: &str,
+    target: Option<&str>,
+) -> Result<bool, String> {
+    if find_element(elements, id).is_none() {
+        return Err(format!("요소를 찾을 수 없습니다: {id}"));
+    }
+    let current_parent = parent_container_id(elements, id);
+    if current_parent.as_deref() == target {
+        return Ok(false);
+    }
+    if let Some(target_id) = target {
+        if target_id == id
+            || element_ancestor_ids(elements, target_id)
+                .iter()
+                .any(|ancestor| ancestor == id)
+        {
+            return Err("자기 자신이나 하위 컨테이너로는 이동할 수 없습니다".to_string());
+        }
+        if !matches!(
+            find_element(elements, target_id),
+            Some(Element::Container(_))
+        ) {
+            return Err(format!("대상 컨테이너를 찾을 수 없습니다: {target_id}"));
+        }
+    }
+    let Some(abs) = absolute_rect_for(elements, id) else {
+        return Err(format!("요소를 찾을 수 없습니다: {id}"));
+    };
+    let (parent_w, parent_h, origin_x, origin_y) = match target {
+        Some(target_id) => {
+            let size = match find_element(elements, target_id) {
+                Some(Element::Container(container)) => [container.rect[2], container.rect[3]],
+                _ => return Err(format!("대상 컨테이너를 찾을 수 없습니다: {target_id}")),
+            };
+            let target_abs = absolute_rect_for(elements, target_id).unwrap_or([0.0, 0.0, 0.0, 0.0]);
+            (size[0], size[1], target_abs[0], target_abs[1])
+        }
+        None => (skin_size[0], skin_size[1], 0.0, 0.0),
+    };
+    let Some(mut element) = take_element(elements, id) else {
+        return Err(format!("요소를 찾을 수 없습니다: {id}"));
+    };
+    let rect = clamp_move_rect(
+        [abs[0] - origin_x, abs[1] - origin_y, abs[2], abs[3]],
+        parent_w,
+        parent_h,
+    );
+    element.set_rect(rect);
+    if let Element::Container(container) = &mut element {
+        clamp_children_to_bounds(&mut container.children, rect[2], rect[3]);
+    }
+    match target {
+        Some(target_id) => match find_element_mut(elements, target_id) {
+            Some(Element::Container(target_container)) => target_container.children.push(element),
+            _ => return Err(format!("대상 컨테이너를 찾을 수 없습니다: {target_id}")),
+        },
+        None => elements.push(element),
+    }
+    Ok(true)
+}
+
 /// Re-maps theme token references missing from the target draft to an
 /// available token (dropping the reference when the target has no tokens),
 /// mirroring the web SkinEditor's `remapTemplateTokens`.
@@ -21658,6 +21948,162 @@ mod tests {
                     style.color.is_none() && style.font.is_none()
                 })
         ));
+    }
+
+    #[test]
+    fn move_element_to_container_tracks_targets_clamps_rects_and_keeps_absolute_position() {
+        use super::{container_targets, move_element_to_parent, parent_container_id};
+        let mut skin = sample_skin();
+        let outer: Element = serde_json::from_str(
+            r#"{
+                "type": "Container",
+                "id": "outer",
+                "rect": [120, 10, 70, 40],
+                "children": [
+                    { "type": "Container", "id": "inner", "rect": [2, 2, 20, 10], "children": [] },
+                    { "type": "Image", "id": "deco", "rect": [0, 0, 5, 5] }
+                ]
+            }"#,
+        )
+        .expect("outer container");
+        skin.elements.push(outer);
+        // Move targets: every container in draw order with `· ` depth labels,
+        // excluding the selected element and its descendants.
+        assert_eq!(
+            container_targets(&skin.elements, "label"),
+            vec![
+                ("box".to_string(), "box".to_string()),
+                ("outer".to_string(), "outer".to_string()),
+                ("inner".to_string(), "· inner".to_string()),
+            ]
+        );
+        assert_eq!(
+            container_targets(&skin.elements, "box"),
+            vec![
+                ("outer".to_string(), "outer".to_string()),
+                ("inner".to_string(), "· inner".to_string()),
+            ]
+        );
+        assert_eq!(
+            container_targets(&skin.elements, "outer"),
+            vec![("box".to_string(), "box".to_string())]
+        );
+        assert_eq!(
+            container_targets(&skin.elements, "inner"),
+            vec![
+                ("box".to_string(), "box".to_string()),
+                ("outer".to_string(), "outer".to_string()),
+            ]
+        );
+        assert_eq!(
+            container_targets(&skin.elements, "bg"),
+            vec![
+                ("box".to_string(), "box".to_string()),
+                ("outer".to_string(), "outer".to_string()),
+                ("inner".to_string(), "· inner".to_string()),
+            ]
+        );
+        let size = [skin.size.width, skin.size.height];
+        let label_abs: [f32; 4] = [15.0, 26.0, 80.0, 20.0];
+        assert_eq!(
+            super::absolute_rect_for(&skin.elements, "label"),
+            Some(label_abs)
+        );
+        assert_eq!(
+            parent_container_id(&skin.elements, "label").as_deref(),
+            Some("box")
+        );
+        // Into `outer` (origin 120,10, 70×40): relative x -105 clamps to 0, the
+        // 80 px width shrinks to the 70 px parent, y stays 16 (absolute y 26).
+        assert_eq!(
+            move_element_to_parent(&mut skin.elements, size, "label", Some("outer")),
+            Ok(true)
+        );
+        assert_eq!(
+            parent_container_id(&skin.elements, "label").as_deref(),
+            Some("outer")
+        );
+        assert_eq!(
+            super::absolute_rect_for(&skin.elements, "label"),
+            Some([120.0, 26.0, 70.0, 20.0])
+        );
+        let Some(Element::Container(box_element)) = find_element(&skin.elements, "box") else {
+            panic!("box missing");
+        };
+        assert!(box_element.children.is_empty());
+        let Some(Element::Container(outer_element)) = find_element(&skin.elements, "outer") else {
+            panic!("outer missing");
+        };
+        assert_eq!(
+            outer_element.children.last().map(|item| item.id()),
+            Some("label")
+        );
+        // Same parent again is a no-op.
+        assert_eq!(
+            move_element_to_parent(&mut skin.elements, size, "label", Some("outer")),
+            Ok(false)
+        );
+        // Back to the root: absolute rect fits in the 200×100 skin and is kept.
+        assert_eq!(
+            move_element_to_parent(&mut skin.elements, size, "label", None),
+            Ok(true)
+        );
+        assert_eq!(parent_container_id(&skin.elements, "label"), None);
+        assert_eq!(
+            super::absolute_rect_for(&skin.elements, "label"),
+            Some([120.0, 26.0, 70.0, 20.0])
+        );
+        assert_eq!(skin.elements.last().map(|item| item.id()), Some("label"));
+        assert_eq!(
+            move_element_to_parent(&mut skin.elements, size, "label", None),
+            Ok(false)
+        );
+        // Invalid targets are rejected without touching the tree.
+        assert!(
+            move_element_to_parent(&mut skin.elements, size, "label", Some("missing")).is_err()
+        );
+        assert!(move_element_to_parent(&mut skin.elements, size, "label", Some("bg")).is_err());
+        assert!(move_element_to_parent(&mut skin.elements, size, "box", Some("box")).is_err());
+        assert!(move_element_to_parent(&mut skin.elements, size, "outer", Some("inner")).is_err());
+        assert!(move_element_to_parent(&mut skin.elements, size, "box", Some("label")).is_err());
+        assert!(move_element_to_parent(&mut skin.elements, size, "label", Some("label")).is_err());
+        // A moved container that is larger than the new parent shrinks and
+        // re-clamps its descendants into its new bounds.
+        let mut small: SkinModel = serde_json::from_str(
+            r#"{
+                "formatVersion": 1,
+                "id": "small",
+                "name": "Small",
+                "size": { "width": 300, "height": 120 },
+                "theme": { "colors": {}, "fonts": {} },
+                "elements": [
+                    { "type": "Container", "id": "tiny", "rect": [150, 0, 120, 60], "children": [] },
+                    {
+                        "type": "Container",
+                        "id": "wide",
+                        "rect": [0, 0, 200, 100],
+                        "children": [
+                            { "type": "Image", "id": "far", "rect": [180, 90, 15, 8] }
+                        ]
+                    }
+                ]
+            }"#,
+        )
+        .expect("small skin");
+        assert_eq!(
+            move_element_to_parent(&mut small.elements, [300.0, 120.0], "wide", Some("tiny")),
+            Ok(true)
+        );
+        let Some(Element::Container(tiny)) = find_element(&small.elements, "tiny") else {
+            panic!("tiny missing");
+        };
+        assert_eq!(tiny.children.len(), 1);
+        assert_eq!(tiny.children[0].id(), "wide");
+        assert_eq!(tiny.children[0].rect(), [0.0, 0.0, 120.0, 60.0]);
+        let Element::Container(wide) = &tiny.children[0] else {
+            panic!("wide must stay a container");
+        };
+        assert_eq!(wide.children[0].rect(), [105.0, 52.0, 15.0, 8.0]);
     }
 
     #[test]

@@ -1159,6 +1159,28 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
       (±1 px, clears back to token), color token, text-align cycle and
       uppercase toggle; button action/resource cycles; image resource cycle and
       flat color token cycle
+    - **컨테이너로 이동 / 부모 표시** (Tauri `moveSelectedTo` / `containerTargets`):
+      the inspector header shows a `↳ <부모 컨테이너>` pill for nested elements
+      and the rect section shows the coordinate hint (`컨테이너 'id' 기준 상대
+      좌표 (W×H)` or `스킨 기준 좌표 (W×H)`); the `컨테이너로 이동` cycle row
+      (root `최상위 (스킨)` + every container in draw order, excluding the
+      selected element and its descendants) moves the selected element while
+      keeping its absolute position where it fits and clamping the rect into
+      the new parent (`clampMove`: min 8 px, oversized shrinks to the parent);
+      a moved container also re-clamps its children recursively
+      (`clampRectToBounds`). Self/descendant and non-container targets are
+      rejected; the move internal to the same parent is a no-op; one undo step,
+      preview rebuilt, notice `요소 이동: id → 최상위 (스킨)` /
+      `요소 이동: id → 컨테이너 'target'`. GUI verified on Modern: added a Box
+      (`container-1`) and a Text (`text-1`, rect 8,8 inside it), inspector
+      showed `↳ container-1` and `컨테이너 'container-1' 기준 상대 좌표
+      (200×90)`; `▶` moved it to the root (notice `요소 이동: text-1 → 최상위
+      (스킨)`, pill gone, `스킨 기준 좌표 (768×281)`, X/Y 24/24 = absolute
+      position kept); from the root `◀` wrapped to `container-1` (notice
+      `요소 이동: text-1 → 컨테이너 'container-1'`, pill/hint back, X/Y 8/8);
+      undo restored the root placement (X/Y 24/24). Unit test covers target
+      listing/depth labels/self-subtree exclusion, absolute-position keeping,
+      clamping/shrinking, container child re-clamp and invalid targets
     - **Undoable text inputs**: the skin name, skin id, 요소 ID and Text
       `text`/`fallback` inputs are part of the undo stack. Each typing session
       is coalesced into **one** undo step (`EditorInputSession`: the first real
