@@ -306,7 +306,30 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     play state, the balloon is shown only for the first hide (Windows may
     silence notifications via Focus Assist / notification settings), and the
     single-instance mutex is per config folder rather than per user session
-- **Native dialogs and update check** (`updater.rs` + GPUI platform prompts):
+- **Native dialogs and update check** (`updater.rs`, `file_dialog.rs` + GPUI
+  platform prompts):
+  - **Filtered file dialogs (`file_dialog.rs`)**: `IFileOpenDialog` /
+    `IFileSaveDialog` with real file-type combo filters (`SetFileTypes`,
+    `FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST` for open,
+    `… | FOS_OVERWRITEPROMPT` for save, optional `FOS_ALLOWMULTISELECT`,
+    `SetFolder` initial directory, `SetFileName` suggestion,
+    `SetDefaultExtension`; `ERROR_CANCELLED` → `Ok(None)`). The modal dialog
+    runs on its own STA COM thread owned by the window and the result slot is
+    polled by a GPUI task every 50 ms (`MomsoryApp::run_file_dialog`), so the
+    UI thread keeps pumping messages like GPUI's own platform dialogs.
+    Filters: `THEME_JSON_FILTERS` (`Momsory / JSON 테마 (*.json)`),
+    `SKIN_IMAGE_FILTERS` (`이미지 (*.svg;*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp)`
+    plus per-format entries) and `M3U_FILTERS` (`M3U 재생목록
+    (*.m3u;*.m3u8)`). Verified with real OS dialogs: **파일 가져오기** opened
+    `테마 JSON 파일 열기` in `<config>/themes` showing only `demo-theme.json`
+    (`notes.txt` filtered out) with the combo on `Momsory / JSON 테마
+    (*.json)`; typing `demo-theme.json` + Enter imported and Try-on'd
+    `Demo Theme (demo-theme-2)`; **JSON 저장** opened `테마 JSON 파일 저장`
+    with `demo-theme-2.json` prefilled and the same filter, typing a full path
+    wrote `exported.json` (`테마 JSON 파일 저장: …`); Skin Maker
+    `파일 선택…` opened `교체할 이미지 파일 선택` with the `이미지
+    (*.svg;*.png;…` combo (folders only in 문서) and Esc cancelled without
+    touching the draft
   - **음악 폴더** in Options has a `폴더 선택…` button that opens GPUI's
     native folder picker (`prompt_for_paths` with `directories: true,
     multiple: true` → Windows `IFileOpenDialog` owned by the window) and adds
@@ -314,14 +337,14 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     text input (clears the input, refreshes library/sources, toast
     `음악 폴더 추가: N곡 불러옴`).
   - **Skin Maker** `리소스 추가` and `리소스 교체 (로컬 이미지 파일)` each have a
-    `파일 선택…` button (`prompt_for_paths` with `files: true`) that fills the
+    `파일 선택…` button (the filtered image dialog above) that fills the
     existing path input and immediately runs the same add/replace logic (no
     new code path for validation or undo).
-  - **Queue M3U menu**: `저장 위치…` opens the native save dialog
-    (`prompt_for_new_path`, suggested `momsory.m3u` in the current folder) and
-    exports there; `파일 찾기…` opens the native file picker and imports the
-    chosen `.m3u`. The editable path input and quick `M3U 저장`/`M3U 열기`
-    buttons remain.
+  - **Queue M3U menu**: `저장 위치…` opens the filtered M3U save dialog
+    (suggested `momsory.m3u` in the current folder, default extension `m3u`)
+    and exports there; `파일 찾기…` opens the filtered `.m3u`/`.m3u8` open
+    dialog and imports the chosen file. The editable path input and quick
+    `M3U 저장`/`M3U 열기` buttons remain.
   - **Options → 업데이트**: `업데이트 확인` fetches the Tauri static updater
     manifest (same default
     `https://github.com/zagk/momsory/releases/latest/download/latest.json`;
@@ -479,9 +502,10 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
       changes nothing
     - **JSON** button on every card copies that theme as portable Glint-style
       JSON (all 14 colors) to the clipboard; header **파일 가져오기** opens the
-      native file picker, reads the chosen `.json` and runs the exact same
-      import/validation path; **JSON 저장** opens the native save dialog
-      (suggested `<theme-id>.json`, `.json` appended when missing) and writes
+      filtered native file picker (`*.json`), reads the chosen file and runs
+      the exact same import/validation path; **JSON 저장** opens the filtered
+      native save dialog (suggested `<theme-id>.json`, `.json` appended when
+      missing) and writes
       the currently shown theme — including a Mix Try-on preview — as theme
       JSON (verified: exported `midnight-studio` JSON with 14 colors, file
       import created `file-imported-theme.json` and started Try on);
@@ -827,10 +851,10 @@ cover-heavy libraries.
 - Text `letterSpacing` (GPUI 0.3 has no letter-spacing style) and bitmap
   9-slice (the built-in Modern/Odyssey skins use none of these except their
   9-sliced `module.svg`, which works)
-- Native dialogs are generic open/save dialogs from GPUI's Windows platform
-  (no file-type filters yet, e.g. `.m3u` / image / `.json` extensions are not
-  pre-filtered in the dialog; validation happens after picking); thumbnail
-  scale changes layout sizes but not the sidebar width
+- Thumbnail scale changes layout sizes but not the sidebar width. Filtered
+  native dialogs cover theme JSON, skin images and M3U files; folder pickers
+  still use GPUI's generic platform dialog and validation still happens after
+  picking (the dialog filter is a convenience, not a security boundary)
 - Analog VU meter rendering (VU meter plugin skins are not selectable); the
   visualizer host has no Web Worker `postMessage` protocol, timers or DOM/Web
   APIs (plugins that only define `onFrame` work). Timed-out workers are

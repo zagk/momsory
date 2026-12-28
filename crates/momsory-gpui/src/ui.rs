@@ -27,6 +27,7 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::file_dialog;
 use crate::font_bundles::{self, FontBundleRegistry};
 use crate::palette::{
     MISSING_FONT_PROBE, MIX_SLOT_KEYS, MixOverrides, MixPartMode, MixParts, Palette,
@@ -54,6 +55,51 @@ use skin_core::{
 };
 
 const TICK_MS: u64 = 33;
+
+/// File-type filters for the native filtered dialogs (`file_dialog`): the
+/// theme JSON import/export, Skin Maker image pickers and M3U open/save
+/// commands pre-filter their extensions instead of using GPUI's unfiltered
+/// `prompt_for_paths` / `prompt_for_new_path`.
+const THEME_JSON_FILTERS: &[file_dialog::FileFilter] = &[file_dialog::FileFilter {
+    label: "Momsory / JSON 테마 (*.json)",
+    patterns: &["*.json"],
+}];
+const SKIN_IMAGE_FILTERS: &[file_dialog::FileFilter] = &[
+    file_dialog::FileFilter {
+        label: "이미지 (*.svg;*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp)",
+        patterns: &[
+            "*.svg", "*.png", "*.jpg", "*.jpeg", "*.webp", "*.gif", "*.bmp",
+        ],
+    },
+    file_dialog::FileFilter {
+        label: "SVG 벡터 (*.svg)",
+        patterns: &["*.svg"],
+    },
+    file_dialog::FileFilter {
+        label: "PNG 이미지 (*.png)",
+        patterns: &["*.png"],
+    },
+    file_dialog::FileFilter {
+        label: "JPEG 이미지 (*.jpg;*.jpeg)",
+        patterns: &["*.jpg", "*.jpeg"],
+    },
+    file_dialog::FileFilter {
+        label: "WebP 이미지 (*.webp)",
+        patterns: &["*.webp"],
+    },
+    file_dialog::FileFilter {
+        label: "GIF 이미지 (*.gif)",
+        patterns: &["*.gif"],
+    },
+    file_dialog::FileFilter {
+        label: "BMP 이미지 (*.bmp)",
+        patterns: &["*.bmp"],
+    },
+];
+const M3U_FILTERS: &[file_dialog::FileFilter] = &[file_dialog::FileFilter {
+    label: "M3U 재생목록 (*.m3u;*.m3u8)",
+    patterns: &["*.m3u", "*.m3u8"],
+}];
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -2381,76 +2427,68 @@ impl MomsoryApp {
     /// Native open dialog → reads the chosen theme JSON file and imports it
     /// through the same validator as clipboard import (dedupes the file id).
     fn import_theme_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.prompt_paths(
-            window,
-            PathPromptOptions {
-                files: true,
-                directories: false,
-                multiple: false,
-                prompt: Some("테마 JSON 파일 열기".into()),
-            },
-            cx,
-            |app, paths, _window, cx| {
-                let Some(path) = paths.first() else {
-                    return;
-                };
-                match std::fs::read_to_string(path) {
-                    Ok(text) => app.import_theme_text(&text, cx),
-                    Err(error) => {
-                        app.notice = Some(format!(
-                            "테마 파일을 읽을 수 없습니다 ({}): {error}",
-                            path.display()
-                        ));
-                        cx.notify();
-                    }
-                }
-            },
+        let outcome = file_dialog::open_files(
+            window_hwnd(window),
+            "테마 JSON 파일 열기",
+            THEME_JSON_FILTERS,
+            Some(self.themes_dir.clone()),
+            false,
         );
+        self.run_file_dialog(window, cx, outcome, |app, paths, _window, cx| {
+            let Some(path) = paths.first() else {
+                return;
+            };
+            match std::fs::read_to_string(path) {
+                Ok(text) => app.import_theme_text(&text, cx),
+                Err(error) => {
+                    app.notice = Some(format!(
+                        "테마 파일을 읽을 수 없습니다 ({}): {error}",
+                        path.display()
+                    ));
+                    cx.notify();
+                }
+            }
+        });
     }
 
-    /// Native save dialog → writes the currently shown theme (preview mixed
-    /// theme, remote Try-on, ...) as portable theme JSON.
+    /// Native filtered save dialog → writes the currently shown theme
+    /// (preview mixed theme, remote Try-on, ...) as portable theme JSON.
     fn export_theme_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let active = *self.palette();
         let json = theme_to_json(&active);
         let directory = self.themes_dir.clone();
         let suggested = format!("{}.json", active.id);
-        let receiver = cx.prompt_for_new_path(&directory, Some(&suggested));
-        cx.spawn_in(window, async move |this, cx| {
-            let result = receiver.await;
-            let _ = this.update_in(cx, |app, _window, cx| match result {
-                Ok(Ok(Some(path))) => {
-                    let path = if path
-                        .extension()
-                        .and_then(|ext| ext.to_str())
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
-                    {
-                        path
-                    } else {
-                        path.with_extension("json")
-                    };
-                    match std::fs::write(&path, json) {
-                        Ok(()) => {
-                            app.notice = Some(format!("테마 JSON 파일 저장: {}", path.display()));
-                        }
-                        Err(error) => {
-                            app.notice = Some(format!("테마 JSON 파일 저장 실패: {error}"));
-                        }
-                    }
-                    cx.notify();
+        let outcome = file_dialog::save_file(
+            window_hwnd(window),
+            "테마 JSON 파일 저장",
+            THEME_JSON_FILTERS,
+            "json",
+            Some(directory),
+            Some(suggested),
+        );
+        self.run_file_dialog(window, cx, outcome, move |app, paths, _window, cx| {
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let path = if path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+            {
+                path
+            } else {
+                path.with_extension("json")
+            };
+            match std::fs::write(&path, json) {
+                Ok(()) => {
+                    app.notice = Some(format!("테마 JSON 파일 저장: {}", path.display()));
                 }
-                Ok(Ok(None)) => {}
-                Ok(Err(error)) => {
-                    app.notice = Some(format!("저장 대화상자 오류: {error}"));
-                    cx.notify();
+                Err(error) => {
+                    app.notice = Some(format!("테마 JSON 파일 저장 실패: {error}"));
                 }
-                Err(_) => {
-                    app.notice = Some("저장 대화상자가 취소되었습니다".to_string());
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+            }
+            cx.notify();
+        });
     }
 
     fn delete_theme(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -2692,8 +2730,42 @@ impl MomsoryApp {
         cx.notify();
     }
 
+    /// Runs a native filtered file dialog (already started on its worker
+    /// thread by [`file_dialog`]) and forwards the picked paths to `on_done`
+    /// on the UI thread. Cancellation does nothing; errors become a notice.
+    /// The result slot is polled with a 50 ms timer while the dialog thread
+    /// runs its own modal loop, so the UI thread keeps pumping messages.
+    fn run_file_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        outcome: file_dialog::DialogOutcome,
+        on_done: impl FnOnce(&mut Self, Vec<PathBuf>, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            let result = loop {
+                if let Some(result) = outcome.take() {
+                    break result;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+            };
+            let _ = this.update_in(cx, |app, window, cx| match result {
+                Ok(Some(paths)) if !paths.is_empty() => on_done(app, paths, window, cx),
+                Ok(_) => {}
+                Err(error) => {
+                    app.notice = Some(format!("파일 대화상자 오류: {error}"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Runs GPUI's native open dialog (`IFileOpenDialog` via the platform)
-    /// and forwards the picked paths (if any) back on the UI thread.
+    /// and forwards the picked paths (if any) back on the UI thread. Used for
+    /// folder pickers, where no file-type filter applies.
     fn prompt_paths(
         &mut self,
         window: &mut Window,
@@ -2779,49 +2851,43 @@ impl MomsoryApp {
         cx: &mut Context<Self>,
     ) {
         let key = resource_key.to_string();
-        self.prompt_paths(
-            window,
-            PathPromptOptions {
-                files: true,
-                directories: false,
-                multiple: false,
-                prompt: Some("교체할 이미지 파일 선택".into()),
-            },
-            cx,
-            move |app, paths, window, cx| {
-                let Some(path) = paths.first() else {
-                    return;
-                };
-                let text = path.to_string_lossy().to_string();
-                app.editor_resource_path_input
-                    .update(cx, |input, cx| input.set_value(text, window, cx));
-                app.editor_replace_resource(&key, cx);
-            },
+        let outcome = file_dialog::open_files(
+            window_hwnd(window),
+            "교체할 이미지 파일 선택",
+            SKIN_IMAGE_FILTERS,
+            None,
+            false,
         );
+        self.run_file_dialog(window, cx, outcome, move |app, paths, window, cx| {
+            let Some(path) = paths.first() else {
+                return;
+            };
+            let text = path.to_string_lossy().to_string();
+            app.editor_resource_path_input
+                .update(cx, |input, cx| input.set_value(text, window, cx));
+            app.editor_replace_resource(&key, cx);
+        });
     }
 
     /// Native image picker that fills the Skin Maker "리소스 추가" input and
     /// adds the image immediately.
     fn editor_browse_resource_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.prompt_paths(
-            window,
-            PathPromptOptions {
-                files: true,
-                directories: false,
-                multiple: false,
-                prompt: Some("추가할 이미지 파일 선택".into()),
-            },
-            cx,
-            |app, paths, window, cx| {
-                let Some(path) = paths.first() else {
-                    return;
-                };
-                let text = path.to_string_lossy().to_string();
-                app.editor_new_resource_input
-                    .update(cx, |input, cx| input.set_value(text, window, cx));
-                app.editor_add_resource(window, cx);
-            },
+        let outcome = file_dialog::open_files(
+            window_hwnd(window),
+            "추가할 이미지 파일 선택",
+            SKIN_IMAGE_FILTERS,
+            None,
+            false,
         );
+        self.run_file_dialog(window, cx, outcome, |app, paths, window, cx| {
+            let Some(path) = paths.first() else {
+                return;
+            };
+            let text = path.to_string_lossy().to_string();
+            app.editor_new_resource_input
+                .update(cx, |input, cx| input.set_value(text, window, cx));
+            app.editor_add_resource(window, cx);
+        });
     }
 
     /// Native "save as" dialog for the queue M3U export.
@@ -2840,51 +2906,44 @@ impl MomsoryApp {
             .filter(|name| !name.is_empty())
             .unwrap_or("momsory.m3u")
             .to_string();
-        let receiver = cx.prompt_for_new_path(&directory, Some(&suggested));
-        cx.spawn_in(window, async move |this, cx| {
-            let result = receiver.await;
-            let _ = this.update_in(cx, |app, window, cx| match result {
-                Ok(Ok(Some(path))) => {
-                    let text = path.to_string_lossy().to_string();
-                    app.m3u_input
-                        .update(cx, |input, cx| input.set_value(text, window, cx));
-                    app.export_queue_m3u(cx);
-                }
-                Ok(Ok(None)) => {}
-                Ok(Err(error)) => {
-                    app.notice = Some(format!("저장 대화상자 오류: {error}"));
-                    cx.notify();
-                }
-                Err(_) => {
-                    app.notice = Some("저장 대화상자가 취소되었습니다".to_string());
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+        let outcome = file_dialog::save_file(
+            window_hwnd(window),
+            "M3U 재생목록 저장",
+            M3U_FILTERS,
+            "m3u",
+            Some(directory),
+            Some(suggested),
+        );
+        self.run_file_dialog(window, cx, outcome, |app, paths, window, cx| {
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let text = path.to_string_lossy().to_string();
+            app.m3u_input
+                .update(cx, |input, cx| input.set_value(text, window, cx));
+            app.export_queue_m3u(cx);
+            let _ = window;
+        });
     }
 
-    /// Native file picker for the queue M3U import.
+    /// Native filtered file picker for the queue M3U import.
     fn m3u_browse_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.prompt_paths(
-            window,
-            PathPromptOptions {
-                files: true,
-                directories: false,
-                multiple: false,
-                prompt: Some("M3U 파일 열기".into()),
-            },
-            cx,
-            |app, paths, window, cx| {
-                let Some(path) = paths.first() else {
-                    return;
-                };
-                let text = path.to_string_lossy().to_string();
-                app.m3u_input
-                    .update(cx, |input, cx| input.set_value(text, window, cx));
-                app.import_queue_m3u(window, cx);
-            },
+        let outcome = file_dialog::open_files(
+            window_hwnd(window),
+            "M3U 파일 열기",
+            M3U_FILTERS,
+            None,
+            false,
         );
+        self.run_file_dialog(window, cx, outcome, |app, paths, window, cx| {
+            let Some(path) = paths.first() else {
+                return;
+            };
+            let text = path.to_string_lossy().to_string();
+            app.m3u_input
+                .update(cx, |input, cx| input.set_value(text, window, cx));
+            app.import_queue_m3u(window, cx);
+        });
     }
 
     /// Checks the updater manifest on the background executor.
