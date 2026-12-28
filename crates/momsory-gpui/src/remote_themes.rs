@@ -771,9 +771,34 @@ pub fn install_theme_bytes_with_fonts(
     })
 }
 
+/// HTTP(S) response returned by [`http_get_response`]: status code, reason
+/// phrase and body, with any HTTP status accepted (including 4xx/5xx bodies).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HttpResponse {
+    pub status: u16,
+    pub status_text: String,
+    pub body: Vec<u8>,
+}
+
 /// HTTP(S) GET with a body size cap. Uses WinHTTP on Windows.
 pub fn http_get(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
     http_get_cancellable(url, max_bytes, None)
+}
+
+/// Like [`http_get`], but returns the status code, reason phrase and body for
+/// any HTTP status instead of failing on non-200 (the visualizer `fetch`
+/// shim needs 404 bodies); transport errors, size-cap violations and a
+/// non-Windows build still return `Err`.
+pub fn http_get_response(url: &str, max_bytes: usize) -> Result<HttpResponse, String> {
+    #[cfg(windows)]
+    {
+        winhttp_get(url, max_bytes, None, true)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (url, max_bytes);
+        Err("원격 테마 갤러리는 Windows(WinHTTP)에서만 지원합니다".to_string())
+    }
 }
 
 /// Like [`http_get`], but cooperative-cancellable: when `cancel` becomes true
@@ -788,7 +813,7 @@ pub fn http_get_cancellable(
 ) -> Result<Vec<u8>, String> {
     #[cfg(windows)]
     {
-        winhttp_get(url, max_bytes, cancel)
+        winhttp_get(url, max_bytes, cancel, false).map(|response| response.body)
     }
     #[cfg(not(windows))]
     {
@@ -798,11 +823,38 @@ pub fn http_get_cancellable(
 }
 
 #[cfg(windows)]
+fn query_status_text(request: *mut std::ffi::c_void) -> String {
+    use windows_sys::Win32::Networking::WinHttp::{WINHTTP_QUERY_STATUS_TEXT, WinHttpQueryHeaders};
+    let mut buffer = [0u16; 128];
+    let mut len = (buffer.len() * std::mem::size_of::<u16>()) as u32;
+    let ok = unsafe {
+        WinHttpQueryHeaders(
+            request,
+            WINHTTP_QUERY_STATUS_TEXT,
+            std::ptr::null(),
+            buffer.as_mut_ptr() as *mut std::ffi::c_void,
+            &mut len,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        return String::new();
+    }
+    let chars = (len as usize / std::mem::size_of::<u16>()).min(buffer.len());
+    let end = buffer[..chars]
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(chars);
+    String::from_utf16_lossy(&buffer[..end])
+}
+
+#[cfg(windows)]
 fn winhttp_get(
     url: &str,
     max_bytes: usize,
     cancel: Option<&AtomicBool>,
-) -> Result<Vec<u8>, String> {
+    keep_error_bodies: bool,
+) -> Result<HttpResponse, String> {
     let cancelled = || cancel.is_some_and(|flag| flag.load(Ordering::Relaxed));
     use std::ffi::c_void;
     use windows_sys::Win32::Networking::WinHttp::{
@@ -956,7 +1008,12 @@ fn winhttp_get(
     if status_ok == 0 {
         return Err(format!("HTTP 상태를 읽지 못했습니다: {url}"));
     }
-    if status != 200 {
+    let status_text = if keep_error_bodies {
+        query_status_text(request.0)
+    } else {
+        String::new()
+    };
+    if !keep_error_bodies && status != 200 {
         return Err(format!("HTTP {status}: {url}"));
     }
 
@@ -1003,7 +1060,11 @@ fn winhttp_get(
         }
         body.extend_from_slice(&chunk[..read as usize]);
     }
-    Ok(body)
+    Ok(HttpResponse {
+        status: status as u16,
+        status_text,
+        body,
+    })
 }
 
 #[cfg(test)]

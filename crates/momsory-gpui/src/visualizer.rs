@@ -26,8 +26,17 @@
 //!   events (up to [`MAX_MESSAGE_CALLBACKS_PER_FRAME`] per frame/wake-up, FIFO,
 //!   `removeEventListener` supported). A throwing timer callback or message
 //!   handler fails the frame like a throwing `onFrame`.
-//!   There is still no fetch, storage or DOM/Canvas surface (`onFrame` draws
-//!   by returning commands).
+//!   `fetch(input, init)` returns a Promise for a Response-like object with
+//!   `text()` / `json()` / `arrayBuffer()` / `bytes()` / `clone()`:
+//!   `data:` URLs resolve immediately; `http(s)://` GETs are executed on
+//!   background `momsory-viz-fetch` threads ([`remote_themes::http_get_response`],
+//!   [`MAX_FETCH_BYTES`] cap, up to [`MAX_PENDING_FETCHES`] in flight) and
+//!   resolved between frames, and are rejected unless
+//!   [`VISUALIZER_FETCH_ENV`] is `1|true|yes|on`. Promise jobs run after every
+//!   frame/timer/message evaluation, so `.then` chains take effect on the next
+//!   `onFrame`.
+//!   There is still no storage or DOM/Canvas surface (`onFrame` draws by
+//!   returning commands).
 //! * [`paint_visualizer`] replays those commands with GPUI painting primitives
 //!   (quads, paths, shaped text) inside the rect of the skin's `Spectrum`
 //!   element, so activating a visualizer plugin in the Plugin Market replaces
@@ -74,6 +83,16 @@ pub const MAX_OUTGOING_MESSAGES: usize = 64;
 /// Maximum message events dispatched before one `onFrame` call (and per
 /// worker wake-up); the rest stay queued for the next frame.
 pub const MAX_MESSAGE_CALLBACKS_PER_FRAME: usize = 32;
+/// Maximum response body accepted by the visualizer `fetch` shim, in bytes.
+pub const MAX_FETCH_BYTES: usize = 2 * 1024 * 1024;
+/// Maximum simultaneously pending `fetch()` promises per plugin.
+pub const MAX_PENDING_FETCHES: usize = 16;
+/// Environment flag enabling HTTP(S) `fetch` from visualizer plugins
+/// (`1|true|yes|on`); `data:` URLs work regardless.
+pub const VISUALIZER_FETCH_ENV: &str = "MOMSORY_GPUI_VISUALIZER_FETCH";
+/// While HTTP fetches are in flight the worker polls their result channel at
+/// least this often.
+pub const FETCH_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 /// JS shim evaluated before the plugin source: a no-op `console`, the Web
 /// Worker timer functions and `performance.now()`. Timer callbacks are queued
@@ -372,6 +391,105 @@ function __momsoryDispatch() {
   }
   return delivered;
 }
+var __momsoryFetchSeq = 1;
+var __momsoryFetchPending = {};
+var __momsoryFetchQueue = [];
+function __bytesFromBase64(text) {
+  var raw = atob(text);
+  var bytes = new Uint8Array(raw.length);
+  for (var i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i) & 255;
+  return bytes;
+}
+function __momsoryResponse(url, status, statusText, bytes) {
+  var used = false;
+  function consume(reader) {
+    return new Promise(function (resolve, reject) {
+      if (used) {
+        reject(new TypeError("Failed to execute body reader: body already consumed"));
+        return;
+      }
+      used = true;
+      try {
+        resolve(reader());
+      } catch (error) {
+        reject(error);
+      }
+    });
+  }
+  function decodeText() { return new TextDecoder("utf-8").decode(bytes); }
+  return {
+    url: url,
+    status: status,
+    ok: status >= 200 && status < 300,
+    statusText: statusText || "",
+    get bodyUsed() { return used; },
+    text: function () { return consume(decodeText); },
+    json: function () { return consume(function () { return JSON.parse(decodeText()); }); },
+    arrayBuffer: function () { return consume(function () { return bytes.slice().buffer; }); },
+    bytes: function () { return consume(function () { return bytes.slice(); }); },
+    clone: function () {
+      if (used) throw new TypeError("Failed to execute 'clone': body already consumed");
+      return __momsoryResponse(url, status, statusText, bytes.slice());
+    }
+  };
+}
+function fetch(input, init) {
+  var url = typeof input === "string" ? input : (input && typeof input.url === "string" ? input.url : String(input));
+  if (init && init.method !== undefined && String(init.method).toUpperCase() !== "GET") {
+    return Promise.reject(new TypeError("visualizer fetch supports GET only"));
+  }
+  if (/^data:/i.test(url)) {
+    try {
+      var comma = url.indexOf(",");
+      if (comma < 0) throw new TypeError("invalid data URL");
+      var meta = url.slice(5, comma);
+      var payload = url.slice(comma + 1);
+      var bytes = /;base64$/i.test(meta)
+        ? __bytesFromBase64(payload)
+        : new TextEncoder().encode(decodeURIComponent(payload));
+      return Promise.resolve(__momsoryResponse(url, 200, "OK", bytes));
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  }
+  if (!/^https?:\/\//i.test(url)) {
+    return Promise.reject(new TypeError("visualizer fetch: unsupported URL scheme"));
+  }
+  if (Object.keys(__momsoryFetchPending).length >= __MAX_FETCHES__) {
+    return Promise.reject(new TypeError("visualizer fetch: too many pending requests"));
+  }
+  return new Promise(function (resolve, reject) {
+    var id = __momsoryFetchSeq++;
+    __momsoryFetchPending[id] = { resolve: resolve, reject: reject, url: url };
+    __momsoryFetchQueue.push(id);
+  });
+}
+function __momsoryTakeFetchQueue() {
+  var out = [];
+  while (__momsoryFetchQueue.length > 0) {
+    var id = __momsoryFetchQueue.shift();
+    if (__momsoryFetchPending[id]) out.push({ id: id, url: __momsoryFetchPending[id].url });
+  }
+  return JSON.stringify(out);
+}
+function __momsoryFetchPendingCount() { return Object.keys(__momsoryFetchPending).length; }
+function __momsoryResolveFetch(id, payloadJson) {
+  var entry = __momsoryFetchPending[id];
+  if (!entry) return false;
+  delete __momsoryFetchPending[id];
+  var payload = JSON.parse(payloadJson);
+  if (payload.error) {
+    entry.reject(new TypeError("fetch failed: " + payload.error));
+    return true;
+  }
+  entry.resolve(__momsoryResponse(
+    entry.url,
+    payload.status,
+    payload.statusText,
+    __bytesFromBase64(payload.body || "")
+  ));
+  return true;
+}
 "#;
 
 /// The shim with the Rust-side timer limits substituted.
@@ -389,6 +507,7 @@ fn visualizer_shim() -> String {
             "__MAX_MESSAGES__",
             &MAX_MESSAGE_CALLBACKS_PER_FRAME.to_string(),
         )
+        .replace("__MAX_FETCHES__", &MAX_PENDING_FETCHES.to_string())
 }
 
 /// Prefix of the per-frame evaluation: advances the JS timer clock to the
@@ -505,12 +624,25 @@ impl VisualizerFrame {
 /// A Boa-backed visualizer plugin instance.
 pub struct VisualizerHost {
     context: Context,
+    fetch_tx: Sender<(u32, String)>,
+    fetch_rx: Receiver<(u32, String)>,
+    fetch_enabled: bool,
 }
 
 impl VisualizerHost {
     /// Creates a fresh JS context, installs a no-op `console`, evaluates the
-    /// plugin source, and verifies that it defined `onFrame`.
+    /// plugin source, and verifies that it defined `onFrame`. HTTP(S) `fetch`
+    /// is enabled only when [`VISUALIZER_FETCH_ENV`] is truthy.
+    #[allow(dead_code)]
     pub fn new(script: &str) -> Result<Self, String> {
+        let allow_network = fetch_env_enabled(std::env::var(VISUALIZER_FETCH_ENV).ok().as_deref());
+        Self::new_with_fetch(script, allow_network)
+    }
+
+    /// Like [`VisualizerHost::new`], with an explicit policy for HTTP(S)
+    /// `fetch` (`data:` URLs always work; network requests are rejected when
+    /// `allow_network` is false).
+    pub fn new_with_fetch(script: &str, allow_network: bool) -> Result<Self, String> {
         let mut context = Context::default();
         {
             let limits = context.runtime_limits_mut();
@@ -537,7 +669,13 @@ impl VisualizerHost {
         if !is_function {
             return Err("visualizer script must define onFrame(data)".to_string());
         }
-        Ok(Self { context })
+        let (fetch_tx, fetch_rx) = mpsc::channel();
+        Ok(Self {
+            context,
+            fetch_tx,
+            fetch_rx,
+            fetch_enabled: allow_network,
+        })
     }
 
     /// Evaluates one `__momsoryAdvance(now_ms)` call: runs due timer
@@ -552,8 +690,16 @@ impl VisualizerHost {
             .eval(Source::from_bytes(
                 format!("{TIMER_ADVANCE_CALL}{now_ms:.3});").as_bytes(),
             ))
-            .map(|_| ())
-            .map_err(|error| format!("timer callback failed: {error}"))
+            .map_err(|error| format!("timer callback failed: {error}"))?;
+        self.run_pending_jobs()
+    }
+
+    /// Runs queued promise jobs (`.then`/`.catch`/`await` continuations) until
+    /// the job queue is empty.
+    fn run_pending_jobs(&mut self) -> Result<(), String> {
+        self.context
+            .run_jobs()
+            .map_err(|error| format!("promise job failed: {error}"))
     }
 
     /// Time until the earliest active timer is due (`None` when no timers are
@@ -601,7 +747,11 @@ impl VisualizerHost {
         };
         let parsed: Value = serde_json::from_str(&text)
             .map_err(|error| format!("onFrame returned non-JSON commands: {error}"))?;
-        Ok(parse_commands(&parsed))
+        let commands = parse_commands(&parsed);
+        // Promise continuations scheduled by onFrame (data: fetches, then
+        // handlers) finish before the next frame so their state is visible.
+        self.run_pending_jobs()?;
+        Ok(commands)
     }
 
     /// Queues one host→worker message for the plugin's `self.onmessage` /
@@ -640,6 +790,7 @@ impl VisualizerHost {
             .context
             .eval(Source::from_bytes(b"__momsoryDispatch()"))
             .map_err(|error| format!("message handler failed: {error}"))?;
+        self.run_pending_jobs()?;
         Ok(delivered
             .as_number()
             .filter(|value| value.is_finite() && *value >= 0.0)
@@ -669,6 +820,150 @@ impl VisualizerHost {
             .and_then(|value| value.as_string())
             .and_then(|text| serde_json::from_str(&text.to_std_string_escaped()).ok())
             .unwrap_or_default()
+    }
+
+    /// Number of `fetch()` promises still pending (queued, in flight on a
+    /// background thread, or waiting for their `.then` jobs).
+    pub fn pending_fetches(&mut self) -> usize {
+        self.context
+            .eval(Source::from_bytes(b"__momsoryFetchPendingCount()"))
+            .ok()
+            .and_then(|value| value.as_number())
+            .filter(|value| value.is_finite() && *value >= 0.0)
+            .map(|value| value as usize)
+            .unwrap_or(0)
+    }
+
+    /// Moves queued `fetch()` requests out of JS: HTTP(S) URLs spawn a
+    /// `momsory-viz-fetch` thread (or reject immediately when network fetch is
+    /// disabled) and `data:` URLs were already resolved by the shim. Returns
+    /// how many promises were rejected synchronously.
+    fn start_pending_fetches(&mut self) -> Result<usize, String> {
+        let queued = self
+            .context
+            .eval(Source::from_bytes(b"__momsoryTakeFetchQueue()"))
+            .map_err(|error| format!("fetch queue failed: {error}"))?;
+        let Some(text) = queued.as_string().map(|text| text.to_std_string_escaped()) else {
+            return Ok(0);
+        };
+        let requests: Vec<Value> = serde_json::from_str(&text).unwrap_or_default();
+        let mut rejected = 0;
+        for request in requests {
+            let Some(id) = request
+                .get("id")
+                .and_then(Value::as_u64)
+                .map(|id| id as u32)
+            else {
+                continue;
+            };
+            let url = request
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if !self.fetch_enabled {
+                self.resolve_fetch_payload(
+                    id,
+                    &json_error("network fetch is disabled (set MOMSORY_GPUI_VISUALIZER_FETCH=1)"),
+                )?;
+                rejected += 1;
+                continue;
+            }
+            let tx = self.fetch_tx.clone();
+            let spawned = std::thread::Builder::new()
+                .name("momsory-viz-fetch".to_string())
+                .spawn(move || {
+                    let payload = fetch_payload(&url);
+                    let _ = tx.send((id, payload));
+                });
+            if let Err(error) = spawned {
+                self.resolve_fetch_payload(
+                    id,
+                    &json_error(&format!("fetch thread failed: {error}")),
+                )?;
+                rejected += 1;
+            }
+        }
+        Ok(rejected)
+    }
+
+    fn resolve_fetch_payload(&mut self, id: u32, payload: &str) -> Result<(), String> {
+        let literal = serde_json::to_string(payload)
+            .map_err(|error| format!("fetch payload failed: {error}"))?;
+        self.context
+            .eval(Source::from_bytes(
+                format!("__momsoryResolveFetch({id}, {literal})").as_bytes(),
+            ))
+            .map_err(|error| format!("fetch resolve failed: {error}"))?;
+        Ok(())
+    }
+
+    /// Starts queued fetches, settles completed background results, runs the
+    /// resulting promise jobs (whose continuations may queue further fetches)
+    /// and returns how many fetch promises were settled by this call. Never
+    /// blocks on the network.
+    pub fn pump_fetches(&mut self) -> Result<usize, String> {
+        let mut settled = self.start_pending_fetches()?;
+        loop {
+            match self.fetch_rx.try_recv() {
+                Ok((id, payload)) => {
+                    self.resolve_fetch_payload(id, &payload)?;
+                    settled += 1;
+                }
+                Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
+            }
+        }
+        if settled > 0 {
+            self.run_pending_jobs()?;
+            // `.then` handlers may have called fetch() again; start those so
+            // the next pump only has to poll background threads.
+            let more = self.start_pending_fetches()?;
+            if more > 0 {
+                settled += more;
+                self.run_pending_jobs()?;
+            }
+        }
+        Ok(settled)
+    }
+}
+
+fn fetch_env_enabled(value: Option<&str>) -> bool {
+    value.is_some_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+}
+
+fn json_string(value: &str) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string())
+}
+
+fn json_error(message: &str) -> String {
+    format!("{{\"error\":{}}}", json_string(message))
+}
+
+/// Blocking HTTP(S) GET run on a `momsory-viz-fetch` thread; returns the JSON
+/// payload handed to `__momsoryResolveFetch` (status, reason phrase and
+/// base64 body, or an error message).
+fn fetch_payload(url: &str) -> String {
+    let lower = url.to_ascii_lowercase();
+    if !lower.starts_with("http://") && !lower.starts_with("https://") {
+        return json_error("only http(s) URLs are supported");
+    }
+    match crate::remote_themes::http_get_response(url, MAX_FETCH_BYTES) {
+        Ok(response) => {
+            use base64::Engine as _;
+            let body = base64::engine::general_purpose::STANDARD.encode(&response.body);
+            format!(
+                "{{\"status\":{},\"statusText\":{},\"body\":{}}}",
+                response.status,
+                json_string(&response.status_text),
+                json_string(&body),
+            )
+        }
+        Err(error) => json_error(&error),
     }
 }
 
@@ -712,6 +1007,17 @@ impl VisualizerWorker {
 
     /// Same as [`VisualizerWorker::start`] with an explicit init timeout.
     pub fn start_with_timeout(script: String, init_timeout: Duration) -> Result<Self, String> {
+        let allow_network = fetch_env_enabled(std::env::var(VISUALIZER_FETCH_ENV).ok().as_deref());
+        Self::start_with_options(script, init_timeout, allow_network)
+    }
+
+    /// Worker constructor with an explicit HTTP(S) `fetch` policy (tests and
+    /// embedders; [`VisualizerWorker::start`] reads [`VISUALIZER_FETCH_ENV`]).
+    fn start_with_options(
+        script: String,
+        init_timeout: Duration,
+        allow_network: bool,
+    ) -> Result<Self, String> {
         let (input_tx, input_rx) = mpsc::channel::<WorkerInput>();
         let (result_tx, result_rx) = mpsc::channel::<Result<Vec<VisualizerCommand>, String>>();
         let (outgoing_tx, outgoing_rx) = mpsc::channel::<Value>();
@@ -719,7 +1025,7 @@ impl VisualizerWorker {
         std::thread::Builder::new()
             .name("momsory-visualizer".to_string())
             .spawn(move || {
-                let mut host = match VisualizerHost::new(&script) {
+                let mut host = match VisualizerHost::new_with_fetch(&script, allow_network) {
                     Ok(host) => {
                         let _ = init_tx.send(Ok(()));
                         host
@@ -731,22 +1037,31 @@ impl VisualizerWorker {
                 };
                 // Timers and messages run on the worker thread in real time
                 // between frames (`recv_timeout` to the next due timer, waking
-                // early for a frame or a host→worker message), like a Web
-                // Worker's event loop; each frame also advances the clock to
-                // its time.
+                // early for a frame, a host→worker message or a completed
+                // background fetch), like a Web Worker's event loop; each
+                // frame also advances the clock to its time.
                 let started = std::time::Instant::now();
                 loop {
                     let now_ms = started.elapsed().as_secs_f64() * 1000.0;
-                    let input = match host.next_timer_wait(now_ms) {
+                    let mut wait = host.next_timer_wait(now_ms);
+                    if host.pending_fetches() > 0 {
+                        wait = Some(
+                            wait.map_or(FETCH_POLL_INTERVAL, |wait| wait.min(FETCH_POLL_INTERVAL)),
+                        );
+                    }
+                    let input = match wait {
                         Some(wait) => match input_rx.recv_timeout(wait) {
                             Ok(input) => input,
                             Err(mpsc::RecvTimeoutError::Timeout) => {
                                 let now_ms = started.elapsed().as_secs_f64() * 1000.0;
-                                if let Err(error) = host.advance_timers(now_ms) {
+                                let outcome = host
+                                    .advance_timers(now_ms)
+                                    .and_then(|()| host.pump_fetches().map(|_| ()));
+                                drain_outgoing_messages(&mut host, &outgoing_tx);
+                                if let Err(error) = outcome {
                                     let _ = result_tx.send(Err(error));
                                     break;
                                 }
-                                drain_outgoing_messages(&mut host, &outgoing_tx);
                                 continue;
                             }
                             Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -760,7 +1075,8 @@ impl VisualizerWorker {
                         WorkerInput::Message(message) => {
                             let outcome = host
                                 .enqueue_message(&message)
-                                .and_then(|()| host.dispatch_messages().map(|_| ()));
+                                .and_then(|()| host.dispatch_messages().map(|_| ()))
+                                .and_then(|()| host.pump_fetches().map(|_| ()));
                             drain_outgoing_messages(&mut host, &outgoing_tx);
                             if let Err(error) = outcome {
                                 let _ = result_tx.send(Err(error));
@@ -769,10 +1085,19 @@ impl VisualizerWorker {
                         }
                         WorkerInput::Frame(frame) => {
                             let result = host.frame(&frame);
+                            // Send the frame result before pumping fetch
+                            // threads so a slow network never delays the
+                            // current frame.
+                            let sent = result_tx.send(result);
+                            let pumped = host.pump_fetches().map(|_| ());
                             // Keep outgoing messages flowing even if onFrame
                             // (or a timer/message handler it dispatched) threw.
                             drain_outgoing_messages(&mut host, &outgoing_tx);
-                            if result_tx.send(result).is_err() {
+                            if let Err(error) = pumped {
+                                let _ = result_tx.send(Err(error));
+                                break;
+                            }
+                            if sent.is_err() {
                                 break;
                             }
                         }
@@ -1284,10 +1609,11 @@ pub fn paint_visualizer(
 #[cfg(test)]
 mod tests {
     use super::{
-        DESIGN_HEIGHT, DESIGN_WIDTH, MAX_COMMANDS, MAX_INBOX_MESSAGES,
-        MAX_MESSAGE_CALLBACKS_PER_FRAME, MAX_OUTGOING_MESSAGES, MAX_POLYLINE_POINTS,
-        MAX_TEXT_CHARS, TextCommandAlign, VisualizerCommand, VisualizerFrame, VisualizerHost,
-        VisualizerWorker, css_color, parse_commands, parse_font_spec,
+        DESIGN_HEIGHT, DESIGN_WIDTH, MAX_COMMANDS, MAX_FETCH_BYTES, MAX_INBOX_MESSAGES,
+        MAX_MESSAGE_CALLBACKS_PER_FRAME, MAX_OUTGOING_MESSAGES, MAX_PENDING_FETCHES,
+        MAX_POLYLINE_POINTS, MAX_TEXT_CHARS, TextCommandAlign, VisualizerCommand, VisualizerFrame,
+        VisualizerHost, VisualizerWorker, WORKER_INIT_TIMEOUT, css_color, fetch_env_enabled,
+        parse_commands, parse_font_spec,
     };
     use crate::skin_render::parse_css_color;
     use gpui_kit::hsla;
@@ -1731,6 +2057,295 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(4));
         }
+    }
+
+    fn test_frame() -> VisualizerFrame {
+        VisualizerFrame {
+            bars: [0.0; 32],
+            width: DESIGN_WIDTH,
+            height: DESIGN_HEIGHT,
+            dpr: 1.0,
+            playing: true,
+            time: 0.0,
+        }
+    }
+
+    /// Minimal HTTP/1.1 fixture: answers one connection per route (matched by
+    /// request path) with the route's status line and body.
+    fn spawn_http_routes(
+        routes: Vec<(&'static str, &'static str, Vec<u8>)>,
+    ) -> (String, std::thread::JoinHandle<()>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind HTTP fixture");
+        let addr = listener.local_addr().expect("HTTP fixture address");
+        let expected = routes.len();
+        let handle = std::thread::spawn(move || {
+            for _ in 0..expected {
+                let (mut stream, _) = listener.accept().expect("accept HTTP fixture");
+                let mut buffer = Vec::new();
+                let mut chunk = [0u8; 1024];
+                loop {
+                    let read = stream.read(&mut chunk).unwrap_or(0);
+                    if read == 0 {
+                        break;
+                    }
+                    buffer.extend_from_slice(&chunk[..read]);
+                    if buffer.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let request = String::from_utf8_lossy(&buffer);
+                let path = request
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                let (status_line, body) = routes
+                    .iter()
+                    .find(|(route, _, _)| *route == path)
+                    .map(|(_, status, body)| (*status, body.clone()))
+                    .unwrap_or(("404 Not Found", b"no fixture route".to_vec()));
+                let head = format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&body);
+                let _ = stream.flush();
+            }
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    /// Pumps background fetch results until no fetch promise is pending (or
+    /// the deadline passes) and returns how many were settled.
+    fn pump_until_fetched(host: &mut VisualizerHost, timeout: std::time::Duration) -> usize {
+        let deadline = std::time::Instant::now() + timeout;
+        let mut settled = 0;
+        loop {
+            settled += host.pump_fetches().expect("fetch pump");
+            if host.pending_fetches() == 0 || std::time::Instant::now() >= deadline {
+                return settled;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(4));
+        }
+    }
+
+    fn frame_text(host: &mut VisualizerHost, frame: &VisualizerFrame) -> String {
+        let commands = host.frame(frame).expect("frame renders");
+        match &commands[0] {
+            VisualizerCommand::Text { text, .. } => text.clone(),
+            other => panic!("expected text, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn fetch_shim_resolves_data_urls_and_validates_input() {
+        let script = r##"
+            var state = "pending";
+            var decoded = "";
+            var jsonValue = "";
+            var bytesInfo = "";
+            var reuses = "none";
+            var rejections = [];
+            fetch("data:text/plain;base64,aGVsbG8=").then(function (r) {
+                state = r.status + ":" + r.ok + ":" + r.statusText + ":" + r.bodyUsed + ":" + (r.url === "data:text/plain;base64,aGVsbG8=");
+                return r.text().then(function (text) {
+                    decoded = text;
+                    return r.text();
+                }).then(function () {
+                    reuses = "none";
+                }, function (error) {
+                    reuses = error.message.indexOf("already consumed") >= 0 ? "reused" : error.message;
+                });
+            });
+            fetch("data:application/json,%7B%22a%22%3A1%2C%22b%22%3A%22%ED%95%9C%22%7D").then(function (r) {
+                return r.json();
+            }).then(function (value) {
+                jsonValue = value.a + ":" + value.b;
+            });
+            fetch("data:application/octet-stream;base64,AAEC/w==").then(function (r) {
+                var copy = r.clone();
+                return r.arrayBuffer().then(function (buffer) {
+                    var view = new Uint8Array(buffer);
+                    bytesInfo = view.length + ":" + view[0] + ":" + view[3] + ":" + r.bodyUsed + ":" + copy.bodyUsed;
+                    return copy.bytes();
+                }).then(function (bytes) {
+                    bytesInfo += ":" + bytes.length + ":" + bytes[2];
+                });
+            });
+            fetch("ftp://example.invalid/x").catch(function () { rejections.push("scheme"); });
+            fetch("data:text/plain,ok", { method: "POST" }).catch(function () { rejections.push("method"); });
+            fetch("data:text/plain,ok", { method: "GET" }).then(function (r) { return r.text(); }).then(function (text) {
+                rejections.push("get:" + text);
+            });
+            fetch("data:no-comma-here").catch(function () { rejections.push("data"); });
+            function onFrame() {
+                return [["text", [state, decoded, jsonValue, bytesInfo, reuses, rejections.slice().sort().join(",")].join("|"), 0, 0, "10px monospace", "#fff"]];
+            }
+        "##;
+        let mut host = VisualizerHost::new_with_fetch(script, false).expect("data plugin loads");
+        let frame = test_frame();
+        // Promise jobs run when the frame's timer clock advances, so the data
+        // URL chains are already settled before onFrame runs.
+        assert_eq!(
+            frame_text(&mut host, &frame),
+            "200:true:OK:false:true|hello|1:한|4:0:255:true:false:4:2|reused|data,get:ok,method,scheme"
+        );
+        assert_eq!(host.pending_fetches(), 0);
+    }
+
+    #[test]
+    fn network_fetch_uses_background_threads_and_respects_the_gate() {
+        let base = spawn_http_routes(vec![
+            ("/ok", "200 OK", b"hello".to_vec()),
+            ("/missing", "404 Not Found", b"missing body".to_vec()),
+            ("/big", "200 OK", vec![b'x'; MAX_FETCH_BYTES + 1]),
+        ])
+        .0;
+        let script = format!(
+            r##"
+            var okOut = "";
+            var missingOut = "";
+            var bigOut = "none";
+            fetch("{base}/ok").then(function (r) {{
+                var meta = r.status + ":" + r.ok + ":" + r.statusText + ":";
+                return r.text().then(function (text) {{ okOut = meta + text; }});
+            }});
+            fetch("{base}/missing").then(function (r) {{
+                var meta = r.status + ":" + r.ok + ":" + r.statusText + ":";
+                return r.text().then(function (text) {{ missingOut = meta + text; }});
+            }});
+            fetch("{base}/big").then(function () {{
+                bigOut = "unexpected success";
+            }}, function (error) {{
+                bigOut = error.message.indexOf("fetch failed") >= 0 ? "rejected" : error.message;
+            }});
+            function onFrame() {{
+                return [["text", okOut + "|" + missingOut + "|" + bigOut, 0, 0, "10px monospace", "#fff"]];
+            }}
+        "##
+        );
+        let mut host = VisualizerHost::new_with_fetch(&script, true).expect("http plugin loads");
+        let frame = test_frame();
+        assert_eq!(frame_text(&mut host, &frame), "||none");
+        assert_eq!(host.pending_fetches(), 3);
+        pump_until_fetched(&mut host, std::time::Duration::from_secs(10));
+        assert_eq!(host.pending_fetches(), 0);
+        assert_eq!(
+            frame_text(&mut host, &frame),
+            "200:true:OK:hello|404:false:Not Found:missing body|rejected"
+        );
+
+        // Network fetch is rejected without spawning HTTP when the gate is off.
+        let gated_script = r##"
+            var result = "pending";
+            fetch("http://127.0.0.1:1/never").then(function () {
+                result = "resolved";
+            }, function (error) {
+                result = error.message;
+            });
+            function onFrame() {
+                return [["text", result, 0, 0, "10px monospace", "#fff"]];
+            }
+        "##;
+        let mut gated = VisualizerHost::new_with_fetch(gated_script, false).expect("gated loads");
+        assert_eq!(frame_text(&mut gated, &frame), "pending");
+        assert_eq!(gated.pending_fetches(), 1);
+        assert!(gated.pump_fetches().expect("gated pump") >= 1);
+        assert_eq!(gated.pending_fetches(), 0);
+        let message = frame_text(&mut gated, &frame);
+        assert!(message.contains("network fetch is disabled"), "{message}");
+
+        // Connection failures reject the promise instead of failing the frame.
+        let unreachable = r##"
+            var result = "pending";
+            fetch("http://127.0.0.1:1/never").then(function () {
+                result = "resolved";
+            }, function (error) {
+                result = error.message;
+            });
+            function onFrame() {
+                return [["text", result, 0, 0, "10px monospace", "#fff"]];
+            }
+        "##;
+        let mut failing =
+            VisualizerHost::new_with_fetch(unreachable, true).expect("unreachable loads");
+        assert_eq!(frame_text(&mut failing, &frame), "pending");
+        pump_until_fetched(&mut failing, std::time::Duration::from_secs(10));
+        let message = frame_text(&mut failing, &frame);
+        assert!(message.contains("fetch failed"), "{message}");
+
+        // Only MAX_PENDING_FETCHES fetches may be pending at once.
+        let overflow_script = r##"
+            var overflow = "none";
+            for (var i = 0; i < 17; i++) {
+                fetch("http://127.0.0.1:1/x").catch(function (error) {
+                    if (error.message.indexOf("too many") >= 0) overflow = error.message;
+                });
+            }
+            function onFrame() {
+                return [["text", overflow, 0, 0, "10px monospace", "#fff"]];
+            }
+        "##;
+        let mut overflow =
+            VisualizerHost::new_with_fetch(overflow_script, false).expect("overflow loads");
+        // The 17th fetch rejects synchronously; its catch job runs before
+        // onFrame when the frame's timer clock advances.
+        let message = frame_text(&mut overflow, &frame);
+        assert!(message.contains("too many pending"), "{message}");
+        assert_eq!(overflow.pending_fetches(), MAX_PENDING_FETCHES);
+        pump_until_fetched(&mut overflow, std::time::Duration::from_secs(2));
+        assert_eq!(overflow.pending_fetches(), 0);
+    }
+
+    #[test]
+    fn worker_thread_fetches_between_frames() {
+        let base = spawn_http_routes(vec![("/data", "200 OK", b"from server".to_vec())]).0;
+        let script = format!(
+            r##"
+            var shown = "loading";
+            fetch("{base}/data").then(function (r) {{
+                return r.text();
+            }}).then(function (text) {{
+                shown = text;
+            }});
+            function onFrame() {{
+                return [["text", shown, 0, 0, "10px monospace", "#fff"]];
+            }}
+        "##
+        );
+        let mut worker = VisualizerWorker::start_with_options(script, WORKER_INIT_TIMEOUT, true)
+            .expect("fetch worker starts");
+        let frame = test_frame();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+        let mut seen = String::new();
+        while std::time::Instant::now() < deadline {
+            assert!(worker.send_frame(frame.clone()));
+            let commands = wait_worker(&mut worker, std::time::Duration::from_secs(2))
+                .expect("frame result")
+                .expect("fetch frame renders");
+            match &commands[0] {
+                VisualizerCommand::Text { text, .. } => seen = text.clone(),
+                other => panic!("expected text, got {other:?}"),
+            }
+            if seen == "from server" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        assert_eq!(seen, "from server");
+    }
+
+    #[test]
+    fn fetch_env_flag_accepts_truthy_values_only() {
+        for value in ["1", "true", "TRUE", " yes ", "On"] {
+            assert!(fetch_env_enabled(Some(value)), "{value:?}");
+        }
+        for value in ["", "0", "false", "no", "off", "enabled"] {
+            assert!(!fetch_env_enabled(Some(value)), "{value:?}");
+        }
+        assert!(!fetch_env_enabled(None));
     }
 
     #[test]

@@ -905,7 +905,27 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     Unit tests cover inbox/outbox ordering, clone snapshots, listener
     add/remove/dedupe, inbox/outbox/callback limits, handler and clone errors,
     and the worker-thread exchange (frame, reply message, timer-posted
-    message, handler error). Commands
+    message, handler error). `fetch(input, init)` returns a Promise for a
+    Response-like object (`url`, `status`, `statusText`, `ok`, `bodyUsed`,
+    `text()`, `json()`, `arrayBuffer()`, `bytes()`, `clone()`; a second body
+    read rejects with TypeError and `clone()` rejects after consumption):
+    `data:` URLs (base64 or percent-encoded UTF-8) resolve immediately, while
+    `http(s)://` GETs are executed on background `momsory-viz-fetch` threads
+    (2 MiB cap, up to 16 pending requests per plugin, redirects followed,
+    status/reason/body for every HTTP status including 404 bodies, WinHTTP
+    timeouts) and resolved between frames by the worker loop, so a slow
+    network never blocks rendering or the 1200 ms frame budget. HTTP fetch is
+    opt-in through `MOMSORY_GPUI_VISUALIZER_FETCH=1|true|yes|on` (otherwise
+    the promise rejects with `network fetch is disabled`); only GET is
+    supported and other schemes reject with TypeError. Promise jobs run after
+    every timer/message/frame evaluation, so `.then` chains update state
+    before the next `onFrame`. Verified in the GUI with a `fetch-visualizer`
+    fixture (data URL JSON `{"label":"데이터","n":7}` → `데이터:7`, local HTTP
+    200 `안녕 fetch` → `200:true:안녕 fetch`, HTTP 404 → `404:false:nope`);
+    unit tests cover data-URL text/json/arrayBuffer/bytes/clone/bodyUsed and
+    rejections, background HTTP 200/404/size-cap/connection errors, the
+    network gate, the 16 pending limit, worker-thread fetching and the env
+    flag. Commands
     are parsed with the web host's defaults/limits (512 commands, 64-point
     polylines, 200-char text) for `rect`, `vgradient` (16 horizontal bands),
     `circle`, `ring`, `line`, `polyline` and `text` (shaped GPUI line, CSS
@@ -1140,9 +1160,11 @@ cover-heavy libraries.
   bounded timers/callbacks, fail on timer throw), `self === globalThis`,
   `atob`/`btoa`, UTF-8 `TextEncoder`/`TextDecoder`, `structuredClone` and a
   bounded Worker message channel (`self.postMessage` outbox drained by the
-  host; host→worker inbox dispatched to `onmessage`/`message` listeners);
+  host; host→worker inbox dispatched to `onmessage`/`message` listeners), and
+  `fetch` (`data:` URLs always; background HTTP(S) GETs with 2 MiB cap and 16
+  pending limit only when `MOMSORY_GPUI_VISUALIZER_FETCH=1|true|yes|on`);
   the GPUI UI has no message producer or consumer yet, and there is still no
-  fetch/storage or DOM/Canvas API (plugins draw by returning commands from
+  storage or DOM/Canvas API (plugins draw by returning commands from
   `onFrame`). Timed-out workers are
   abandoned rather than killed: a pathological script that never yields to
   Boa's loop limit keeps its thread alive until the process exits (it no
