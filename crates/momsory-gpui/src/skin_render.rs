@@ -12,13 +12,53 @@ use std::sync::Arc;
 
 use app_core::{AppCore, PlaybackStatus, PlayerState};
 use gpui_kit::{Hsla, Image, ImageFormat, rgb};
+use image::ImageEncoder as _;
 use skin_core::{Skin, TextAlign};
 
 pub struct LoadedSkin {
     pub bundle: app_core::SkinBundle,
     pub images: HashMap<String, Arc<Image>>,
     svg_sources: HashMap<String, Vec<u8>>,
-    generated: RefCell<HashMap<(String, u32, u32), Arc<Image>>>,
+    generated: RefCell<HashMap<(String, [u32; 4], u32, u32), Arc<Image>>>,
+}
+
+/// Decoded raster pixels (straight RGBA8) of one skin resource, used as the
+/// source for 9-slice (`Image.inset`) compositing. SVGs are rasterized at 1x
+/// into the same representation.
+struct RasterSource {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+
+impl RasterSource {
+    fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        let decoded = image::load_from_memory(bytes).ok()?.to_rgba8();
+        let (width, height) = decoded.dimensions();
+        (width > 0 && height > 0).then(|| Self {
+            width,
+            height,
+            rgba: decoded.into_raw(),
+        })
+    }
+
+    fn from_pixmap(pixmap: &resvg::tiny_skia::Pixmap) -> Option<Self> {
+        let width = pixmap.width();
+        let height = pixmap.height();
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let mut rgba = Vec::with_capacity((width as usize) * (height as usize) * 4);
+        for pixel in pixmap.pixels() {
+            let color = pixel.demultiply();
+            rgba.extend_from_slice(&[color.red(), color.green(), color.blue(), color.alpha()]);
+        }
+        Some(Self {
+            width,
+            height,
+            rgba,
+        })
+    }
 }
 
 impl LoadedSkin {
@@ -64,6 +104,8 @@ impl LoadedSkin {
 
     /// Builds (and caches) a crisp 9-slice composite for `Image.inset`
     /// resources: corners keep their source pixel size, edges/center stretch.
+    /// Works for SVG (rasterized at 1x) and raster resources (PNG/JPEG/WebP/
+    /// GIF/BMP/…, decoded with the `image` crate).
     pub fn nine_slice_image(
         &self,
         key: &str,
@@ -73,89 +115,116 @@ impl LoadedSkin {
     ) -> Option<Arc<Image>> {
         let width = target_width.round().max(1.0) as u32;
         let height = target_height.round().max(1.0) as u32;
-        let cache_key = (key.to_string(), width, height);
+        let rounded = inset.map(|value| value.max(0.0).round() as u32);
+        let cache_key = (key.to_string(), rounded, width, height);
         if let Some(image) = self.generated.borrow().get(&cache_key) {
             return Some(image.clone());
         }
-        let source = self.svg_sources.get(key)?;
-        let source_pixmap = svg_pixmap(source, 1.0)?;
-        let mut target = resvg::tiny_skia::Pixmap::new(width, height)?;
-        let source_width = source_pixmap.width();
-        let source_height = source_pixmap.height();
-        if source_width == 0 || source_height == 0 {
-            return None;
-        }
-        let [left, top, right, bottom] = inset.map(|value| value.max(0.0).round() as u32);
-        let clamp_inset = |start: u32, end: u32, total: u32| -> (u32, u32) {
-            let start = start.min(total.saturating_sub(1));
-            let end = end.min(total.saturating_sub(1).saturating_sub(start));
-            (start, end)
+        let source = if let Some(svg) = self.svg_sources.get(key) {
+            RasterSource::from_pixmap(&svg_pixmap(svg, 1.0)?)?
+        } else {
+            RasterSource::from_bytes(&self.images.get(key)?.bytes)?
         };
-        let (src_left, src_right) = clamp_inset(left, right, source_width);
-        let (src_top, src_bottom) = clamp_inset(top, bottom, source_height);
-        let (dst_left, dst_right) = (src_left.min(width / 2), src_right.min(width / 2));
-        let (dst_top, dst_bottom) = (src_top.min(height / 2), src_bottom.min(height / 2));
-
-        let map_axis = |position: u32,
-                        total: u32,
-                        src_start: u32,
-                        src_end: u32,
-                        src_total: u32,
-                        dst_start: u32,
-                        dst_end: u32|
-         -> u32 {
-            let center = position as f32 + 0.5;
-            let total_f = total as f32;
-            let source_pos = if center < dst_start as f32 {
-                center * src_start as f32 / dst_start.max(1) as f32
-            } else if center > (total.saturating_sub(dst_end)) as f32 && dst_end > 0 {
-                let from_end = total_f - center;
-                src_total as f32 - from_end * src_end as f32 / dst_end as f32
-            } else {
-                let dst_middle = (total.saturating_sub(dst_start + dst_end)) as f32;
-                let source_middle = src_total.saturating_sub(src_start + src_end) as f32;
-                let ratio = if dst_middle > 0.0 {
-                    (center - dst_start as f32) / dst_middle
-                } else {
-                    0.0
-                };
-                src_start as f32 + ratio * source_middle
-            };
-            source_pos
-                .floor()
-                .clamp(0.0, (src_total.saturating_sub(1)) as f32) as u32
-        };
-
-        for y in 0..height {
-            let sy = map_axis(
-                y,
-                height,
-                src_top,
-                src_bottom,
-                source_height,
-                dst_top,
-                dst_bottom,
-            );
-            for x in 0..width {
-                let sx = map_axis(
-                    x,
-                    width,
-                    src_left,
-                    src_right,
-                    source_width,
-                    dst_left,
-                    dst_right,
-                );
-                if let Some(pixel) = source_pixmap.pixel(sx, sy) {
-                    target.pixels_mut()[(y * width + x) as usize] = pixel;
-                }
-            }
-        }
-        let png = target.encode_png().ok()?;
+        let rgba = nine_slice_rgba(&source, inset, width, height)?;
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(&rgba, width, height, image::ExtendedColorType::Rgba8)
+            .ok()?;
         let image = Arc::new(Image::from_bytes(ImageFormat::Png, png));
         self.generated.borrow_mut().insert(cache_key, image.clone());
         Some(image)
     }
+}
+
+/// 9-slice compositing: the four corner regions map 1:1 (in source pixels)
+/// to the same-sized corners of the target, edges stretch along one axis and
+/// the center stretches along both (clamped to half the target when the
+/// target is smaller than the insets, mirroring the web `border-image` box).
+fn nine_slice_rgba(
+    source: &RasterSource,
+    inset: [f32; 4],
+    width: u32,
+    height: u32,
+) -> Option<Vec<u8>> {
+    let source_width = source.width;
+    let source_height = source.height;
+    if source_width == 0
+        || source_height == 0
+        || width == 0
+        || height == 0
+        || source.rgba.len() != source_width as usize * source_height as usize * 4
+    {
+        return None;
+    }
+    let [left, top, right, bottom] = inset.map(|value| value.max(0.0).round() as u32);
+    let clamp_inset = |start: u32, end: u32, total: u32| -> (u32, u32) {
+        let start = start.min(total.saturating_sub(1));
+        let end = end.min(total.saturating_sub(1).saturating_sub(start));
+        (start, end)
+    };
+    let (src_left, src_right) = clamp_inset(left, right, source_width);
+    let (src_top, src_bottom) = clamp_inset(top, bottom, source_height);
+    let (dst_left, dst_right) = (src_left.min(width / 2), src_right.min(width / 2));
+    let (dst_top, dst_bottom) = (src_top.min(height / 2), src_bottom.min(height / 2));
+
+    let map_axis = |position: u32,
+                    total: u32,
+                    src_start: u32,
+                    src_end: u32,
+                    src_total: u32,
+                    dst_start: u32,
+                    dst_end: u32|
+     -> u32 {
+        let center = position as f32 + 0.5;
+        let total_f = total as f32;
+        let source_pos = if center < dst_start as f32 {
+            center * src_start as f32 / dst_start.max(1) as f32
+        } else if center > (total.saturating_sub(dst_end)) as f32 && dst_end > 0 {
+            let from_end = total_f - center;
+            src_total as f32 - from_end * src_end as f32 / dst_end as f32
+        } else {
+            let dst_middle = (total.saturating_sub(dst_start + dst_end)) as f32;
+            let source_middle = src_total.saturating_sub(src_start + src_end) as f32;
+            let ratio = if dst_middle > 0.0 {
+                (center - dst_start as f32) / dst_middle
+            } else {
+                0.0
+            };
+            src_start as f32 + ratio * source_middle
+        };
+        source_pos
+            .floor()
+            .clamp(0.0, (src_total.saturating_sub(1)) as f32) as u32
+    };
+
+    let mut out = vec![0u8; width as usize * height as usize * 4];
+    for y in 0..height {
+        let sy = map_axis(
+            y,
+            height,
+            src_top,
+            src_bottom,
+            source_height,
+            dst_top,
+            dst_bottom,
+        );
+        for x in 0..width {
+            let sx = map_axis(
+                x,
+                width,
+                src_left,
+                src_right,
+                source_width,
+                dst_left,
+                dst_right,
+            );
+            let source_index = ((sy * source_width + sx) * 4) as usize;
+            let target_index = ((y * width + x) * 4) as usize;
+            out[target_index..target_index + 4]
+                .copy_from_slice(&source.rgba[source_index..source_index + 4]);
+        }
+    }
+    Some(out)
 }
 
 fn svg_pixmap(svg: &[u8], scale: f32) -> Option<resvg::tiny_skia::Pixmap> {
@@ -583,6 +652,99 @@ mod tests {
         assert_eq!(format_time(0), "0:00");
         assert_eq!(format_time(3_599_000), "59:59");
     }
+    fn source_color(x: u32, y: u32) -> [u8; 4] {
+        [
+            x as u8 * 50 + 1,
+            y as u8 * 60 + 2,
+            100 + (x + y * 4) as u8,
+            255,
+        ]
+    }
+
+    fn pixel_at(rgba: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
+        let index = ((y * width + x) * 4) as usize;
+        rgba[index..index + 4].try_into().unwrap()
+    }
+
+    #[test]
+    fn raster_nine_slice_keeps_corners_and_stretches_edges_and_center() {
+        let mut rgba = Vec::new();
+        for y in 0..4 {
+            for x in 0..4 {
+                rgba.extend_from_slice(&source_color(x, y));
+            }
+        }
+        let source = RasterSource {
+            width: 4,
+            height: 4,
+            rgba,
+        };
+        // 4×4 source with 1px corners → 8×6 target: corners keep source pixels,
+        // edges stretch one axis, the 2×2 center stretches over 6×4.
+        let out = nine_slice_rgba(&source, [1.0, 1.0, 1.0, 1.0], 8, 6).expect("9-slice");
+        assert_eq!(pixel_at(&out, 8, 0, 0), source_color(0, 0));
+        assert_eq!(pixel_at(&out, 8, 7, 0), source_color(3, 0));
+        assert_eq!(pixel_at(&out, 8, 0, 5), source_color(0, 3));
+        assert_eq!(pixel_at(&out, 8, 7, 5), source_color(3, 3));
+        // Top edge never samples the corner columns.
+        for x in 1..=6 {
+            let color = pixel_at(&out, 8, x, 0);
+            assert_eq!(color[1], source_color(0, 0)[1], "edge row y=0 at x={x}");
+            assert!(
+                color == source_color(1, 0) || color == source_color(2, 0),
+                "top edge x={x} sampled {color:?}"
+            );
+        }
+        // Left edge stretches vertically over the middle source rows.
+        for y in 1..=4 {
+            let color = pixel_at(&out, 8, 0, y);
+            assert!(color == source_color(0, 1) || color == source_color(0, 2));
+        }
+        // Center stretches both axes.
+        assert_eq!(pixel_at(&out, 8, 1, 1), source_color(1, 1));
+        assert_eq!(pixel_at(&out, 8, 6, 4), source_color(2, 2));
+        assert!(
+            pixel_at(&out, 8, 4, 2) == source_color(1, 1)
+                || pixel_at(&out, 8, 4, 2) == source_color(1, 2)
+                || pixel_at(&out, 8, 4, 2) == source_color(2, 1)
+                || pixel_at(&out, 8, 4, 2) == source_color(2, 2)
+        );
+
+        // A target smaller than its insets clamps corners to half the box and
+        // shows only the four source corners (no center, no overlap).
+        let tiny = nine_slice_rgba(&source, [1.0, 1.0, 1.0, 1.0], 2, 2).expect("tiny");
+        assert_eq!(pixel_at(&tiny, 2, 0, 0), source_color(0, 0));
+        assert_eq!(pixel_at(&tiny, 2, 1, 0), source_color(3, 0));
+        assert_eq!(pixel_at(&tiny, 2, 0, 1), source_color(0, 3));
+        assert_eq!(pixel_at(&tiny, 2, 1, 1), source_color(3, 3));
+
+        // Zero insets stretch the whole source image to the target.
+        let stretched = nine_slice_rgba(&source, [0.0; 4], 8, 8).expect("stretch");
+        assert_eq!(pixel_at(&stretched, 8, 0, 0), source_color(0, 0));
+        assert_eq!(pixel_at(&stretched, 8, 7, 7), source_color(3, 3));
+
+        // Degenerate targets are rejected instead of panicking.
+        assert!(nine_slice_rgba(&source, [1.0; 4], 0, 5).is_none());
+    }
+
+    #[test]
+    fn raster_source_decodes_png_bytes_for_nine_slice() {
+        let mut png = Vec::new();
+        let pixels = [
+            10u8, 20, 30, 255, 40, 50, 60, 128, 70, 80, 90, 255, 100, 110, 120, 0,
+        ];
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(&pixels, 2, 2, image::ExtendedColorType::Rgba8)
+            .expect("encode png");
+        assert_eq!(&png[..4], &[0x89, b'P', b'N', b'G']);
+        let source = RasterSource::from_bytes(&png).expect("decode raster source");
+        assert_eq!((source.width, source.height), (2, 2));
+        assert_eq!(pixel_at(&source.rgba, 2, 0, 0), [10, 20, 30, 255]);
+        assert_eq!(pixel_at(&source.rgba, 2, 1, 0), [40, 50, 60, 128]);
+        assert_eq!(pixel_at(&source.rgba, 2, 1, 1), [100, 110, 120, 0]);
+        assert!(RasterSource::from_bytes(b"not an image").is_none());
+    }
+
     #[test]
     fn knob_polygons_match_the_web_knob_geometry() {
         // Full 270-degree track ring: outer radius = radius + width/2,

@@ -150,8 +150,17 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
   skins) and paints it at the available stage width with
   `skin_core::layout::resize_skin` (anchors/stretch). Supported elements:
   - `Image`: resource or flat color token, `colorPlaying`/`colorPaused`,
-    `visibleWhen`, opacity, radius, and `inset` 9-slice (SVG composited and
-    cached per target size)
+    `visibleWhen`, opacity, radius, and `inset` 9-slice (SVG rasterized at
+    1x and bitmap resources PNG/JPEG/WebP/GIF/BMP/… decoded with `image`,
+    composited and cached per target size + inset; corners keep source pixel
+    size, edges/center stretch). Verified in the GUI with a fixture user skin:
+    a 64×64 PNG frame with `inset: [16,16,16,16]` rendered at 440×150 and
+    210×90 with fixed 16 px corner blocks, horizontally/vertically stretched
+    striped edges and a stretched center (white circle → ellipse), plus a
+    non-inset image stretched whole; Odyssey's SVG `module.svg` 9-slice
+    panels still rendered after the refactor. Unit tests cover corner/edge/
+    center mapping, targets smaller than the insets, zero insets and PNG
+    decoding
   - `Text`: all text bindings (track/player), fallbacks, font tokens +
     `fontSize`, token/literal colors, align, uppercase, opacity, ellipsis
   - `Button`: `alternate` (play→pause), `disabledWhen`/`disabledResource`,
@@ -940,9 +949,10 @@ cover-heavy libraries.
 
 ## Not ported yet
 
-- Text `letterSpacing` (GPUI 0.3 has no letter-spacing style) and bitmap
-  9-slice (the built-in Modern/Odyssey skins use none of these except their
-  9-sliced `module.svg`, which works)
+- Text `letterSpacing` (GPUI 0.3 has no letter-spacing style; the built-in
+  Modern/Odyssey skins do not use it). `Image.inset` 9-slice works for SVG
+  and bitmap resources (PNG/JPEG/WebP/GIF/BMP/…, first frame for animated
+  GIF/WebP)
 - Thumbnail scale changes layout sizes but not the sidebar width. Filtered
   native dialogs cover theme JSON, skin images and M3U files; folder pickers
   still use GPUI's generic platform dialog and validation still happens after
