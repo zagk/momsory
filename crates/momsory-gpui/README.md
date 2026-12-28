@@ -370,30 +370,52 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
   to ~10 Hz with the first/last tick always sent), applying the result with
   `finish_background_scan`; explicit startup paths keep the synchronous
   `add_paths` so fixtures are in the library on the first frame. Options
-  folder adds (`add_music_paths`) now use `begin_add_scan` +
-  `run_add_paths_scan` + `finish_add_paths_scan` on a `momsory-add-scan`
-  thread instead of blocking `add_paths`. While `state.scanning` a full-width
+  folder adds (`add_music_paths`) now use `begin_library_scan` (library-only,
+  matching Tauri's `add_library_paths`) + `run_add_paths_scan` +
+  `finish_add_paths_scan` on a `momsory-add-scan` thread instead of blocking
+  `add_paths`. While `state.scanning` a full-width
   banner below the titlebar shows `음악을 불러오는 중… N / total곡 (P%)`, a
   progress bar and `스캔 취소` (sets the worker's shared `AtomicBool`; the
   scan stops at the next file boundary and keeps partial tracks). Completion
   notices: `음악을 불러왔습니다: N곡 (+a -r ~u)`, `스캔 취소됨: N/M곡 불러옴
-  (+a -r ~u)`, `음악 폴더 추가: N곡 불러옴` / `음악 폴더 추가 취소: N곡
-  불러옴`; folder-watcher batches are held while a scan runs and flushed
+  (+a -r ~u)`, `음악 폴더 추가: N곡 불러옴` / `라이브러리에 추가: N곡 불러옴`
+  / `재생목록에 추가: N곡 불러옴` (and `… 취소: N곡 불러옴`); folder-watcher
+  batches are held while a scan runs and flushed
   afterwards, and a rare thread-spawn failure falls back to a synchronous
   scan on the calling thread. Unit test drives both workers against a real
   temporary library/config (progress edges `0/1` → `1/1`, finish applies the
-  track, add scan registers a second source and adds its track). GUI verified
+  track, a library-only scan registers a second source without touching the
+  queue, a playlist-only scan appends to the queue without registering a
+  source). GUI verified
   with a 3000-file WAV fixture: the window appeared 0.7–1.2 s after launch
   while scanning and showed `음악을 불러오는 중… 337 / 3000곡 (11%)` with the
   progress bar and `스캔 취소`; the full run ended with 3000곡 in library +
   playlist, banner gone and `음악을 불러왔습니다: 3000곡 (+3000 -0 ~0)`; a
   second run cancelled at ~1 s kept 1952 partial tracks (`스캔 취소됨:
   1952/3000곡 불러옴 (+1952 -0 ~0)`)
+- **OS file drag & drop** (GPUI `ExternalPaths`): folders/files dropped on the
+  library sidebar are added to the library only (`begin_library_scan`), drops
+  on the playlist panel are added to the queue only (`begin_playlist_scan`),
+  both through the background add-scan worker (`라이브러리에 추가: N곡
+  불러옴` / `재생목록에 추가: N곡 불러옴`); a drop anywhere else shows the web
+  hint `음악 폴더/파일은 라이브러리 창 또는 재생목록 창 위에 놓아주세요`.
+  While an OS drag hovers, `on_drag_move::<ExternalPaths>` tracks the hovered
+  pane (root listener derives it from the sidebar/playlist bounds, each pane
+  listener also claims the target when hovered) and a purely visual
+  full-window overlay shows the web `App.svelte` drop-box texts
+  (`라이브러리에만 추가` / `재생목록에만 추가` / `놓을 위치를 선택하세요` with
+  their descriptions), cleared when the drag ends (`cx.has_active_drag()` in
+  the tick). Internal library/queue drags use separate types and are
+  unaffected. Unit tests cover the hit-testing (`drop_target_in_rects`,
+  library precedence, missing playlist pane), the overlay texts and the
+  library-only / playlist-only scan targets; an OS Explorer drag was not
+  driven under GUI automation (routing uses GPUI's `ExternalPaths`
+  `on_drop`/`on_drag_move`).
 - **Options dialog** (sidebar `Options`, or any skin button with
   `ui.openOptions`, e.g. Modern's gear): scrollable modal with
   - **음악 폴더**: library/source counts, path input + `경로 추가`
-    (background `begin_add_scan` + `run_add_paths_scan`, see Background
-    library scans above; rescans and refreshes the library), source rows with
+    (background `begin_library_scan` + `run_add_paths_scan`, see Background
+    library scans above; library-only, rescans and refreshes the library), source rows with
     remove (`remove_source`), and a two-step `모두 제거` (`remove_all_sources`)
   - **환경 설정**: switches for 종료 시 트레이 (`set_close_to_tray` — now also
     creates/removes the Win32 tray icon live and switches title-bar close

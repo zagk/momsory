@@ -174,11 +174,14 @@ mod tests {
         let data = config.join("data");
         let library = root.join("library");
         let extra = root.join("extra");
+        let playlist = root.join("playlist");
         fs::create_dir_all(&config).expect("config dir");
         fs::create_dir_all(&library).expect("library dir");
         fs::create_dir_all(&extra).expect("extra dir");
+        fs::create_dir_all(&playlist).expect("playlist dir");
         write_wav(&library.join("one.wav"));
         write_wav(&extra.join("two.wav"));
+        write_wav(&playlist.join("three.wav"));
         fs::write(
             config.join("settings.json"),
             serde_json::json!({ "sources": [library.to_string_lossy()] }).to_string(),
@@ -222,10 +225,11 @@ mod tests {
         assert!(!core.state().scanning);
         assert_eq!(core.state().library_tracks.len(), 1);
 
-        // Add scan: scan a second folder off-thread and apply it.
+        // Library-only add scan (Options / sidebar drop): scan a second folder
+        // off-thread; registers the source + library track, never the playlist.
         let request = core
-            .begin_add_scan(&[extra.to_string_lossy().to_string()])
-            .expect("begin add scan");
+            .begin_library_scan(&[extra.to_string_lossy().to_string()])
+            .expect("begin library scan");
         let handle = spawn_add(request);
         let mut finished = None;
         for _ in 0..20 {
@@ -238,17 +242,55 @@ mod tests {
                 ScanEvent::Initial { .. } => panic!("unexpected initial event"),
             }
         }
-        let (request, outcome) = finished.expect("add scan finished");
+        let (request, outcome) = finished.expect("library scan finished");
         assert!(!outcome.cancelled);
         let added = core.finish_add_paths_scan(&request, outcome);
         assert_eq!(added, 1);
         assert!(!core.state().scanning);
         assert_eq!(core.state().library_tracks.len(), 2);
+        assert_eq!(
+            core.state().queue.len(),
+            1,
+            "library scan must not touch the queue"
+        );
         assert!(
             core.state()
                 .sources
                 .iter()
                 .any(|source| source.ends_with("extra"))
+        );
+
+        // Playlist-only add scan (queue drop): adds to the queue only, never
+        // registers the folder as a library source or adds library tracks.
+        let request = core
+            .begin_playlist_scan(&[playlist.to_string_lossy().to_string()])
+            .expect("begin playlist scan");
+        let handle = spawn_add(request);
+        let mut finished = None;
+        for _ in 0..20 {
+            match wait_event(&handle, Duration::from_secs(5)).expect("playlist scan event") {
+                ScanEvent::Progress { .. } => {}
+                ScanEvent::Add { request, outcome } => {
+                    finished = Some((request, outcome));
+                    break;
+                }
+                ScanEvent::Initial { .. } => panic!("unexpected initial event"),
+            }
+        }
+        let (request, outcome) = finished.expect("playlist scan finished");
+        assert!(!outcome.cancelled);
+        let added = core.finish_add_paths_scan(&request, outcome);
+        assert_eq!(added, 1);
+        assert!(!core.state().scanning);
+        assert_eq!(core.state().library_tracks.len(), 2);
+        assert_eq!(core.state().queue.len(), 2);
+        assert!(
+            !core
+                .state()
+                .sources
+                .iter()
+                .any(|source| source.ends_with("playlist")),
+            "playlist scan must not register a library source"
         );
 
         drop(core);

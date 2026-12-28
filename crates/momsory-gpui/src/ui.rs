@@ -133,6 +133,13 @@ const MIN_WINDOW_HEIGHT: f32 = 620.0;
 /// Quiet time after the last window move/resize before geometry is persisted.
 const WINDOW_SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
 
+/// Target pane of an OS file drag (`ExternalPaths`) hovering the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DropPane {
+    Library,
+    Playlist,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MarketView {
     Player,
@@ -600,6 +607,17 @@ pub struct MomsoryApp {
     /// Background initial/add scan thread currently running (progress events
     /// update `AppCore::set_scan_progress`, the final event applies the result).
     scan_job: Option<ScanHandle>,
+    /// Notice label for the running add scan (`음악 폴더 추가` / `라이브러리에
+    /// 추가` / `재생목록에 추가`).
+    scan_add_label: &'static str,
+    /// OS file drag (`ExternalPaths`) hover state: active flag, hovered pane,
+    /// last overlay state painted (to notify only on change), and the pane
+    /// bounds recorded from `on_drag_move` for hit-testing in the root listener.
+    file_drag_active: bool,
+    file_drag_target: Option<DropPane>,
+    file_drag_shown: (bool, Option<DropPane>),
+    library_drop_bounds: Option<Bounds<Pixels>>,
+    playlist_drop_bounds: Option<Bounds<Pixels>>,
     skin: Option<LoadedSkin>,
     editor: Option<SkinEditorState>,
     editor_name_input: Entity<InputState>,
@@ -1246,6 +1264,12 @@ impl MomsoryApp {
             window_bounds_saved: saved.window,
             window_bounds_save_at: None,
             scan_job: None,
+            scan_add_label: "음악 폴더 추가",
+            file_drag_active: false,
+            file_drag_target: None,
+            file_drag_shown: (false, None),
+            library_drop_bounds: None,
+            playlist_drop_bounds: None,
             editor_syncing_inputs: false,
             editor_canvas_drag: None,
             editor_pan_drag: None,
@@ -1571,6 +1595,15 @@ impl MomsoryApp {
             self.apply_smtc_action(action, window, cx);
         }
         let mut dirty = self.poll_scan_job(window, cx);
+        if self.file_drag_active && !cx.has_active_drag() {
+            self.file_drag_active = false;
+            self.file_drag_target = None;
+        }
+        let drag_state = (self.file_drag_active, self.file_drag_target);
+        if drag_state != self.file_drag_shown {
+            self.file_drag_shown = drag_state;
+            dirty = true;
+        }
         let tick = self.core.tick();
         if let Some(state) = tick.state {
             self.state = state;
@@ -2047,6 +2080,147 @@ impl MomsoryApp {
     /// runtime). A plugin that fails to load is remembered until another
     /// plugin is picked so the built-in spectrum stays visible without
     /// retrying every tick.
+    /// Records an OS file drag move: the root listener (`pane == None`)
+    /// derives the hovered pane from the pane bounds recorded by the sidebar /
+    /// playlist listeners; a pane listener also refreshes its own bounds and
+    /// claims the target when the pointer is inside it. Repainting is handled
+    /// by the tick, which compares `(active, target)` with `file_drag_shown`.
+    fn note_external_drag(
+        &mut self,
+        pane: Option<DropPane>,
+        bounds: Bounds<Pixels>,
+        position: Point<Pixels>,
+    ) {
+        self.file_drag_active = true;
+        let inside = bounds.contains(&position);
+        match pane {
+            Some(DropPane::Library) => {
+                self.library_drop_bounds = Some(bounds);
+                if inside {
+                    self.file_drag_target = Some(DropPane::Library);
+                }
+            }
+            Some(DropPane::Playlist) => {
+                self.playlist_drop_bounds = Some(bounds);
+                if inside {
+                    self.file_drag_target = Some(DropPane::Playlist);
+                }
+            }
+            None => {
+                let rect = |bounds: Option<Bounds<Pixels>>| {
+                    bounds.map(|bounds| {
+                        (
+                            bounds.origin.x.as_f32(),
+                            bounds.origin.y.as_f32(),
+                            bounds.size.width.as_f32(),
+                            bounds.size.height.as_f32(),
+                        )
+                    })
+                };
+                self.file_drag_target = drop_target_in_rects(
+                    (position.x.as_f32(), position.y.as_f32()),
+                    rect(self.library_drop_bounds),
+                    rect(self.playlist_drop_bounds),
+                );
+            }
+        }
+    }
+
+    /// Finishes an OS file drop (`ExternalPaths`): drops on the library
+    /// sidebar add library-only (`begin_library_scan`), drops on the playlist
+    /// panel add playlist-only (`begin_playlist_scan`), and drops anywhere else
+    /// show the web overlay's hint instead.
+    fn finish_external_drop(
+        &mut self,
+        paths: &ExternalPaths,
+        pane: Option<DropPane>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.file_drag_active = false;
+        self.file_drag_target = None;
+        self.library_drop_bounds = None;
+        self.playlist_drop_bounds = None;
+        let paths: Vec<String> = paths
+            .paths()
+            .iter()
+            .map(|path| path.to_string_lossy().to_string())
+            .collect();
+        if paths.is_empty() {
+            cx.notify();
+            return;
+        }
+        match pane {
+            Some(pane) => self.start_drop_scan(&paths, pane),
+            None => {
+                self.notice = Some(
+                    "음악 폴더/파일은 라이브러리 창 또는 재생목록 창 위에 놓아주세요".to_string(),
+                );
+            }
+        }
+        cx.notify();
+    }
+
+    fn start_drop_scan(&mut self, paths: &[String], pane: DropPane) {
+        if self.scan_job.is_some() || self.state.scanning {
+            self.notice = Some("이미 음악 스캔이 진행 중입니다".to_string());
+            return;
+        }
+        let (request, label) = match pane {
+            DropPane::Library => (self.core.begin_library_scan(paths), "라이브러리에 추가"),
+            DropPane::Playlist => (self.core.begin_playlist_scan(paths), "재생목록에 추가"),
+        };
+        match request {
+            Ok(request) => {
+                self.state = self.core.state();
+                self.scan_add_label = label;
+                self.scan_job = Some(crate::scan::spawn_add(request));
+                self.notice = Some("음악 스캔 중…".to_string());
+            }
+            Err(error) => self.notice = Some(error),
+        }
+    }
+
+    /// Full-window drop overlay shown while an OS file drag hovers the window:
+    /// the web `App.svelte` texts for library-only / playlist-only / generic
+    /// targets. It is purely visual (no hitbox/occlude), so the sidebar and
+    /// playlist `on_drop` targets underneath still receive the drop.
+    fn render_file_drag_overlay(&self) -> AnyElement {
+        let p = *self.palette();
+        let (title, description) = file_drop_overlay_text(self.file_drag_target);
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(hsla(0.0, 0.0, 0.0, 0.55))
+            .child(
+                v_flex()
+                    .w(px(440.))
+                    .gap(px(8.))
+                    .p(px(18.))
+                    .rounded(px(14.))
+                    .bg(c(p.panel))
+                    .border_2()
+                    .border_color(c(p.accent))
+                    .child(
+                        div()
+                            .text_size(px(16.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(c(p.text))
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(c(p.muted))
+                            .child(description),
+                    ),
+            )
+            .into_any_element()
+    }
+
     /// Drains scan-worker events: progress updates go to
     /// `AppCore::set_scan_progress`, the final outcome finishes the scan
     /// (`finish_background_scan` / `finish_add_paths_scan`) and refreshes the
@@ -2104,9 +2278,9 @@ impl MomsoryApp {
                     self.ensure_library_covers();
                     self.ensure_cover(cx);
                     self.notice = Some(if cancelled {
-                        format!("음악 폴더 추가 취소: {added}곡 불러옴")
+                        format!("{} 취소: {added}곡 불러옴", self.scan_add_label)
                     } else {
-                        format!("음악 폴더 추가: {added}곡 불러옴")
+                        format!("{}: {added}곡 불러옴", self.scan_add_label)
                     });
                     finished = true;
                     changed = true;
@@ -3555,11 +3729,12 @@ impl MomsoryApp {
             cx.notify();
             return;
         }
-        match self.core.begin_add_scan(&paths) {
+        match self.core.begin_library_scan(&paths) {
             Ok(request) => {
                 self.state = self.core.state();
                 self.options_source_input
                     .update(cx, |input, cx| input.set_value("", window, cx));
+                self.scan_add_label = "음악 폴더 추가";
                 self.scan_job = Some(crate::scan::spawn_add(request));
                 self.notice = Some("음악 폴더 스캔 중…".to_string());
                 cx.notify();
@@ -10972,6 +11147,14 @@ impl Render for MomsoryApp {
                 MouseButton::Left,
                 cx.listener(Self::release_text_input_focus_on_background_click),
             )
+            .on_drag_move::<ExternalPaths>(cx.listener(
+                |this, event: &DragMoveEvent<ExternalPaths>, _window, _cx| {
+                    this.note_external_drag(None, event.bounds, event.event.position);
+                },
+            ))
+            .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.finish_external_drop(paths, None, window, cx);
+            }))
             .child(
                 TitleBar::new().child(
                     h_flex()
@@ -11047,6 +11230,9 @@ impl Render for MomsoryApp {
                     .when_some(trailing_sidebar, |el, sidebar| el.child(sidebar)),
             )
             .when(self.options_open, |el| el.child(self.render_options(cx)))
+            .when(self.file_drag_active, |el| {
+                el.child(self.render_file_drag_overlay())
+            })
             .when(self.sidebar_resize.is_some(), |el| {
                 el.child(
                     div()
@@ -11345,6 +11531,18 @@ impl MomsoryApp {
             .when(on_right, |el| el.border_l_1())
             .when(!on_right, |el| el.border_r_1())
             .border_color(c(p.border))
+            .on_drag_move::<ExternalPaths>(cx.listener(
+                |this, event: &DragMoveEvent<ExternalPaths>, _window, _cx| {
+                    this.note_external_drag(
+                        Some(DropPane::Library),
+                        event.bounds,
+                        event.event.position,
+                    );
+                },
+            ))
+            .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.finish_external_drop(paths, Some(DropPane::Library), window, cx);
+            }))
             .child(
                 h_flex()
                     .px(px(16.))
@@ -12901,6 +13099,18 @@ impl MomsoryApp {
             .pb(px(14.))
             .flex()
             .flex_col()
+            .on_drag_move::<ExternalPaths>(cx.listener(
+                |this, event: &DragMoveEvent<ExternalPaths>, _window, _cx| {
+                    this.note_external_drag(
+                        Some(DropPane::Playlist),
+                        event.bounds,
+                        event.event.position,
+                    );
+                },
+            ))
+            .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.finish_external_drop(paths, Some(DropPane::Playlist), window, cx);
+            }))
             .child(self.queue_panel(queue_width, cx))
             .into_any_element()
     }
@@ -20508,6 +20718,47 @@ fn restore_window_bounds(saved: Option<SavedWindowBounds>, cx: &App) -> WindowBo
     }
 }
 
+/// Pane under the pointer during an OS file drag: the library sidebar wins
+/// when rectangles overlap (the sidebar is checked first), otherwise playlist.
+fn drop_target_in_rects(
+    position: (f32, f32),
+    library: Option<(f32, f32, f32, f32)>,
+    playlist: Option<(f32, f32, f32, f32)>,
+) -> Option<DropPane> {
+    let inside = |rect: (f32, f32, f32, f32)| {
+        position.0 >= rect.0
+            && position.0 < rect.0 + rect.2
+            && position.1 >= rect.1
+            && position.1 < rect.1 + rect.3
+    };
+    if library.is_some_and(inside) {
+        Some(DropPane::Library)
+    } else if playlist.is_some_and(inside) {
+        Some(DropPane::Playlist)
+    } else {
+        None
+    }
+}
+
+/// (title, description) shown in the OS file-drop overlay, matching the web
+/// `App.svelte` drop overlay texts.
+fn file_drop_overlay_text(target: Option<DropPane>) -> (&'static str, &'static str) {
+    match target {
+        Some(DropPane::Library) => (
+            "라이브러리에만 추가",
+            "라이브러리와 옵션 폴더 목록에 등록하며, 재생목록에는 추가하지 않습니다",
+        ),
+        Some(DropPane::Playlist) => (
+            "재생목록에만 추가",
+            "재생목록에만 추가하며, 라이브러리와 옵션 폴더 목록은 바뀌지 않습니다",
+        ),
+        None => (
+            "놓을 위치를 선택하세요",
+            "라이브러리 창에 놓으면 라이브러리에만, 재생목록 창에 놓으면 재생목록에만 추가됩니다",
+        ),
+    }
+}
+
 /// Menu label of the enabled `action` plugin providing album-cover lookup
 /// (`action == "cover-finder"`), or `None` when no such plugin is enabled.
 fn cover_finder_menu_label(plugins: &[PluginInfo]) -> Option<String> {
@@ -22248,6 +22499,46 @@ mod tests {
             )]),
             None
         );
+    }
+
+    #[test]
+    fn file_drop_targets_and_overlay_texts_match_the_web_overlay() {
+        use super::{DropPane, drop_target_in_rects, file_drop_overlay_text};
+        let library = Some((0.0, 40.0, 300.0, 700.0));
+        let playlist = Some((330.0, 340.0, 850.0, 420.0));
+        assert_eq!(
+            drop_target_in_rects((10.0, 50.0), library, playlist),
+            Some(DropPane::Library)
+        );
+        assert_eq!(drop_target_in_rects((300.0, 50.0), library, playlist), None);
+        assert_eq!(
+            drop_target_in_rects((400.0, 400.0), library, playlist),
+            Some(DropPane::Playlist)
+        );
+        assert_eq!(
+            drop_target_in_rects((400.0, 100.0), library, playlist),
+            None
+        );
+        // Library wins when rectangles overlap.
+        assert_eq!(
+            drop_target_in_rects((400.0, 400.0), Some((0.0, 0.0, 800.0, 800.0)), playlist),
+            Some(DropPane::Library)
+        );
+        // Missing panes (e.g., Theme Gallery has no playlist panel) never match.
+        assert_eq!(drop_target_in_rects((400.0, 400.0), library, None), None);
+        let library_text = file_drop_overlay_text(Some(DropPane::Library));
+        assert_eq!(library_text.0, "라이브러리에만 추가");
+        assert!(library_text.1.contains("재생목록에는 추가하지 않습니다"));
+        let playlist_text = file_drop_overlay_text(Some(DropPane::Playlist));
+        assert_eq!(playlist_text.0, "재생목록에만 추가");
+        assert!(
+            playlist_text
+                .1
+                .contains("라이브러리와 옵션 폴더 목록은 바뀌지 않습니다")
+        );
+        let generic = file_drop_overlay_text(None);
+        assert_eq!(generic.0, "놓을 위치를 선택하세요");
+        assert!(generic.1.contains("라이브러리 창에 놓으면"));
     }
 
     #[test]
