@@ -471,8 +471,19 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     path` with a `설치 시작` button. `설치 시작` spawns the verified installer
     detached with `/P /UPDATE` (passive NSIS + update mode, mirroring Tauri),
     sets the quitting flag and exits the app. Signed-version binding in the
-    trusted comment is checked (see above); E2E execution of a real NSIS
-    installer is not automated.
+    trusted comment is checked (see above). **Real NSIS E2E (v0.1.5)**: the
+    released v0.1.4 installer was installed silently (`/S /D=<temp dir>`, exit
+    0; exe/`DisplayVersion` 0.1.4, install dir in `HKCU\Software\momsory\momsory`,
+    uninstall key, Start Menu + Desktop shortcuts), then the released v0.1.5
+    installer was launched with the updater's exact `/P /UPDATE` arguments
+    (passive + update mode, no `/D`): exit 0, the previous registry install
+    dir was updated in place to exe/`DisplayVersion` 0.1.5 (exe hash changed),
+    shortcuts were preserved, and `uninstall.exe /S` removed the directory,
+    uninstall registry key and shortcuts (`HKCU\Software\momsory` left behind
+    by NSIS was removed manually); `%APPDATA%\com.momsory.desktop\settings.json`
+    stayed byte-identical (SHA-256 `592A…E90B`). The real v0.1.5 `latest.json`
+    signature also verified with the embedded updater key and version binding
+    (0.1.5 accepted, 0.1.6 rejected).
   - **Resumable downloads**: the `.part` file is kept together with a
     `.<installer>.part.json` marker naming its source URL. When a transfer is
     interrupted (connection error, early EOF before `Content-Length`, or the
@@ -1173,8 +1184,11 @@ cover-heavy libraries.
   abandoned rather than killed: a pathological script that never yields to
   Boa's loop limit keeps its thread alive until the process exits (it no
   longer blocks the UI or the built-in bars)
-- Updater extras: a real NSIS end-to-end run (launch is argument-tested only;
-  resume requires servers to honour `Range`/`Content-Range`). Signed-version
+- Updater extras: the real NSIS install → `/P /UPDATE` → uninstall E2E was run
+  against the published v0.1.4 → v0.1.5 release assets (see above); the GPUI
+  `설치 시작` button click itself is not driven under GUI automation (it
+  spawns the same `/P /UPDATE` arguments covered by unit tests); resume
+  requires servers to honour `Range`/`Content-Range`. Signed-version
   binding is implemented, but `MOMSORY_UPDATER_REQUIRE_SIGNED_VERSION`
   defaults to off for older signatures. SMTC hardware-key handling is
   exercised by the OS only (see the SMTC section)
@@ -1183,7 +1197,9 @@ cover-heavy libraries.
   `zagk/momsory-themes`: 5 themes `aurora-dusk`, `paper-day`, `rose-quartz`,
   `nord-frost`, `abel-editorial` — the last bundles Abel WOFF2 — with
   `preview` colors and SHA-256, plus a static gallery page); local tests use
-  `MOMSORY_GPUI_THEME_INDEX`. The remote
+  `MOMSORY_GPUI_THEME_INDEX`. The live Pages index, theme files and font were
+  fetched and matched every `sha256`, and those exact bytes passed the app's
+  `parse_index` / `validate_theme_file` checks. The remote
   section has client-side search, mode chips, 정렬 (기본/이름/작성자) and
   "더 보기" paging (no server-side query or download counts; sorting is
   client-side only), only one index/theme request
@@ -1211,7 +1227,12 @@ cover-heavy libraries.
   `zagk/momsory-plugins`: `coral-rings` and `sunset-bars` visualizer ZIPs with
   SHA-256 and minisign signatures by the delegated publisher key `zagk`, plus
   the root-signed `delegations` record; local tests use
-  `MOMSORY_GPUI_PLUGIN_INDEX`); minisign signatures are verified when an
+  `MOMSORY_GPUI_PLUGIN_INDEX`). The live Pages index, ZIPs and `.sig` files
+  matched the index SHA-256/signature fields, and those exact bytes passed
+  strict `verify_plugin_package_with_delegations` (root delegation + delegated
+  publisher key, version-bound `1.0.0`, `require_signature` and
+  `require_signed_version` on) and in-memory ZIP extraction. Minisign
+  signatures are verified when an
   entry lists `signature` (or when the strict env flags are set); key
   rotation (several trusted keys in `MOMSORY_GPUI_PLUGIN_PUBKEY`) and
   revocation (environment `MOMSORY_GPUI_PLUGIN_REVOKED_KEYS` plus the index's
@@ -1466,11 +1487,12 @@ permissions and screenshots before install.
 
 ## Next milestones
 
-1. A real NSIS installer E2E run for the updater.
-2. Per-element font-size mixing in the Mix panel, and variable-font axis
+1. Per-element font-size mixing in the Mix panel, and variable-font axis
    selection for bundled theme fonts (font stacks + TTF/OTF/WOFF2/WOFF
    bundles are implemented; variable fonts register at their default
    instance).
-3. Keep the published `momsory-themes` and `momsory-plugins` indexes updated
+2. Keep the published `momsory-themes` and `momsory-plugins` indexes updated
    (new themes/plugins are added by PR; signing key for publisher `zagk` stays
    offline, root key delegates it in the index).
+3. Drive the GPUI `설치 시작` button under GUI automation on top of the
+   verified real NSIS `/P /UPDATE` flow (release v0.1.5).
