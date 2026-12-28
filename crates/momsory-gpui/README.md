@@ -105,7 +105,18 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     splitter reset it to 310 px (`라이브러리 너비 초기화: 310px`). Unit tests
     cover all six preset trees, preserved hidden flags/width, normalization,
     player full-width and library-on-right detection and splitter drag
-    rounding/clamping
+    rounding/clamping. Theme Gallery and Plugin Market keep their sidebar +
+    content split but follow the layout's library placement (left/right side,
+    width, hidden), so the sidebar flips to the right and keeps the
+    left-edge splitter when `라이브러리 오른쪽` / `* · 라이브러리 우측` is active
+    (Skin Maker stays a full-window editor without the sidebar). Verified in
+    the GUI: after choosing `라이브러리 오른쪽` in Player, Theme Gallery and
+    Plugin Market rendered the sidebar on the right (border/splitter on its
+    left edge); dragging the splitter left in Plugin Market committed 390 px
+    (`libraryWidth: 390`, root sizes `["fill", 390]`) and a restart restored
+    the right sidebar at 390 px in Player, Theme Gallery and Plugin Market;
+    a fresh default config kept Theme Gallery / Plugin Market at the left
+    310 px sidebar, and Skin Maker showed no sidebar in either layout
   - **Resizable sidebar**: the sidebar width follows `PlayerState.library_width`
     (`AppCore::library_width`, default 310 px, clamped 220–560 px, loaded from
     settings). The 8 px splitter handle on the sidebar's right edge
@@ -1069,8 +1080,11 @@ cover-heavy libraries.
   double-click reset to 310 px, persisted in `libraryWidth` + the layout tree)
   is ported; custom row-splitter editing (only the library splitter is
   draggable; Tauri locks the player/playlist split too) is not implemented,
-  and Theme Gallery / Plugin Market / Skin Maker keep the fixed sidebar +
-  content split. Thumbnail scale resizes tiles/cards
+  and Theme Gallery / Plugin Market render only the library sidebar + content
+  split: they follow the layout's library side/width/hidden flags, but the
+  player/playlist panes and their row/column arrangement from preset trees
+  apply to the Player view only (Skin Maker is a full-window editor with no
+  sidebar). Thumbnail scale resizes tiles/cards
   but does not change the sidebar width. Filtered
   native dialogs cover theme JSON, skin images and M3U files; folder pickers
   still use GPUI's generic platform dialog and validation still happens after

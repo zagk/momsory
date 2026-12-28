@@ -10538,8 +10538,11 @@ impl Render for MomsoryApp {
             MarketView::Editor => self.render_editor(window, cx).into_any_element(),
         };
         // The Player view renders its own layout tree (library / player /
-        // playlist in any preset arrangement); other views keep the single
-        // sidebar + content split.
+        // playlist in any preset arrangement); the Theme Gallery and Plugin
+        // Market keep a single sidebar + content split, but follow the
+        // layout's library placement (left/right, hidden, width) so the
+        // sidebar does not jump sides when leaving the Player view. Skin Maker
+        // is full-window and has no sidebar.
         let sidebar = if self.view == MarketView::Player
             || self.library_hidden
             || self.view == MarketView::Editor
@@ -10547,6 +10550,11 @@ impl Render for MomsoryApp {
             None
         } else {
             Some(self.render_sidebar(cx).into_any_element())
+        };
+        let (leading_sidebar, trailing_sidebar) = if self.library_on_right() {
+            (None, sidebar)
+        } else {
+            (sidebar, None)
         };
         v_flex()
             .size_full()
@@ -10591,7 +10599,7 @@ impl Render for MomsoryApp {
                     .flex_1()
                     .min_h(px(0.))
                     .items_start()
-                    .when_some(sidebar, |el, sidebar| el.child(sidebar))
+                    .when_some(leading_sidebar, |el, sidebar| el.child(sidebar))
                     .child(
                         v_flex()
                             .flex_1()
@@ -10622,7 +10630,8 @@ impl Render for MomsoryApp {
                                         ),
                                 )
                             }),
-                    ),
+                    )
+                    .when_some(trailing_sidebar, |el, sidebar| el.child(sidebar)),
             )
             .when(self.options_open, |el| el.child(self.render_options(cx)))
             .when(self.sidebar_resize.is_some(), |el| {
@@ -10725,10 +10734,12 @@ impl Render for MomsoryApp {
 }
 
 impl MomsoryApp {
-    /// True when the Player layout puts the library sidebar to the right of
-    /// the player/playlist column (splitter on the sidebar's left edge).
+    /// True when the layout puts the library sidebar to the right of the
+    /// content (splitter on the sidebar's left edge). Applies to the Player
+    /// layout tree and to the Theme Gallery / Plugin Market sidebar+content
+    /// split; Skin Maker is full-window and has no sidebar.
     fn library_on_right(&self) -> bool {
-        self.view == MarketView::Player && layout_library_on_right(&self.state.layout.root)
+        non_player_sidebar_on_right(self.view, &self.state.layout.root)
     }
 
     /// Current library sidebar width in px: 0 while hidden or in Skin Maker,
@@ -19052,6 +19063,14 @@ fn layout_player_full_width(node: &LayoutNode) -> bool {
     }
 }
 
+/// Sidebar placement for the views that render a sidebar + content split
+/// (Player layout tree, Theme Gallery, Plugin Market): Skin Maker is a
+/// full-window editor without a sidebar, every other view follows the layout
+/// tree's library side.
+fn non_player_sidebar_on_right(view: MarketView, root: &LayoutNode) -> bool {
+    view != MarketView::Editor && layout_library_on_right(root)
+}
+
 /// True when the library panel sits to the right of another visible panel in
 /// its row (so the splitter is on its left edge and drags invert).
 fn layout_library_on_right(node: &LayoutNode) -> bool {
@@ -19930,22 +19949,22 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::{
-        AppearanceScope, AppearanceSettings, EQ_PRESETS, PlaybackStatus, TRACK_COLOR_PRESETS,
-        absolute_rect_for, appearance_color_key, appearance_target, clamp_menu_position,
-        clamped_sidebar_width, color_token_usage_count, contains_animator, create_default_element,
-        custom_track_color_luminance, cycle_name, duplicate_element, editor_parent_size,
-        element_ancestor_ids, element_color_slot_value, element_color_slots, element_type_name,
-        eq_preset_for, explorer_select_arg, find_element, find_element_mut,
+        AppearanceScope, AppearanceSettings, EQ_PRESETS, MarketView, PlaybackStatus,
+        TRACK_COLOR_PRESETS, absolute_rect_for, appearance_color_key, appearance_target,
+        clamp_menu_position, clamped_sidebar_width, color_token_usage_count, contains_animator,
+        create_default_element, custom_track_color_luminance, cycle_name, duplicate_element,
+        editor_parent_size, element_ancestor_ids, element_color_slot_value, element_color_slots,
+        element_type_name, eq_preset_for, explorer_select_arg, find_element, find_element_mut,
         flatten_editor_elements, format_appearance_size, format_control_tooltip, format_gain,
         format_param_value, group_reorder_swaps, layout_for_preset, layout_library_on_right,
         layout_player_full_width, layout_preset_label, move_element_in_z, next_color_token_name,
-        normalize_element_color, normalize_hex_input, palette_fallbacks, palette_mono_font,
-        palette_ui_font, parse_css_color, remove_element, rename_color_token_refs, rename_element,
-        rename_resource_refs, reorder_folder_order, reorder_path_order, replacement_asset_src,
-        resource_key_slug, resource_usage_count, scale_skin_preview, selected_root_ids,
-        set_element_color_slot, tray_tooltip_text, unique_element_id, unique_resource_key,
-        unique_skin_copy_id, unique_skin_copy_name, valid_element_id, valid_skin_asset_path,
-        valid_skin_color,
+        non_player_sidebar_on_right, normalize_element_color, normalize_hex_input,
+        palette_fallbacks, palette_mono_font, palette_ui_font, parse_css_color, remove_element,
+        rename_color_token_refs, rename_element, rename_resource_refs, reorder_folder_order,
+        reorder_path_order, replacement_asset_src, resource_key_slug, resource_usage_count,
+        scale_skin_preview, selected_root_ids, set_element_color_slot, tray_tooltip_text,
+        unique_element_id, unique_resource_key, unique_skin_copy_id, unique_skin_copy_name,
+        valid_element_id, valid_skin_asset_path, valid_skin_color,
     };
     use skin_core::{Element, Skin as SkinModel};
 
@@ -21308,6 +21327,45 @@ mod tests {
         // Library on the right: dragging the left-edge splitter left widens it.
         assert_eq!(clamped_sidebar_width(310.0, 900.0, 840.0, -1.0), 370.0);
         assert_eq!(clamped_sidebar_width(310.0, 900.0, 990.0, -1.0), 220.0);
+    }
+
+    #[test]
+    fn non_player_views_follow_layout_library_side_without_editor_sidebar() {
+        let mut layout =
+            app_core::LayoutConfig::default_layout(app_core::DEFAULT_LIBRARY_WIDTH, false, false);
+        let rightward = [
+            "player-top-library-right",
+            "player-bottom-library-right",
+            "library-right",
+        ];
+        for preset in [
+            "default",
+            "player-top",
+            "player-top-library-right",
+            "player-bottom",
+            "player-bottom-library-right",
+            "library-right",
+        ] {
+            layout = layout_for_preset(preset, &layout);
+            let right = rightward.contains(&preset);
+            assert_eq!(
+                non_player_sidebar_on_right(MarketView::Player, &layout.root),
+                right
+            );
+            assert_eq!(
+                non_player_sidebar_on_right(MarketView::Themes, &layout.root),
+                right
+            );
+            assert_eq!(
+                non_player_sidebar_on_right(MarketView::Plugins, &layout.root),
+                right
+            );
+            // Skin Maker never shows the sidebar, whichever preset is active.
+            assert!(!non_player_sidebar_on_right(
+                MarketView::Editor,
+                &layout.root
+            ));
+        }
     }
 
     #[test]
