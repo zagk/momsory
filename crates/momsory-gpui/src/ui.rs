@@ -618,8 +618,10 @@ pub struct MomsoryApp {
     vu_menu: Option<VuMenuState>,
     /// Library sidebar splitter drag; on release persists `library_width`.
     sidebar_resize: Option<SidebarResize>,
-    /// Popover opened by the `ui.openLayout` skin action.
+    /// Popover opened by the `ui.openLayout` skin action (`layout_menu_anchor`
+    /// stores the clicked button position; `None` falls back to top-right).
     layout_menu_open: bool,
+    layout_menu_anchor: Option<(f32, f32)>,
     knob_wheel_accum: f32,
     vu_shown: [f32; 2],
     vu_peak: [f32; 2],
@@ -1236,6 +1238,7 @@ impl MomsoryApp {
             vu_menu: None,
             sidebar_resize: None,
             layout_menu_open: false,
+            layout_menu_anchor: None,
             knob_wheel_accum: 0.0,
             vu_shown: [0.0; 2],
             vu_peak: [0.0; 2],
@@ -9300,7 +9303,13 @@ impl MomsoryApp {
     }
 
     /// Runs a declarative skin button action against the real `AppCore`.
-    fn handle_skin_action(&mut self, action: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn handle_skin_action(
+        &mut self,
+        action: &str,
+        pointer: Option<(f32, f32)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match action {
             "player.togglePlay" => self.toggle_play(window, cx),
             "player.play" => {
@@ -9374,7 +9383,13 @@ impl MomsoryApp {
             }
             "ui.openOptions" => self.open_options(window, cx),
             "ui.openLayout" => {
-                self.layout_menu_open = !self.layout_menu_open;
+                if self.layout_menu_open {
+                    self.layout_menu_open = false;
+                    self.layout_menu_anchor = None;
+                } else {
+                    self.layout_menu_open = true;
+                    self.layout_menu_anchor = pointer;
+                }
                 self.vu_menu = None;
                 self.track_menu = None;
                 cx.notify();
@@ -9587,9 +9602,14 @@ impl MomsoryApp {
                     .when(active, |el| el.bg(c(p.accent).opacity(0.22)))
                     .when(disabled, |el| el.opacity(0.32))
                     .when(!disabled, |el| el.hover(|style| style.opacity(0.82)))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         if click_enabled {
-                            this.handle_skin_action(&action, window, cx);
+                            this.handle_skin_action(
+                                &action,
+                                click_event_position(event),
+                                window,
+                                cx,
+                            );
                         }
                     }));
                 if let Some(image) = image {
@@ -10752,6 +10772,22 @@ impl MomsoryApp {
         cx.notify();
     }
 
+    /// Double-click on the sidebar splitter restores the 310 px default width
+    /// (persisted through `AppCore::set_library_width`).
+    fn reset_sidebar_width(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_resize = None;
+        match self.core.set_library_width(app_core::DEFAULT_LIBRARY_WIDTH) {
+            Ok(()) => {
+                self.state = self.core.state();
+                self.notice = Some("라이브러리 너비 초기화: 310px".to_string());
+            }
+            Err(error) => {
+                self.notice = Some(format!("라이브러리 너비 초기화 실패: {error}"));
+            }
+        }
+        cx.notify();
+    }
+
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + 'static {
         let p = *self.palette();
         let groups = self.folder_groups();
@@ -11037,7 +11073,11 @@ impl MomsoryApp {
                         MouseButton::Left,
                         cx.listener(|this, event: &MouseDownEvent, _window, cx| {
                             cx.stop_propagation();
-                            this.start_sidebar_resize(event.position.x.as_f32(), cx);
+                            if event.click_count >= 2 {
+                                this.reset_sidebar_width(cx);
+                            } else {
+                                this.start_sidebar_resize(event.position.x.as_f32(), cx);
+                            }
                         }),
                     ),
             )
@@ -12410,6 +12450,7 @@ impl MomsoryApp {
                 self.library_hidden = self.state.layout.panel_hidden(PanelId::Library);
                 self.playlist_hidden = self.state.layout.panel_hidden(PanelId::Playlist);
                 self.layout_menu_open = false;
+                self.layout_menu_anchor = None;
                 self.sidebar_resize = None;
                 self.notice = Some(format!("화면 레이아웃: {label}"));
             }
@@ -12428,6 +12469,7 @@ impl MomsoryApp {
                 self.library_hidden = false;
                 self.playlist_hidden = false;
                 self.layout_menu_open = false;
+                self.layout_menu_anchor = None;
                 self.sidebar_resize = None;
                 self.notice = Some("화면 레이아웃 초기화".to_string());
             }
@@ -12446,9 +12488,15 @@ impl MomsoryApp {
         let viewport = window.viewport_size();
         let current_preset = self.state.layout.preset.clone();
         let menu_height = 46.0 + LAYOUT_PRESET_INFO.len() as f32 * 48.0 + 46.0 + 12.0;
+        // Anchored like the web LayoutMenu: to the left of the clicked button
+        // and just below it (clamped to the viewport); keyboard/unknown falls
+        // back to the top-right corner under the titlebar.
+        let (anchor_x, anchor_y) = self
+            .layout_menu_anchor
+            .unwrap_or((viewport.width.as_f32() - 16.0, 38.0));
         let (mx, my) = clamp_menu_position(
-            viewport.width.as_f32() - 284.0,
-            44.0,
+            anchor_x - 268.0,
+            anchor_y + 6.0,
             268.0,
             menu_height,
             viewport.width.as_f32(),
@@ -12508,6 +12556,7 @@ impl MomsoryApp {
             .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _window, cx| {
                 if this.layout_menu_open {
                     this.layout_menu_open = false;
+                    this.layout_menu_anchor = None;
                     cx.notify();
                 }
             }))
@@ -18994,6 +19043,16 @@ fn clamped_sidebar_width(start_width: f32, start_x: f32, mouse_x: f32, sign: f32
     (start_width + sign * (mouse_x - start_x))
         .round()
         .clamp(app_core::MIN_LIBRARY_WIDTH, app_core::MAX_LIBRARY_WIDTH)
+}
+
+/// Pointer position of a mouse click (None for keyboard/touch activation).
+fn click_event_position(event: &ClickEvent) -> Option<(f32, f32)> {
+    match event {
+        ClickEvent::Mouse(click) => {
+            Some((click.up.position.x.as_f32(), click.up.position.y.as_f32()))
+        }
+        _ => None,
+    }
 }
 
 fn clamp_menu_position(
