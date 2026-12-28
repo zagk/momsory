@@ -632,6 +632,10 @@ pub struct MomsoryApp {
     editor_resource_name_input: Entity<InputState>,
     editor_element_color_input: Entity<InputState>,
     editor_resource_src_input: Entity<InputState>,
+    /// Template name for "save selected container as custom template".
+    editor_template_name_input: Entity<InputState>,
+    /// First click on a custom template's delete button arms it; second deletes.
+    editor_template_confirm: Option<String>,
     editor_syncing_inputs: bool,
     editor_canvas_drag: Option<EditorCanvasDrag>,
     editor_pan_drag: Option<EditorPanDrag>,
@@ -1009,6 +1013,17 @@ impl MomsoryApp {
                 }
             },
         ));
+        let editor_template_name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("템플릿 이름"));
+        subscriptions.push(cx.subscribe_in(
+            &editor_template_name_input,
+            window,
+            |this: &mut Self, _input, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.editor_save_template(window, cx);
+                }
+            },
+        ));
         let theme_mix_color_input = cx.new(|cx| InputState::new(window, cx).placeholder("#rrggbb"));
         subscriptions.push(cx.subscribe_in(
             &theme_mix_color_input,
@@ -1256,6 +1271,8 @@ impl MomsoryApp {
             editor_resource_name_input,
             editor_element_color_input,
             editor_resource_src_input,
+            editor_template_name_input,
+            editor_template_confirm: None,
             knob_focus,
             root_focus,
             watcher,
@@ -4989,6 +5006,133 @@ impl MomsoryApp {
         cx.notify();
     }
 
+    /// Saves the selected `Container` element as a user template
+    /// (`AppCore::save_custom_template`, persisted in `customTemplates`).
+    fn editor_save_template(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self
+            .editor_template_name_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let Some(editor) = self.editor.as_ref() else {
+            return;
+        };
+        let outcome = (|| -> Result<Vec<app_core::CustomTemplate>, String> {
+            let Some(selected_id) = editor.selected_id.as_ref() else {
+                return Err("컨테이너(Container) 요소만 템플릿으로 저장할 수 있습니다".to_string());
+            };
+            let Some(element) = find_element(&editor.draft.elements, selected_id) else {
+                return Err("컨테이너(Container) 요소만 템플릿으로 저장할 수 있습니다".to_string());
+            };
+            if !matches!(element, Element::Container(_)) {
+                return Err("컨테이너(Container) 요소만 템플릿으로 저장할 수 있습니다".to_string());
+            }
+            let value = serde_json::to_value(element).map_err(|error| error.to_string())?;
+            self.core.save_custom_template(&name, &value)
+        })();
+        match outcome {
+            Ok(list) => {
+                self.state.custom_templates = list;
+                self.editor_template_confirm = None;
+                if let Some(editor) = self.editor.as_mut() {
+                    editor.error = None;
+                }
+                self.notice = Some(format!(
+                    "사용자 템플릿 '{name}' 저장됨 — 템플릿 목록에서 다른 컨테이너에 삽입할 수 있습니다"
+                ));
+                self.editor_template_name_input
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+            }
+            Err(error) => {
+                if let Some(editor) = self.editor.as_mut() {
+                    editor.error = Some(error.clone());
+                }
+                self.notice = Some(error);
+            }
+        }
+        self.sync_editor_inputs(window, cx);
+        cx.notify();
+    }
+
+    /// Inserts a saved custom template (fresh ids, remapped theme tokens,
+    /// centered in the selected container / its parent / the root and scaled
+    /// down when the parent is smaller) as one undoable edit.
+    fn editor_insert_template(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(template) = self
+            .state
+            .custom_templates
+            .iter()
+            .find(|item| item.name == name)
+            .cloned()
+        else {
+            self.notice = Some(format!("사용자 템플릿을 찾을 수 없습니다: {name}"));
+            cx.notify();
+            return;
+        };
+        if self.editor.is_none() {
+            return;
+        }
+        self.editor_push_undo();
+        let selected = self
+            .editor
+            .as_ref()
+            .and_then(|editor| editor.selected_id.clone());
+        let mut inserted = None;
+        let mut failure = None;
+        if let Some(editor) = self.editor.as_mut() {
+            match insert_custom_template(&mut editor.draft, &template, selected.as_deref()) {
+                Ok(new_id) => {
+                    editor.selected_id = Some(new_id.clone());
+                    editor.multi_selected.clear();
+                    editor.multi_selected.insert(new_id.clone());
+                    editor.selected_slot =
+                        find_element(&editor.draft.elements, &new_id).and_then(|element| {
+                            element_color_slots(element)
+                                .first()
+                                .map(|slot| slot.id.to_string())
+                        });
+                    editor.error = None;
+                    inserted = Some(new_id);
+                }
+                Err(error) => {
+                    editor.undo.pop();
+                    editor.error = Some(error.clone());
+                    failure = Some(error);
+                }
+            }
+        }
+        if let Some(new_id) = inserted {
+            self.notice = Some(format!("템플릿 삽입: {name} → {new_id}"));
+        } else if let Some(error) = failure {
+            self.notice = Some(error);
+        }
+        self.sync_editor_inputs(window, cx);
+        cx.notify();
+    }
+
+    /// Two-step delete of a user template (`AppCore::delete_custom_template`):
+    /// the first click arms the button, the second removes the template.
+    fn editor_delete_template(&mut self, name: &str, cx: &mut Context<Self>) {
+        if self.editor_template_confirm.as_deref() != Some(name) {
+            self.editor_template_confirm = Some(name.to_string());
+            self.notice = Some(format!(
+                "템플릿 삭제 확인: '{name}' — 삭제 버튼을 한 번 더 클릭하세요"
+            ));
+            cx.notify();
+            return;
+        }
+        self.editor_template_confirm = None;
+        match self.core.delete_custom_template(name) {
+            Ok(list) => {
+                self.state.custom_templates = list;
+                self.notice = Some(format!("사용자 템플릿 삭제: {name}"));
+            }
+            Err(error) => self.notice = Some(format!("템플릿 삭제 실패: {error}")),
+        }
+        cx.notify();
+    }
+
     fn editor_add_element(&mut self, kind: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.editor.as_ref() else {
             return;
@@ -7422,6 +7566,160 @@ impl MomsoryApp {
                                                 this.editor_add_element("Button", window, cx)
                                             },
                                         ))
+                                    }),
+                            )
+                            .child(
+                                v_flex()
+                                    .gap(px(4.))
+                                    .pt(px(2.))
+                                    .child(
+                                        div()
+                                            .text_size(px(9.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(c(p.muted))
+                                            .child("템플릿 (컨테이너 저장 · 클릭해 삽입)"),
+                                    )
+                                    .child(
+                                        div()
+                                            .rounded(px(6.))
+                                            .bg(c(p.cover_bg))
+                                            .child(
+                                                Input::new(&self.editor_template_name_input)
+                                                    .cleanable(false),
+                                            ),
+                                    )
+                                    .child(self.editor_action_button_window(
+                                        "editor-template-save".to_string(),
+                                        "컨테이너를 템플릿으로 저장",
+                                        false,
+                                        cx,
+                                        |this, window, cx| this.editor_save_template(window, cx),
+                                    ))
+                                    .when(!self.state.custom_templates.is_empty(), |el| {
+                                        el.child(
+                                            div()
+                                                .id("editor-template-list")
+                                                .max_h(px(110.))
+                                                .overflow_y_scroll()
+                                                .children(
+                                                    self.state
+                                                        .custom_templates
+                                                        .iter()
+                                                        .map(|template| {
+                                                            let insert_name = template.name.clone();
+                                                            let delete_name = template.name.clone();
+                                                            let armed = self
+                                                                .editor_template_confirm
+                                                                .as_deref()
+                                                                == Some(template.name.as_str());
+                                                            h_flex()
+                                                                .gap(px(4.))
+                                                                .items_center()
+                                                                .mb(px(3.))
+                                                                .child(
+                                                                    div()
+                                                                        .id(SharedString::from(
+                                                                            format!(
+                                                                                "editor-template-insert-{}",
+                                                                                template.name
+                                                                            ),
+                                                                        ))
+                                                                        .flex_1()
+                                                                        .min_w(px(0.))
+                                                                        .px(px(6.))
+                                                                        .py(px(4.))
+                                                                        .rounded(px(5.))
+                                                                        .bg(c(p.cover_bg))
+                                                                        .border_1()
+                                                                        .border_color(c(
+                                                                            p.border_soft,
+                                                                        ))
+                                                                        .cursor_pointer()
+                                                                        .hover(|style| {
+                                                                            style.border_color(c(
+                                                                                p.accent,
+                                                                            ))
+                                                                        })
+                                                                        .on_click(cx.listener(
+                                                                            move |this,
+                                                                                  _: &ClickEvent,
+                                                                                  window,
+                                                                                  cx| {
+                                                                                this.editor_insert_template(
+                                                                                    &insert_name,
+                                                                                    window,
+                                                                                    cx,
+                                                                                );
+                                                                            },
+                                                                        ))
+                                                                        .child(
+                                                                            div()
+                                                                                .truncate()
+                                                                                .text_size(px(10.))
+                                                                                .text_color(c(p.text))
+                                                                                .child(
+                                                                                    template
+                                                                                        .name
+                                                                                        .clone(),
+                                                                                ),
+                                                                        ),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .id(SharedString::from(
+                                                                            format!(
+                                                                                "editor-template-delete-{}",
+                                                                                template.name
+                                                                            ),
+                                                                        ))
+                                                                        .flex_none()
+                                                                        .px(px(5.))
+                                                                        .py(px(4.))
+                                                                        .rounded(px(5.))
+                                                                        .bg(c(if armed {
+                                                                            p.accent_alt
+                                                                        } else {
+                                                                            p.cover_bg
+                                                                        }))
+                                                                        .border_1()
+                                                                        .border_color(c(
+                                                                            p.border_soft,
+                                                                        ))
+                                                                        .cursor_pointer()
+                                                                        .on_click(cx.listener(
+                                                                            move |this,
+                                                                                  _: &ClickEvent,
+                                                                                  _window,
+                                                                                  cx| {
+                                                                                this.editor_delete_template(
+                                                                                    &delete_name,
+                                                                                    cx,
+                                                                                );
+                                                                            },
+                                                                        ))
+                                                                        .child(
+                                                                            div()
+                                                                                .text_size(px(10.))
+                                                                                .font_weight(
+                                                                                    FontWeight::SEMIBOLD,
+                                                                                )
+                                                                                .text_color(if armed {
+                                                                                    c(p.cover_bg)
+                                                                                } else {
+                                                                                    c(p.muted)
+                                                                                })
+                                                                                .child(if armed {
+                                                                                    "확인"
+                                                                                } else {
+                                                                                    "×"
+                                                                                }),
+                                                                        ),
+                                                                )
+                                                                .into_any_element()
+                                                        })
+                                                        .collect::<Vec<_>>(),
+                                                ),
+                                        )
                                     }),
                             )
                             .child(
@@ -19334,6 +19632,150 @@ fn insert_sibling_after(elements: &mut Vec<Element>, id: &str, copy: Element) ->
     pending
 }
 
+fn parent_container_id(elements: &[Element], target: &str) -> Option<String> {
+    for element in elements {
+        if let Element::Container(container) = element {
+            if container.children.iter().any(|child| child.id() == target) {
+                return Some(container.id.clone());
+            }
+            if let Some(found) = parent_container_id(&container.children, target) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+/// Re-maps theme token references missing from the target draft to an
+/// available token (dropping the reference when the target has no tokens),
+/// mirroring the web SkinEditor's `remapTemplateTokens`.
+fn remap_template_tokens(element: &mut Element, colors: &[String], fonts: &[String]) {
+    fn pick(token: &mut Option<String>, available: &[String]) {
+        if let Some(current) = token.as_ref() {
+            if !available.iter().any(|item| item == current) {
+                *token = available.first().cloned();
+            }
+        }
+    }
+    fn slider_style(style: &mut Option<skin_core::SliderStyle>, colors: &[String]) {
+        if let Some(style) = style.as_mut() {
+            pick(&mut style.track_color, colors);
+            pick(&mut style.fill_color, colors);
+            pick(&mut style.thumb_color, colors);
+        }
+    }
+    match element {
+        Element::Image(item) => {
+            pick(&mut item.color, colors);
+            pick(&mut item.color_playing, colors);
+            pick(&mut item.color_paused, colors);
+        }
+        Element::Text(item) => {
+            if let Some(style) = item.style.as_mut() {
+                pick(&mut style.color, colors);
+                pick(&mut style.font, fonts);
+            }
+        }
+        Element::Slider(item) | Element::SeekBar(item) | Element::Knob(item) => {
+            slider_style(&mut item.style, colors);
+        }
+        Element::Spectrum(item) => {
+            if let Some(style) = item.style.as_mut() {
+                pick(&mut style.low_color, colors);
+                pick(&mut style.high_color, colors);
+            }
+        }
+        Element::VuMeter(item) => {
+            if let Some(style) = item.style.as_mut() {
+                pick(&mut style.low_color, colors);
+                pick(&mut style.mid_color, colors);
+                pick(&mut style.high_color, colors);
+                pick(&mut style.off_color, colors);
+                pick(&mut style.peak_color, colors);
+            }
+        }
+        Element::Container(item) => {
+            for child in &mut item.children {
+                remap_template_tokens(child, colors, fonts);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Inserts a saved custom template container into the selected container, its
+/// parent container or the root list: fresh unique ids for the whole subtree,
+/// token references remapped to the draft's theme, centered in the parent and
+/// scaled down proportionally when the parent is smaller than the template.
+/// Returns the new root element id.
+fn insert_custom_template(
+    draft: &mut SkinModel,
+    template: &app_core::CustomTemplate,
+    selected_id: Option<&str>,
+) -> Result<String, String> {
+    let mut element: Element = serde_json::from_value(template.element.clone())
+        .map_err(|error| format!("사용자 템플릿이 컨테이너(Container)가 아닙니다: {error}"))?;
+    let Element::Container(root) = element else {
+        return Err("사용자 템플릿이 컨테이너(Container)가 아닙니다".to_string());
+    };
+    let mut used = Vec::new();
+    collect_element_ids(&draft.elements, &mut used);
+    let new_id = next_copy_id(&used, &root.id);
+    used.push(new_id.clone());
+    element = Element::Container(root);
+    set_element_id(&mut element, new_id.clone());
+    refresh_subtree_ids(&mut element, &mut used);
+    let colors: Vec<String> = draft.theme.colors.keys().cloned().collect();
+    let fonts: Vec<String> = draft.theme.fonts.keys().cloned().collect();
+    remap_template_tokens(&mut element, &colors, &fonts);
+    let Element::Container(mut root) = element else {
+        unreachable!("template root stays a container");
+    };
+    let target_parent = selected_id.and_then(|id| match find_element(&draft.elements, id) {
+        Some(Element::Container(_)) => Some(id.to_string()),
+        _ => parent_container_id(&draft.elements, id),
+    });
+    let (parent_w, parent_h) = target_parent
+        .as_deref()
+        .and_then(|id| match find_element(&draft.elements, id) {
+            Some(Element::Container(container)) => Some((container.rect[2], container.rect[3])),
+            _ => None,
+        })
+        .unwrap_or((draft.size.width, draft.size.height));
+    let built_w = root.rect[2].max(1.0);
+    let built_h = root.rect[3].max(1.0);
+    let target_w = built_w.min(parent_w).max(8.0);
+    let target_h = built_h.min(parent_h).max(8.0);
+    if target_w < built_w || target_h < built_h {
+        let zoom = (target_w / built_w)
+            .min(target_h / built_h)
+            .clamp(0.05, 1.0);
+        let mut scaled = Element::Container(root);
+        scale_element_for_preview(&mut scaled, zoom, &draft.theme.fonts);
+        let Element::Container(updated) = scaled else {
+            unreachable!("scaled template stays a container");
+        };
+        root = updated;
+    }
+    let x = ((parent_w - target_w) / 2.0)
+        .round()
+        .clamp(0.0, (parent_w - target_w).max(0.0));
+    let y = ((parent_h - target_h) / 2.0)
+        .round()
+        .clamp(0.0, (parent_h - target_h).max(0.0));
+    root.rect = [x, y, target_w.round(), target_h.round()];
+    let element = Element::Container(root);
+    if let Some(parent_id) = target_parent {
+        if let Some(Element::Container(parent)) = find_element_mut(&mut draft.elements, &parent_id)
+        {
+            parent.children.push(element);
+            return Ok(new_id);
+        }
+    }
+    draft.elements.push(element);
+    Ok(new_id)
+}
+
 /// Clones an element (with its subtree for containers) into the same parent
 /// right after the original, giving every copy a fresh unique id, nudging it
 /// +8/+8 px inside the parent and returning the new root id.
@@ -20866,11 +21308,11 @@ mod tests {
     use super::{
         AppearanceScope, AppearanceSettings, EQ_PRESETS, GlobalShortcut, MarketView,
         PlaybackStatus, TRACK_COLOR_PRESETS, absolute_rect_for, appearance_color_key,
-        appearance_target, clamp_menu_position, clamped_sidebar_width, color_token_usage_count,
-        contains_animator, cover_finder_menu_label, create_default_element,
-        custom_track_color_luminance, cycle_name, duplicate_element, editor_parent_size,
-        element_ancestor_ids, element_color_slot_value, element_color_slots, element_type_name,
-        eq_preset_for, explorer_select_arg, find_element, find_element_mut,
+        appearance_target, clamp_menu_position, clamped_sidebar_width, collect_element_ids,
+        color_token_usage_count, contains_animator, cover_finder_menu_label,
+        create_default_element, custom_track_color_luminance, cycle_name, duplicate_element,
+        editor_parent_size, element_ancestor_ids, element_color_slot_value, element_color_slots,
+        element_type_name, eq_preset_for, explorer_select_arg, find_element, find_element_mut,
         flatten_editor_elements, format_appearance_size, format_control_tooltip, format_gain,
         format_param_value, global_shortcut_for, group_reorder_swaps, layout_for_preset,
         layout_library_on_right, layout_player_full_width, layout_preset_label, move_element_in_z,
@@ -21020,6 +21462,117 @@ mod tests {
             }"#,
         )
         .expect("sample skin")
+    }
+
+    #[test]
+    fn custom_template_insert_gets_fresh_ids_remapped_tokens_and_centered_rect() {
+        let template = app_core::CustomTemplate {
+            name: "card".to_string(),
+            element: serde_json::json!({
+                "type": "Container",
+                "id": "card",
+                "rect": [0, 0, 120, 60],
+                "children": [
+                    { "type": "Image", "id": "bg", "rect": [0, 0, 120, 60], "color": "missingColor" },
+                    {
+                        "type": "Text",
+                        "id": "title",
+                        "rect": [4, 4, 100, 20],
+                        "fallback": "x",
+                        "style": { "color": "missingColor", "font": "missingFont" }
+                    },
+                    {
+                        "type": "Text",
+                        "id": "keep",
+                        "rect": [4, 30, 100, 20],
+                        "style": { "color": "panel", "font": "body" }
+                    }
+                ]
+            }),
+        };
+        let mut skin = sample_skin();
+        skin.theme
+            .colors
+            .insert("panel".to_string(), "#112233".to_string());
+        skin.theme
+            .fonts
+            .insert("body".to_string(), "12px Inter".to_string());
+        // Selected container (`box`, 100×50) is smaller than the 120×60
+        // template: inserted inside it, scaled to fit and centered, with fresh
+        // ids and missing color/font tokens remapped to the draft's tokens.
+        let new_id = super::insert_custom_template(&mut skin, &template, Some("box"))
+            .expect("insert into selected container");
+        assert_eq!(new_id, "card-copy-1");
+        let Some(Element::Container(box_element)) = find_element(&skin.elements, "box") else {
+            panic!("box container missing");
+        };
+        assert_eq!(box_element.children.len(), 2);
+        let inserted = box_element.children.last().expect("inserted container");
+        assert_eq!(inserted.id(), "card-copy-1");
+        let Element::Container(card) = inserted else {
+            panic!("expected inserted container");
+        };
+        assert_eq!(card.rect, [0.0, 0.0, 100.0, 50.0]);
+        assert_eq!(card.children.len(), 3);
+        let mut ids = Vec::new();
+        collect_element_ids(&skin.elements, &mut ids);
+        let unique: std::collections::BTreeSet<&String> = ids.iter().collect();
+        assert_eq!(
+            unique.len(),
+            ids.len(),
+            "duplicate ids after insert: {ids:?}"
+        );
+        assert_eq!(card.children[0].id(), "bg-copy-1");
+        assert!(matches!(
+            &card.children[0],
+            Element::Image(image) if image.color.as_deref() == Some("panel")
+        ));
+        assert!(matches!(
+            &card.children[1],
+            Element::Text(text)
+                if text.style.as_ref().is_some_and(|style| {
+                    style.color.as_deref() == Some("panel")
+                        && style.font.as_deref() == Some("body")
+                })
+        ));
+        // Existing tokens in the draft stay untouched.
+        assert!(matches!(
+            &card.children[2],
+            Element::Text(text)
+                if text.style.as_ref().is_some_and(|style| {
+                    style.color.as_deref() == Some("panel")
+                        && style.font.as_deref() == Some("body")
+                })
+        ));
+
+        // No selection: inserted in the root list at built size, centered in
+        // the 200×100 skin with another fresh id.
+        let second_id =
+            super::insert_custom_template(&mut skin, &template, None).expect("insert into root");
+        assert_eq!(second_id, "card-copy-2");
+        let Some(Element::Container(second)) = find_element(&skin.elements, &second_id) else {
+            panic!("second template missing");
+        };
+        assert_eq!(second.rect, [40.0, 20.0, 120.0, 60.0]);
+
+        // A draft without any theme tokens drops missing color/font references.
+        let mut plain = sample_skin();
+        let plain_id =
+            super::insert_custom_template(&mut plain, &template, None).expect("plain insert");
+        let Some(Element::Container(card)) = find_element(&plain.elements, &plain_id) else {
+            panic!("plain template missing");
+        };
+        assert!(matches!(
+            &card.children[0],
+            Element::Image(image) if image.color.is_none()
+        ));
+        assert!(matches!(
+            &card.children[1],
+            Element::Text(text)
+                if text.style.as_ref().is_some_and(|style| {
+                    style.color.is_none() && style.font.is_none()
+                })
+        ));
     }
 
     #[test]

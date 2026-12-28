@@ -1251,6 +1251,27 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
       Invalid/empty/missing files show the same
       error handling as replace. Saving writes every resource asset (including
       newly added ones) into the user skin folder
+    - **사용자 컨테이너 템플릿** (`AppCore::save_custom_template` /
+      `delete_custom_template`, persisted in settings `customTemplates`):
+      `템플릿 이름` input + `컨테이너를 템플릿으로 저장` (Enter also applies)
+      stores the selected `Container` element as normalized JSON (only a
+      Container is accepted; other selections show
+      `컨테이너(Container) 요소만 템플릿으로 저장할 수 있습니다`). The list below
+      shows saved templates; clicking a row inserts it into the selected
+      container, its parent container or the root, centered in the parent and
+      scaled down proportionally when the parent is smaller than the template,
+      with fresh unique ids for the whole subtree, missing color/font token
+      references remapped to the draft's first token (dropped when the draft
+      has none) and one undo step (notice `템플릿 삽입: name → id`). The `×`
+      button is a two-step delete (`확인` on the first click, notice
+      `템플릿 삭제 확인: 'name' — 삭제 버튼을 한 번 더 클릭하세요`; second
+      click deletes and shows `사용자 템플릿 삭제: name`). GUI verified: saving
+      a Box showed the non-Container error for a selected Button, saved
+      `card1` to `settings.json`, inserted it into the selected container as
+      `container-1-copy-1` (rect `[0,0,200,90]` inside the 200×90 parent,
+      notice + selected element), armed and confirmed deletion (`customTemplates`
+      empty); unit test covers fresh ids, token remapping/dropping, parent
+      clamping/scaling and root centering
     - **"복사본으로 저장"** validates the draft with `skin_core`, writes it to
       `<config dir>/skins/<id>/` via `AppCore::save_user_skin` (new id/name or
       the edited name/id, e.g. `my-test-skin` / `My Test Skin`), activates it
