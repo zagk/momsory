@@ -13488,15 +13488,70 @@ impl MomsoryApp {
         cx.notify();
     }
 
+    /// `album-cover-finder` action plugin: builds the query from the core,
+    /// downloads artwork off the UI thread (`cover_finder::fetch_cover`), then
+    /// applies it on the UI thread (writes `cover.jpg` or a dated cover into
+    /// the track folder, refreshes covers/state and shows a notice).
+    fn find_cover_for_track(&mut self, track_id: &str, cx: &mut Context<Self>) {
+        self.track_menu = None;
+        let query = match self.core.cover_query_for_track(track_id) {
+            Ok(query) => query,
+            Err(error) => {
+                self.notice = Some(format!("커버 찾기 실패: {error}"));
+                cx.notify();
+                return;
+            }
+        };
+        self.notice = Some(format!("앨범 커버 검색 중: {}…", query.title));
+        let fetch_query = query.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { app_core::cover_finder::fetch_cover(&fetch_query) });
+        cx.spawn(async move |this, cx| {
+            let outcome = task.await;
+            let _ = this.update(cx, |app, cx| app.finish_cover_finder(&query, outcome, cx));
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn finish_cover_finder(
+        &mut self,
+        query: &app_core::CoverQuery,
+        outcome: Result<app_core::DownloadedCover, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let result =
+            outcome.and_then(|downloaded| self.core.apply_downloaded_cover(query, downloaded));
+        match result {
+            Ok(result) => {
+                self.state = self.core.state();
+                self.ensure_library_covers();
+                self.notice = Some(format!(
+                    "앨범 커버 찾음: {} · {} ({}) — {}곡 커버 갱신",
+                    result.matched_artist,
+                    result.matched_album,
+                    result.provider,
+                    result.updated_tracks
+                ));
+            }
+            Err(error) => {
+                self.notice = Some(format!("커버 찾기 실패: {error}"));
+            }
+        }
+        cx.notify();
+    }
+
     fn track_menu_action(
         &self,
         id: &'static str,
-        label: &'static str,
+        label: impl Into<SharedString>,
         destructive: bool,
         cx: &mut Context<Self>,
         action: impl Fn(&mut MomsoryApp, &mut Window, &mut Context<Self>) + 'static,
     ) -> AnyElement {
         let p = *self.palette();
+        let label = label.into();
         h_flex()
             .id(SharedString::from(id.to_string()))
             .w_full()
@@ -13677,11 +13732,15 @@ impl MomsoryApp {
         };
         let current = self.state.track_colors.get(&menu.track_id).cloned();
         let viewport = window.viewport_size();
-        let menu_height = if menu.source == TrackMenuSource::Queue {
+        let cover_label = cover_finder_menu_label(&self.state.plugins);
+        let mut menu_height = if menu.source == TrackMenuSource::Queue {
             292.0
         } else {
             258.0
         };
+        if cover_label.is_some() {
+            menu_height += 38.0;
+        }
         let (mx, my) = clamp_menu_position(
             menu.x,
             menu.y,
@@ -13749,6 +13808,7 @@ impl MomsoryApp {
         let reveal_path = menu.path.clone();
         let delete_title = menu.title.clone();
         let delete_index = menu.queue_index;
+        let cover_track_id = menu.track_id.clone();
         v_flex()
             .id("track-menu")
             .absolute()
@@ -13853,6 +13913,15 @@ impl MomsoryApp {
                 cx,
                 move |this, _window, cx| this.reveal_track_in_explorer(&reveal_path, cx),
             ))
+            .when_some(cover_label, |el, label| {
+                el.child(self.track_menu_action(
+                    "track-menu-cover-finder",
+                    label,
+                    false,
+                    cx,
+                    move |this, _window, cx| this.find_cover_for_track(&cover_track_id, cx),
+                ))
+            })
             .when(delete_index.is_some(), |el| {
                 el.child(self.track_menu_action(
                     "track-menu-delete",
@@ -20093,6 +20162,24 @@ fn global_shortcut_for(
     None
 }
 
+/// Menu label of the enabled `action` plugin providing album-cover lookup
+/// (`action == "cover-finder"`), or `None` when no such plugin is enabled.
+fn cover_finder_menu_label(plugins: &[PluginInfo]) -> Option<String> {
+    plugins
+        .iter()
+        .find(|plugin| {
+            plugin.kind == "action"
+                && plugin.action.as_deref() == Some("cover-finder")
+                && plugin.enabled
+        })
+        .map(|plugin| {
+            plugin
+                .menu_label
+                .clone()
+                .unwrap_or_else(|| plugin.name.clone())
+        })
+}
+
 /// Sources handed to the folder watcher: the configured library sources while
 /// `watchFolders` is enabled, otherwise none.
 fn watch_sources(watch_folders: bool, sources: &[String]) -> Vec<String> {
@@ -20182,15 +20269,16 @@ mod tests {
         AppearanceScope, AppearanceSettings, EQ_PRESETS, GlobalShortcut, MarketView,
         PlaybackStatus, TRACK_COLOR_PRESETS, absolute_rect_for, appearance_color_key,
         appearance_target, clamp_menu_position, clamped_sidebar_width, color_token_usage_count,
-        contains_animator, create_default_element, custom_track_color_luminance, cycle_name,
-        duplicate_element, editor_parent_size, element_ancestor_ids, element_color_slot_value,
-        element_color_slots, element_type_name, eq_preset_for, explorer_select_arg, find_element,
-        find_element_mut, flatten_editor_elements, format_appearance_size, format_control_tooltip,
-        format_gain, format_param_value, global_shortcut_for, group_reorder_swaps,
-        layout_for_preset, layout_library_on_right, layout_player_full_width, layout_preset_label,
-        move_element_in_z, next_color_token_name, non_player_sidebar_on_right,
-        normalize_element_color, normalize_hex_input, palette_fallbacks, palette_mono_font,
-        palette_ui_font, parse_css_color, remove_element, rename_color_token_refs, rename_element,
+        contains_animator, cover_finder_menu_label, create_default_element,
+        custom_track_color_luminance, cycle_name, duplicate_element, editor_parent_size,
+        element_ancestor_ids, element_color_slot_value, element_color_slots, element_type_name,
+        eq_preset_for, explorer_select_arg, find_element, find_element_mut,
+        flatten_editor_elements, format_appearance_size, format_control_tooltip, format_gain,
+        format_param_value, global_shortcut_for, group_reorder_swaps, layout_for_preset,
+        layout_library_on_right, layout_player_full_width, layout_preset_label, move_element_in_z,
+        next_color_token_name, non_player_sidebar_on_right, normalize_element_color,
+        normalize_hex_input, palette_fallbacks, palette_mono_font, palette_ui_font,
+        parse_css_color, remove_element, rename_color_token_refs, rename_element,
         rename_resource_refs, reorder_folder_order, reorder_path_order, replacement_asset_src,
         resource_key_slug, resource_usage_count, scale_skin_preview, selected_root_ids,
         set_element_color_slot, tray_tooltip_text, unique_element_id, unique_resource_key,
@@ -21657,6 +21745,79 @@ mod tests {
         );
         assert_eq!(
             global_shortcut_for("w", &modifiers(true, false, false, false), false),
+            None
+        );
+    }
+
+    #[test]
+    fn cover_finder_menu_label_follows_only_the_enabled_cover_finder_plugin() {
+        let plugin =
+            |id: &str, kind: &str, action: Option<&str>, menu: Option<&str>, enabled: bool| {
+                super::PluginInfo {
+                    id: id.to_string(),
+                    name: format!("{id} name"),
+                    version: "0.1.0".to_string(),
+                    author: None,
+                    description: None,
+                    kind: kind.to_string(),
+                    action: action.map(str::to_string),
+                    menu_label: menu.map(str::to_string),
+                    built_in: true,
+                    enabled,
+                    params: Vec::new(),
+                }
+            };
+        // Disabled cover-finder: no menu entry.
+        assert_eq!(
+            cover_finder_menu_label(&[plugin(
+                "album-cover-finder",
+                "action",
+                Some("cover-finder"),
+                Some("커버 찾기"),
+                false
+            )]),
+            None
+        );
+        // Enabled cover-finder uses menuLabel (or the plugin name when absent).
+        assert_eq!(
+            cover_finder_menu_label(&[plugin(
+                "album-cover-finder",
+                "action",
+                Some("cover-finder"),
+                Some("커버 찾기"),
+                true
+            )]),
+            Some("커버 찾기".to_string())
+        );
+        assert_eq!(
+            cover_finder_menu_label(&[plugin(
+                "album-cover-finder",
+                "action",
+                Some("cover-finder"),
+                None,
+                true
+            )]),
+            Some("album-cover-finder name".to_string())
+        );
+        // Other actions / kinds never expose the entry.
+        assert_eq!(
+            cover_finder_menu_label(&[plugin(
+                "other-action",
+                "action",
+                Some("other"),
+                Some("다른 작업"),
+                true
+            )]),
+            None
+        );
+        assert_eq!(
+            cover_finder_menu_label(&[plugin(
+                "visualizer",
+                "visualizer",
+                Some("cover-finder"),
+                Some("커버 찾기"),
+                true
+            )]),
             None
         );
     }

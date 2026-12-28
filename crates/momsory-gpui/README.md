@@ -224,6 +224,23 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     > 0.42) automatically switch the row text to dark ink
   - **▶ 재생** (library path or queue index) and **폴더에서 보기**
     (`explorer /select,"<path>"` via `raw_arg`)
+  - **커버 찾기** (`album-cover-finder` action plugin): when the built-in
+    `album-cover-finder` plugin is enabled (Plugin Market `사용`,
+    `actionPluginsEnabled`) the menu shows its `menuLabel` (`커버 찾기`).
+    Clicking closes the menu, builds the `CoverQuery` with
+    `AppCore::cover_query_for_track`, runs `app_core::cover_finder::fetch_cover`
+    on GPUI's background executor (iTunes Search API, off the UI thread), then
+    applies the download on the UI thread with
+    `AppCore::apply_downloaded_cover` (writes `cover.jpg` or a dated
+    `cover-YYYY-MM-DD-N` into the track folder, refreshes covers/state) and
+    shows `앨범 커버 찾음: artist · album (iTunes) — N곡 커버 갱신` (or
+    `커버 찾기 실패: …`). `cover_finder_menu_label` matches only an enabled
+    `action` plugin with `action == "cover-finder"` (menuLabel, falling back to
+    the plugin name). Verified in the GUI with a `Come Together.wav` fixture:
+    enabling `앨범 커버 찾기` in the Plugin Market and clicking `커버 찾기`
+    downloaded `cover.jpg` into the fixture folder and showed `앨범 커버 찾음:
+    The Beatles · Abbey Road (Remastered) (iTunes) — 1곡 커버 갱신`. Unit test
+    covers the label lookup (disabled / other actions / other kinds ignored).
   - **재생목록에서 삭제** (queue rows only)
 - **Delete confirmation**: while the `삭제 전 확인` option is on
   (`confirm_delete`, default on) removing a queue track/folder from `✕` or the
