@@ -1197,6 +1197,29 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
       undo restored the root placement (X/Y 24/24). Unit test covers target
       listing/depth labels/self-subtree exclusion, absolute-position keeping,
       clamping/shrinking, container child re-clamp and invalid targets
+    - **드래그로 컨테이너에 놓기** (Tauri `findDropTarget` / `dropTargetId`):
+      while dragging a single element on the canvas, the pointer is converted
+      to skin coordinates (canvas bounds recorded from `on_children_prepainted`
+      in window space, divided by the zoom) and hit-tested against every other
+      container: the deepest container under the pointer wins, same-depth ties
+      prefer the smaller area, the dragged element's own subtree is excluded,
+      and hitting its current parent or empty root space yields no target. A
+      hovered target shows the accent chip `놓으면 '<id>' 컨테이너로 이동` on the
+      canvas and highlights the target row in the layer list; releasing the
+      drag reparents through `move_element_to_parent` (absolute position kept,
+      clamped into the new parent, moved container children re-clamped) without
+      pushing another undo snapshot, so one Undo restores the original parent
+      and rect (matching Tauri's drag gesture history). Multi-element drags
+      never reparent. GUI verified on Modern: added a Box (`container-1`,
+      [16,16,200,90]), selected the root `title` Text (159/65/362/31) and
+      dragged it from canvas (650,225) to (300,200) inside `container-1`; the
+      mid-drag screenshot showed `놓으면 'container-1' 컨테이너로 이동`, and the
+      drop showed the `↳ container-1` pill, hint `컨테이너 'container-1' 기준
+      상대 좌표 (200×90)`, rect `0/24/200/31` (width shrunk from 362 to 200),
+      notice `요소 이동: title → 컨테이너 'container-1'` and the layer list
+      reordered; a single Undo restored root rect `159/65/362/31` and removed
+      the parent pill. Unit test covers deepest/smallest precedence, current
+      parent and own-subtree exclusion and root-element targeting
     - **Undoable text inputs**: the skin name, skin id, 요소 ID and Text
       `text`/`fallback` inputs are part of the undo stack. Each typing session
       is coalesced into **one** undo step (`EditorInputSession`: the first real

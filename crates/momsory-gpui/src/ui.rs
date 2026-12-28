@@ -6,9 +6,11 @@
 //! controls, seek/volume sliders, live spectrum, cover thumbnails, and a
 //! Glint-style theme / plugin market surface.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::time::{Duration, Instant};
@@ -638,6 +640,14 @@ pub struct MomsoryApp {
     editor_template_confirm: Option<String>,
     editor_syncing_inputs: bool,
     editor_canvas_drag: Option<EditorCanvasDrag>,
+    /// Container under the pointer during a Skin Maker move drag (Tauri
+    /// `dropTargetId`): highlighted in the layer list with a "drop here" chip
+    /// and the drop reparents the moved element on release.
+    editor_drop_target: Option<String>,
+    /// Window-space bounds `[x, y, w, h]` of the editor canvas, recorded by an
+    /// `on_children_prepainted` listener so drag moves can convert the window
+    /// pointer position into skin coordinates for container hit-testing.
+    editor_canvas_bounds: Rc<Cell<Option<[f32; 4]>>>,
     editor_pan_drag: Option<EditorPanDrag>,
     track_menu: Option<TrackMenuState>,
     track_color_input: Entity<InputState>,
@@ -1293,6 +1303,8 @@ impl MomsoryApp {
             playlist_drop_bounds: None,
             editor_syncing_inputs: false,
             editor_canvas_drag: None,
+            editor_drop_target: None,
+            editor_canvas_bounds: Rc::new(Cell::new(None)),
             editor_pan_drag: None,
             track_menu: None,
             track_color_input,
@@ -4374,6 +4386,7 @@ impl MomsoryApp {
             error: None,
         });
         self.editor_canvas_drag = None;
+        self.editor_drop_target = None;
         self.editor_template_confirm = None;
     }
 
@@ -4740,6 +4753,7 @@ impl MomsoryApp {
     fn editor_reset_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editor = None;
         self.editor_canvas_drag = None;
+        self.editor_drop_target = None;
         self.open_skin_editor(window, cx);
     }
 
@@ -5339,6 +5353,7 @@ impl MomsoryApp {
             editor.error = None;
         }
         self.editor_canvas_drag = None;
+        self.editor_drop_target = None;
         self.sync_editor_inputs(window, cx);
         cx.notify();
     }
@@ -5469,6 +5484,24 @@ impl MomsoryApp {
                     .clamp(4.0, (drag.parent_size[1] - drag.start_rect[1]).max(4.0));
             }
         }
+        // Single-element move drags hit-test every other container under the
+        // pointer (skin coordinates derived from the prepainted canvas bounds
+        // and zoom); multi-element drags never reparent.
+        let drop_target = if drag.mode == EditorDragMode::Move && drag.others.is_empty() {
+            self.editor_canvas_bounds.get().and_then(|bounds| {
+                let skin_x = (x - bounds[0]) / zoom;
+                let skin_y = (y - bounds[1]) / zoom;
+                self.editor.as_ref().and_then(|editor| {
+                    find_container_drop_target(&editor.draft.elements, &drag.id, skin_x, skin_y)
+                })
+            })
+        } else {
+            None
+        };
+        let target_changed = self.editor_drop_target != drop_target;
+        if target_changed {
+            self.editor_drop_target = drop_target;
+        }
         let Some(editor) = self.editor.as_mut() else {
             return;
         };
@@ -5495,14 +5528,49 @@ impl MomsoryApp {
             }
         }
         if !changed {
+            if target_changed {
+                cx.notify();
+            }
             return;
         }
         editor.error = None;
         cx.notify();
     }
 
-    fn finish_editor_drag(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        self.editor_canvas_drag = None;
+    /// Ends a Skin Maker canvas drag. A move drag dropped over a highlighted
+    /// container reparents the element through `move_element_to_parent`
+    /// without pushing another undo snapshot, so the single snapshot recorded
+    /// at drag start restores the original parent and position (Tauri
+    /// `endInteraction`).
+    fn finish_editor_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.editor_canvas_drag.take() else {
+            self.editor_drop_target = None;
+            return;
+        };
+        let target = self.editor_drop_target.take();
+        let mut moved = false;
+        if drag.mode == EditorDragMode::Move && drag.others.is_empty() {
+            if let Some(target_id) = target.as_deref() {
+                if let Some(editor) = self.editor.as_mut() {
+                    match move_element_to_parent(
+                        &mut editor.draft.elements,
+                        [editor.draft.size.width, editor.draft.size.height],
+                        &drag.id,
+                        Some(target_id),
+                    ) {
+                        Ok(changed) => moved = changed,
+                        Err(error) => editor.error = Some(error),
+                    }
+                }
+            }
+        }
+        if moved {
+            self.rebuild_editor_preview();
+            self.sync_editor_inputs(window, cx);
+            if let Some(target_id) = target.as_deref() {
+                self.notice = Some(format!("요소 이동: {} → 컨테이너 '{}'", drag.id, target_id));
+            }
+        }
         cx.notify();
     }
 
@@ -7373,6 +7441,28 @@ impl MomsoryApp {
         let selected_id = editor.selected_id.clone();
         let multi_selected = editor.multi_selected.clone();
         let selected_count = multi_selected.len();
+        let drop_target = self.editor_drop_target.clone();
+        let drop_chip: Option<AnyElement> = drop_target.as_ref().map(|target| {
+            div()
+                .absolute()
+                .top(px(8.))
+                .left(px(0.))
+                .right(px(0.))
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .px(px(10.))
+                        .py(px(5.))
+                        .rounded(px(8.))
+                        .bg(c(p.accent))
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(c(p.cover_bg))
+                        .child(format!("놓으면 '{target}' 컨테이너로 이동")),
+                )
+                .into_any_element()
+        });
         let skin_cycle_row: Option<AnyElement> = if self.state.skins.is_empty() {
             None
         } else {
@@ -7436,6 +7526,7 @@ impl MomsoryApp {
             .map(|(index, (depth, kind, id))| {
                 let primary = selected_id.as_deref() == Some(id.as_str());
                 let active = primary || multi_selected.contains(id);
+                let is_drop_target = drop_target.as_deref() == Some(id.as_str());
                 let id_click = id.clone();
                 let padding = 8.0 + *depth as f32 * 12.0;
                 h_flex()
@@ -7450,6 +7541,11 @@ impl MomsoryApp {
                     .when(primary, |el| el.bg(c(p.panel_alt)))
                     .when(active && !primary, |el| el.bg(c(p.border).opacity(0.45)))
                     .when(!active, |el| el.hover(|style| style.bg(c(p.panel_alt))))
+                    .when(is_drop_target, |el| {
+                        el.bg(c(p.accent).opacity(0.22))
+                            .border_1()
+                            .border_color(c(p.accent))
+                    })
                     .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         let multi = event.modifiers().control || event.modifiers().shift;
                         this.editor_select_with_modifier(id_click.clone(), multi, window, cx);
@@ -8060,6 +8156,19 @@ impl MomsoryApp {
                                 let canvas_w = draft.size.width * zoom;
                                 let canvas_h = draft.size.height * zoom;
                                 div()
+                                    .on_children_prepainted({
+                                        let bounds_cell = Rc::clone(&self.editor_canvas_bounds);
+                                        move |bounds, _window, _cx| {
+                                            if let Some(bounds) = bounds.first() {
+                                                bounds_cell.set(Some([
+                                                    bounds.origin.x.as_f32(),
+                                                    bounds.origin.y.as_f32(),
+                                                    bounds.size.width.as_f32(),
+                                                    bounds.size.height.as_f32(),
+                                                ]));
+                                            }
+                                        }
+                                    })
                                     .id("editor-pan-surface")
                                     .relative()
                                     .flex_none()
@@ -8093,6 +8202,9 @@ impl MomsoryApp {
                                                     .children(secondary_overlays)
                                                     .when_some(selection_overlay, |el, overlay| {
                                                         el.child(overlay)
+                                                    })
+                                                    .when_some(drop_chip, |el, chip| {
+                                                        el.child(chip)
                                                     }),
                                             ),
                                     )
@@ -20114,6 +20226,66 @@ fn container_targets(elements: &[Element], selected_id: &str) -> Vec<(String, St
     out
 }
 
+/// Deepest container under skin-space point `(x, y)` that element `id` could
+/// be dragged into (Tauri `findDropTarget`): containers in the element's own
+/// subtree are excluded, ties at the same depth prefer the smaller area, and
+/// `None` is returned when the hit is the element's current parent (or empty
+/// root space) so an ordinary drag inside a container never reparents.
+fn find_container_drop_target(elements: &[Element], id: &str, x: f32, y: f32) -> Option<String> {
+    let selected = find_element(elements, id)?;
+    let current_parent = parent_container_id(elements, id);
+    let mut excluded = BTreeSet::new();
+    collect_subtree_ids(selected, &mut excluded);
+    fn walk(
+        elements: &[Element],
+        depth: usize,
+        offset: [f32; 2],
+        excluded: &BTreeSet<String>,
+        x: f32,
+        y: f32,
+        best: &mut Option<(String, usize, f32)>,
+    ) {
+        for element in elements {
+            let rect = element.rect();
+            let abs = [rect[0] + offset[0], rect[1] + offset[1], rect[2], rect[3]];
+            if let Element::Container(container) = element {
+                if !excluded.contains(&container.id)
+                    && x >= abs[0]
+                    && x <= abs[0] + abs[2]
+                    && y >= abs[1]
+                    && y <= abs[1] + abs[3]
+                {
+                    let area = abs[2] * abs[3];
+                    let better = match best {
+                        None => true,
+                        Some((_, best_depth, best_area)) => {
+                            depth > *best_depth || (depth == *best_depth && area < *best_area)
+                        }
+                    };
+                    if better {
+                        *best = Some((container.id.clone(), depth, area));
+                    }
+                }
+                walk(
+                    &container.children,
+                    depth + 1,
+                    [abs[0], abs[1]],
+                    excluded,
+                    x,
+                    y,
+                    best,
+                );
+            }
+        }
+    }
+    let mut best: Option<(String, usize, f32)> = None;
+    walk(elements, 0, [0.0, 0.0], &excluded, x, y, &mut best);
+    match best {
+        Some((target, _, _)) if Some(target.as_str()) != current_parent.as_deref() => Some(target),
+        _ => None,
+    }
+}
+
 /// Removes `id` from wherever it sits in the element tree and returns it.
 fn take_element(elements: &mut Vec<Element>, id: &str) -> Option<Element> {
     if let Some(index) = elements.iter().position(|element| element.id() == id) {
@@ -22314,6 +22486,130 @@ mod tests {
             panic!("wide must stay a container");
         };
         assert_eq!(wide.children[0].rect(), [105.0, 52.0, 15.0, 8.0]);
+    }
+
+    #[test]
+    fn container_drop_target_prefers_deepest_smallest_and_skips_current_parent_or_own_subtree() {
+        use super::find_container_drop_target;
+        let mut skin = sample_skin();
+        let outer: Element = serde_json::from_str(
+            r#"{
+                "type": "Container",
+                "id": "outer",
+                "rect": [120, 10, 70, 40],
+                "children": [
+                    { "type": "Container", "id": "inner", "rect": [2, 2, 20, 10], "children": [] },
+                    { "type": "Image", "id": "deco", "rect": [0, 0, 5, 5] }
+                ]
+            }"#,
+        )
+        .expect("outer container");
+        skin.elements.push(outer);
+        let elements = &skin.elements;
+        // Selected `label` lives in `box` (abs 10..110 × 20..70).
+        assert_eq!(
+            find_container_drop_target(elements, "label", 170.0, 40.0),
+            Some("outer".to_string())
+        );
+        // Inside `outer` and its child `inner` (depth 1) -> deepest wins.
+        assert_eq!(
+            find_container_drop_target(elements, "label", 130.0, 17.0),
+            Some("inner".to_string())
+        );
+        // Over its current parent (box) or empty root space -> no reparent.
+        assert_eq!(
+            find_container_drop_target(elements, "label", 50.0, 40.0),
+            None
+        );
+        assert_eq!(
+            find_container_drop_target(elements, "label", 5.0, 5.0),
+            None
+        );
+        // The dragged container's own subtree never counts as a target.
+        assert_eq!(
+            find_container_drop_target(elements, "box", 50.0, 40.0),
+            None
+        );
+        assert_eq!(
+            find_container_drop_target(elements, "box", 170.0, 40.0),
+            Some("outer".to_string())
+        );
+        assert_eq!(
+            find_container_drop_target(elements, "box", 130.0, 17.0),
+            Some("inner".to_string())
+        );
+        // Dragging `outer`: its own rect (including `inner`) is excluded.
+        assert_eq!(
+            find_container_drop_target(elements, "outer", 130.0, 17.0),
+            None
+        );
+        assert_eq!(
+            find_container_drop_target(elements, "outer", 50.0, 40.0),
+            Some("box".to_string())
+        );
+        // Dragging `inner`: the best hit is its current parent `outer` -> None.
+        assert_eq!(
+            find_container_drop_target(elements, "inner", 130.0, 17.0),
+            None
+        );
+        assert_eq!(
+            find_container_drop_target(elements, "inner", 50.0, 40.0),
+            Some("box".to_string())
+        );
+        // Root element: any container under the pointer is a target.
+        assert_eq!(
+            find_container_drop_target(elements, "bg", 50.0, 40.0),
+            Some("box".to_string())
+        );
+        assert_eq!(
+            find_container_drop_target(elements, "bg", 130.0, 17.0),
+            Some("inner".to_string())
+        );
+        assert_eq!(
+            find_container_drop_target(elements, "bg", 170.0, 40.0),
+            Some("outer".to_string())
+        );
+        assert_eq!(
+            find_container_drop_target(elements, "missing", 1.0, 1.0),
+            None
+        );
+        // Same-depth overlapping containers: the smaller area wins; deeper
+        // containers always beat shallower ones.
+        let overlap: SkinModel = serde_json::from_str(
+            r#"{
+                "formatVersion": 1,
+                "id": "overlap",
+                "name": "Overlap",
+                "size": { "width": 200, "height": 100 },
+                "theme": { "colors": {}, "fonts": {} },
+                "elements": [
+                    { "type": "Image", "id": "root-img", "rect": [0, 0, 10, 10] },
+                    {
+                        "type": "Container",
+                        "id": "big",
+                        "rect": [0, 0, 100, 100],
+                        "children": [
+                            { "type": "Container", "id": "deep", "rect": [50, 50, 20, 20], "children": [] }
+                        ]
+                    },
+                    { "type": "Container", "id": "other", "rect": [0, 0, 60, 60], "children": [] }
+                ]
+            }"#,
+        )
+        .expect("overlap skin");
+        let elements = &overlap.elements;
+        assert_eq!(
+            find_container_drop_target(elements, "root-img", 55.0, 55.0),
+            Some("deep".to_string())
+        );
+        assert_eq!(
+            find_container_drop_target(elements, "root-img", 10.0, 10.0),
+            Some("other".to_string())
+        );
+        assert_eq!(
+            find_container_drop_target(elements, "root-img", 80.0, 10.0),
+            Some("big".to_string())
+        );
     }
 
     #[test]
