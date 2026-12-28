@@ -5655,6 +5655,7 @@ dependencies = [
  "app-core",
  "audio-core",
  "base64 0.21.7",
+ "flate2",
  "gpui-kit",
  "minisign-verify",
  "raw-window-handle",
@@ -5664,8 +5665,10 @@ dependencies = [
  "sha2 0.10.9",
  "skin-core",
  "superui_boa_engine",
+ "ttf-parser",
  "windows 0.62.2",
  "windows-sys 0.61.2",
+ "woff2-rs",
  "zip",
 ]
 
@@ -11839,6 +11842,15 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
+
+[[package]]
+name = "woff2-rs"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7d32e4d99d1072ede1129f479a627525ace80925461a21e35b5e257724bfec3e"
+dependencies = [
+ "brotli",
+]
 
 [[package]]
 name = "write16"

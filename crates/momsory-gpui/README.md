@@ -445,14 +445,28 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     system font or bundled theme font) becomes the primary; later entries are
     used only when earlier ones are missing, and when nothing is available the
     default is used. **Font bundles**: `<config dir>/themes/<id>/fonts/*.ttf` /
-    `*.otf` (also for the `<id>/theme.json` folder layout; ≤ 8 files, ≤ 8 MiB
-    each, ≤ 16 MiB total) are registered with GPUI's text system
-    (`TextSystem::add_fonts`, one file per call) when themes load, so a theme
-    can name fonts that are not installed system-wide. Theme cards show
-    `· 번들 폰트 N개` when registered bundle fonts exist; a broken bundle or a
-    rejected font becomes a theme warning (footer) and never blocks other
-    themes/fonts; deleting a user theme removes its JSON and its `<id>/` bundle
-    folder. A theme needs only `bg`, `panel`, `text`, `accent` — the remaining
+    `*.otf` / `*.woff2` / `*.woff` (also for the `<id>/theme.json` folder
+    layout; ≤ 8 files, ≤ 8 MiB each, ≤ 16 MiB total) are registered with
+    GPUI's text system (`TextSystem::add_fonts`, one file per call) when
+    themes load, so a theme can name fonts that are not installed
+    system-wide. TTF/OTF bytes pass through; WOFF2 (`wOF2`) is decoded with
+    `woff2-rs` (limits: input/intermediate/decoded ≤ 32 MiB) and WOFF 1.0
+    (`wOFF`) is rebuilt into an SFNT by `font_bundles::decode_woff` (zlib
+    tables via `flate2`, sorted tables, recomputed `head.checkSumAdjustment`)
+    right before `add_fonts`, so the file on disk stays compressed and a
+    remote `sha256` matches the downloaded file; TTC/OTC collections are
+    rejected. Theme cards show `· 번들 폰트 N개` when registered bundle fonts
+    exist; a broken bundle, an undecodable WOFF/WOFF2 or a rejected font
+    becomes a theme warning (footer) and never blocks other themes/fonts;
+    deleting a user theme removes its JSON and its `<id>/` bundle folder.
+    Verified in the GUI with `tests/fixtures/fonts/` (Abel, SIL OFL):
+    `WOFF2 Abel` (`Abel-Regular.woff2`) and `WOFF1 Source`
+    (`SourceCodePro-Regular.woff`, WOFF 1.0 built from the OTF) each showed
+    `· 번들 폰트 1개`, and Try on re-rendered the whole window in Abel /
+    Source Code Pro; a corrupt `Broken.woff2` card got no badge and the
+    footer reported `테마 8개 · 경고 1개: 테마 'woff-broken' 번들 폰트
+    Broken.woff2 등록 실패: 지원하지 않는 WOFF2 형식입니다`.
+    A theme needs only `bg`, `panel`, `text`, `accent` — the remaining
     10 colors (panelAlt, border, muted, accentAlt, control, …) are derived and
     mixed automatically (`ember-slate.json` exercises this). Extra gallery
     tools:
@@ -881,9 +895,12 @@ cover-heavy libraries.
   colors (the theme file itself is only parsed after download). Theme font
   stacks are resolved by GPUI (`resolve_font` + `add_fonts`), so `gpui-kit`
   widgets (buttons, inputs, sliders) use only the resolved primary family
-  without a per-glyph fallback cascade; font bundles accept TTF/OTF only (no
-  WOFF/WOFF2/TTC), are registered process-wide (fonts of a deleted theme stay
-  registered until restart), and remote `preview` colors do not show fonts.
+  without a per-glyph fallback cascade; font bundles accept TTF/OTF/WOFF2/
+  WOFF (WOFF2 decoded with `woff2-rs`, WOFF 1.0 rebuilt into SFNT, decoded
+  output capped at 32 MiB; TTC/OTC collections are rejected; variable fonts
+  register at their default instance only — no axis controls), are registered
+  process-wide (fonts of a deleted theme stay registered until restart), and
+  remote `preview` colors do not show fonts.
   Per-element font-size mixing is not implemented
 - Remote plugin market extras: the `momsory-plugins` GitHub Pages index is not
   hosted yet (default URL is a placeholder; tested against a local server via
@@ -925,16 +942,20 @@ bundled theme font), so a theme written for a font the user does not have
 falls through to the next entry (or to the default); the requested stack is
 kept for export.
 
-**Font bundles** let a theme ship its own fonts: put `*.ttf` / `*.otf` files
-in `<config dir>/themes/<id>/fonts/` (works for `<id>.json` and for
-`<id>/theme.json` bundle folders; ≤ 8 files, ≤ 8 MiB per file, ≤ 16 MiB
-total; hidden entries, sub-folders, symlinks and other extensions are
-ignored, empty files skipped). They are registered with GPUI's text system at
-startup and on every theme reload. The remote theme index can ship the same
-bundle with an optional `fonts` array per entry:
+**Font bundles** let a theme ship its own fonts: put `*.ttf` / `*.otf` /
+`*.woff2` / `*.woff` files in `<config dir>/themes/<id>/fonts/` (works for
+`<id>.json` and for `<id>/theme.json` bundle folders; ≤ 8 files, ≤ 8 MiB per
+file, ≤ 16 MiB total; hidden entries, sub-folders, symlinks and other
+extensions are ignored, empty files skipped). WOFF2 and WOFF files are kept
+as-is in `fonts/` and converted to SFNT bytes when registered (decoded size
+≤ 32 MiB; corrupt wrappers are skipped with a warning and retried on the next
+theme reload). They are registered with GPUI's text system at startup and on
+every theme reload. The remote theme index can ship the same bundle with an
+optional `fonts` array per entry:
 `{ "file": "themes/aurora/Inter-Regular.ttf", "sha256": "…" }` (`file`
-resolved like the theme `file`, SHA-256 optional, `.ttf`/`.otf` only, ≤ 8
-entries) — all fonts are downloaded and verified before anything is written,
+resolved like the theme `file`, SHA-256 optional, `.ttf`/`.otf`/`.woff2`/
+`.woff` only, ≤ 8 entries; hashes apply to the downloaded compressed file) —
+all fonts are downloaded and verified before anything is written,
 installed to `<themes>/<id>/fonts/` (stale fonts of a previous bundle are
 removed; reinstalling a theme without `fonts` drops the bundle folder), and a
 failed font download or hash mismatch leaves the installed theme untouched.
@@ -1119,6 +1140,7 @@ permissions and screenshots before install.
    `momsory-plugins` (with `sha256` + minisign `signature`) GitHub Pages
    indexes and point the gallery/market default URLs at them.
 2. A real NSIS installer E2E run for the updater.
-3. Per-element font-size mixing in the Mix panel and WOFF2 / variable-font
-   axis support for bundled theme fonts (font stacks + TTF/OTF bundles are
-   implemented).
+3. Per-element font-size mixing in the Mix panel, and variable-font axis
+   selection for bundled theme fonts (font stacks + TTF/OTF/WOFF2/WOFF
+   bundles are implemented; variable fonts register at their default
+   instance).

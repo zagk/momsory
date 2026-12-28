@@ -15,12 +15,14 @@
 //!   `<config>/themes/<id>.json`, where the normal local theme loader picks it
 //!   up (Try on / Keep it / delete work exactly like any user theme).
 //! * Bundled fonts: an entry may list up to 8 `fonts` (`file` resolved like the
-//!   theme `file`, optional `sha256`; `*.ttf` / `*.otf`, 8 MiB each, 16 MiB in
-//!   total). Every font is downloaded and hash-checked before anything is
-//!   written; on success the files land in `<config>/themes/<id>/fonts/`
-//!   (stale fonts of a previous bundle are removed) and the theme reload
-//!   registers them with GPUI's text system so `fonts.ui` / `fonts.mono`
-//!   stacks can name them.
+//!   theme `file`, optional `sha256`; `*.ttf` / `*.otf` / `*.woff2` / `*.woff`,
+//!   8 MiB each, 16 MiB in total). Every font is downloaded and hash-checked
+//!   before anything is written; on success the files land in
+//!   `<config>/themes/<id>/fonts/` (stale fonts of a previous bundle are
+//!   removed) and the theme reload registers them with GPUI's text system so
+//!   `fonts.ui` / `fonts.mono` stacks can name them. WOFF2/WOFF files are kept
+//!   compressed on disk and decoded to SFNT bytes when they are registered
+//!   (see `font_bundles::font_bytes_for_text_system`).
 //!
 //! Index schema (`version: 1`):
 //! ```json
@@ -122,7 +124,7 @@ pub struct RemoteThemeEntry {
 #[serde(rename_all = "camelCase", default)]
 pub struct RemoteThemeFont {
     /// Font path relative to the index URL, or an absolute http(s) URL.
-    /// The file name must end in `.ttf` or `.otf`.
+    /// The file name must end in `.ttf`, `.otf`, `.woff2` or `.woff`.
     pub file: String,
     /// Optional lowercase hex SHA-256 of the font file.
     pub sha256: String,
@@ -294,9 +296,9 @@ pub fn parse_index(raw: &str) -> Result<ThemeIndex, String> {
 }
 
 /// Validates the optional bundled font list of one index entry: at most
-/// [`MAX_BUNDLE_FONTS`] files, each a `*.ttf` / `*.otf` URL-relative (or
-/// absolute http(s)) path that passes the same checks as the theme `file`,
-/// unique file names, and an optional 64-char hex SHA-256.
+/// [`MAX_BUNDLE_FONTS`] files, each a `*.ttf` / `*.otf` / `*.woff2` / `*.woff`
+/// URL-relative (or absolute http(s)) path that passes the same checks as the
+/// theme `file`, unique file names, and an optional 64-char hex SHA-256.
 fn normalize_fonts(
     theme_id: &str,
     fonts: Vec<RemoteThemeFont>,
@@ -318,7 +320,7 @@ fn normalize_fonts(
             .map_err(|error| format!("테마 '{theme_id}'의 번들 폰트: {error}"))?;
         let Some(name) = font_file_name(&font.file) else {
             return Err(format!(
-                "테마 '{theme_id}'의 번들 폰트 '{}'는 .ttf/.otf 파일이어야 합니다",
+                "테마 '{theme_id}'의 번들 폰트 '{}'는 .ttf/.otf/.woff/.woff2 파일이어야 합니다",
                 font.file
             ));
         };
@@ -343,8 +345,9 @@ fn valid_sha256_hex(value: &str) -> bool {
 }
 
 /// File name of a bundled font URL/path: the last path segment (ignoring any
-/// `?query` / `#fragment`), accepted only when it is a plain `*.ttf` / `*.otf`
-/// file name. Returns the decoded-stable name used inside `fonts/`.
+/// `?query` / `#fragment`), accepted only when it is a plain `*.ttf` /
+/// `*.otf` / `*.woff2` / `*.woff` file name. Returns the decoded-stable name
+/// used inside `fonts/`.
 fn font_file_name(file: &str) -> Option<String> {
     let without_query = file.split(['?', '#']).next().unwrap_or(file);
     let name = without_query
@@ -667,8 +670,9 @@ pub fn install_theme_bytes(
 
 /// Like [`install_theme_bytes`], plus bundled font files written to
 /// `<themes_dir>/<id>/fonts/<name>`. All inputs are validated before the
-/// first write: file names must be plain `*.ttf` / `*.otf` names, unique
-/// case-insensitively, non-empty, within the bundle size limits. Stale font
+/// first write: file names must be plain `*.ttf` / `*.otf` / `*.woff2` /
+/// `*.woff` names, unique case-insensitively, non-empty, within the bundle
+/// size limits. Stale font
 /// files from a previous bundle are removed; a failed font write removes the
 /// files written so far and leaves the theme JSON untouched.
 pub fn install_theme_bytes_with_fonts(
@@ -1397,7 +1401,8 @@ mod tests {
             "themes": [
                 entry("font-theme", serde_json::json!([
                     { "file": "fonts/TestSans.ttf", "sha256": font_sha },
-                    { "file": "./fonts/TestMono.otf" }
+                    { "file": "./fonts/TestMono.otf" },
+                    { "file": "fonts/TestWeb.woff2" }
                 ])),
                 entry("bad-font-hash", serde_json::json!([
                     { "file": "fonts/TestSans.ttf", "sha256": "0".repeat(64) }
@@ -1406,13 +1411,14 @@ mod tests {
         })
         .to_string();
         let index = parse_index(&index_json).expect("fonts index parses");
-        assert_eq!(index.themes[0].fonts.len(), 2);
+        assert_eq!(index.themes[0].fonts.len(), 3);
 
         let routes: Arc<std::collections::HashMap<String, Vec<u8>>> = Arc::new(
             [
                 ("/themes/font-theme.json", font_theme.clone().into_bytes()),
                 ("/fonts/TestSans.ttf", b"fake-ttf".to_vec()),
                 ("/fonts/TestMono.otf", b"fake-otf".to_vec()),
+                ("/fonts/TestWeb.woff2", b"fake-woff2".to_vec()),
             ]
             .into_iter()
             .map(|(path, body)| (path.to_string(), body))
@@ -1453,7 +1459,7 @@ mod tests {
         // Download installs the theme JSON and both bundled fonts.
         let installed =
             download_theme(&index_url, &index.themes[0], &themes).expect("font bundle download");
-        assert_eq!(installed.fonts, 2);
+        assert_eq!(installed.fonts, 3);
         assert_eq!(
             fs::read(themes.join("font-theme.json")).unwrap(),
             font_theme.as_bytes()
@@ -1465,6 +1471,16 @@ mod tests {
         assert_eq!(
             fs::read(themes.join("font-theme").join("fonts").join("TestMono.otf")).unwrap(),
             b"fake-otf"
+        );
+        assert_eq!(
+            fs::read(
+                themes
+                    .join("font-theme")
+                    .join("fonts")
+                    .join("TestWeb.woff2")
+            )
+            .unwrap(),
+            b"fake-woff2"
         );
         let library = load_themes(Some(&themes));
         let bundled = library
@@ -1580,15 +1596,19 @@ mod tests {
             })
             .to_string()
         };
-        // Valid: relative + absolute https, optional sha256 (lowercased).
+        // Valid: relative + absolute https, optional sha256 (lowercased);
+        // WOFF2 and WOFF wrappers are accepted like TTF/OTF.
         let ok = parse_index(&index_with_fonts(serde_json::json!([
             { "file": "fonts/Inter-Regular.ttf", "sha256": "A".repeat(64) },
-            { "file": "https://cdn.example/fonts/Mono.otf?raw=1" }
+            { "file": "https://cdn.example/fonts/Mono.otf?raw=1" },
+            { "file": "fonts/Inter-Web.woff2" },
+            { "file": "https://cdn.example/fonts/Legacy.WOFF?v=2" }
         ])))
         .expect("valid fonts");
-        assert_eq!(ok.themes[0].fonts.len(), 2);
+        assert_eq!(ok.themes[0].fonts.len(), 4);
         assert_eq!(ok.themes[0].fonts[0].sha256, "a".repeat(64));
         assert!(ok.themes[0].fonts[1].sha256.is_empty());
+        assert!(ok.themes[0].fonts[2].sha256.is_empty());
         // Absent fonts list defaults to empty (old indexes stay valid).
         let old = parse_index(
             &serde_json::json!({
@@ -1605,8 +1625,12 @@ mod tests {
         let cases: Vec<(serde_json::Value, &str)> = vec![
             (serde_json::json!(too_many), "너무 많습니다"),
             (
-                serde_json::json!([{ "file": "fonts/font.woff2" }]),
-                ".ttf/.otf",
+                serde_json::json!([{ "file": "fonts/font.eot" }]),
+                ".ttf/.otf/.woff/.woff2",
+            ),
+            (
+                serde_json::json!([{ "file": "fonts/font.ttc" }]),
+                ".ttf/.otf/.woff/.woff2",
             ),
             (serde_json::json!([{ "file": "fonts/.." }]), "번들 폰트"),
             (serde_json::json!([{ "file": "../fonts/f.ttf" }]), ".."),

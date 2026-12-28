@@ -10075,8 +10075,9 @@ fn resolve_theme_fonts(cx: &App, themes: &mut [Palette]) {
     }
 }
 
-/// Registers `<themes>/<id>/fonts/*.ttf|*.otf` of every user theme with
-/// GPUI's text system (`TextSystem::add_fonts`, one file at a time). Returns
+/// Registers `<themes>/<id>/fonts/*.ttf|*.otf|*.woff2|*.woff` of every user
+/// theme with GPUI's text system (`TextSystem::add_fonts`, one file at a time;
+/// WOFF2/WOFF bundles are decoded to SFNT before `add_fonts`). Returns
 /// the number of newly registered files, the bundled-font count per theme id
 /// and warnings for broken bundles or fonts the text system rejected.
 fn register_theme_bundle_fonts(
