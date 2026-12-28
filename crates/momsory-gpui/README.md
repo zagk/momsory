@@ -67,6 +67,20 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     right-clicking a tile opened the track menu
   - `SKIN` row cycles `default` (Modern template) → `odyssey` → user skins via
     `AppCore::set_skin` (persisted)
+  - **Resizable sidebar**: the sidebar width follows `PlayerState.library_width`
+    (`AppCore::library_width`, default 310 px, clamped 220–560 px, loaded from
+    settings). The 8 px splitter handle on the sidebar's right edge
+    (`sidebar-resize-handle`, `CursorStyle::ResizeColumn`, accent hover) starts
+    a drag; a full-window overlay previews the rounded/clamped width live
+    (`sidebar_resize`), the player stage and active skin resize with it, and
+    release commits through `AppCore::set_library_width` (persisted as
+    `libraryWidth` and in the stored layout tree; restored on restart). Hidden
+    sidebar / Skin Maker report width 0. Verified in the GUI: fresh settings
+    started at 310 px; dragging the handle from 318 → 468 committed 459 px
+    (`libraryWidth: 459`, layout `[459,"fill"]`) and the Modern stage/playlist
+    shrank; restart restored 459 px; dragging left to 108 clamped to 220 px
+    (`libraryWidth: 220`) and restart restored 220 px with a wider stage.
+    Unit test covers drag rounding and clamping
 - Playlist panel (queue) grouped by folder with the same 4 views as the Tauri
   app (`AppCore::set_playlist_view`, persisted and restored on restart):
   - **list**: collapsible folder headers + rows (index, title, artist, time)
@@ -970,7 +984,11 @@ cover-heavy libraries.
   Modern/Odyssey skins do not use it). `Image.inset` 9-slice works for SVG
   and bitmap resources (PNG/JPEG/WebP/GIF/BMP/…, first frame for animated
   GIF/WebP)
-- Thumbnail scale changes layout sizes but not the sidebar width. Filtered
+- Layout: the library sidebar width is ported (`AppCore::library_width`,
+  default 310 px, 220–560 px splitter drag, persisted), but Tauri's DockLayout
+  presets/panel rearrangement and the player/playlist splitter are not (GPUI
+  keeps the player above the playlist). Thumbnail scale resizes tiles/cards
+  but does not change the sidebar width. Filtered
   native dialogs cover theme JSON, skin images and M3U files; folder pickers
   still use GPUI's generic platform dialog and validation still happens after
   picking (the dialog filter is a convenience, not a security boundary)

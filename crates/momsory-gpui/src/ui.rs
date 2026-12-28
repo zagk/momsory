@@ -462,6 +462,14 @@ struct KnobTooltip {
     hide_at: Option<Instant>,
 }
 
+/// In-progress library sidebar splitter drag (preview width until release).
+#[derive(Clone, Copy)]
+struct SidebarResize {
+    start_x: f32,
+    start_width: f32,
+    width: f32,
+}
+
 /// Right-click AIMP VU skin picker anchored at the click position.
 struct VuMenuState {
     x: f32,
@@ -599,6 +607,8 @@ pub struct MomsoryApp {
     vu_analog: Option<vu_analog::AnalogVuRuntime>,
     vu_analog_failed_id: Option<String>,
     vu_menu: Option<VuMenuState>,
+    /// Library sidebar splitter drag; on release persists `library_width`.
+    sidebar_resize: Option<SidebarResize>,
     knob_wheel_accum: f32,
     vu_shown: [f32; 2],
     vu_peak: [f32; 2],
@@ -1209,6 +1219,7 @@ impl MomsoryApp {
             vu_analog: None,
             vu_analog_failed_id: None,
             vu_menu: None,
+            sidebar_resize: None,
             knob_wheel_accum: 0.0,
             vu_shown: [0.0; 2],
             vu_peak: [0.0; 2],
@@ -10513,6 +10524,25 @@ impl Render for MomsoryApp {
                     ),
             )
             .when(self.options_open, |el| el.child(self.render_options(cx)))
+            .when(self.sidebar_resize.is_some(), |el| {
+                el.child(
+                    div()
+                        .id("sidebar-resize-overlay")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .cursor(CursorStyle::ResizeColumn)
+                        .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
+                            this.update_sidebar_resize(event.position.x.as_f32(), cx);
+                        }))
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(|this, _event: &MouseUpEvent, _window, cx| {
+                                this.finish_sidebar_resize(cx);
+                            }),
+                        ),
+                )
+            })
             .when(self.knob_drag.is_some(), |el| {
                 el.child(
                     div()
@@ -10591,6 +10621,59 @@ impl Render for MomsoryApp {
 }
 
 impl MomsoryApp {
+    /// Current library sidebar width in px: 0 while hidden or in Skin Maker,
+    /// otherwise `AppCore::library_width` (default 310, persisted, clamped
+    /// 220..560) or the live width of an in-progress splitter drag.
+    fn sidebar_width(&self) -> f32 {
+        if self.library_hidden || self.view == MarketView::Editor {
+            return 0.0;
+        }
+        self.sidebar_resize
+            .as_ref()
+            .map(|resize| resize.width)
+            .unwrap_or(self.state.library_width)
+            .clamp(app_core::MIN_LIBRARY_WIDTH, app_core::MAX_LIBRARY_WIDTH)
+    }
+
+    fn start_sidebar_resize(&mut self, mouse_x: f32, cx: &mut Context<Self>) {
+        let width = self.sidebar_width();
+        if width <= 0.0 {
+            return;
+        }
+        self.sidebar_resize = Some(SidebarResize {
+            start_x: mouse_x,
+            start_width: width,
+            width,
+        });
+        cx.notify();
+    }
+
+    fn update_sidebar_resize(&mut self, mouse_x: f32, cx: &mut Context<Self>) {
+        let Some(resize) = self.sidebar_resize.as_mut() else {
+            return;
+        };
+        let width = clamped_sidebar_width(resize.start_width, resize.start_x, mouse_x);
+        if (resize.width - width).abs() > f32::EPSILON {
+            resize.width = width;
+            cx.notify();
+        }
+    }
+
+    fn finish_sidebar_resize(&mut self, cx: &mut Context<Self>) {
+        let Some(resize) = self.sidebar_resize.take() else {
+            return;
+        };
+        match self.core.set_library_width(resize.width) {
+            Ok(()) => {
+                self.state = self.core.state();
+            }
+            Err(error) => {
+                self.notice = Some(format!("라이브러리 너비 저장 실패: {error}"));
+            }
+        }
+        cx.notify();
+    }
+
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + 'static {
         let p = *self.palette();
         let groups = self.folder_groups();
@@ -10675,7 +10758,8 @@ impl MomsoryApp {
         };
 
         v_flex()
-            .w(px(286.))
+            .relative()
+            .w(px(self.sidebar_width()))
             .h_full()
             .flex_none()
             .bg(c(p.panel))
@@ -10856,6 +10940,25 @@ impl MomsoryApp {
                         cx,
                     ))
                     .child(self.options_nav_item(cx)),
+            )
+            .child(
+                div()
+                    .id("sidebar-resize-handle")
+                    .absolute()
+                    .top(px(0.))
+                    .right(px(-4.))
+                    .w(px(8.))
+                    .h_full()
+                    .occlude()
+                    .cursor(CursorStyle::ResizeColumn)
+                    .hover(|style| style.bg(c(p.accent).opacity(0.35)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, _window, cx| {
+                            cx.stop_propagation();
+                            this.start_sidebar_resize(event.position.x.as_f32(), cx);
+                        }),
+                    ),
             )
     }
 
@@ -12014,7 +12117,7 @@ impl MomsoryApp {
             return self.render_skin_player(window, cx).into_any_element();
         }
         let viewport_width = window.viewport_size().width.as_f32();
-        let sidebar_width = if self.library_hidden { 0.0 } else { 286.0 };
+        let sidebar_width = self.sidebar_width();
         let stage_width = (viewport_width - sidebar_width - 28.0).max(560.0);
         v_flex()
             .flex_1()
@@ -12043,7 +12146,7 @@ impl MomsoryApp {
         };
         let mut skin = loaded.bundle.skin.clone();
         let viewport_width = window.viewport_size().width.as_f32();
-        let sidebar_width = if self.library_hidden { 0.0 } else { 286.0 };
+        let sidebar_width = self.sidebar_width();
         let stage_width = (viewport_width - sidebar_width - 28.0).max(560.0);
         let skin_height = skin.size.height;
         skin_core::layout::resize_skin(&mut skin, stage_width, skin_height);
@@ -18069,6 +18172,14 @@ fn custom_track_color_luminance(hex: &str) -> Option<f32> {
     Some(relative_luminance(value))
 }
 
+/// Splitter preview width: drag delta from the starting width, rounded to
+/// whole pixels and clamped to `AppCore`'s 220..560 library range.
+fn clamped_sidebar_width(start_width: f32, start_x: f32, mouse_x: f32) -> f32 {
+    (start_width + (mouse_x - start_x))
+        .round()
+        .clamp(app_core::MIN_LIBRARY_WIDTH, app_core::MAX_LIBRARY_WIDTH)
+}
+
 fn clamp_menu_position(
     x: f32,
     y: f32,
@@ -18906,7 +19017,7 @@ mod tests {
     use super::{
         AppearanceScope, AppearanceSettings, EQ_PRESETS, PlaybackStatus, TRACK_COLOR_PRESETS,
         absolute_rect_for, appearance_color_key, appearance_target, clamp_menu_position,
-        color_token_usage_count, contains_animator, create_default_element,
+        clamped_sidebar_width, color_token_usage_count, contains_animator, create_default_element,
         custom_track_color_luminance, cycle_name, duplicate_element, editor_parent_size,
         element_ancestor_ids, element_color_slot_value, element_color_slots, element_type_name,
         eq_preset_for, explorer_select_arg, find_element, find_element_mut,
@@ -20205,5 +20316,18 @@ mod tests {
         );
         assert!(filter_remote_plugins(&plugins, "momsory", Some("vumeter")).is_empty());
         assert!(filter_remote_plugins(&plugins, "tape dsp", None) == [0]);
+    }
+
+    #[test]
+    fn sidebar_splitter_width_rounds_and_clamps_to_library_range() {
+        assert_eq!(
+            clamped_sidebar_width(app_core::DEFAULT_LIBRARY_WIDTH, 300.0, 300.0),
+            310.0
+        );
+        assert_eq!(clamped_sidebar_width(310.0, 300.0, 360.0), 370.0);
+        assert_eq!(clamped_sidebar_width(310.0, 300.0, 290.0), 300.0);
+        assert_eq!(clamped_sidebar_width(310.0, 300.0, 100.0), 220.0);
+        assert_eq!(clamped_sidebar_width(310.0, 300.0, 900.0), 560.0);
+        assert_eq!(clamped_sidebar_width(310.0, 300.0, 300.6), 311.0);
     }
 }
