@@ -65,13 +65,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use minisign_verify::{PublicKey, Signature};
 use serde::{Deserialize, Serialize};
 
-use crate::remote_themes::{self, cache_dir as themes_cache_dir, http_get, sha256_hex};
+use crate::remote_themes::{self, cache_dir as themes_cache_dir, sha256_hex};
 
 /// Environment variable holding the full URL of the plugin index JSON.
 pub const PLUGIN_INDEX_ENV: &str = "MOMSORY_GPUI_PLUGIN_INDEX";
@@ -763,12 +764,25 @@ pub fn load_cached_index(plugins_dir: &Path, url: &str) -> Result<(PluginIndex, 
 
 /// Fetches `url`, validates it, caches it, and falls back to the cached index
 /// for the same URL when the network fetch or validation fails.
+#[allow(dead_code)]
 pub fn fetch_index(url: &str, plugins_dir: &Path) -> Result<IndexFetch, String> {
-    let fetched = http_get(url, MAX_INDEX_BYTES).and_then(|bytes| {
-        let text = String::from_utf8(bytes)
-            .map_err(|_| "원격 플러그인 인덱스가 UTF-8 텍스트가 아닙니다".to_string())?;
-        parse_index(&text)
-    });
+    fetch_index_cancellable(url, plugins_dir, None)
+}
+
+/// Like [`fetch_index`], but abortable: a cancelled fetch returns the
+/// [`remote_themes::is_cancelled_error`] error without falling back to the
+/// offline cache.
+pub fn fetch_index_cancellable(
+    url: &str,
+    plugins_dir: &Path,
+    cancel: Option<&AtomicBool>,
+) -> Result<IndexFetch, String> {
+    let fetched =
+        remote_themes::http_get_cancellable(url, MAX_INDEX_BYTES, cancel).and_then(|bytes| {
+            let text = String::from_utf8(bytes)
+                .map_err(|_| "원격 플러그인 인덱스가 UTF-8 텍스트가 아닙니다".to_string())?;
+            parse_index(&text)
+        });
     match fetched {
         Ok(index) => {
             let _ = save_cached_index(plugins_dir, url, &index, now_unix());
@@ -778,6 +792,7 @@ pub fn fetch_index(url: &str, plugins_dir: &Path) -> Result<IndexFetch, String> 
                 warning: None,
             })
         }
+        Err(error) if remote_themes::is_cancelled_error(&error) => Err(error),
         Err(error) => match load_cached_index(plugins_dir, url) {
             Ok((index, fetched_at)) => Ok(IndexFetch {
                 index,
@@ -903,14 +918,27 @@ pub struct PluginPackage {
 /// [`plugin_trust_with_revoked`] (`index_revoked` = the index's `revokedKeys`),
 /// and returns the unpacked `relative path -> bytes` map ready for
 /// `AppCore::install_user_plugin`.
+#[allow(dead_code)]
 pub fn fetch_plugin_package(
     index_url: &str,
     entry: &RemotePluginEntry,
     index_revoked: &[String],
 ) -> Result<PluginPackage, String> {
+    fetch_plugin_package_cancellable(index_url, entry, index_revoked, None)
+}
+
+/// Like [`fetch_plugin_package`], but abortable: once `cancel` is set the ZIP
+/// download stops between socket reads and returns an [`is_cancelled_error`]
+/// error without unpacking or verifying anything.
+pub fn fetch_plugin_package_cancellable(
+    index_url: &str,
+    entry: &RemotePluginEntry,
+    index_revoked: &[String],
+    cancel: Option<&AtomicBool>,
+) -> Result<PluginPackage, String> {
     let url = remote_themes::resolve_theme_url(index_url, &entry.file)
         .map_err(|error| format!("플러그인 파일 URL 오류: {error}"))?;
-    let bytes = http_get(&url, MAX_PLUGIN_ZIP_BYTES)?;
+    let bytes = remote_themes::http_get_cancellable(&url, MAX_PLUGIN_ZIP_BYTES, cancel)?;
     let trust = plugin_trust_with_revoked(index_revoked)?;
     let signed = verify_plugin_package(
         entry,
@@ -1766,5 +1794,102 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn cancel_stops_plugin_index_fetch_and_package_download() {
+        use super::{fetch_index_cancellable, fetch_plugin_package_cancellable, load_cached_index};
+        use crate::remote_themes::{CANCELLED_ERROR, is_cancelled_error};
+        use std::sync::atomic::AtomicBool;
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind slow server");
+        let addr = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
+                let mut buffer = [0u8; 4096];
+                let read = stream.read(&mut buffer).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buffer[..read]).to_string();
+                let path = request
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("/")
+                    .to_string();
+                thread::spawn(move || {
+                    let total = 60_000usize;
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n"
+                    );
+                    if stream.write_all(header.as_bytes()).is_err() {
+                        return;
+                    }
+                    let chunk = vec![b'z'; 512];
+                    for _ in 0..(total / 512) {
+                        if stream.write_all(&chunk).is_err() || stream.flush().is_err() {
+                            return;
+                        }
+                        thread::sleep(Duration::from_millis(40));
+                    }
+                    let _ = path;
+                });
+            }
+        });
+        let root = temp_dir("cancel");
+        let plugins = root.join("plugins");
+        let index_url = format!("http://{addr}/slow-index.json");
+        let base_url = format!("http://{addr}/index.json");
+        let entry = RemotePluginEntry {
+            id: "pulse-lines".to_string(),
+            version: "1.0.0".to_string(),
+            kind: "visualizer".to_string(),
+            file: "slow.zip".to_string(),
+            ..Default::default()
+        };
+
+        // Pre-cancelled flag: index fetch fails with the marker and caches nothing.
+        let cancelled = AtomicBool::new(true);
+        let error = fetch_index_cancellable(&index_url, &plugins, Some(&cancelled)).unwrap_err();
+        assert_eq!(error, CANCELLED_ERROR);
+        assert!(is_cancelled_error(&error));
+        assert!(load_cached_index(&plugins, &index_url).is_err());
+
+        // Cancel the index fetch mid-transfer.
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = cancel.clone();
+        let worker_url = index_url.clone();
+        let worker_dir = plugins.clone();
+        let handle = thread::spawn(move || {
+            fetch_index_cancellable(&worker_url, &worker_dir, Some(&worker_cancel))
+        });
+        thread::sleep(Duration::from_millis(260));
+        cancel.store(true, Ordering::SeqCst);
+        let started = std::time::Instant::now();
+        let error = handle.join().expect("worker").unwrap_err();
+        assert!(is_cancelled_error(&error), "unexpected error: {error}");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "cancel was not prompt"
+        );
+        assert!(
+            load_cached_index(&plugins, &index_url).is_err(),
+            "a cancelled fetch is not cached"
+        );
+
+        // Cancel a package download mid-transfer: nothing is unpacked.
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = cancel.clone();
+        let worker_entry = entry.clone();
+        let handle = thread::spawn(move || {
+            fetch_plugin_package_cancellable(&base_url, &worker_entry, &[], Some(&worker_cancel))
+        });
+        thread::sleep(Duration::from_millis(260));
+        cancel.store(true, Ordering::SeqCst);
+        let started = std::time::Instant::now();
+        let error = handle.join().expect("worker").unwrap_err();
+        assert_eq!(error, CANCELLED_ERROR);
+        assert!(is_cancelled_error(&error));
+        assert!(started.elapsed() < Duration::from_secs(3));
+        let _ = fs::remove_dir_all(root);
     }
 }

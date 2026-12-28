@@ -184,6 +184,9 @@ struct RemoteGalleryState {
     from_cache: bool,
     loading: bool,
     installing: Option<String>,
+    /// Cancel flag of the in-flight index fetch or theme download (set by the
+    /// `취소` buttons; checked between WinHTTP reads).
+    cancel: Option<Arc<AtomicBool>>,
     status: Option<String>,
     error: Option<String>,
 }
@@ -214,6 +217,8 @@ struct PluginGalleryState {
     from_cache: bool,
     loading: bool,
     installing: Option<String>,
+    /// Cancel flag of the in-flight index fetch or package download.
+    cancel: Option<Arc<AtomicBool>>,
     status: Option<String>,
     error: Option<String>,
 }
@@ -660,6 +665,7 @@ impl MomsoryApp {
                 from_cache: false,
                 loading: false,
                 installing: None,
+                cancel: None,
                 status: None,
                 error: None,
             };
@@ -687,6 +693,7 @@ impl MomsoryApp {
                 from_cache: false,
                 loading: false,
                 installing: None,
+                cancel: None,
                 status: None,
                 error: None,
             };
@@ -2505,11 +2512,13 @@ impl MomsoryApp {
         self.remote_gallery.index_url = url.clone();
         self.remote_gallery.loading = true;
         self.remote_gallery.error = None;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.remote_gallery.cancel = Some(cancel.clone());
         self.remote_gallery.status = Some("원격 인덱스를 불러오는 중…".to_string());
         let themes_dir = self.themes_dir.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { remote_themes::fetch_index(&url, &themes_dir) });
+        let task = cx.background_executor().spawn(async move {
+            remote_themes::fetch_index_cancellable(&url, &themes_dir, Some(&cancel))
+        });
         cx.spawn(async move |this, cx| {
             let outcome = task.await;
             let _ = this.update(cx, |app, cx| app.finish_refresh_remote_themes(outcome, cx));
@@ -2518,12 +2527,45 @@ impl MomsoryApp {
         cx.notify();
     }
 
+    /// Asks the in-flight remote theme index fetch to stop (the background
+    /// WinHTTP read loop notices at its next check, within one timeout).
+    fn cancel_refresh_remote_themes(&mut self, cx: &mut Context<Self>) {
+        let Some(cancel) = self.remote_gallery.cancel.as_ref() else {
+            return;
+        };
+        if self.remote_gallery.loading && !cancel.swap(true, Ordering::Relaxed) {
+            self.notice = Some("원격 테마 새로고침 취소 중…".to_string());
+            cx.notify();
+        }
+    }
+
+    /// Asks the in-flight remote theme download to stop; nothing is installed.
+    fn cancel_install_remote_theme(&mut self, cx: &mut Context<Self>) {
+        let Some(cancel) = self.remote_gallery.cancel.as_ref() else {
+            return;
+        };
+        if self.remote_gallery.installing.is_some() && !cancel.swap(true, Ordering::Relaxed) {
+            self.notice = Some("원격 테마 받기 취소 중…".to_string());
+            cx.notify();
+        }
+    }
+
     fn finish_refresh_remote_themes(
         &mut self,
         outcome: Result<remote_themes::IndexFetch, String>,
         cx: &mut Context<Self>,
     ) {
         self.remote_gallery.loading = false;
+        self.remote_gallery.cancel = None;
+        if let Err(error) = &outcome {
+            if remote_themes::is_cancelled_error(error) {
+                self.remote_gallery.error = None;
+                self.remote_gallery.status = Some("원격 테마 새로고침 취소됨".to_string());
+                self.notice = Some("원격 테마 새로고침 취소됨".to_string());
+                cx.notify();
+                return;
+            }
+        }
         match outcome {
             Ok(fetch) => {
                 let remote_themes::IndexFetch {
@@ -2585,9 +2627,16 @@ impl MomsoryApp {
         let id_owned = entry.id.clone();
         self.remote_gallery.installing = Some(id_owned.clone());
         self.remote_gallery.error = None;
-        let task = cx
-            .background_executor()
-            .spawn(async move { remote_themes::download_theme(&index_url, &entry, &themes_dir) });
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.remote_gallery.cancel = Some(cancel.clone());
+        let task = cx.background_executor().spawn(async move {
+            remote_themes::download_theme_cancellable(
+                &index_url,
+                &entry,
+                &themes_dir,
+                Some(&cancel),
+            )
+        });
         cx.spawn(async move |this, cx| {
             let outcome = task.await;
             let _ = this.update(cx, |app, cx| {
@@ -2605,6 +2654,15 @@ impl MomsoryApp {
         cx: &mut Context<Self>,
     ) {
         self.remote_gallery.installing = None;
+        self.remote_gallery.cancel = None;
+        if let Err(error) = &outcome {
+            if remote_themes::is_cancelled_error(error) {
+                self.remote_gallery.error = None;
+                self.notice = Some(format!("원격 테마 받기 취소됨: {id}"));
+                cx.notify();
+                return;
+            }
+        }
         match outcome {
             Ok(installed) => {
                 self.remote_gallery.error = None;
@@ -3012,9 +3070,11 @@ impl MomsoryApp {
         self.remote_plugins.error = None;
         self.remote_plugins.status = Some("원격 플러그인 인덱스를 불러오는 중…".to_string());
         let plugins_dir = self.plugins_dir();
-        let task = cx
-            .background_executor()
-            .spawn(async move { remote_plugins::fetch_index(&url, &plugins_dir) });
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.remote_plugins.cancel = Some(cancel.clone());
+        let task = cx.background_executor().spawn(async move {
+            remote_plugins::fetch_index_cancellable(&url, &plugins_dir, Some(&cancel))
+        });
         cx.spawn(async move |this, cx| {
             let outcome = task.await;
             let _ = this.update(cx, |app, cx| app.finish_refresh_remote_plugins(outcome, cx));
@@ -3023,12 +3083,46 @@ impl MomsoryApp {
         cx.notify();
     }
 
+    /// Asks the in-flight remote plugin index fetch to stop.
+    fn cancel_refresh_remote_plugins(&mut self, cx: &mut Context<Self>) {
+        let Some(cancel) = self.remote_plugins.cancel.as_ref() else {
+            return;
+        };
+        if self.remote_plugins.loading && !cancel.swap(true, Ordering::Relaxed) {
+            self.notice = Some("원격 플러그인 인덱스 새로고침 취소 중…".to_string());
+            cx.notify();
+        }
+    }
+
+    /// Asks the in-flight remote plugin package download to stop; nothing is
+    /// installed when cancelled.
+    fn cancel_install_remote_plugin(&mut self, cx: &mut Context<Self>) {
+        let Some(cancel) = self.remote_plugins.cancel.as_ref() else {
+            return;
+        };
+        if self.remote_plugins.installing.is_some() && !cancel.swap(true, Ordering::Relaxed) {
+            self.notice = Some("원격 플러그인 설치 취소 중…".to_string());
+            cx.notify();
+        }
+    }
+
     fn finish_refresh_remote_plugins(
         &mut self,
         outcome: Result<remote_plugins::IndexFetch, String>,
         cx: &mut Context<Self>,
     ) {
         self.remote_plugins.loading = false;
+        self.remote_plugins.cancel = None;
+        if let Err(error) = &outcome {
+            if remote_themes::is_cancelled_error(error) {
+                self.remote_plugins.error = None;
+                self.remote_plugins.status =
+                    Some("원격 플러그인 인덱스 새로고침 취소됨".to_string());
+                self.notice = Some("원격 플러그인 인덱스 새로고침 취소됨".to_string());
+                cx.notify();
+                return;
+            }
+        }
         match outcome {
             Ok(fetch) => {
                 let remote_plugins::IndexFetch {
@@ -3093,8 +3187,15 @@ impl MomsoryApp {
         let id_owned = entry.id.clone();
         self.remote_plugins.installing = Some(id_owned.clone());
         self.remote_plugins.error = None;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.remote_plugins.cancel = Some(cancel.clone());
         let task = cx.background_executor().spawn(async move {
-            remote_plugins::fetch_plugin_package(&index_url, &entry, &revoked)
+            remote_plugins::fetch_plugin_package_cancellable(
+                &index_url,
+                &entry,
+                &revoked,
+                Some(&cancel),
+            )
         });
         cx.spawn(async move |this, cx| {
             let outcome = task.await;
@@ -3113,6 +3214,15 @@ impl MomsoryApp {
         cx: &mut Context<Self>,
     ) {
         self.remote_plugins.installing = None;
+        self.remote_plugins.cancel = None;
+        if let Err(error) = &outcome {
+            if remote_themes::is_cancelled_error(error) {
+                self.remote_plugins.error = None;
+                self.notice = Some(format!("원격 플러그인 설치 취소됨: {id}"));
+                cx.notify();
+                return;
+            }
+        }
         let result = outcome.and_then(|package| {
             let manifest = self.core.install_user_plugin(&id, &package.files)?;
             Ok((
@@ -15201,7 +15311,19 @@ impl MomsoryApp {
                             .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
                                 this.refresh_remote_themes(cx);
                             })),
-                    ),
+                    )
+                    .when(gallery.loading, |el| {
+                        el.child(
+                            Button::new("remote-themes-cancel")
+                                .secondary()
+                                .compact()
+                                .label("취소")
+                                .tooltip("진행 중인 원격 테마 인덱스 요청을 취소합니다")
+                                .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                    this.cancel_refresh_remote_themes(cx);
+                                })),
+                        )
+                    }),
             )
             .child(status_line)
             .child(filter_row)
@@ -15329,26 +15451,51 @@ impl MomsoryApp {
                             .child(detail),
                     )
                     .child(
-                        Button::new(SharedString::from(format!("remote-theme-install-{index}")))
-                            .compact()
-                            .loading(installing)
-                            .when(installed, |button| button.secondary())
-                            .when(!installed, |button| button.primary())
-                            .label(if installing {
-                                "받는 중…"
-                            } else if installed {
-                                "다시 받기"
-                            } else {
-                                "받기"
-                            })
-                            .tooltip(if installed {
-                                "테마 파일을 다시 받아 덮어쓰고 Try on 합니다"
-                            } else {
-                                "테마 파일을 받아 검증한 뒤 사용자 테마로 설치하고 Try on 합니다"
-                            })
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                                this.install_remote_theme(&id_click, cx);
-                            })),
+                        h_flex()
+                            .gap(px(4.))
+                            .items_center()
+                            .child(
+                                Button::new(SharedString::from(format!(
+                                    "remote-theme-install-{index}"
+                                )))
+                                .compact()
+                                .loading(installing)
+                                .when(installed, |button| button.secondary())
+                                .when(!installed, |button| button.primary())
+                                .label(if installing {
+                                    "받는 중…"
+                                } else if installed {
+                                    "다시 받기"
+                                } else {
+                                    "받기"
+                                })
+                                .tooltip(if installed {
+                                    "테마 파일을 다시 받아 덮어쓰고 Try on 합니다"
+                                } else {
+                                    "테마 파일을 받아 검증한 뒤 사용자 테마로 설치하고 Try on 합니다"
+                                })
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                    this.install_remote_theme(&id_click, cx);
+                                })),
+                            )
+                            .when(installing, |el| {
+                                el.child(
+                                    Button::new(SharedString::from(format!(
+                                        "remote-theme-cancel-{index}"
+                                    )))
+                                    .compact()
+                                    .secondary()
+                                    .label("취소")
+                                    .tooltip(
+                                        "진행 중인 테마 다운로드를 취소합니다 (아무것도 설치되지 않습니다)",
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _: &ClickEvent, _window, cx| {
+                                            this.cancel_install_remote_theme(cx);
+                                        },
+                                    )),
+                                )
+                            }),
                     ),
             )
             .into_any_element()
@@ -15862,7 +16009,19 @@ impl MomsoryApp {
                             .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
                                 this.refresh_remote_plugins(cx);
                             })),
-                    ),
+                    )
+                    .when(gallery.loading, |el| {
+                        el.child(
+                            Button::new("remote-plugins-cancel")
+                                .secondary()
+                                .compact()
+                                .label("취소")
+                                .tooltip("진행 중인 원격 플러그인 인덱스 요청을 취소합니다")
+                                .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                    this.cancel_refresh_remote_plugins(cx);
+                                })),
+                        )
+                    }),
             )
             .child(status_line)
             .child(filter_row)
@@ -16076,7 +16235,25 @@ impl MomsoryApp {
                                         this.install_remote_plugin(&id_install, cx);
                                     },
                                 )),
-                            ),
+                            )
+                            .when(installing, |el| {
+                                el.child(
+                                    Button::new(SharedString::from(format!(
+                                        "remote-plugin-cancel-{index}"
+                                    )))
+                                    .compact()
+                                    .secondary()
+                                    .label("취소")
+                                    .tooltip(
+                                        "진행 중인 플러그인 다운로드를 취소합니다 (아무것도 설치되지 않습니다)",
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _: &ClickEvent, _window, cx| {
+                                            this.cancel_install_remote_plugin(cx);
+                                        },
+                                    )),
+                                )
+                            }),
                     ),
             )
             .into_any_element()

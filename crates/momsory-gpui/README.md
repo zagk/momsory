@@ -848,7 +848,11 @@ cover-heavy libraries.
   against a local HTTP server via `MOMSORY_GPUI_THEME_INDEX`. The remote
   section has client-side search, mode chips and "더 보기" paging (no server
   side query, download counts or sort options), only one index/theme request
-  runs at a time (WinHTTP timeouts 2.5–6 s; there is no cancel button), and
+  runs at a time, and cancellation is cooperative: `취소` sets a flag that the
+  WinHTTP read loop checks between socket reads, so a single blocking call can
+  still wait up to its timeout (2.5–6 s) before the request stops; a cancelled
+  index fetch returns immediately without falling back to the offline cache
+  (nothing is cached either) and a cancelled download installs nothing, and
   previews depend on the index's optional `preview`
   colors (the theme file itself is only parsed after download). Theme font
   stacks are resolved by GPUI (`resolve_font` + `add_fonts`), so `gpui-kit`
@@ -869,8 +873,10 @@ cover-heavy libraries.
   unsigned packages are still accepted by default, and signing tooling
   (producing `.sig` files from the maintainer key) is external to the app.
   Search, kind chips and "더 보기" paging are client-side only (no server-side
-  query, sort or download counts), one install runs at a time with no cancel
-  button, and installed plugins are not auto-enabled. DSP (`wasm` via wasmtime), action and visualizer user plugins
+  query, sort or download counts), one install runs at a time (both the index
+  refresh and the package download have a cooperative `취소` button; a single
+  blocking WinHTTP call can wait up to its 2.5–6 s timeout), and installed
+  plugins are not auto-enabled. DSP (`wasm` via wasmtime), action and visualizer user plugins
   install and work through the existing core/host; VU-meter skins remain
   selectable only where already supported (not in the GPUI skin picker)
 
@@ -1024,7 +1030,29 @@ Minimal user theme (`<config dir>/themes/sunrise-clay.json` — works as-is):
   4 pulse cards, clearing the query kept the 4 DSP cards, `전체` + `더 보기`
   showed `plug-10`…`plug-12` with the button gone; unit tests cover the query
   term matching, theme mode / plugin kind chips and field coverage
-  (id/name/author/tags/about/permissions)
+  (id/name/author/tags/about/permissions).
+  **Cancel (`취소`)**: `fetch_index_cancellable`, `download_theme_cancellable`,
+  `fetch_plugin_package_cancellable` and `http_get_cancellable` take an
+  `AtomicBool` checked before sending, after the response headers and before
+  every body read; cancellation returns `CANCELLED_ERROR`
+  (`요청이 취소되었습니다`). The `취소` buttons (`remote-themes-cancel`,
+  `remote-plugins-cancel`, and per-card `remote-theme-cancel-{i}` /
+  `remote-plugin-cancel-{i}` next to the `불러오는 중…` / `받는 중…`
+  buttons) set the flag: a cancelled refresh shows the neutral status/notice
+  `… 새로고침 취소됨` with no red error and without using or writing the
+  cache, a cancelled download shows `… 받기 취소됨: <id>` /
+  `… 설치 취소됨: <id>` and installs nothing. Verified with a local Node
+  server whose first request per endpoint trickles the body (512 bytes every
+  60 ms) and whose later requests are fast: theme refresh → `취소` → status
+  `원격 테마 새로고침 취소됨` (0 cards, then the fast retry loaded 2 themes);
+  theme `받기` → `취소` → `원격 테마 받기 취소됨: aurora-a` with no
+  `themes/aurora-a.json` (fast retry installed and Try-on'd `Aurora A`);
+  plugin refresh → `취소` → `원격 플러그인 인덱스 새로고침 취소됨` (fast
+  retry loaded 1 plugin); plugin 설치 → `취소` → `원격 플러그인 설치 취소됨:
+  p1` with no `plugins/p1` folder (fast retry installed `Plugin One`).
+  Unit tests cancel mid-transfer against a trickling TCP server and assert
+  the error marker, prompt return (< 3 s), no cache fallback/cache write and
+  no installed theme
 - **Gallery** — a separate `momsory-themes` repository hosts `themes/*.json`, a
   GitHub Pages site renders previews, and the app fetches an `index.json`
   (cached offline). Downloads are counted through GitHub Release assets.

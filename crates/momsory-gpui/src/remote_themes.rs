@@ -50,6 +50,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -495,10 +496,32 @@ pub fn load_cached_index(themes_dir: &Path, url: &str) -> Result<(ThemeIndex, u6
     Ok((normalized, payload.fetched_at))
 }
 
+/// Error text returned when the user cancels a remote request (see
+/// [`is_cancelled_error`]). The UI shows a neutral notice instead of a red
+/// error and the index fetch does not fall back to the offline cache.
+pub const CANCELLED_ERROR: &str = "요청이 취소되었습니다";
+
+/// Whether `error` came from a user cancellation of a remote request.
+pub fn is_cancelled_error(error: &str) -> bool {
+    error.starts_with(CANCELLED_ERROR)
+}
+
 /// Fetches `url`, validates it, caches it, and falls back to the cached index
 /// for the same URL when the network fetch or validation fails.
+#[allow(dead_code)]
 pub fn fetch_index(url: &str, themes_dir: &Path) -> Result<IndexFetch, String> {
-    let fetched = http_get(url, MAX_INDEX_BYTES).and_then(|bytes| {
+    fetch_index_cancellable(url, themes_dir, None)
+}
+
+/// Like [`fetch_index`], but abortable: once `cancel` is set the transfer
+/// stops between socket reads and returns an [`is_cancelled_error`] error
+/// (never the cached index, so a cancelled refresh leaves the previous state).
+pub fn fetch_index_cancellable(
+    url: &str,
+    themes_dir: &Path,
+    cancel: Option<&AtomicBool>,
+) -> Result<IndexFetch, String> {
+    let fetched = http_get_cancellable(url, MAX_INDEX_BYTES, cancel).and_then(|bytes| {
         let text = String::from_utf8(bytes)
             .map_err(|_| "원격 인덱스가 UTF-8 텍스트가 아닙니다".to_string())?;
         parse_index(&text)
@@ -512,6 +535,7 @@ pub fn fetch_index(url: &str, themes_dir: &Path) -> Result<IndexFetch, String> {
                 warning: None,
             })
         }
+        Err(error) if is_cancelled_error(&error) => Err(error),
         Err(error) => match load_cached_index(themes_dir, url) {
             Ok((index, fetched_at)) => Ok(IndexFetch {
                 index,
@@ -528,16 +552,32 @@ pub fn fetch_index(url: &str, themes_dir: &Path) -> Result<IndexFetch, String> {
 /// `<themes_dir>/<id>/fonts/<name>` after SHA-256 (when supplied) and theme
 /// schema validation. Fonts are fetched and verified first, so a failed font
 /// download or hash mismatch leaves the previously installed theme untouched.
+#[allow(dead_code)]
 pub fn download_theme(
     index_url: &str,
     entry: &RemoteThemeEntry,
     themes_dir: &Path,
 ) -> Result<InstalledTheme, String> {
+    download_theme_cancellable(index_url, entry, themes_dir, None)
+}
+
+/// Like [`download_theme`], but abortable: `cancel` is checked before and
+/// during each transfer and nothing is written when cancelled (the error
+/// starts with [`CANCELLED_ERROR`]).
+pub fn download_theme_cancellable(
+    index_url: &str,
+    entry: &RemoteThemeEntry,
+    themes_dir: &Path,
+    cancel: Option<&AtomicBool>,
+) -> Result<InstalledTheme, String> {
     let url = resolve_theme_url(index_url, &entry.file)?;
-    let bytes = http_get(&url, MAX_THEME_BYTES)?;
+    let bytes = http_get_cancellable(&url, MAX_THEME_BYTES, cancel)?;
     // Fail fast on an invalid theme before spending bandwidth on its fonts.
     check_theme_bytes(&entry.id, &entry.sha256, &bytes)?;
-    let fonts = download_theme_fonts(index_url, entry)?;
+    let fonts = download_theme_fonts(index_url, entry, cancel)?;
+    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return Err(CANCELLED_ERROR.to_string());
+    }
     install_theme_bytes_with_fonts(&entry.id, &entry.sha256, &bytes, &fonts, themes_dir)
 }
 
@@ -545,15 +585,19 @@ pub fn download_theme(
 fn download_theme_fonts(
     index_url: &str,
     entry: &RemoteThemeEntry,
+    cancel: Option<&AtomicBool>,
 ) -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut downloaded = Vec::with_capacity(entry.fonts.len());
     let mut total: u64 = 0;
     for font in &entry.fonts {
+        if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            return Err(CANCELLED_ERROR.to_string());
+        }
         let name = font_file_name(&font.file)
             .ok_or_else(|| format!("번들 폰트 파일 이름이 올바르지 않습니다: '{}'", font.file))?;
         let url = resolve_theme_url(index_url, &font.file)
             .map_err(|error| format!("번들 폰트 {name}: {error}"))?;
-        let bytes = http_get(&url, MAX_BUNDLE_FONT_BYTES as usize)
+        let bytes = http_get_cancellable(&url, MAX_BUNDLE_FONT_BYTES as usize, cancel)
             .map_err(|error| format!("번들 폰트 {name} 다운로드 실패: {error}"))?;
         if bytes.is_empty() {
             return Err(format!("번들 폰트 {name}이(가) 비어 있습니다"));
@@ -725,19 +769,37 @@ pub fn install_theme_bytes_with_fonts(
 
 /// HTTP(S) GET with a body size cap. Uses WinHTTP on Windows.
 pub fn http_get(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+    http_get_cancellable(url, max_bytes, None)
+}
+
+/// Like [`http_get`], but cooperative-cancellable: when `cancel` becomes true
+/// the transfer stops at the next check (before connecting, before sending,
+/// after the response headers and before every body read) and returns an
+/// error starting with [`CANCELLED_ERROR`]. A single blocking WinHTTP call can
+/// still wait for the configured timeout (2.5–6 s) before noticing.
+pub fn http_get_cancellable(
+    url: &str,
+    max_bytes: usize,
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<u8>, String> {
     #[cfg(windows)]
     {
-        winhttp_get(url, max_bytes)
+        winhttp_get(url, max_bytes, cancel)
     }
     #[cfg(not(windows))]
     {
-        let _ = (url, max_bytes);
+        let _ = (url, max_bytes, cancel);
         Err("원격 테마 갤러리는 Windows(WinHTTP)에서만 지원합니다".to_string())
     }
 }
 
 #[cfg(windows)]
-fn winhttp_get(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+fn winhttp_get(
+    url: &str,
+    max_bytes: usize,
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<u8>, String> {
+    let cancelled = || cancel.is_some_and(|flag| flag.load(Ordering::Relaxed));
     use std::ffi::c_void;
     use windows_sys::Win32::Networking::WinHttp::{
         URL_COMPONENTS, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
@@ -859,6 +921,9 @@ fn winhttp_get(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
         return Err("WinHTTP 요청을 만들 수 없습니다".to_string());
     }
     let request = Handle(request);
+    if cancelled() {
+        return Err(CANCELLED_ERROR.to_string());
+    }
 
     let sent =
         unsafe { WinHttpSendRequest(request.0, std::ptr::null(), 0, std::ptr::null(), 0, 0, 0) };
@@ -867,6 +932,9 @@ fn winhttp_get(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
     }
     if unsafe { WinHttpReceiveResponse(request.0, std::ptr::null_mut()) } == 0 {
         return Err(format!("응답을 받지 못했습니다: {url}"));
+    }
+    if cancelled() {
+        return Err(CANCELLED_ERROR.to_string());
     }
 
     let mut status: u32 = 0;
@@ -890,12 +958,21 @@ fn winhttp_get(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
 
     let mut body = Vec::new();
     loop {
+        if cancelled() {
+            return Err(CANCELLED_ERROR.to_string());
+        }
         let mut available: u32 = 0;
         if unsafe { WinHttpQueryDataAvailable(request.0, &mut available) } == 0 {
+            if cancelled() {
+                return Err(CANCELLED_ERROR.to_string());
+            }
             return Err(format!("응답 데이터를 확인하지 못했습니다: {url}"));
         }
         if available == 0 {
             break;
+        }
+        if cancelled() {
+            return Err(CANCELLED_ERROR.to_string());
         }
         let chunk_len = available.min(16 * 1024) as usize;
         let mut chunk = vec![0u8; chunk_len];
@@ -1568,5 +1645,125 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn cancel_stops_theme_index_fetch_and_download_without_cache_fallback() {
+        use super::{
+            CANCELLED_ERROR, RemoteThemeEntry, download_theme_cancellable, fetch_index_cancellable,
+            is_cancelled_error, load_cached_index,
+        };
+        use std::sync::atomic::AtomicBool;
+        // Server that sends headers at once and trickles the body slowly
+        // (512 bytes every 40 ms) so a cancel arrives mid-transfer.
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind slow server");
+        let addr = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
+                let mut buffer = [0u8; 4096];
+                let read = stream.read(&mut buffer).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buffer[..read]).to_string();
+                let path = request
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("/")
+                    .to_string();
+                thread::spawn(move || {
+                    if path == "/fast-index.json" {
+                        let body = br#"{"version":1,"name":"Fast","themes":[]}"#;
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(header.as_bytes());
+                        let _ = stream.write_all(body);
+                        let _ = stream.flush();
+                        return;
+                    }
+                    let total = 60_000usize;
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n"
+                    );
+                    if stream.write_all(header.as_bytes()).is_err() {
+                        return;
+                    }
+                    let chunk = vec![b' '; 512];
+                    for _ in 0..(total / 512) {
+                        if stream.write_all(&chunk).is_err() || stream.flush().is_err() {
+                            return;
+                        }
+                        thread::sleep(Duration::from_millis(40));
+                    }
+                });
+            }
+        });
+        let root = temp_dir("cancel");
+        let themes = root.join("themes");
+        let slow_url = format!("http://{addr}/slow-index.json");
+
+        // Control: a normal fetch through the cancellable path still works.
+        let fast_url = format!("http://{addr}/fast-index.json");
+        let fast = fetch_index_cancellable(&fast_url, &themes, None).expect("fast fetch");
+        assert_eq!(fast.index.name, "Fast");
+        assert!(!fast.from_cache);
+
+        // Pre-cancelled flag: fails with the marker and caches nothing.
+        let cancelled = AtomicBool::new(true);
+        let error = fetch_index_cancellable(&slow_url, &themes, Some(&cancelled)).unwrap_err();
+        assert_eq!(error, CANCELLED_ERROR);
+        assert!(is_cancelled_error(&error));
+        assert!(load_cached_index(&themes, &slow_url).is_err());
+
+        // Cancel mid-transfer: prompt cancellation error, no cache fallback.
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = cancel.clone();
+        let worker_url = slow_url.clone();
+        let worker_dir = themes.clone();
+        let handle = thread::spawn(move || {
+            fetch_index_cancellable(&worker_url, &worker_dir, Some(&worker_cancel))
+        });
+        thread::sleep(Duration::from_millis(260));
+        cancel.store(true, Ordering::SeqCst);
+        let started = std::time::Instant::now();
+        let error = handle.join().expect("worker").unwrap_err();
+        assert!(is_cancelled_error(&error), "unexpected error: {error}");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "cancel was not prompt"
+        );
+        assert!(
+            load_cached_index(&themes, &slow_url).is_err(),
+            "a cancelled fetch is not cached"
+        );
+
+        // Theme download cancelled mid-transfer installs nothing.
+        let entry = RemoteThemeEntry {
+            id: "slow-theme".to_string(),
+            name: "Slow".to_string(),
+            file: "slow-theme.json".to_string(),
+            ..Default::default()
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = cancel.clone();
+        let worker_dir = themes.clone();
+        let index_url = format!("http://{addr}/index.json");
+        let handle = thread::spawn(move || {
+            download_theme_cancellable(&index_url, &entry, &worker_dir, Some(&worker_cancel))
+        });
+        thread::sleep(Duration::from_millis(260));
+        cancel.store(true, Ordering::SeqCst);
+        let started = std::time::Instant::now();
+        let error = handle.join().expect("worker").unwrap_err();
+        assert_eq!(error, CANCELLED_ERROR);
+        assert!(is_cancelled_error(&error));
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(
+            !themes.join("slow-theme.json").exists(),
+            "cancelled download installs nothing"
+        );
+        let _ = fs::remove_dir_all(root);
     }
 }
