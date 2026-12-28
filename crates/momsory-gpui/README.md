@@ -287,8 +287,12 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
 - **Declarative `SkinRenderer` in GPUI** (`src/skin_render.rs` + `skin_element`
   in `src/ui.rs`): loads the active `SkinBundle` through `app-core`/`skin-core`
   (Modern template when `active_skin == "default"`, built-in Odyssey, user
-  skins) and paints it at the available stage width with
-  `skin_core::layout::resize_skin` (anchors/stretch). Supported elements:
+  skins) and paints it at the stage size chosen by `responsive_skin_size`
+  (web `SkinRenderer`): responsive skins (the default) stretch their width to
+  the stage width, never below the authored `size.width`, and keep the authored
+  height; fixed (`responsive: false`) skins keep their authored size. Top-level
+  elements then re-flow with `skin_core::layout::resize_skin` (anchors/stretch).
+  Supported elements:
   - `Image`: resource or flat color token, `colorPlaying`/`colorPaused`,
     `visibleWhen`, opacity, radius, and `inset` 9-slice (SVG rasterized at
     1x and bitmap resources PNG/JPEG/WebP/GIF/BMP/… decoded with `image`,
@@ -1175,6 +1179,34 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
       (±1 px, clears back to token), color token, text-align cycle and
       uppercase toggle; button action/resource cycles; image resource cycle and
       flat color token cycle
+    - **앵커 · 컨테이너 옵션 · 크기 조절 재배치** (Tauri `toggleAnchor` /
+      `setContainerClip` / `setOptionalNumber(radius)` / resize `resizeChildren`):
+      every selected element gets an `앵커 — 부모 크기가 바뀔 때 자식
+      고정/늘이기 (모두 끄면 가운데)` row with `왼쪽` / `위` / `오른쪽` /
+      `아래` toggle buttons (active filled accent), normalized to `[left, top,
+      right, bottom]` order, default `left+top` stored as the canonical omitted
+      anchor, one undo step, live preview rebuild, and the web summary line
+      (`왼쪽 고정 · 위 고정`, `가로 늘이기 · 위 고정`, `오른쪽 고정 · 아래
+      고정`, `가로 가운데 · 세로 가운데`, …). `Container` elements additionally
+      show `자르기 (clip): 켜짐/꺼짐` (turning it on clears `clip`, off stores
+      `false`; one undo step) and a `모서리 라운드 (px)` ±1 cycle row (0–500,
+      rounded, one undo step) next to the child count. Dragging a container's
+      resize handle now re-flows its children by their anchors: children are
+      restored from a drag-start snapshot, passed through
+      `skin_core::layout::resize_children` from the authored size to the new
+      size, then clamped with `clamp_children_to_bounds` — no cumulative drift,
+      and the drag-start undo snapshot restores container + children in one
+      Undo. GUI verified on Modern: added a Box (`container-1`, [16,16,200,90]),
+      toggled clip off (`꺼짐`) and stepped radius `8 px` → `10 px`; added a
+      Text child (`text-1`, [8,8,160,26] in `container-1`) and toggled its
+      anchors to right+bottom (summary `오른쪽 고정 · 아래 고정`); resized
+      `container-1` from 200×90 to 300×120 via the canvas handle and selected
+      `text-1`: rect became `108/38/160/26` with hint `컨테이너 'container-1'
+      기준 상대 좌표 (300×120)`; one Undo restored container 200×90 and child
+      `8/8/160/26`. Unit test covers canonical toggle/normalize/summary edges
+      (including centered/all-off), default anchor round-trip, per-variant
+      anchor writes and `responsive_skin_size` (responsive stretch/floor and
+      fixed skins)
     - **컨테이너로 이동 / 부모 표시** (Tauri `moveSelectedTo` / `containerTargets`):
       the inspector header shows a `↳ <부모 컨테이너>` pill for nested elements
       and the rect section shows the coordinate hint (`컨테이너 'id' 기준 상대

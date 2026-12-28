@@ -56,7 +56,7 @@ use crate::visualizer::{
 use crate::vu_analog;
 use crate::watcher::FolderWatcher;
 use skin_core::{
-    Anchor, ButtonElement, ContainerElement, CoverPlaceholder, Element, ImageElement,
+    Anchor, AnchorEdge, ButtonElement, ContainerElement, CoverPlaceholder, Element, ImageElement,
     MeterChannels, MeterOrientation, Skin as SkinModel, TextElement, TextStyle,
 };
 
@@ -216,6 +216,9 @@ struct EditorCanvasDrag {
     /// Other selected elements moved together with `id` during a Move drag
     /// (`(id, start_rect, parent_size)`; empty for Resize or single selection).
     others: Vec<(String, [f32; 4], [f32; 2])>,
+    /// Container children captured at drag start (Resize mode only) so anchor
+    /// re-flow always starts from a clean base without cumulative drift.
+    children_snapshot: Option<Vec<Element>>,
 }
 
 #[derive(Clone)]
@@ -5052,6 +5055,65 @@ impl MomsoryApp {
         }
     }
 
+    /// Toggles one anchor edge of the selected element (web `toggleAnchor`):
+    /// normalized `[left, top, right, bottom]` order, default `left+top`
+    /// (serialized omitted), one undo step and live preview rebuild.
+    fn editor_toggle_anchor(&mut self, edge: AnchorEdge, cx: &mut Context<Self>) {
+        let Some(element) = self.editor_selected() else {
+            return;
+        };
+        let current = normalize_anchor(&anchor_ordered_edges(element.anchor()));
+        let next = toggle_anchor_edge(&current, edge);
+        if next == current {
+            return;
+        }
+        self.editor_push_undo();
+        if let Some(element) = self.editor_selected_mut() {
+            set_element_anchor(element, next);
+        }
+        self.rebuild_editor_preview();
+        cx.notify();
+    }
+
+    /// Toggles `Container.clip` (default true; web `setContainerClip`): turning
+    /// it on clears the field (canonical default), turning it off stores
+    /// `Some(false)`; one undo step.
+    fn editor_toggle_container_clip(&mut self, cx: &mut Context<Self>) {
+        let Some(Element::Container(container)) = self.editor_selected() else {
+            return;
+        };
+        let next = !container.clip.unwrap_or(true);
+        self.editor_push_undo();
+        if let Some(Element::Container(container)) = self.editor_selected_mut() {
+            container.clip = if next { None } else { Some(false) };
+        }
+        self.rebuild_editor_preview();
+        cx.notify();
+    }
+
+    /// Steps the selected container's corner radius by ±1 px (clamped 0–500,
+    /// web `setOptionalNumber(el, "radius", …)`); one undo step.
+    fn editor_cycle_container_radius(&mut self, delta: f32, cx: &mut Context<Self>) {
+        let Some(Element::Container(container)) = self.editor_selected() else {
+            return;
+        };
+        let current = container.radius.unwrap_or(0.0);
+        let next = (current + delta).clamp(0.0, 500.0).round();
+        let changed = container.radius.is_none() && next > 0.0
+            || container
+                .radius
+                .is_some_and(|radius| (radius.round() - next).abs() > 0.01);
+        if !changed {
+            return;
+        }
+        self.editor_push_undo();
+        if let Some(Element::Container(container)) = self.editor_selected_mut() {
+            container.radius = Some(next);
+        }
+        self.rebuild_editor_preview();
+        cx.notify();
+    }
+
     fn editor_zoom_step(&mut self, direction: i32, cx: &mut Context<Self>) {
         let Some(editor) = self.editor.as_mut() else {
             return;
@@ -5444,6 +5506,14 @@ impl MomsoryApp {
         } else {
             Vec::new()
         };
+        let children_snapshot = if mode == EditorDragMode::Resize {
+            match find_element(&editor.draft.elements, &id) {
+                Some(Element::Container(container)) => Some(container.children.clone()),
+                _ => None,
+            }
+        } else {
+            None
+        };
         self.editor_push_undo();
         self.editor_canvas_drag = Some(EditorCanvasDrag {
             id,
@@ -5454,6 +5524,7 @@ impl MomsoryApp {
             parent_size,
             zoom,
             others,
+            children_snapshot,
         });
         cx.notify();
     }
@@ -5510,6 +5581,20 @@ impl MomsoryApp {
             if element.rect() != rect {
                 element.set_rect(rect);
                 changed = true;
+            }
+            if let Some(snapshot) = drag.children_snapshot.as_ref() {
+                if let Element::Container(container) = element {
+                    // Restore from the drag-start snapshot, then re-flow anchors
+                    // from the authored size to the new size, then clamp.
+                    container.children = snapshot.clone();
+                    skin_core::layout::resize_children(
+                        &mut container.children,
+                        (drag.start_rect[2], drag.start_rect[3]),
+                        (rect[2], rect[3]),
+                    );
+                    clamp_children_to_bounds(&mut container.children, rect[2], rect[3]);
+                    changed = true;
+                }
             }
         }
         for (other_id, other_start, other_parent) in &drag.others {
@@ -8504,6 +8589,61 @@ impl MomsoryApp {
                 ),
             );
         }
+        let anchor = element.anchor();
+        let anchor_buttons: Vec<AnyElement> = [
+            (AnchorEdge::Left, "left", "왼쪽"),
+            (AnchorEdge::Top, "top", "위"),
+            (AnchorEdge::Right, "right", "오른쪽"),
+            (AnchorEdge::Bottom, "bottom", "아래"),
+        ]
+        .into_iter()
+        .map(|(edge, key, label)| {
+            let active = anchor.has(edge);
+            div()
+                .id(SharedString::from(format!("ed-anchor-{key}")))
+                .flex_1()
+                .py(px(4.))
+                .rounded(px(5.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .bg(c(if active { p.accent } else { p.panel_alt }))
+                .border_1()
+                .border_color(c(if active { p.accent } else { p.border_soft }))
+                .text_size(px(10.))
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(c(if active { p.cover_bg } else { p.muted }))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                    this.editor_toggle_anchor(edge, cx);
+                }))
+                .child(label)
+                .into_any_element()
+        })
+        .collect();
+        rows.push(
+            v_flex()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .text_size(px(9.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c(p.muted))
+                        .child("앵커 — 부모 크기가 바뀔 때 자식 고정/늘이기 (모두 끄면 가운데)"),
+                )
+                .child(h_flex().gap(px(4.)).children(anchor_buttons))
+                .child(
+                    div()
+                        .text_size(px(9.))
+                        .text_color(c(p.dim))
+                        .child(anchor_summary(anchor)),
+                )
+                .into_any_element(),
+        );
 
         match element {
             Element::Text(item) => {
@@ -8698,13 +8838,39 @@ impl MomsoryApp {
                 );
             }
             Element::Container(item) => {
+                let clip_on = item.clip.unwrap_or(true);
                 rows.push(
-                    div()
-                        .text_size(px(10.5))
-                        .text_color(c(p.muted))
-                        .child(format!("자식 요소 {}개", item.children.len()))
+                    h_flex()
+                        .gap(px(6.))
+                        .items_center()
+                        .child(self.editor_action_button(
+                            "ed-container-clip".to_string(),
+                            if clip_on {
+                                "자르기 (clip): 켜짐"
+                            } else {
+                                "자르기 (clip): 꺼짐"
+                            },
+                            clip_on,
+                            cx,
+                            |this, cx| this.editor_toggle_container_clip(cx),
+                        ))
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(c(p.muted))
+                                .child(format!("자식 {}개", item.children.len())),
+                        )
                         .into_any_element(),
                 );
+                let radius = item.radius.unwrap_or(0.0);
+                rows.push(self.editor_cycle_row(
+                    "모서리 라운드 (px)",
+                    format!("{radius:.0} px"),
+                    "ed-container-radius",
+                    cx,
+                    |this, cx| this.editor_cycle_container_radius(-1.0, cx),
+                    |this, cx| this.editor_cycle_container_radius(1.0, cx),
+                ));
             }
             _ => {}
         }
@@ -13784,14 +13950,14 @@ impl MomsoryApp {
         let Some(loaded) = self.skin.as_ref() else {
             return div().into_any_element();
         };
+        let [target_width, target_height] = responsive_skin_size(&loaded.bundle.skin, stage_width);
         let mut skin = loaded.bundle.skin.clone();
-        let skin_height = skin.size.height;
-        skin_core::layout::resize_skin(&mut skin, stage_width, skin_height);
+        skin_core::layout::resize_skin(&mut skin, target_width, target_height);
         let elements = self.skin_elements(&skin.elements, &skin, cx);
         div()
             .relative()
-            .w(px(stage_width))
-            .h(px(skin_height))
+            .w(px(target_width))
+            .h(px(target_height))
             .flex_none()
             .overflow_hidden()
             .children(elements)
@@ -20334,6 +20500,93 @@ fn clamp_children_to_bounds(children: &mut [Element], width: f32, height: f32) {
     }
 }
 
+/// Canonical anchor edges in the web `ANCHOR_EDGES` order
+/// (`left`, `top`, `right`, `bottom`), dropping duplicates.
+fn anchor_ordered_edges(anchor: &Anchor) -> Vec<AnchorEdge> {
+    [
+        AnchorEdge::Left,
+        AnchorEdge::Top,
+        AnchorEdge::Right,
+        AnchorEdge::Bottom,
+    ]
+    .into_iter()
+    .filter(|edge| anchor.has(*edge))
+    .collect()
+}
+
+/// Normalizes an edge list to canonical order (web `normalizeAnchor`).
+fn normalize_anchor(edges: &[AnchorEdge]) -> Anchor {
+    let unordered = Anchor(edges.to_vec());
+    Anchor(anchor_ordered_edges(&unordered))
+}
+
+/// Toggles one anchor edge, normalizing the result (web `toggleAnchor`).
+fn toggle_anchor_edge(anchor: &Anchor, edge: AnchorEdge) -> Anchor {
+    let mut edges = anchor_ordered_edges(anchor);
+    if let Some(index) = edges.iter().position(|item| *item == edge) {
+        edges.remove(index);
+    } else {
+        edges.push(edge);
+    }
+    normalize_anchor(&edges)
+}
+
+/// Human summary of an anchor's resize behavior, matching web `anchorSummary`.
+fn anchor_summary(anchor: &Anchor) -> String {
+    let left = anchor.left();
+    let right = anchor.right();
+    let top = anchor.top();
+    let bottom = anchor.bottom();
+    let horizontal = if left && right {
+        "가로 늘이기"
+    } else if right {
+        "오른쪽 고정"
+    } else if left {
+        "왼쪽 고정"
+    } else {
+        "가로 가운데"
+    };
+    let vertical = if top && bottom {
+        "세로 늘이기"
+    } else if bottom {
+        "아래 고정"
+    } else if top {
+        "위 고정"
+    } else {
+        "세로 가운데"
+    };
+    format!("{horizontal} · {vertical}")
+}
+
+/// Replaces an element's anchor (every element variant carries one).
+fn set_element_anchor(element: &mut Element, anchor: Anchor) {
+    match element {
+        Element::Image(item) => item.anchor = anchor,
+        Element::Text(item) => item.anchor = anchor,
+        Element::Button(item) => item.anchor = anchor,
+        Element::Slider(item) | Element::SeekBar(item) | Element::Knob(item) => {
+            item.anchor = anchor
+        }
+        Element::CoverArt(item) => item.anchor = anchor,
+        Element::Spectrum(item) => item.anchor = anchor,
+        Element::VuMeter(item) => item.anchor = anchor,
+        Element::Animator(item) => item.anchor = anchor,
+        Element::Container(item) => item.anchor = anchor,
+    }
+}
+
+/// Size a skin is rendered at in the player stage (web `SkinRenderer`):
+/// responsive skins stretch their width to the stage (never below the authored
+/// size) and keep the authored height; fixed (`responsive: false`) skins stay
+/// at their authored size.
+fn responsive_skin_size(skin: &SkinModel, stage_width: f32) -> [f32; 2] {
+    let authored = [skin.size.width, skin.size.height];
+    if !skin.responsive {
+        return authored;
+    }
+    [stage_width.max(authored[0]), authored[1]]
+}
+
 /// Moves element `id` to the skin root (`target == None`) or into container
 /// `target`, keeping its absolute position where it fits and clamping the rect
 /// into the new parent's bounds (a moved container also re-clamps its
@@ -22486,6 +22739,72 @@ mod tests {
             panic!("wide must stay a container");
         };
         assert_eq!(wide.children[0].rect(), [105.0, 52.0, 15.0, 8.0]);
+    }
+
+    #[test]
+    fn anchors_toggle_normalize_summary_and_responsive_skin_size_match_web() {
+        use super::{
+            anchor_ordered_edges, anchor_summary, normalize_anchor, responsive_skin_size,
+            set_element_anchor, toggle_anchor_edge,
+        };
+        use skin_core::{Anchor, AnchorEdge};
+        let default = Anchor::default();
+        assert_eq!(
+            anchor_ordered_edges(&default),
+            vec![AnchorEdge::Left, AnchorEdge::Top]
+        );
+        assert_eq!(anchor_summary(&default), "왼쪽 고정 · 위 고정");
+        let right = toggle_anchor_edge(&default, AnchorEdge::Right);
+        assert_eq!(
+            anchor_ordered_edges(&right),
+            vec![AnchorEdge::Left, AnchorEdge::Top, AnchorEdge::Right]
+        );
+        assert_eq!(anchor_summary(&right), "가로 늘이기 · 위 고정");
+        let stretched = toggle_anchor_edge(&right, AnchorEdge::Bottom);
+        assert_eq!(anchor_summary(&stretched), "가로 늘이기 · 세로 늘이기");
+        let centered = toggle_anchor_edge(
+            &toggle_anchor_edge(&stretched, AnchorEdge::Left),
+            AnchorEdge::Right,
+        );
+        assert_eq!(
+            anchor_ordered_edges(&centered),
+            vec![AnchorEdge::Top, AnchorEdge::Bottom]
+        );
+        assert_eq!(anchor_summary(&centered), "가로 가운데 · 세로 늘이기");
+        let none = toggle_anchor_edge(
+            &toggle_anchor_edge(&centered, AnchorEdge::Top),
+            AnchorEdge::Bottom,
+        );
+        assert!(anchor_ordered_edges(&none).is_empty());
+        assert!(!none.is_default());
+        assert_eq!(anchor_summary(&none), "가로 가운데 · 세로 가운데");
+        let right_bottom =
+            normalize_anchor(&[AnchorEdge::Bottom, AnchorEdge::Right, AnchorEdge::Right]);
+        assert_eq!(
+            anchor_ordered_edges(&right_bottom),
+            vec![AnchorEdge::Right, AnchorEdge::Bottom]
+        );
+        assert_eq!(anchor_summary(&right_bottom), "오른쪽 고정 · 아래 고정");
+        let back = toggle_anchor_edge(&right, AnchorEdge::Right);
+        assert_eq!(back, Anchor::default());
+        assert!(back.is_default());
+        // set_element_anchor writes the anchor on every element variant.
+        let mut skin = sample_skin();
+        set_element_anchor(&mut skin.elements[0], right.clone());
+        assert_eq!(skin.elements[0].anchor(), &right);
+        set_element_anchor(&mut skin.elements[1], back.clone());
+        assert_eq!(skin.elements[1].anchor(), &default);
+        // Responsive skin sizing (web SkinRenderer): responsive skins stretch
+        // width to the stage (never below authored width) and keep height;
+        // fixed skins keep their authored size.
+        let skin = sample_skin();
+        assert!(skin.responsive);
+        assert_eq!(responsive_skin_size(&skin, 600.0), [600.0, 100.0]);
+        assert_eq!(responsive_skin_size(&skin, 120.0), [200.0, 100.0]);
+        let mut fixed = skin.clone();
+        fixed.responsive = false;
+        assert_eq!(responsive_skin_size(&fixed, 600.0), [200.0, 100.0]);
+        assert_eq!(responsive_skin_size(&fixed, 120.0), [200.0, 100.0]);
     }
 
     #[test]
