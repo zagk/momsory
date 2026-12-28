@@ -551,19 +551,29 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     executor (`받는 중…`, one install at a time; 8 MiB download cap), verifies
     `sha256` when listed (mismatch → `플러그인 ZIP 해시가 인덱스와 다릅니다…`)
     and the minisign `signature` when listed (base64-wrapped `.sig` over the
-    raw ZIP bytes, verified with `minisign-verify` / `allow_legacy = true`
-    against `MOMSORY_GPUI_PLUGIN_PUBKEY`, falling back to the updater key
-    `MOMSORY_UPDATER_PUBKEY` / the Tauri config pubkey; failure →
-    `플러그인 서명 검증 실패…`; a `version:` field in the trusted comment must
-    match the index `version`, else `서명된 플러그인 버전…이 인덱스 버전…과
-    다릅니다`). Unsigned entries stay installable unless
-    `MOMSORY_GPUI_PLUGIN_REQUIRE_SIGNATURE=1|true|yes|on` (then
-    `…에는 minisign 서명이 없습니다`), and
+    raw ZIP bytes, verified with `minisign-verify` / `allow_legacy = true`;
+    a `version:` field in the trusted comment must match the index `version`,
+    else `서명된 플러그인 버전…이 인덱스 버전…과 다릅니다`). `plugin_trust()`
+    resolves the trusted keys: `MOMSORY_GPUI_PLUGIN_PUBKEY` holds one base64
+    `.pub` value or **several separated by commas/whitespace for key
+    rotation** (unset/empty → the updater key `MOMSORY_UPDATER_PUBKEY` / the
+    Tauri config pubkey); every key must decode to a valid minisign public
+    key. The signature's key id (bytes 2..10 of the signature blob) selects
+    the matching trusted key; an id matching no trusted key fails with
+    `플러그인 서명 검증 실패: 서명 키 ID <ID>와 일치하는 신뢰 키가 없습니다…`.
+    **Revocation**: `MOMSORY_GPUI_PLUGIN_REVOKED_KEYS` lists 16-hex key ids
+    or base64 `.pub` values (comma/whitespace separated); revoked ids are
+    removed from the trusted keys and any package signed by them is rejected
+    with `플러그인 서명 키 <ID>가 폐기되었습니다 — 다른 키로 서명된 패키지를
+    사용하세요`, even when the key is still listed or is the built-in
+    default. Malformed key/revocation entries fail closed. Unsigned entries
+    stay installable unless `MOMSORY_GPUI_PLUGIN_REQUIRE_SIGNATURE=1|true|yes|on`
+    (then `…에는 minisign 서명이 없습니다`), and
     `MOMSORY_GPUI_PLUGIN_REQUIRE_SIGNED_VERSION=1|true|yes|on` rejects
     signatures without a `version:` field (`플러그인 서명에 버전 정보(version:)가
     없습니다`); successful installs of signed packages end the notice with
     `· minisign 서명 검증됨`. Once verified, the ZIP is unpacked
-    it **in memory** (`zip` crate; ≤ 64 entries, ≤ 8 MiB/file, ≤ 16 MiB total,
+    **in memory** (`zip` crate; ≤ 64 entries, ≤ 8 MiB/file, ≤ 16 MiB total,
     forward-slash safe relative paths only, no `..`/absolute/drive/backslash,
     hidden metadata like `__MACOSX/` and `.DS_Store` skipped, directories
     skipped), and hands the `path → bytes` map to
@@ -596,7 +606,17 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     entry installed normally by default, `MOMSORY_GPUI_PLUGIN_REQUIRE_SIGNATURE=1`
     rejected the unsigned entry while signed entries (with or without
     `version:`) installed, and `MOMSORY_GPUI_PLUGIN_REQUIRE_SIGNED_VERSION=1`
-    rejected the version-less signature while the matching one installed
+    rejected the version-less signature while the matching one installed.
+    Key rotation and revocation were verified with a two-key Node fixture
+    (throwaway keys A and B, entries `signed-by-a`/`signed-by-b`):
+    `MOMSORY_GPUI_PLUGIN_PUBKEY="<A>,<B>"` installed both packages (each
+    notice ending `· minisign 서명 검증됨`), then with
+    `MOMSORY_GPUI_PLUGIN_REVOKED_KEYS=<16-hex key id of B>` the B-signed
+    package was rejected (`플러그인 서명 키 2AEE42E395C7701D가 폐기되었습니다…`,
+    red section error, no folder created) while the A-signed package still
+    installed; unit tests cover multi-key selection, revocation by hex id and
+    by `.pub`, all-keys-revoked / no-key errors, malformed entries and the
+    environment parsing
   - **Native visualizer plugin host** (`src/visualizer.rs`): activating a
     `kind: "visualizer"` plugin in the Plugin Market replaces the skin's first
     `Spectrum` element (and the inline spectrum of the skinless player card,
@@ -815,12 +835,15 @@ cover-heavy libraries.
 - Remote plugin market extras: the `momsory-plugins` GitHub Pages index is not
   hosted yet (default URL is a placeholder; tested against a local server via
   `MOMSORY_GPUI_PLUGIN_INDEX`); minisign signatures are verified when an
-  entry lists `signature` (or when the strict env flags are set), but there
-  is only one configured key (no per-publisher keys, key rotation or
-  revocation), unsigned packages are still accepted by default, and signing
-  tooling (producing `.sig` files from the maintainer key) is external to the
-  app. There is no pagination/category filter/search, one install runs at a
-  time with no cancel button, and installed plugins are not auto-enabled. DSP (`wasm` via wasmtime), action and visualizer user plugins
+  entry lists `signature` (or when the strict env flags are set); key
+  rotation (several trusted keys in `MOMSORY_GPUI_PLUGIN_PUBKEY`) and
+  revocation (`MOMSORY_GPUI_PLUGIN_REVOKED_KEYS`) are implemented, but trust
+  is configured only through environment variables (no per-publisher keys or
+  index-carried revocation list), unsigned packages are still accepted by
+  default, and signing tooling (producing `.sig` files from the maintainer
+  key) is external to the app. There is no pagination/category filter/search,
+  one install runs at a time with no cancel button, and installed plugins are
+  not auto-enabled. DSP (`wasm` via wasmtime), action and visualizer user plugins
   install and work through the existing core/host; VU-meter skins remain
   selectable only where already supported (not in the GPUI skin picker)
 

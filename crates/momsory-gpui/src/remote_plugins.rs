@@ -16,11 +16,16 @@
 //!   backslashes reject the whole package.
 //! * Signatures: an entry may carry `signature` — a base64-wrapped minisign
 //!   `.sig` over the raw ZIP bytes (same format as the updater manifest's
-//!   `signature`). It is verified against [`configured_public_key`]
-//!   (`MOMSORY_GPUI_PLUGIN_PUBKEY`, else the updater key) with legacy
-//!   Ed25519 signatures accepted (`allow_legacy = true`); a `version:` field
-//!   in the trusted comment must match the index `version` (leading `v`
-//!   ignored). Unsigned entries stay installable unless
+//!   `signature`). [`plugin_trust`] resolves the trusted keys from
+//!   `MOMSORY_GPUI_PLUGIN_PUBKEY` (one base64 `.pub`, or several separated
+//!   by commas/whitespace for key rotation; unset → the updater key) minus
+//!   the key ids in `MOMSORY_GPUI_PLUGIN_REVOKED_KEYS` (16-hex ids or `.pub`
+//!   values). The signature's key id selects its key: revoked ids are
+//!   rejected with `…서명 키 <ID>가 폐기되었습니다`, unknown ids with
+//!   `…일치하는 신뢰 키가 없습니다`. Verification accepts legacy Ed25519
+//!   signatures (`allow_legacy = true`); a `version:` field in the trusted
+//!   comment must match the index `version` (leading `v` ignored). Unsigned
+//!   entries stay installable unless
 //!   `MOMSORY_GPUI_PLUGIN_REQUIRE_SIGNATURE=1|true|yes|on`, and
 //!   `MOMSORY_GPUI_PLUGIN_REQUIRE_SIGNED_VERSION=1|true|yes|on` additionally
 //!   requires the `version:` field. A declared signature that fails
@@ -68,10 +73,16 @@ use crate::remote_themes::{self, cache_dir as themes_cache_dir, http_get, sha256
 
 /// Environment variable holding the full URL of the plugin index JSON.
 pub const PLUGIN_INDEX_ENV: &str = "MOMSORY_GPUI_PLUGIN_INDEX";
-/// Environment variable overriding the minisign public key for plugin packages
-/// (base64 of the `.pub` file). When unset the updater's configured key is
-/// used (`MOMSORY_UPDATER_PUBKEY`, else the Tauri config pubkey).
+/// Environment variable overriding the minisign public key(s) for plugin
+/// packages: one base64 `.pub` value, or several separated by commas /
+/// whitespace (key rotation). When unset the updater's configured key is used
+/// (`MOMSORY_UPDATER_PUBKEY`, else the Tauri config pubkey).
 pub const PUBKEY_ENV: &str = "MOMSORY_GPUI_PLUGIN_PUBKEY";
+/// Environment variable revoking plugin signing keys: comma/whitespace
+/// separated 16-hex key ids (e.g. `BB1B3CE9697AED5A`) or base64 `.pub` values.
+/// Revoked keys are never trusted, even when still listed in
+/// [`PUBKEY_ENV`] or the built-in default key.
+pub const REVOKED_KEYS_ENV: &str = "MOMSORY_GPUI_PLUGIN_REVOKED_KEYS";
 /// `1|true|yes|on` → every remote plugin package must carry a minisign
 /// signature (`signature`) that verifies against [`configured_public_key`].
 pub const REQUIRE_SIGNATURE_ENV: &str = "MOMSORY_GPUI_PLUGIN_REQUIRE_SIGNATURE";
@@ -307,15 +318,166 @@ pub fn parse_index(raw: &str) -> Result<PluginIndex, String> {
     Ok(index)
 }
 
-/// Minisign public key for plugin packages: `MOMSORY_GPUI_PLUGIN_PUBKEY` when
-/// set and non-empty, otherwise the updater key
-/// (`MOMSORY_UPDATER_PUBKEY` / the Tauri config pubkey).
+/// First trusted minisign public key for plugin packages (see
+/// [`plugin_trust`]): the first entry of `MOMSORY_GPUI_PLUGIN_PUBKEY`, else
+/// the updater key (`MOMSORY_UPDATER_PUBKEY` / the Tauri config pubkey).
+#[allow(dead_code)]
 pub fn configured_public_key() -> String {
     std::env::var(PUBKEY_ENV)
         .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
+        .and_then(|value| split_key_list(&value).into_iter().next())
         .unwrap_or_else(crate::updater::configured_public_key)
+}
+
+/// Trust configuration for plugin package signatures: trusted minisign
+/// public keys (base64 `.pub` values) and revoked key ids.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PluginTrust {
+    pub keys: Vec<String>,
+    pub revoked: Vec<[u8; 8]>,
+}
+
+impl PluginTrust {
+    /// Trust with a single key and nothing revoked.
+    #[allow(dead_code)]
+    pub fn single(pubkey_b64: &str) -> Self {
+        Self {
+            keys: vec![pubkey_b64.to_string()],
+            revoked: Vec::new(),
+        }
+    }
+}
+
+/// Splits a comma / whitespace separated environment value into non-empty
+/// tokens.
+fn split_key_list(value: &str) -> Vec<String> {
+    value
+        .split(|ch: char| ch == ',' || ch.is_whitespace())
+        .filter(|token| !token.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Base64-decodes the second line of a base64-wrapped minisign text (the
+/// binary `algorithm || key_id || …` blob) into bytes.
+fn decode_minisign_blob(
+    encoded: &str,
+    what: &str,
+    base64_line_missing: &str,
+) -> Result<Vec<u8>, String> {
+    let text = decode_base64_text(encoded).map_err(|error| format!("{what}: {error}"))?;
+    let line = text
+        .lines()
+        .nth(1)
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .ok_or_else(|| base64_line_missing.to_string())?;
+    let blob = base64::engine::general_purpose::STANDARD
+        .decode(line.as_bytes())
+        .map_err(|error| format!("{what} base64 오류: {error}"))?;
+    if blob.len() < 10 {
+        return Err(format!("{what}이(가) 너무 짧습니다"));
+    }
+    Ok(blob)
+}
+
+/// 8-byte minisign key id of a base64-wrapped `.pub` value (bytes 2..10 of
+/// the decoded public key blob).
+pub fn public_key_id(pubkey_b64: &str) -> Result<[u8; 8], String> {
+    let blob = decode_minisign_blob(
+        pubkey_b64,
+        "플러그인 공개 키",
+        "플러그인 공개 키에 base64 줄이 없습니다",
+    )?;
+    let mut id = [0u8; 8];
+    id.copy_from_slice(&blob[2..10]);
+    Ok(id)
+}
+
+/// 8-byte minisign key id carried by a base64-wrapped `.sig` value (bytes
+/// 2..10 of the decoded signature blob); the key with the same id verifies it.
+pub fn signature_key_id(signature_b64: &str) -> Result<[u8; 8], String> {
+    let blob = decode_minisign_blob(
+        signature_b64,
+        "플러그인 서명",
+        "플러그인 서명에 base64 줄이 없습니다",
+    )?;
+    let mut id = [0u8; 8];
+    id.copy_from_slice(&blob[2..10]);
+    Ok(id)
+}
+
+/// Uppercase 16-hex key id (e.g. `BB1B3CE9697AED5A`), as printed by minisign.
+pub fn format_key_id(id: &[u8; 8]) -> String {
+    id.iter().map(|byte| format!("{byte:02X}")).collect()
+}
+
+/// Parses a 16-hex-digit key id (case-insensitive).
+fn parse_key_id_hex(token: &str) -> Option<[u8; 8]> {
+    if token.len() != 16 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut id = [0u8; 8];
+    for (index, pair) in token.as_bytes().chunks_exact(2).enumerate() {
+        let pair = std::str::from_utf8(pair).ok()?;
+        id[index] = u8::from_str_radix(pair, 16).ok()?;
+    }
+    Some(id)
+}
+
+/// Resolves the plugin signature trust from the environment:
+/// * **trusted keys** — `MOMSORY_GPUI_PLUGIN_PUBKEY`: one base64 `.pub` value
+///   or several separated by commas / whitespace (key rotation: a package is
+///   accepted when its signature's key id matches any trusted key). When the
+///   variable is unset or empty the updater key
+///   (`MOMSORY_UPDATER_PUBKEY` / the Tauri config pubkey) is used. Every key
+///   must decode to a valid minisign public key.
+/// * **revoked keys** — `MOMSORY_GPUI_PLUGIN_REVOKED_KEYS`: comma/whitespace
+///   separated 16-hex key ids or base64 `.pub` values (their key id is used).
+///   Revoked ids are removed from the trusted keys and reported specially
+///   during verification, even when the key is still listed or is the
+///   built-in default.
+///
+/// Malformed key or revocation entries are errors (fail closed).
+pub fn plugin_trust() -> Result<PluginTrust, String> {
+    let mut key_tokens = std::env::var(PUBKEY_ENV)
+        .ok()
+        .map(|value| split_key_list(&value))
+        .unwrap_or_default();
+    if key_tokens.is_empty() {
+        key_tokens.push(crate::updater::configured_public_key());
+    }
+    let mut keys: Vec<String> = Vec::new();
+    for token in key_tokens {
+        let text =
+            decode_base64_text(&token).map_err(|error| format!("플러그인 공개 키: {error}"))?;
+        PublicKey::decode(&text).map_err(|error| format!("플러그인 공개 키 파싱 실패: {error}"))?;
+        if !keys.contains(&token) {
+            keys.push(token);
+        }
+    }
+    let mut revoked: Vec<[u8; 8]> = Vec::new();
+    if let Ok(value) = std::env::var(REVOKED_KEYS_ENV) {
+        for token in split_key_list(&value) {
+            let id = match parse_key_id_hex(&token) {
+                Some(id) => id,
+                None => public_key_id(&token).map_err(|error| {
+                    format!(
+                        "MOMSORY_GPUI_PLUGIN_REVOKED_KEYS 항목을 해석할 수 없습니다 (16자리 hex 키 ID 또는 base64 .pub 값이어야 합니다): {error}"
+                    )
+                })?,
+            };
+            if !revoked.contains(&id) {
+                revoked.push(id);
+            }
+        }
+    }
+    keys.retain(|key| {
+        public_key_id(key)
+            .map(|id| !revoked.contains(&id))
+            .unwrap_or(false)
+    });
+    Ok(PluginTrust { keys, revoked })
 }
 
 fn env_flag(name: &str) -> bool {
@@ -403,10 +565,14 @@ pub fn verify_plugin_signed_version(
 /// trusted comment). Returns `Ok(true)` when a signature was present and
 /// verified, `Ok(false)` for an unsigned package (allowed unless
 /// `require_signature` is set).
+///
+/// With multiple trusted keys (key rotation) the signature's key id selects
+/// the key: a revoked key id is rejected with `…서명 키 <ID>가 폐기되었습니다`,
+/// and a key id matching no trusted key with `…일치하는 신뢰 키가 없습니다`.
 pub fn verify_plugin_package(
     entry: &RemotePluginEntry,
     zip: &[u8],
-    pubkey_b64: &str,
+    trust: &PluginTrust,
     require_signature: bool,
     require_signed_version: bool,
 ) -> Result<bool, String> {
@@ -429,7 +595,31 @@ pub fn verify_plugin_package(
         }
         return Ok(false);
     }
-    let trusted_comment = verify_plugin_signature(zip, &entry.signature, pubkey_b64)?;
+    let key_id = signature_key_id(&entry.signature)?;
+    if trust.revoked.contains(&key_id) {
+        return Err(format!(
+            "플러그인 서명 키 {}가 폐기되었습니다 — 다른 키로 서명된 패키지를 사용하세요",
+            format_key_id(&key_id)
+        ));
+    }
+    if trust.keys.is_empty() {
+        return Err(format!(
+            "플러그인 서명 검증 실패: 신뢰하는 공개 키가 없습니다 (서명 키 {})",
+            format_key_id(&key_id)
+        ));
+    }
+    let Some(key) = trust
+        .keys
+        .iter()
+        .find(|key| public_key_id(key).ok() == Some(key_id))
+    else {
+        return Err(format!(
+            "플러그인 서명 검증 실패: 서명 키 ID {}와 일치하는 신뢰 키가 없습니다 (신뢰 키 {}개)",
+            format_key_id(&key_id),
+            trust.keys.len()
+        ));
+    };
+    let trusted_comment = verify_plugin_signature(zip, &entry.signature, key)?;
     verify_plugin_signed_version(&trusted_comment, &entry.version, require_signed_version)?;
     Ok(true)
 }
@@ -659,10 +849,11 @@ pub fn fetch_plugin_package(
     let url = remote_themes::resolve_theme_url(index_url, &entry.file)
         .map_err(|error| format!("플러그인 파일 URL 오류: {error}"))?;
     let bytes = http_get(&url, MAX_PLUGIN_ZIP_BYTES)?;
+    let trust = plugin_trust()?;
     let signed = verify_plugin_package(
         entry,
         &bytes,
-        &configured_public_key(),
+        &trust,
         require_signature(),
         require_signed_version(),
     )?;
@@ -686,6 +877,11 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    /// Serializes the tests that mutate signature-related environment
+    /// variables (`PUBKEY_ENV`, `REVOKED_KEYS_ENV`, the updater key) so they
+    /// cannot observe each other's temporary values under parallel execution.
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     const PLUGIN_MANIFEST: &str = r#"{
       "abiVersion": 1,
@@ -937,6 +1133,11 @@ mod tests {
 
     #[test]
     fn fetch_index_and_package_with_offline_cache() {
+        // `fetch_plugin_package` resolves its trust from the environment;
+        // hold the env lock so temporary values from other tests cannot leak in.
+        let _env_guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let root = temp_dir("net");
         let plugins = root.join("plugins");
         let zip_bytes = valid_zip();
@@ -1059,8 +1260,9 @@ mod tests {
 
     #[test]
     fn verify_plugin_package_policy_for_signed_unsigned_and_strict_modes() {
-        use super::verify_plugin_package;
+        use super::{PluginTrust, verify_plugin_package};
         let (pubkey, signature) = test_pubkey_and_signature();
+        let trust = PluginTrust::single(&pubkey);
         let sha = sha256_hex(b"test");
         let signed_entry = RemotePluginEntry {
             id: "pulse-lines".to_string(),
@@ -1071,35 +1273,38 @@ mod tests {
         };
         // Signed package: hash + signature + trusted comment verified.
         assert_eq!(
-            verify_plugin_package(&signed_entry, b"test", &pubkey, true, false),
+            verify_plugin_package(&signed_entry, b"test", &trust, true, false),
             Ok(true)
         );
         assert_eq!(
-            verify_plugin_package(&signed_entry, b"test", &pubkey, false, false),
+            verify_plugin_package(&signed_entry, b"test", &trust, false, false),
             Ok(true)
         );
         // Tampered bytes fail the hash check first, and the signature check
         // when no hash is listed.
         let hash_error =
-            verify_plugin_package(&signed_entry, b"test!", &pubkey, false, false).unwrap_err();
+            verify_plugin_package(&signed_entry, b"test!", &trust, false, false).unwrap_err();
         assert!(hash_error.contains("해시"), "{hash_error}");
         let no_hash = RemotePluginEntry {
             sha256: String::new(),
             ..signed_entry.clone()
         };
         let sig_error =
-            verify_plugin_package(&no_hash, b"test!", &pubkey, false, false).unwrap_err();
+            verify_plugin_package(&no_hash, b"test!", &trust, false, false).unwrap_err();
         assert!(sig_error.contains("서명 검증 실패"), "{sig_error}");
-        // Wrong key fails even when the hash matches.
+        // Wrong key fails even when the hash matches: the signature's key id
+        // matches no trusted key.
         let other_pub = "untrusted comment: minisign public key: OTHER\nRWRa7Xpp6Twbu5buj02cEspHetd/jEwd2FwK0hRiV0wmCyYOxwVZWmZN\n";
         let other_pubkey = base64::engine::general_purpose::STANDARD.encode(other_pub.as_bytes());
-        assert!(
-            verify_plugin_package(&signed_entry, b"test", &other_pubkey, false, false).is_err()
-        );
+        let other_trust = PluginTrust::single(&other_pubkey);
+        let unknown =
+            verify_plugin_package(&signed_entry, b"test", &other_trust, false, false).unwrap_err();
+        assert!(unknown.contains("일치하는 신뢰 키가 없습니다"), "{unknown}");
+        assert!(unknown.contains("서명 키 ID"), "{unknown}");
         // The test vector has no `version:` field: accepted normally, rejected
         // when strict signed-version mode is on.
         assert_eq!(
-            verify_plugin_package(&signed_entry, b"test", &pubkey, false, true),
+            verify_plugin_package(&signed_entry, b"test", &trust, false, true),
             Err("플러그인 서명에 버전 정보(version:)가 없습니다".to_string())
         );
 
@@ -1111,10 +1316,10 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            verify_plugin_package(&unsigned, b"test", &pubkey, false, false),
+            verify_plugin_package(&unsigned, b"test", &trust, false, false),
             Ok(false)
         );
-        let required = verify_plugin_package(&unsigned, b"test", &pubkey, true, false).unwrap_err();
+        let required = verify_plugin_package(&unsigned, b"test", &trust, true, false).unwrap_err();
         assert!(required.contains("minisign 서명이 없습니다"), "{required}");
         assert!(required.contains("pulse-lines"), "{required}");
 
@@ -1124,12 +1329,147 @@ mod tests {
             signature: "not-base64!!".to_string(),
             ..unsigned
         };
-        let error = verify_plugin_package(&broken, b"test", &pubkey, false, false).unwrap_err();
+        let error = verify_plugin_package(&broken, b"test", &trust, false, false).unwrap_err();
         assert!(error.contains("플러그인 서명"), "{error}");
     }
 
     #[test]
+    fn plugin_key_rotation_and_revocation() {
+        let _env_guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        use super::{
+            PluginTrust, format_key_id, plugin_trust, public_key_id, signature_key_id,
+            verify_plugin_package,
+        };
+        let (pubkey, signature) = test_pubkey_and_signature();
+        let other_pub = "untrusted comment: minisign public key: OTHER\nRWRa7Xpp6Twbu5buj02cEspHetd/jEwd2FwK0hRiV0wmCyYOxwVZWmZN\n";
+        let other_pubkey = base64::engine::general_purpose::STANDARD.encode(other_pub.as_bytes());
+
+        // Key ids are bytes 2..10 of the decoded blobs and appear in hex.
+        let key_id = public_key_id(&pubkey).expect("pubkey id");
+        let sig_id = signature_key_id(&signature).expect("signature id");
+        assert_eq!(key_id, sig_id, "the test vector signs with its own key");
+        assert_eq!(format_key_id(&key_id).len(), 16);
+        assert!(
+            format_key_id(&key_id)
+                .chars()
+                .all(|ch| ch.is_ascii_hexdigit())
+        );
+        assert_ne!(key_id, public_key_id(&other_pubkey).unwrap());
+        assert!(public_key_id("not-base64!!").is_err());
+        assert!(signature_key_id("not-base64!!").is_err());
+        assert!(public_key_id(&base64::engine::general_purpose::STANDARD.encode(b"x")).is_err());
+
+        let signed_entry = RemotePluginEntry {
+            id: "pulse-lines".to_string(),
+            version: "1.0.0".to_string(),
+            sha256: sha256_hex(b"test"),
+            signature: signature.clone(),
+            ..Default::default()
+        };
+        // Key rotation: several trusted keys, the signature's key id picks the
+        // matching one regardless of order.
+        let rotated = PluginTrust {
+            keys: vec![other_pubkey.clone(), pubkey.clone()],
+            revoked: Vec::new(),
+        };
+        assert_eq!(
+            verify_plugin_package(&signed_entry, b"test", &rotated, true, false),
+            Ok(true)
+        );
+        // Revoked key: rejected even while the key is still listed as trusted,
+        // with a message naming the revoked key id (not a generic mismatch).
+        let revoked = PluginTrust {
+            keys: vec![pubkey.clone(), other_pubkey.clone()],
+            revoked: vec![key_id],
+        };
+        let error =
+            verify_plugin_package(&signed_entry, b"test", &revoked, false, false).unwrap_err();
+        assert!(
+            error.contains("폐기되었습니다") && error.contains(&format_key_id(&key_id)),
+            "{error}"
+        );
+        // All keys revoked / no trusted key at all: clean error, never a pass.
+        let empty = PluginTrust {
+            keys: Vec::new(),
+            revoked: vec![key_id],
+        };
+        let error =
+            verify_plugin_package(&signed_entry, b"test", &empty, false, false).unwrap_err();
+        assert!(error.contains("폐기되었습니다"), "{error}");
+        let empty = PluginTrust::default();
+        let error =
+            verify_plugin_package(&signed_entry, b"test", &empty, false, false).unwrap_err();
+        assert!(error.contains("신뢰하는 공개 키가 없습니다"), "{error}");
+
+        // Environment resolution: several keys separated by commas / newlines,
+        // revocation by hex id (case-insensitive) or by `.pub` value.
+        let saved = [
+            super::PUBKEY_ENV,
+            super::REVOKED_KEYS_ENV,
+            crate::updater::PUBKEY_ENV,
+        ]
+        .map(|name| (name, std::env::var(name).ok()));
+        unsafe {
+            std::env::remove_var(super::PUBKEY_ENV);
+            std::env::remove_var(super::REVOKED_KEYS_ENV);
+            std::env::set_var(crate::updater::PUBKEY_ENV, &other_pubkey);
+            // Unset plugin key -> updater key only.
+            assert_eq!(plugin_trust().unwrap(), PluginTrust::single(&other_pubkey));
+            // Multiple keys, duplicates dropped.
+            let list = format!(" {other_pubkey},\n{pubkey}  {other_pubkey} ");
+            std::env::set_var(super::PUBKEY_ENV, &list);
+            let trust = plugin_trust().expect("rotated trust");
+            assert_eq!(trust.keys, vec![other_pubkey.clone(), pubkey.clone()]);
+            assert!(trust.revoked.is_empty());
+            assert_eq!(
+                super::configured_public_key(),
+                other_pubkey,
+                "first listed key"
+            );
+            // Revoke by lowercase hex id + by `.pub` value.
+            let hex = format_key_id(&key_id).to_ascii_lowercase();
+            std::env::set_var(super::REVOKED_KEYS_ENV, format!("{hex}, {pubkey}"));
+            let trust = plugin_trust().expect("revoked trust");
+            assert_eq!(
+                trust.keys,
+                vec![other_pubkey.clone()],
+                "revoked key removed"
+            );
+            assert_eq!(trust.revoked, vec![key_id], "duplicate revocations merged");
+            // Revoking every key leaves no trusted keys but keeps the ids.
+            std::env::set_var(super::REVOKED_KEYS_ENV, format!("{hex}"));
+            std::env::set_var(crate::updater::PUBKEY_ENV, &pubkey);
+            std::env::remove_var(super::PUBKEY_ENV);
+            let trust = plugin_trust().expect("default key revoked");
+            assert!(trust.keys.is_empty());
+            assert_eq!(trust.revoked, vec![key_id]);
+            // Malformed entries fail closed.
+            std::env::set_var(super::PUBKEY_ENV, "not-a-key");
+            let error = plugin_trust().unwrap_err();
+            assert!(error.contains("공개 키"), "{error}");
+            std::env::set_var(super::PUBKEY_ENV, &pubkey);
+            std::env::set_var(super::REVOKED_KEYS_ENV, "xyz");
+            let error = plugin_trust().unwrap_err();
+            assert!(
+                error.contains("MOMSORY_GPUI_PLUGIN_REVOKED_KEYS"),
+                "{error}"
+            );
+            for (name, value) in saved {
+                match value {
+                    Some(value) => std::env::set_var(name, value),
+                    None => std::env::remove_var(name),
+                }
+            }
+        }
+    }
+
+    #[test]
     fn index_signature_field_is_validated_and_env_overrides_resolve() {
+        let _env_guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let (pubkey, signature) = test_pubkey_and_signature();
         let index = serde_json::json!({
             "version": 1,
@@ -1203,6 +1543,9 @@ mod tests {
 
     #[test]
     fn fetch_plugin_package_verifies_declared_signature_over_download() {
+        let _env_guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         // The only signing key available in unit tests signs b"test", so a
         // real ZIP carrying that signature must be rejected as tampered:
         // proves the signature is checked against the downloaded bytes.
