@@ -1137,9 +1137,25 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     cap, stub-bundle loading/needle animation/stopped fallback and
     corrupt-layer errors
   - **Skin Maker**: the sidebar `Skin Maker` row opens a full-window editor
-    (library sidebar hidden) that works on a copy of the active skin:
+    (library sidebar hidden) that starts from the active skin (built-in /
+    Modern skins open as an editable copy, user skins open in place so saving
+    updates the same skin, matching Tauri `onMount`):
     - left layer tree (containers indented) + 50-step undo/redo and draft reset;
-      footer holds the skin **name** and **id** inputs (both edits are undoable,
+      the panel header also holds `템플릿으로 새로 만들기` and a `스킨 불러오기`
+      `◀` / `▶` cycle row over `state.skins` (`default` / Modern maps to the
+      hidden `modern` template as an editable copy, embedded built-ins load as
+      copies, user skins load in place; draft, assets, selection, history and
+      zoom/pan reset like the web `loadBundleIntoDraft`, notices `템플릿을
+      복사했습니다…` / `Modern 기본 스킨을 편집용 복사본(Modern Copy)으로
+      불러왔습니다…` / `'이름' 불러옴 — 편집 후 저장하면 같은 스킨이
+      업데이트됩니다.`; the cycle label highlights the source skin including
+      `-copy` / `-copy-N` drafts). GUI verified: `▶` loaded `Odyssey Synth
+      복사본` (`odyssey-copy`, 46요소, cycle label `Odyssey Synth`), `▶` again
+      wrapped to Modern (`modern-copy`, Modern notice), `템플릿으로 새로
+      만들기` reset to the Modern copy; saving the copy created and activated
+      the user skin `modern-copy` and reopening the editor kept `modern-copy` /
+      `Modern 복사본` in place (cycle label `Modern 복사본`), and cycling from
+      Odyssey to it showed `'Modern 복사본' 불러옴 — …`; footer holds the skin **name** and **id** inputs (both edits are undoable,
       see below), element add buttons
       (`+ Text`, `+ Image`, `+ Box`, `+ Button` when the skin has resources;
       added into the selected Container or at the root, with unique ids and

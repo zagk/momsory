@@ -4322,39 +4322,33 @@ impl MomsoryApp {
         cx.notify();
     }
 
-    fn open_skin_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editor.is_some() {
-            return;
+    /// Replaces the open editor's draft with a fresh bundle (used by opening
+    /// the editor, `초안` reset, `템플릿으로 새로 만들기` and `스킨 불러오기`).
+    /// Copies get a unique id/name; in-place user skins keep theirs. Selection,
+    /// zoom/pan, undo/redo and inputs are reset like the web `loadBundleIntoDraft`.
+    fn install_editor_bundle(&mut self, bundle: app_core::SkinBundle, as_copy: bool) {
+        let mut draft = bundle.skin.clone();
+        if as_copy {
+            let existing_ids: Vec<String> = self
+                .state
+                .skins
+                .iter()
+                .map(|skin| skin.id.clone())
+                .collect();
+            let existing_names: Vec<String> = self
+                .state
+                .skins
+                .iter()
+                .map(|skin| skin.name.clone())
+                .collect();
+            draft.id = unique_skin_copy_id(&draft.id, &existing_ids);
+            draft.name = unique_skin_copy_name(&draft.name, &existing_names);
         }
-        self.knob_tooltip = None;
-        let loaded = match load_skin(&self.core) {
-            Ok(loaded) => loaded,
-            Err(error) => {
-                self.notice = Some(format!("스킨 편집기 로드 실패: {error}"));
-                cx.notify();
-                return;
-            }
-        };
-        let mut draft = loaded.bundle.skin.clone();
-        let existing_ids: Vec<String> = self
-            .state
-            .skins
-            .iter()
-            .map(|skin| skin.id.clone())
-            .collect();
-        let existing_names: Vec<String> = self
-            .state
-            .skins
-            .iter()
-            .map(|skin| skin.name.clone())
-            .collect();
-        draft.id = unique_skin_copy_id(&draft.id, &existing_ids);
-        draft.name = unique_skin_copy_name(&draft.name, &existing_names);
         let selected_id = draft
             .elements
             .first()
             .map(|element| element.id().to_string());
-        let assets = loaded.bundle.assets.clone();
+        let assets = bundle.assets.clone();
         let preview_bundle = app_core::SkinBundle {
             id: draft.id.clone(),
             skin: draft.clone(),
@@ -4379,8 +4373,104 @@ impl MomsoryApp {
             input_session: EditorInputSession::default(),
             error: None,
         });
+        self.editor_canvas_drag = None;
+        self.editor_template_confirm = None;
+    }
+
+    fn open_skin_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.is_some() {
+            return;
+        }
+        self.knob_tooltip = None;
+        let skins: Vec<(String, bool)> = self
+            .state
+            .skins
+            .iter()
+            .map(|skin| (skin.id.clone(), skin.built_in))
+            .collect();
+        let (bundle_id, as_copy) = editor_skin_target(&self.state.active_skin, &skins);
+        let bundle = match self.core.get_skin_bundle_for(&bundle_id) {
+            Ok(Some(bundle)) => bundle,
+            Ok(None) => match self.core.get_skin_bundle_for("modern") {
+                Ok(Some(bundle)) => bundle,
+                _ => {
+                    self.notice = Some("Modern 템플릿 스킨을 찾을 수 없습니다".to_string());
+                    cx.notify();
+                    return;
+                }
+            },
+            Err(error) => {
+                self.notice = Some(format!("스킨 편집기 로드 실패: {error}"));
+                cx.notify();
+                return;
+            }
+        };
+        self.install_editor_bundle(bundle, as_copy);
         self.sync_editor_inputs(window, cx);
         cx.notify();
+    }
+
+    /// Loads any listed skin into the editor (Tauri `onOpenSelect`): `default`
+    /// and embedded built-ins open as editable copies, user skins open in
+    /// place; history and selection reset like `loadBundleIntoDraft`.
+    fn editor_load_skin(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.knob_tooltip = None;
+        let skins: Vec<(String, bool)> = self
+            .state
+            .skins
+            .iter()
+            .map(|skin| (skin.id.clone(), skin.built_in))
+            .collect();
+        let (bundle_id, as_copy) = editor_skin_target(id, &skins);
+        let outcome = self.core.get_skin_bundle_for(&bundle_id);
+        match outcome {
+            Ok(Some(bundle)) => {
+                let loaded_name = bundle.skin.name.clone();
+                self.install_editor_bundle(bundle, as_copy);
+                if id == "default" {
+                    if let Some(editor) = self.editor.as_mut() {
+                        editor.draft.description = Some(
+                            "Modern 기본 플레이어(Now Playing + Transport)를 편집 가능한 선언형 스킨으로 복사한 템플릿"
+                                .to_string(),
+                        );
+                    }
+                }
+                self.notice = Some(if id == "default" {
+                    "Modern 기본 스킨을 편집용 복사본(Modern Copy)으로 불러왔습니다. 편집 후 저장하면 사용자 스킨으로 저장됩니다."
+                        .to_string()
+                } else if as_copy {
+                    "템플릿을 복사했습니다. id/이름을 바꾸고 요소를 편집한 뒤 저장하세요."
+                        .to_string()
+                } else {
+                    format!("'{loaded_name}' 불러옴 — 편집 후 저장하면 같은 스킨이 업데이트됩니다.")
+                });
+                self.sync_editor_inputs(window, cx);
+                cx.notify();
+            }
+            Ok(None) => {
+                let message = format!("템플릿 스킨을 찾을 수 없습니다: {id}");
+                if let Some(editor) = self.editor.as_mut() {
+                    editor.error = Some(message.clone());
+                }
+                self.notice = Some(message);
+                cx.notify();
+            }
+            Err(error) => {
+                let message = format!("스킨을 불러오지 못했습니다: {error}");
+                if let Some(editor) = self.editor.as_mut() {
+                    editor.error = Some(message.clone());
+                }
+                self.notice = Some(message);
+                cx.notify();
+            }
+        }
+    }
+
+    /// `템플릿으로 새로 만들기`: starts an editable copy of the Modern template
+    /// (`default` maps to the hidden `modern` skin), like Tauri
+    /// `openModernTemplate`.
+    fn editor_new_from_template(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_load_skin("default", window, cx);
     }
 
     fn rebuild_editor_preview(&mut self) {
@@ -7283,6 +7373,63 @@ impl MomsoryApp {
         let selected_id = editor.selected_id.clone();
         let multi_selected = editor.multi_selected.clone();
         let selected_count = multi_selected.len();
+        let skin_cycle_row: Option<AnyElement> = if self.state.skins.is_empty() {
+            None
+        } else {
+            let skins: Vec<(String, bool)> = self
+                .state
+                .skins
+                .iter()
+                .map(|skin| (skin.id.clone(), skin.built_in))
+                .collect();
+            let current_index = editor_skin_cycle_index(&editor.draft.id, &skins);
+            let len = self.state.skins.len();
+            let prev_id = self.state.skins[(current_index + len - 1) % len].id.clone();
+            let next_id = self.state.skins[(current_index + 1) % len].id.clone();
+            let label = self.state.skins[current_index].name.clone();
+            Some(
+                v_flex()
+                    .gap(px(3.))
+                    .child(
+                        div()
+                            .text_size(px(9.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(p.muted))
+                            .child("스킨 불러오기"),
+                    )
+                    .child(
+                        h_flex()
+                            .gap(px(4.))
+                            .items_center()
+                            .child(self.editor_action_button_window(
+                                "editor-skin-prev".to_string(),
+                                "◀",
+                                false,
+                                cx,
+                                move |this, window, cx| this.editor_load_skin(&prev_id, window, cx),
+                            ))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .truncate()
+                                    .text_align(gpui_kit::TextAlign::Center)
+                                    .font(palette_mono_font(&p))
+                                    .text_size(px(10.))
+                                    .text_color(c(p.text))
+                                    .child(label),
+                            )
+                            .child(self.editor_action_button_window(
+                                "editor-skin-next".to_string(),
+                                "▶",
+                                false,
+                                cx,
+                                move |this, window, cx| this.editor_load_skin(&next_id, window, cx),
+                            )),
+                    )
+                    .into_any_element(),
+            )
+        };
         let layer_rows: Vec<AnyElement> = layers
             .iter()
             .enumerate()
@@ -7549,6 +7696,23 @@ impl MomsoryApp {
                                 cx,
                                 |this, window, cx| this.editor_reset_draft(window, cx),
                             )),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_none()
+                            .gap(px(4.))
+                            .px(px(8.))
+                            .py(px(6.))
+                            .border_b_1()
+                            .border_color(c(p.border_soft))
+                            .child(self.editor_action_button_window(
+                                "editor-template-new".to_string(),
+                                "템플릿으로 새로 만들기",
+                                false,
+                                cx,
+                                |this, window, cx| this.editor_new_from_template(window, cx),
+                            ))
+                            .when_some(skin_cycle_row, |el, row| el.child(row)),
                     )
                     .child(
                         div()
@@ -19312,6 +19476,52 @@ fn unique_skin_copy_name(base: &str, existing: &[String]) -> String {
     format!("{base} 복사본 {}", existing.len() + 1)
 }
 
+/// Bundle id + copy flag for loading skin `id` into the editor: `default`
+/// loads the hidden `modern` template as an editable copy, embedded built-ins
+/// load as copies, user skins load in place. `skins` is `(id, built_in)`.
+fn editor_skin_target(id: &str, skins: &[(String, bool)]) -> (String, bool) {
+    if id == "default" {
+        return ("modern".to_string(), true);
+    }
+    let built_in = skins
+        .iter()
+        .any(|(skin_id, built_in)| skin_id == id && *built_in);
+    (id.to_string(), built_in)
+}
+
+/// Index shown by the editor's `스킨 불러오기` cycle row for the current draft:
+/// the matching listed skin, otherwise the Modern template entry for
+/// `modern*` copies (e.g. `modern-copy`), otherwise the first skin.
+fn editor_skin_cycle_index(draft_id: &str, skins: &[(String, bool)]) -> usize {
+    if let Some(index) = skins.iter().position(|(id, _)| id == draft_id) {
+        return index;
+    }
+    // Editable copies are named `<base>-copy` / `<base>-copy-N`: highlight the
+    // source skin they were created from.
+    let base = draft_id
+        .rsplit_once("-copy")
+        .map(|(head, tail)| {
+            let numbered = tail.strip_prefix('-').is_some_and(|digits| {
+                !digits.is_empty() && digits.chars().all(|digit| digit.is_ascii_digit())
+            });
+            if tail.is_empty() || numbered {
+                head
+            } else {
+                draft_id
+            }
+        })
+        .unwrap_or(draft_id);
+    if let Some(index) = skins.iter().position(|(id, _)| id == base) {
+        return index;
+    }
+    if base.starts_with("modern") || draft_id.starts_with("modern") {
+        if let Some(index) = skins.iter().position(|(id, _)| id == "default") {
+            return index;
+        }
+    }
+    0
+}
+
 fn cycle_name<'a>(
     names: &[&'a str],
     current: Option<&str>,
@@ -22104,6 +22314,46 @@ mod tests {
             panic!("wide must stay a container");
         };
         assert_eq!(wide.children[0].rect(), [105.0, 52.0, 15.0, 8.0]);
+    }
+
+    #[test]
+    fn editor_skin_load_targets_and_cycle_index_follow_tauri() {
+        use super::{editor_skin_cycle_index, editor_skin_target};
+        let skins = vec![
+            ("default".to_string(), true),
+            ("odyssey".to_string(), true),
+            ("my-skin".to_string(), false),
+        ];
+        // Modern (default) maps to the hidden `modern` template copied as editable draft.
+        assert_eq!(
+            editor_skin_target("default", &skins),
+            ("modern".to_string(), true)
+        );
+        // Embedded built-ins open as copies; user skins open in place; unknown ids are passed through.
+        assert_eq!(
+            editor_skin_target("odyssey", &skins),
+            ("odyssey".to_string(), true)
+        );
+        assert_eq!(
+            editor_skin_target("my-skin", &skins),
+            ("my-skin".to_string(), false)
+        );
+        assert_eq!(
+            editor_skin_target("unknown", &skins),
+            ("unknown".to_string(), false)
+        );
+        // Cycle row highlights the draft's listed skin, or Modern for modern* copies.
+        assert_eq!(editor_skin_cycle_index("default", &skins), 0);
+        assert_eq!(editor_skin_cycle_index("odyssey", &skins), 1);
+        assert_eq!(editor_skin_cycle_index("my-skin", &skins), 2);
+        assert_eq!(editor_skin_cycle_index("modern-copy", &skins), 0);
+        assert_eq!(editor_skin_cycle_index("modern-copy-2", &skins), 0);
+        assert_eq!(editor_skin_cycle_index("odyssey-copy", &skins), 1);
+        assert_eq!(editor_skin_cycle_index("odyssey-copy-2", &skins), 1);
+        assert_eq!(editor_skin_cycle_index("my-skin-copy", &skins), 2);
+        assert_eq!(editor_skin_cycle_index("other-copy", &skins), 0);
+        assert_eq!(editor_skin_cycle_index("odyssey-copy-x", &skins), 0);
+        assert_eq!(editor_skin_cycle_index("mod", &[]), 0);
     }
 
     #[test]
