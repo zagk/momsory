@@ -20,8 +20,9 @@
 //!   `MOMSORY_GPUI_PLUGIN_PUBKEY` (one base64 `.pub`, or several separated
 //!   by commas/whitespace for key rotation; unset → the updater key) minus
 //!   the key ids in `MOMSORY_GPUI_PLUGIN_REVOKED_KEYS` (16-hex ids or `.pub`
-//!   values). The signature's key id selects its key: revoked ids are
-//!   rejected with `…서명 키 <ID>가 폐기되었습니다`, unknown ids with
+//!   values) and the index's own `revokedKeys` list. The signature's key id
+//!   selects its key: revoked ids are rejected with
+//!   `…서명 키 <ID>가 폐기되었습니다`, unknown ids with
 //!   `…일치하는 신뢰 키가 없습니다`. Verification accepts legacy Ed25519
 //!   signatures (`allow_legacy = true`); a `version:` field in the trusted
 //!   comment must match the index `version` (leading `v` ignored). Unsigned
@@ -42,6 +43,7 @@
 //!   "version": 1,
 //!   "name": "Momsory Plugins",
 //!   "updated": "2026-12-27",
+//!   "revokedKeys": ["<optional 16-hex key id or base64 .pub>"],
 //!   "plugins": [
 //!     {
 //!       "id": "pulse-lines",
@@ -105,6 +107,8 @@ pub const MAX_PLUGIN_PACKAGE_BYTES: usize = 16 * 1024 * 1024;
 pub const CACHE_DIR_NAME: &str = "plugin-gallery";
 /// Plugin kinds the prototype can host.
 pub const PLUGIN_KINDS: [&str; 4] = ["dsp", "visualizer", "action", "vumeter"];
+/// Maximum number of `revokedKeys` entries accepted in one index.
+pub const MAX_REVOKED_KEYS: usize = 64;
 
 /// A remote plugin market index (`index.json`).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -113,6 +117,11 @@ pub struct PluginIndex {
     pub version: u32,
     pub name: String,
     pub updated: String,
+    /// Key ids revoked by this index (normalized uppercase 16-hex ids). They
+    /// are merged with `MOMSORY_GPUI_PLUGIN_REVOKED_KEYS` during verification,
+    /// so a maintainer can revoke a leaked signing key by publishing a new
+    /// index without shipping an app update.
+    pub revoked_keys: Vec<String>,
     pub plugins: Vec<RemotePluginEntry>,
 }
 
@@ -122,6 +131,7 @@ impl Default for PluginIndex {
             version: 1,
             name: String::new(),
             updated: String::new(),
+            revoked_keys: Vec::new(),
             plugins: Vec::new(),
         }
     }
@@ -213,6 +223,24 @@ pub fn parse_index(raw: &str) -> Result<PluginIndex, String> {
     if index.name.trim().is_empty() {
         index.name = "Momsory Plugins".to_string();
     }
+    // Index-carried revocation list: 16-hex key ids or `.pub` values,
+    // normalized to uppercase hex ids and deduplicated.
+    if index.revoked_keys.len() > MAX_REVOKED_KEYS {
+        return Err(format!(
+            "원격 인덱스의 revokedKeys가 너무 많습니다 ({}개 > 최대 {MAX_REVOKED_KEYS}개)",
+            index.revoked_keys.len()
+        ));
+    }
+    let mut revoked: Vec<String> = Vec::new();
+    for token in index.revoked_keys {
+        let id = parse_revoked_key_token(&token)
+            .map_err(|error| format!("원격 인덱스 revokedKeys: {error}"))?;
+        let hex = format_key_id(&id);
+        if !revoked.contains(&hex) {
+            revoked.push(hex);
+        }
+    }
+    index.revoked_keys = revoked;
     let builtin_ids = app_core::builtin_plugin_ids();
     let mut seen = BTreeSet::new();
     let mut entries = Vec::with_capacity(index.plugins.len());
@@ -459,14 +487,8 @@ pub fn plugin_trust() -> Result<PluginTrust, String> {
     let mut revoked: Vec<[u8; 8]> = Vec::new();
     if let Ok(value) = std::env::var(REVOKED_KEYS_ENV) {
         for token in split_key_list(&value) {
-            let id = match parse_key_id_hex(&token) {
-                Some(id) => id,
-                None => public_key_id(&token).map_err(|error| {
-                    format!(
-                        "MOMSORY_GPUI_PLUGIN_REVOKED_KEYS 항목을 해석할 수 없습니다 (16자리 hex 키 ID 또는 base64 .pub 값이어야 합니다): {error}"
-                    )
-                })?,
-            };
+            let id = parse_revoked_key_token(&token)
+                .map_err(|error| format!("{REVOKED_KEYS_ENV}: {error}"))?;
             if !revoked.contains(&id) {
                 revoked.push(id);
             }
@@ -478,6 +500,43 @@ pub fn plugin_trust() -> Result<PluginTrust, String> {
             .unwrap_or(false)
     });
     Ok(PluginTrust { keys, revoked })
+}
+
+/// Parses one revoked-key token: a 16-hex-digit key id (any case) or a
+/// base64-wrapped `.pub` value (its key id is used).
+fn parse_revoked_key_token(token: &str) -> Result<[u8; 8], String> {
+    let token = token.trim();
+    if let Some(id) = parse_key_id_hex(token) {
+        return Ok(id);
+    }
+    public_key_id(token).map_err(|error| {
+        let shown: String = token.chars().take(24).collect();
+        format!(
+            "폐기된 서명 키 항목 '{shown}{}'을(를) 해석할 수 없습니다 (16자리 hex 키 ID 또는 base64 .pub 값이어야 합니다): {error}",
+            if token.chars().count() > 24 { "…" } else { "" }
+        )
+    })
+}
+
+/// [`plugin_trust`] extended with the key ids revoked by the remote index
+/// (`revokedKeys`): tokens are validated the same way (16-hex id or `.pub`
+/// value), merged with the environment revocations (deduplicated) and removed
+/// from the trusted keys. A malformed index entry is an error (fail closed).
+pub fn plugin_trust_with_revoked(index_revoked: &[String]) -> Result<PluginTrust, String> {
+    let mut trust = plugin_trust()?;
+    for token in index_revoked {
+        let id = parse_revoked_key_token(token)
+            .map_err(|error| format!("원격 인덱스 revokedKeys: {error}"))?;
+        if !trust.revoked.contains(&id) {
+            trust.revoked.push(id);
+        }
+    }
+    trust.keys.retain(|key| {
+        public_key_id(key)
+            .map(|id| !trust.revoked.contains(&id))
+            .unwrap_or(false)
+    });
+    Ok(trust)
 }
 
 fn env_flag(name: &str) -> bool {
@@ -840,16 +899,19 @@ pub struct PluginPackage {
 }
 
 /// Downloads the plugin ZIP for `entry`, verifies `sha256` and the minisign
-/// `signature` (see [`verify_plugin_package`]), and returns the unpacked
-/// `relative path -> bytes` map ready for `AppCore::install_user_plugin`.
+/// `signature` (see [`verify_plugin_package`]) against the trust resolved by
+/// [`plugin_trust_with_revoked`] (`index_revoked` = the index's `revokedKeys`),
+/// and returns the unpacked `relative path -> bytes` map ready for
+/// `AppCore::install_user_plugin`.
 pub fn fetch_plugin_package(
     index_url: &str,
     entry: &RemotePluginEntry,
+    index_revoked: &[String],
 ) -> Result<PluginPackage, String> {
     let url = remote_themes::resolve_theme_url(index_url, &entry.file)
         .map_err(|error| format!("플러그인 파일 URL 오류: {error}"))?;
     let bytes = http_get(&url, MAX_PLUGIN_ZIP_BYTES)?;
-    let trust = plugin_trust()?;
+    let trust = plugin_trust_with_revoked(index_revoked)?;
     let signed = verify_plugin_package(
         entry,
         &bytes,
@@ -1154,7 +1216,7 @@ mod tests {
 
         // Good package: hash verified then unpacked in memory.
         let good = &fetched.index.plugins[0];
-        let package = fetch_plugin_package(&index_url, good).expect("package downloads");
+        let package = fetch_plugin_package(&index_url, good, &[]).expect("package downloads");
         assert!(!package.signed, "no signature in the index entry");
         let files = package.files;
         assert_eq!(files["plugin.json"], PLUGIN_MANIFEST.as_bytes());
@@ -1162,12 +1224,12 @@ mod tests {
 
         // Wrong hash (signature of the package vs index) is rejected.
         let bad = &fetched.index.plugins[1];
-        let error = fetch_plugin_package(&index_url, bad).unwrap_err();
+        let error = fetch_plugin_package(&index_url, bad, &[]).unwrap_err();
         assert!(error.contains("해시"), "unexpected error: {error}");
 
         // Missing file: HTTP 404.
         let missing = &fetched.index.plugins[2];
-        let error = fetch_plugin_package(&index_url, missing).unwrap_err();
+        let error = fetch_plugin_package(&index_url, missing, &[]).unwrap_err();
         assert!(error.contains("404"), "unexpected error: {error}");
 
         // Test server answers 500 from the 5th request: same URL uses the cache.
@@ -1207,7 +1269,7 @@ mod tests {
             file: "file:///C:/evil.zip".to_string(),
             ..Default::default()
         };
-        let error = fetch_plugin_package("http://127.0.0.1:9/index.json", &entry).unwrap_err();
+        let error = fetch_plugin_package("http://127.0.0.1:9/index.json", &entry, &[]).unwrap_err();
         assert!(error.contains("URL"), "unexpected error: {error}");
     }
 
@@ -1566,7 +1628,13 @@ mod tests {
             std::env::remove_var(super::REQUIRE_SIGNATURE_ENV);
             std::env::remove_var(super::REQUIRE_SIGNED_VERSION_ENV);
         }
-        let result = fetch_plugin_package(&index_url, entry);
+        let result = fetch_plugin_package(&index_url, entry, &[]);
+        // Index-carried revocation (`revokedKeys`): the same signed entry is
+        // rejected as revoked before the tampered-bytes check runs.
+        let revoked_list = [super::format_key_id(
+            &super::public_key_id(&pubkey).expect("key id"),
+        )];
+        let revoked_result = fetch_plugin_package(&index_url, entry, &revoked_list);
         unsafe {
             for (name, value) in [
                 (super::PUBKEY_ENV, saved_pub),
@@ -1581,5 +1649,122 @@ mod tests {
         }
         let error = result.expect_err("test-vector signature does not cover the ZIP");
         assert!(error.contains("플러그인 서명 검증 실패"), "{error}");
+        let revoked = revoked_result.expect_err("index revocation rejects the package");
+        assert!(
+            revoked.contains("폐기되었습니다"),
+            "unexpected error: {revoked}"
+        );
+        assert!(!revoked.contains("원격 인덱스 revokedKeys"), "{revoked}");
+        assert!(revoked.contains(&revoked_list[0]), "{revoked}");
+    }
+
+    #[test]
+    fn index_revoked_keys_are_normalized_and_merged_with_trust() {
+        let _env_guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        use super::{
+            format_key_id, plugin_trust_with_revoked, public_key_id, verify_plugin_package,
+        };
+        let (pubkey, signature) = test_pubkey_and_signature();
+        let key_id = public_key_id(&pubkey).expect("key id");
+        let hex = format_key_id(&key_id);
+        let lower = hex.to_ascii_lowercase();
+
+        // The index parser normalizes `revokedKeys` (hex ids any case or
+        // `.pub` values) to unique uppercase key ids; absent list = empty.
+        let index = serde_json::json!({
+            "version": 1,
+            "revokedKeys": [lower, pubkey, hex, format!("  {lower}  ")],
+            "plugins": []
+        })
+        .to_string();
+        let parsed = parse_index(&index).expect("index with revokedKeys");
+        assert_eq!(parsed.revoked_keys, vec![hex.clone()]);
+        let without = parse_index(r#"{"version":1,"plugins":[]}"#).expect("old index");
+        assert!(without.revoked_keys.is_empty());
+
+        // Invalid entries and limits are rejected at index parse time.
+        for tokens in [
+            serde_json::json!(["not-a-key-id"]),
+            serde_json::json!(["0123456789ABCDEF00"]),
+            serde_json::json!([123]),
+        ] {
+            let bad = serde_json::json!({ "version": 1, "revokedKeys": tokens, "plugins": [] })
+                .to_string();
+            assert!(parse_index(&bad).is_err(), "tokens={tokens}");
+        }
+        let malformed =
+            parse_index(r#"{"version":1,"revokedKeys":["xyz"],"plugins":[]}"#).unwrap_err();
+        assert!(malformed.contains("revokedKeys"), "{malformed}");
+        let too_many: Vec<String> = (0..super::MAX_REVOKED_KEYS + 1)
+            .map(|index| format!("{index:016X}"))
+            .collect();
+        let error = parse_index(
+            &serde_json::json!({ "version": 1, "revokedKeys": too_many, "plugins": [] })
+                .to_string(),
+        )
+        .unwrap_err();
+        assert!(error.contains("너무 많습니다"), "{error}");
+
+        // Merging with the environment trust: an index revocation removes the
+        // key and any package signed by it is reported as revoked.
+        let saved = [
+            (super::PUBKEY_ENV, std::env::var(super::PUBKEY_ENV).ok()),
+            (
+                super::REVOKED_KEYS_ENV,
+                std::env::var(super::REVOKED_KEYS_ENV).ok(),
+            ),
+        ];
+        unsafe {
+            std::env::set_var(super::PUBKEY_ENV, &pubkey);
+            std::env::remove_var(super::REVOKED_KEYS_ENV);
+        }
+        let signed_entry = RemotePluginEntry {
+            id: "pulse-lines".to_string(),
+            version: "1.0.0".to_string(),
+            sha256: sha256_hex(b"test"),
+            signature: signature.clone(),
+            ..Default::default()
+        };
+        // No revocation: the key is trusted and the signature verifies.
+        let trust = plugin_trust_with_revoked(&[]).expect("plain trust");
+        assert_eq!(trust.keys, vec![pubkey.clone()]);
+        assert!(trust.revoked.is_empty());
+        assert_eq!(
+            verify_plugin_package(&signed_entry, b"test", &trust, false, false),
+            Ok(true)
+        );
+        // Index revocation by hex id (from parse_index output).
+        let trust = plugin_trust_with_revoked(&parsed.revoked_keys).expect("index revocation");
+        assert!(trust.keys.is_empty(), "revoked key removed from trust");
+        assert_eq!(trust.revoked, vec![key_id]);
+        let error =
+            verify_plugin_package(&signed_entry, b"test", &trust, false, false).unwrap_err();
+        assert!(
+            error.contains("폐기되었습니다") && error.contains(&hex),
+            "{error}"
+        );
+        // Index revocation by `.pub` value works directly too.
+        let trust = plugin_trust_with_revoked(&[pubkey.clone()]).expect("pub revocation");
+        assert!(trust.keys.is_empty());
+        assert_eq!(trust.revoked, vec![key_id]);
+        // A malformed index token is a clean error, never ignored.
+        let error = plugin_trust_with_revoked(&["zzz".to_string()]).unwrap_err();
+        assert!(error.contains("원격 인덱스 revokedKeys"), "{error}");
+        // Environment + index revocations merge without duplicates.
+        unsafe {
+            std::env::set_var(super::REVOKED_KEYS_ENV, &hex);
+        }
+        let trust = plugin_trust_with_revoked(&parsed.revoked_keys).expect("merged revocation");
+        assert_eq!(trust.revoked, vec![key_id]);
+        unsafe {
+            for (name, value) in saved {
+                match value {
+                    Some(value) => std::env::set_var(name, value),
+                    None => std::env::remove_var(name),
+                }
+            }
+        }
     }
 }

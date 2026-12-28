@@ -566,7 +566,14 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     removed from the trusted keys and any package signed by them is rejected
     with `플러그인 서명 키 <ID>가 폐기되었습니다 — 다른 키로 서명된 패키지를
     사용하세요`, even when the key is still listed or is the built-in
-    default. Malformed key/revocation entries fail closed. Unsigned entries
+    default. **Index-carried revocation**: the index JSON may list
+    `revokedKeys` (16-hex key ids in any case or base64 `.pub` values, at
+    most 64); `parse_index` normalizes them to unique uppercase hex ids (the
+    offline cache keeps the list) and `plugin_trust_with_revoked` merges them
+    with the environment revocations before every package verification
+    (`fetch_plugin_package` receives the loaded index's list), so a leaked
+    key can be revoked by publishing a new index without an app update.
+    Malformed key/revocation entries fail closed. Unsigned entries
     stay installable unless `MOMSORY_GPUI_PLUGIN_REQUIRE_SIGNATURE=1|true|yes|on`
     (then `…에는 minisign 서명이 없습니다`), and
     `MOMSORY_GPUI_PLUGIN_REQUIRE_SIGNED_VERSION=1|true|yes|on` rejects
@@ -614,9 +621,14 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `MOMSORY_GPUI_PLUGIN_REVOKED_KEYS=<16-hex key id of B>` the B-signed
     package was rejected (`플러그인 서명 키 2AEE42E395C7701D가 폐기되었습니다…`,
     red section error, no folder created) while the A-signed package still
-    installed; unit tests cover multi-key selection, revocation by hex id and
-    by `.pub`, all-keys-revoked / no-key errors, malformed entries and the
-    environment parsing
+    installed. Index-carried revocation was verified with a second two-key
+    fixture whose `index.json` lists `revokedKeys: ["<key id of B>"]` and
+    with no revocation env var: the cached index held the normalized id and
+    the B-signed package failed with `플러그인 서명 키 96957AD28534EF6E가
+    폐기되었습니다…` while the A-signed package installed. Unit tests cover
+    multi-key selection, revocation by hex id / `.pub` / index `revokedKeys`
+    (normalization, dedupe, limits, malformed entries), all-keys-revoked /
+    no-key errors and environment parsing
   - **Native visualizer plugin host** (`src/visualizer.rs`): activating a
     `kind: "visualizer"` plugin in the Plugin Market replaces the skin's first
     `Spectrum` element (and the inline spectrum of the skinless player card,
@@ -837,13 +849,14 @@ cover-heavy libraries.
   `MOMSORY_GPUI_PLUGIN_INDEX`); minisign signatures are verified when an
   entry lists `signature` (or when the strict env flags are set); key
   rotation (several trusted keys in `MOMSORY_GPUI_PLUGIN_PUBKEY`) and
-  revocation (`MOMSORY_GPUI_PLUGIN_REVOKED_KEYS`) are implemented, but trust
-  is configured only through environment variables (no per-publisher keys or
-  index-carried revocation list), unsigned packages are still accepted by
-  default, and signing tooling (producing `.sig` files from the maintainer
-  key) is external to the app. There is no pagination/category filter/search,
-  one install runs at a time with no cancel button, and installed plugins are
-  not auto-enabled. DSP (`wasm` via wasmtime), action and visualizer user plugins
+  revocation (environment `MOMSORY_GPUI_PLUGIN_REVOKED_KEYS` plus the index's
+  `revokedKeys`) are implemented, but there are no per-publisher keys or
+  delegation, revocation only applies to the last fetched/cached index (no
+  separate signed revocation feed is fetched before the index is loaded),
+  unsigned packages are still accepted by default, and signing tooling
+  (producing `.sig` files from the maintainer key) is external to the app.
+  There is no pagination/category filter/search, one install runs at a time
+  with no cancel button, and installed plugins are not auto-enabled. DSP (`wasm` via wasmtime), action and visualizer user plugins
   install and work through the existing core/host; VU-meter skins remain
   selectable only where already supported (not in the GPUI skin picker)
 

@@ -188,6 +188,9 @@ struct StagedUpdate {
 struct PluginGalleryState {
     index_url: String,
     entries: Vec<RemotePluginEntry>,
+    /// Key ids revoked by the loaded index (`revokedKeys`), merged with the
+    /// environment revocations when a package is verified.
+    revoked_keys: Vec<String>,
     loaded: bool,
     from_cache: bool,
     loading: bool,
@@ -628,6 +631,7 @@ impl MomsoryApp {
             let mut gallery = PluginGalleryState {
                 index_url: index_url.clone(),
                 entries: Vec::new(),
+                revoked_keys: Vec::new(),
                 loaded: false,
                 from_cache: false,
                 loading: false,
@@ -639,6 +643,7 @@ impl MomsoryApp {
                 remote_plugins::load_cached_index(&plugins_dir, &index_url)
             {
                 let count = index.plugins.len();
+                gallery.revoked_keys = index.revoked_keys;
                 gallery.entries = index.plugins;
                 gallery.loaded = true;
                 gallery.from_cache = true;
@@ -2972,10 +2977,12 @@ impl MomsoryApp {
                 } = fetch;
                 let remote_plugins::PluginIndex {
                     name,
+                    revoked_keys,
                     plugins: entries,
                     ..
                 } = index;
                 let count = entries.len();
+                self.remote_plugins.revoked_keys = revoked_keys;
                 self.remote_plugins.entries = entries;
                 self.remote_plugins.loaded = true;
                 self.remote_plugins.from_cache = from_cache;
@@ -3021,12 +3028,13 @@ impl MomsoryApp {
             return;
         };
         let index_url = self.remote_plugins.index_url.clone();
+        let revoked = self.remote_plugins.revoked_keys.clone();
         let id_owned = entry.id.clone();
         self.remote_plugins.installing = Some(id_owned.clone());
         self.remote_plugins.error = None;
-        let task = cx
-            .background_executor()
-            .spawn(async move { remote_plugins::fetch_plugin_package(&index_url, &entry) });
+        let task = cx.background_executor().spawn(async move {
+            remote_plugins::fetch_plugin_package(&index_url, &entry, &revoked)
+        });
         cx.spawn(async move |this, cx| {
             let outcome = task.await;
             let _ = this.update(cx, |app, cx| {
@@ -17855,13 +17863,13 @@ mod tests {
         element_ancestor_ids, element_color_slot_value, element_color_slots, element_type_name,
         eq_preset_for, explorer_select_arg, find_element, find_element_mut,
         flatten_editor_elements, format_appearance_size, format_control_tooltip, format_gain,
-        format_param_value, group_queue_tracks, group_reorder_swaps, move_element_in_z,
-        next_color_token_name, normalize_element_color, normalize_hex_input, parse_css_color,
-        remove_element, rename_color_token_refs, rename_element, rename_resource_refs,
-        reorder_folder_order, reorder_path_order, replacement_asset_src, resource_key_slug,
-        resource_usage_count, scale_skin_preview, selected_root_ids, set_element_color_slot,
-        tray_tooltip_text, unique_element_id, unique_resource_key, unique_skin_copy_id,
-        unique_skin_copy_name, valid_element_id, valid_skin_asset_path, valid_skin_color,
+        format_param_value, group_reorder_swaps, move_element_in_z, next_color_token_name,
+        normalize_element_color, normalize_hex_input, parse_css_color, remove_element,
+        rename_color_token_refs, rename_element, rename_resource_refs, reorder_folder_order,
+        reorder_path_order, replacement_asset_src, resource_key_slug, resource_usage_count,
+        scale_skin_preview, selected_root_ids, set_element_color_slot, tray_tooltip_text,
+        unique_element_id, unique_resource_key, unique_skin_copy_id, unique_skin_copy_name,
+        valid_element_id, valid_skin_asset_path, valid_skin_color,
     };
     use skin_core::{Element, Skin as SkinModel};
 
