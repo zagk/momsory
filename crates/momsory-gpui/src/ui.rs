@@ -49,6 +49,7 @@ use crate::visualizer::{
     DESIGN_HEIGHT, DESIGN_WIDTH, VisualizerCommand, VisualizerFrame, VisualizerWorker,
     WORKER_FRAME_TIMEOUT, paint_visualizer,
 };
+use crate::vu_analog;
 use skin_core::{
     Anchor, ButtonElement, ContainerElement, CoverPlaceholder, Element, ImageElement,
     MeterChannels, MeterOrientation, Skin as SkinModel, TextElement, TextStyle,
@@ -461,6 +462,12 @@ struct KnobTooltip {
     hide_at: Option<Instant>,
 }
 
+/// Right-click AIMP VU skin picker anchored at the click position.
+struct VuMenuState {
+    x: f32,
+    y: f32,
+}
+
 #[derive(Clone)]
 struct QueueTrackDrag {
     index: usize,
@@ -587,6 +594,11 @@ pub struct MomsoryApp {
     knob_wheel_id: Option<String>,
     visualizer: Option<VisualizerRuntime>,
     visualizer_failed_id: Option<String>,
+    /// Loaded AIMP analog VU meter for the active `vumeter` plugin (replaces
+    /// the Spectrum slots / skinless visualizer while active).
+    vu_analog: Option<vu_analog::AnalogVuRuntime>,
+    vu_analog_failed_id: Option<String>,
+    vu_menu: Option<VuMenuState>,
     knob_wheel_accum: f32,
     vu_shown: [f32; 2],
     vu_peak: [f32; 2],
@@ -1194,6 +1206,9 @@ impl MomsoryApp {
             knob_wheel_id: None,
             visualizer: None,
             visualizer_failed_id: None,
+            vu_analog: None,
+            vu_analog_failed_id: None,
+            vu_menu: None,
             knob_wheel_accum: 0.0,
             vu_shown: [0.0; 2],
             vu_peak: [0.0; 2],
@@ -1545,6 +1560,15 @@ impl MomsoryApp {
         self.sync_tray_tooltip();
         self.sync_smtc();
         let vu_dirty = self.update_vu_meters(tick.levels);
+        // Analog VU meter needle ballistics (active `vumeter` plugin).
+        let analog_vu_dirty = match self.vu_analog.as_mut() {
+            Some(runtime) => runtime.tick(
+                tick.levels,
+                self.state.status == PlaybackStatus::Playing,
+                Instant::now(),
+            ),
+            None => false,
+        };
         // Per-element Animator clocks (live skin or the editor's draft).
         let animator_dirty = self.update_animator_clocks();
         // Expire a timed knob value tooltip (wheel / keyboard / drag release).
@@ -1560,7 +1584,13 @@ impl MomsoryApp {
         };
         self.ensure_cover(cx);
         self.sync_seek_slider(window, cx);
-        if dirty || vu_dirty || visualizer_dirty || animator_dirty || knob_tooltip_dirty {
+        if dirty
+            || vu_dirty
+            || visualizer_dirty
+            || analog_vu_dirty
+            || animator_dirty
+            || knob_tooltip_dirty
+        {
             cx.notify();
         }
     }
@@ -1813,18 +1843,74 @@ impl MomsoryApp {
         true
     }
 
-    /// Loads the active visualizer plugin script into the native Boa host when
-    /// `PlayerState.active_visualizer` changes (and drops it when deactivated).
-    /// A plugin that fails to load is remembered until another plugin is picked
-    /// so the built-in spectrum stays visible without retrying every tick.
+    /// Loads the active visualizer plugin when `PlayerState.active_visualizer`
+    /// changes: `visualizer` plugins start the native Boa host, `vumeter`
+    /// plugins load the AIMP analog VU meter bundle instead (and drop any JS
+    /// runtime). A plugin that fails to load is remembered until another
+    /// plugin is picked so the built-in spectrum stays visible without
+    /// retrying every tick.
     fn sync_visualizer(&mut self) -> bool {
         let active = self.state.active_visualizer.clone();
+        let active_kind = active.as_ref().and_then(|id| {
+            self.state
+                .plugins
+                .iter()
+                .find(|plugin| &plugin.id == id)
+                .map(|plugin| plugin.kind.clone())
+        });
+        if active_kind.as_deref() == Some("vumeter") {
+            let mut changed = false;
+            if self.visualizer.take().is_some() {
+                changed = true;
+            }
+            self.visualizer_failed_id = None;
+            let current = self
+                .vu_analog
+                .as_ref()
+                .map(|runtime| runtime.plugin_id.clone());
+            if active == current {
+                return changed;
+            }
+            self.vu_menu = None;
+            self.vu_analog = None;
+            if self.vu_analog_failed_id == active {
+                return changed;
+            }
+            self.vu_analog_failed_id = None;
+            let Some(id) = active.clone() else {
+                return true;
+            };
+            let loaded = self.core.get_vumeter_skins(&id).and_then(|response| {
+                vu_analog::AnalogVuRuntime::from_response(id.clone(), response)
+            });
+            match loaded {
+                Ok(runtime) => {
+                    self.vu_analog = Some(runtime);
+                    changed = true;
+                }
+                Err(error) => {
+                    self.notice = Some(format!(
+                        "VU 미터를 불러오지 못했습니다: {id} — 기본 스펙트럼으로 전환"
+                    ));
+                    eprintln!("[vumeter] {id}: {error}");
+                    self.vu_analog_failed_id = Some(id);
+                    changed = true;
+                }
+            }
+            return changed;
+        }
+        let mut changed = false;
+        if self.vu_analog.take().is_some() {
+            changed = true;
+        }
+        self.vu_menu = None;
+        self.vu_analog_failed_id = None;
         let current = self.visualizer.as_ref().map(|runtime| runtime.id.clone());
         if active == current {
-            return false;
+            return changed;
         }
         if current.is_none() && active.is_some() && self.visualizer_failed_id == active {
-            return false;
+            return changed;
         }
         self.visualizer_failed_id = None;
         let Some(id) = active else {
@@ -1857,6 +1943,214 @@ impl MomsoryApp {
                 true
             }
         }
+    }
+
+    /// Re-lists `plugins/vumeter` skins (picking up `.zip` / folder skins
+    /// dropped in while the app runs) and opens the right-click skin menu.
+    fn open_vu_menu(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
+        let Some(plugin_id) = self
+            .vu_analog
+            .as_ref()
+            .map(|runtime| runtime.plugin_id.clone())
+        else {
+            return;
+        };
+        let refreshed = self.core.get_vumeter_skins(&plugin_id).ok();
+        if let Some(runtime) = self.vu_analog.as_mut() {
+            if let Some(response) = refreshed {
+                runtime.skins = response.skins;
+                runtime.active_skin = response.active_skin;
+            }
+        }
+        self.vu_menu = Some(VuMenuState { x, y });
+        cx.notify();
+    }
+
+    /// Switches the active AIMP analog VU skin (`AppCore::set_vumeter_skin`
+    /// persists it), rebuilding the runtime from the new bundle and snapping
+    /// the needles to its minimum angle like the web component does on a
+    /// skin change.
+    fn select_vu_skin(&mut self, skin_id: &str, cx: &mut Context<Self>) {
+        self.vu_menu = None;
+        let Some(plugin_id) = self
+            .vu_analog
+            .as_ref()
+            .map(|runtime| runtime.plugin_id.clone())
+        else {
+            return;
+        };
+        match self.core.set_vumeter_skin(&plugin_id, skin_id) {
+            Ok(bundle) => {
+                let skins = self
+                    .vu_analog
+                    .as_ref()
+                    .map(|runtime| runtime.skins.clone())
+                    .unwrap_or_default();
+                let name = bundle.name.clone();
+                let active_skin = bundle.id.clone();
+                match vu_analog::AnalogVuRuntime::from_bundle(
+                    plugin_id,
+                    active_skin.clone(),
+                    skins,
+                    bundle,
+                    Instant::now(),
+                ) {
+                    Ok(runtime) => {
+                        self.vu_analog = Some(runtime);
+                        self.notice = Some(format!("VU 미터 스킨: {name} ({active_skin})"));
+                    }
+                    Err(error) => {
+                        self.notice = Some(format!("VU 미터 스킨을 불러오지 못했습니다: {error}"));
+                    }
+                }
+            }
+            Err(error) => {
+                self.notice = Some(format!("VU 미터 스킨 변경 실패: {error}"));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Builds the analog VU meter stage (background + face/needle/glass
+    /// panels, or the fitted slot inside a skin's Spectrum square). `None`
+    /// keeps the built-in spectrum / LED VU meter.
+    fn analog_vu_element(
+        &self,
+        slot: bool,
+        avail_width: f32,
+        avail_height: f32,
+        id: SharedString,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let runtime = self.vu_analog.as_ref()?;
+        let p = *self.palette();
+        let (aspect_w, aspect_h) = if runtime.single {
+            (
+                runtime.left.image_width.max(1) as f32,
+                runtime.left.image_height.max(1) as f32,
+            )
+        } else {
+            (vu_analog::DUAL_STAGE_WIDTH, vu_analog::DUAL_STAGE_HEIGHT)
+        };
+        let (stage_w, stage_h) = if slot {
+            let scale = (avail_width / aspect_w).min(avail_height / aspect_h);
+            (
+                (aspect_w * scale).floor().max(1.0),
+                (aspect_h * scale).floor().max(1.0),
+            )
+        } else if runtime.single {
+            let height = 96.0_f32;
+            (height * aspect_w / aspect_h, height)
+        } else {
+            let width = 311.0_f32;
+            (width, width * aspect_h / aspect_w)
+        };
+        let bg_color = parse_css_color("#0b0d11").unwrap_or(c(p.bg));
+        let mut stage = div()
+            .id(id)
+            .relative()
+            .flex_none()
+            .w(px(stage_w))
+            .h(px(stage_h))
+            .rounded(px(if slot { 3.0 } else { 8.0 }))
+            .overflow_hidden()
+            .bg(bg_color)
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, _window, cx| {
+                    cx.stop_propagation();
+                    this.open_vu_menu(event.position.x.as_f32(), event.position.y.as_f32(), cx);
+                }),
+            );
+        if let (Some(background), Some((bg_w, bg_h))) =
+            (&runtime.background, runtime.background_size)
+        {
+            if bg_w > 0 && bg_h > 0 {
+                let drawn_h = stage_w * bg_h as f32 / bg_w as f32;
+                let top = -(drawn_h - stage_h) * 0.5;
+                stage = stage.child(
+                    img(background.clone())
+                        .absolute()
+                        .left(px(0.))
+                        .top(px(top))
+                        .w(px(stage_w))
+                        .h(px(drawn_h))
+                        .object_fit(ObjectFit::Fill),
+                );
+            }
+        }
+        let panel_element = |panel: &vu_analog::AnalogPanel| -> AnyElement {
+            let mut node = div()
+                .relative()
+                .flex_1()
+                .h_full()
+                .min_w(px(0.))
+                .overflow_hidden()
+                .child(
+                    img(panel.face.clone())
+                        .absolute()
+                        .size_full()
+                        .object_fit(ObjectFit::Fill),
+                )
+                .child(
+                    img(panel.needle.clone())
+                        .absolute()
+                        .size_full()
+                        .object_fit(ObjectFit::Fill),
+                );
+            if let Some(glass) = &panel.glass {
+                node = node.child(
+                    img(glass.clone())
+                        .absolute()
+                        .size_full()
+                        .object_fit(ObjectFit::Fill),
+                );
+            }
+            node.into_any_element()
+        };
+        let mut panels = div().absolute().inset_0().flex();
+        panels = panels.child(panel_element(&runtime.left));
+        if let Some(right) = &runtime.right {
+            panels = panels.child(panel_element(right));
+        }
+        stage = stage.child(panels);
+        if runtime.single {
+            stage = stage.child(
+                div()
+                    .absolute()
+                    .right(px(6.))
+                    .bottom(px(4.))
+                    .font_family(p.font_mono)
+                    .text_size(px(8.))
+                    .text_color(Hsla::from(rgb(0xffffff)).opacity(0.5))
+                    .child(runtime.active_skin.clone()),
+            );
+        }
+        Some(stage.into_any_element())
+    }
+
+    /// Analog VU meter fitted into a declarative skin's Spectrum rect.
+    fn analog_vu_overlay(&self, rect: [f32; 4], cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.vu_analog.as_ref()?;
+        let id = SharedString::from(format!(
+            "skin-analog-vu-{}-{}",
+            rect[0] as i32, rect[1] as i32
+        ));
+        let stage = self.analog_vu_element(true, rect[2], rect[3], id, cx)?;
+        Some(
+            div()
+                .absolute()
+                .left(px(rect[0]))
+                .top(px(rect[1]))
+                .w(px(rect[2]))
+                .h(px(rect[3]))
+                .flex()
+                .items_center()
+                .justify_center()
+                .overflow_hidden()
+                .child(stage)
+                .into_any_element(),
+        )
     }
 
     /// Native canvas that replays the active visualizer plugin's draw commands
@@ -9336,6 +9630,9 @@ impl MomsoryApp {
             }
             Element::Spectrum(item) => {
                 let rect = item.rect;
+                if let Some(overlay) = self.analog_vu_overlay(rect, cx) {
+                    return Some(overlay);
+                }
                 if let Some(overlay) = self.visualizer_overlay(rect) {
                     return Some(overlay);
                 }
@@ -9729,6 +10026,11 @@ impl MomsoryApp {
             }
             Element::VuMeter(item) => {
                 let rect = item.rect;
+                if !skin_has_spectrum(&skin.elements) {
+                    if let Some(overlay) = self.analog_vu_overlay(rect, cx) {
+                        return Some(overlay);
+                    }
+                }
                 let segments = item.segments.unwrap_or(12).clamp(4, 32) as usize;
                 let channels = match item.channels.unwrap_or(MeterChannels::Stereo) {
                     MeterChannels::Mono => 1usize,
@@ -10278,6 +10580,9 @@ impl Render for MomsoryApp {
             })
             .when(self.track_menu.is_some(), |el| {
                 el.child(self.render_track_menu(window, cx))
+            })
+            .when(self.vu_menu.is_some() && self.vu_analog.is_some(), |el| {
+                el.child(self.render_vu_menu(window, cx))
             })
             .when(self.pending_delete.is_some(), |el| {
                 el.child(self.render_confirm_delete(cx))
@@ -11858,30 +12163,33 @@ impl MomsoryApp {
                 .into_any_element(),
         };
 
-        let spectrum: AnyElement =
-            if let Some(canvas) = self.visualizer_canvas(DESIGN_WIDTH, DESIGN_HEIGHT) {
-                canvas
-            } else {
-                h_flex()
-                    .h(px(46.))
-                    .items_end()
-                    .gap(px(2.))
-                    .children(self.spectrum.iter().enumerate().map(|(index, value)| {
-                        let height = 5.0 + value.clamp(0.0, 1.0) * 40.0;
-                        let bar_color = if index % 7 == 0 {
-                            p.accent
-                        } else {
-                            p.accent_alt
-                        };
-                        div()
-                            .w(px(5.))
-                            .h(px(height))
-                            .rounded(px(2.))
-                            .bg(c(bar_color))
-                            .opacity(0.9)
-                    }))
-                    .into_any_element()
-            };
+        let spectrum: AnyElement = if let Some(analog) =
+            self.analog_vu_element(false, 0.0, 0.0, SharedString::from("analog-vu-card"), cx)
+        {
+            analog
+        } else if let Some(canvas) = self.visualizer_canvas(DESIGN_WIDTH, DESIGN_HEIGHT) {
+            canvas
+        } else {
+            h_flex()
+                .h(px(46.))
+                .items_end()
+                .gap(px(2.))
+                .children(self.spectrum.iter().enumerate().map(|(index, value)| {
+                    let height = 5.0 + value.clamp(0.0, 1.0) * 40.0;
+                    let bar_color = if index % 7 == 0 {
+                        p.accent
+                    } else {
+                        p.accent_alt
+                    };
+                    div()
+                        .w(px(5.))
+                        .h(px(height))
+                        .rounded(px(2.))
+                        .bg(c(bar_color))
+                        .opacity(0.9)
+                }))
+                .into_any_element()
+        };
 
         v_flex()
             .flex_none()
@@ -12464,6 +12772,139 @@ impl MomsoryApp {
             ),
             None => (None, false),
         }
+    }
+
+    /// Right-click AIMP VU skin picker: lists `list_skins` (built-in
+    /// meter1/meter2 plus `.zip` / folder skins from `plugins/vumeter`),
+    /// checks the active skin, and switches on click.
+    fn render_vu_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = *self.palette();
+        let (Some(menu), Some(runtime)) = (self.vu_menu.as_ref(), self.vu_analog.as_ref()) else {
+            return div().into_any_element();
+        };
+        let viewport = window.viewport_size();
+        let row_height = 25.0;
+        let menu_height = 40.0 + runtime.skins.len() as f32 * (row_height + 2.0) + 34.0 + 10.0;
+        let (mx, my) = clamp_menu_position(
+            menu.x,
+            menu.y,
+            218.0,
+            menu_height,
+            viewport.width.as_f32(),
+            viewport.height.as_f32(),
+        );
+        let items: Vec<AnyElement> = runtime
+            .skins
+            .iter()
+            .map(|skin| {
+                let active = skin.id == runtime.active_skin;
+                let skin_id = skin.id.clone();
+                div()
+                    .id(SharedString::from(format!("vu-skin-{}", skin.id)))
+                    .h(px(row_height))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.))
+                    .px(px(8.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .when(active, |el| el.bg(c(p.accent).opacity(0.14)))
+                    .hover(|style| style.bg(c(p.panel_alt)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        this.select_vu_skin(&skin_id, cx);
+                    }))
+                    .child(
+                        div()
+                            .w(px(11.))
+                            .flex_none()
+                            .text_size(px(10.5))
+                            .text_color(c(p.accent))
+                            .child(if active { "✓" } else { "" }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_size(px(11.5))
+                            .text_color(c(p.text))
+                            .child(skin.name.clone()),
+                    )
+                    .when(skin.built_in, |el| {
+                        el.child(
+                            div()
+                                .flex_none()
+                                .px(px(4.))
+                                .py(px(1.))
+                                .rounded(px(4.))
+                                .border_1()
+                                .border_color(c(p.accent).opacity(0.3))
+                                .bg(c(p.accent).opacity(0.08))
+                                .font_family(p.font_mono)
+                                .text_size(px(8.5))
+                                .text_color(c(p.accent_alt))
+                                .child("내장"),
+                        )
+                    })
+                    .into_any_element()
+            })
+            .collect();
+        v_flex()
+            .id("vu-skin-menu")
+            .absolute()
+            .left(px(mx))
+            .top(px(my))
+            .w(px(218.))
+            .p(px(5.))
+            .gap(px(2.))
+            .rounded(px(10.))
+            .bg(c(p.panel))
+            .border_1()
+            .border_color(c(p.border))
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _window, cx| {
+                if this.vu_menu.take().is_some() {
+                    cx.notify();
+                }
+            }))
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(8.))
+                    .py(px(6.))
+                    .border_b_1()
+                    .border_color(c(p.border_soft))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(c(p.text))
+                            .child("VU 미터 스킨"),
+                    )
+                    .child(
+                        div()
+                            .font_family(p.font_mono)
+                            .text_size(px(9.))
+                            .text_color(c(p.dim))
+                            .child("plugins\\vumeter"),
+                    ),
+            )
+            .children(items)
+            .child(
+                div()
+                    .mt(px(4.))
+                    .pt(px(5.))
+                    .px(px(8.))
+                    .pb(px(3.))
+                    .border_t_1()
+                    .border_color(c(p.border_soft))
+                    .text_size(px(9.5))
+                    .text_color(c(p.dim))
+                    .child(".zip 추가 후 우클릭하면 목록이 갱신됩니다"),
+            )
+            .into_any_element()
     }
 
     fn render_track_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -17221,6 +17662,17 @@ fn window_hwnd(window: &Window) -> isize {
 #[cfg(not(windows))]
 fn window_hwnd(_window: &Window) -> isize {
     0
+}
+
+/// Whether any (possibly nested) skin element is a `Spectrum` slot: the
+/// analog VU meter replaces Spectrum slots, or VuMeter slots only when the
+/// skin has no Spectrum (same rule as the web `SkinRenderer`).
+fn skin_has_spectrum(elements: &[Element]) -> bool {
+    elements.iter().any(|element| match element {
+        Element::Spectrum(_) => true,
+        Element::Container(container) => skin_has_spectrum(&container.children),
+        _ => false,
+    })
 }
 
 fn canvas_shapes(shapes: Vec<(Vec<(f32, f32)>, Hsla)>) -> AnyElement {

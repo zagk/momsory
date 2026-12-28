@@ -24,6 +24,7 @@ base64 = "0.21"
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 flate2 = "1"
 woff2-rs = "=0.1.0"
+image = { version = "0.25", default-features = false }
 
 [dev-dependencies]
 ttf-parser = "0.25"

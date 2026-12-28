@@ -5657,6 +5657,7 @@ dependencies = [
  "base64 0.21.7",
  "flate2",
  "gpui-kit",
+ "image",
  "minisign-verify",
  "raw-window-handle",
  "resvg 0.51.0",

@@ -742,6 +742,48 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     plugin is remembered until another plugin is selected, with a
     notice/toast). `#hex`, `rgb()/rgba()` and the common named CSS colors are
     accepted
+  - **Analog VU meter** (`src/vu_analog.rs`): activating the built-in
+    `kind: "vumeter"` plugin (`vumeter`) loads the AIMP VU skin bundle from
+    `AppCore::get_vumeter_skins` (built-in `meter1`/`meter2` ZIPs plus `.zip`/
+    folder skins from `<config>/plugins/vumeter` and `plugins/vumeter`)
+    instead of starting a Boa worker. The bundle's `data:image/png` layers
+    (background, face, needle, glass) are decoded for GPUI; the stage replaces
+    the skin's `Spectrum` slot (or `VuMeter` slots when the skin has no
+    `Spectrum`, same rule as the web `SkinRenderer`) and the skinless player
+    card's visualizer area. Dual-panel skins fit a 1280:405 stage, single-panel
+    skins use their own aspect with the active skin id caption; the background
+    is width-filled and vertically centered like the web CSS. Needles follow
+    the web `VuMeterAnalog` ballistics: RMS level → dB (`level*48-48`),
+    piecewise AIMP `[VU_L]`/`[VU_R]`/`[VU]` angle mapping, attack/release
+    mobility (defaults 0.08/0.03, factor 0.01..0.6 per 60 fps frame) and a
+    smooth fall to the minimum angle when not playing. The needle pixmap is
+    pre-rotated around `PivotPointX/Y` (bilinear, clockwise) into a GPUI
+    `RenderImage` only when its 0.5° angle bucket changes and at most every
+    50 ms; the rotated image is capped at 512 px on its long side.
+    Right-click the meter for the flattened skin picker (`VU 미터 스킨`,
+    refreshed on open, check mark, `내장` badge, footer hint); selecting a
+    skin calls `AppCore::set_vumeter_skin` (persisted as `vumeterSkin`) and
+    snaps the needles to the new skin's minimum angle. A failed skin load
+    shows `VU 미터를 불러오지 못했습니다: <id> — 기본 스펙트럼으로 전환` and
+    keeps the built-in spectrum bars. Verified in the GUI with a generated
+    5 s 440 Hz WAV and settings `activeVisualizer: "vumeter"`,
+    `vumeterSkin: "meter1"`: the Modern skin's Spectrum slot rendered
+    `meter1` (background, two faces, moving needles, glass); at rest both
+    needles sat at -45° and while playing they swung to the ~0 dB mark
+    (vertical). Right-click opened the picker listing `000-test` (a fixture
+    AIMP zip), the user's zips and `meter1`/`meter2` with `내장` badges and a
+    check on the active skin; selecting `000-test` switched to its teal
+    meter2 layers and showed `VU 미터 스킨: 000-test (000-test)` (persisted
+    `vumeterSkin: "000-test"`), selecting `AEG` rendered the single-panel
+    square meter with its `aeg` caption and notice `VU 미터 스킨: AEG (aeg)`
+    (persisted `aeg`). A fresh profile with empty settings activated the
+    plugin from Plugin Market (`플러그인 vumeter: 사용`, `1 / 4 사용 중`) and
+    showed the analog meter on the Player tab; picking `Hitachi 7500` from
+    the menu rendered that user-added zip (`VU 미터 스킨: Hitachi 7500
+    (hitachi 7500)`). Unit tests cover the angle curve (including reversed
+    AEG angles), smoothing defaults/clamps, clockwise needle rotation + 512 px
+    cap, stub-bundle loading/needle animation/stopped fallback and
+    corrupt-layer errors
   - **Skin Maker**: the sidebar `Skin Maker` row opens a full-window editor
     (library sidebar hidden) that works on a copy of the active skin:
     - left layer tree (containers indented) + 50-step undo/redo and draft reset;
@@ -905,7 +947,9 @@ cover-heavy libraries.
   native dialogs cover theme JSON, skin images and M3U files; folder pickers
   still use GPUI's generic platform dialog and validation still happens after
   picking (the dialog filter is a convenience, not a security boundary)
-- Analog VU meter rendering (VU meter plugin skins are not selectable); the
+- Visualizer host extras: the analog VU meter (`kind: "vumeter"`) is rendered
+  natively (needle rotation is CPU pre-rasterized in 0.5° buckets, at most
+  every 50 ms, 512 px long-side cap, instead of a GPU transform), but the JS
   visualizer host has no Web Worker `postMessage` protocol, timers or DOM/Web
   APIs (plugins that only define `onFrame` work). Timed-out workers are
   abandoned rather than killed: a pathological script that never yields to
@@ -960,9 +1004,10 @@ cover-heavy libraries.
   query, sort or download counts), one install runs at a time (both the index
   refresh and the package download have a cooperative `취소` button; a single
   blocking WinHTTP call can wait up to its 2.5–6 s timeout), and installed
-  plugins are not auto-enabled. DSP (`wasm` via wasmtime), action and visualizer user plugins
-  install and work through the existing core/host; VU-meter skins remain
-  selectable only where already supported (not in the GPUI skin picker)
+  plugins are not auto-enabled. DSP (`wasm` via wasmtime), action, visualizer
+  and VU-meter (`vumeter`, shared AIMP analog skins) plugins install and work
+  through the existing core/host; enabling any `vumeter` plugin shows the
+  native analog VU meter and right-click picks the AIMP skin
 
 ## Marketplace design (Glint-style)
 

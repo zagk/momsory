@@ -34,7 +34,9 @@ pub use plugins::{builtin_plugin_ids, PluginInfo, PluginManifest};
 pub mod cover_finder;
 pub use cover_finder::{CoverQuery, CoverResult, DownloadedCover};
 mod vumeter;
-pub use vumeter::{VuMeterSkinBundle, VuMeterSkinInfo, VuMeterSkinsResponse};
+pub use vumeter::{
+    VuMeterSkinBundle, VuMeterSkinInfo, VuMeterSkinsResponse, VuPanelBundle, VuPanelConfig,
+};
 mod skins;
 pub use skins::{SkinBundle, SkinInfo};
 
