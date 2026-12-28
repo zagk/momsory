@@ -17,11 +17,17 @@
 //!   ([`MAX_TIMERS`] active) and callbacks ([`MAX_TIMER_CALLBACKS_PER_FRAME`]
 //!   per frame, intervals clamped to ≥ 4 ms), a `self` alias for `globalThis`,
 //!   `atob`/`btoa` (Latin-1), UTF-8 `TextEncoder`/`TextDecoder` (`fatal`,
-//!   `ignoreBOM`, BOM stripping) and `structuredClone` (primitives, arrays,
-//!   plain objects, Date/RegExp/Map/Set, ArrayBuffer and typed arrays). A
-//!   throwing timer callback fails the frame like a throwing `onFrame`.
-//!   There is still no Worker `postMessage`/`onmessage` event loop, fetch,
-//!   storage or DOM/Canvas surface (`onFrame` draws by returning commands).
+//!   `ignoreBOM`, BOM stripping), `structuredClone` (primitives, arrays,
+//!   plain objects, Date/RegExp/Map/Set, ArrayBuffer and typed arrays) and a
+//!   Web Worker message channel: `self.postMessage(message)` queues a
+//!   `structuredClone`d message for the host, while host→worker messages sit
+//!   in a bounded inbox and are delivered to `self.onmessage` /
+//!   `addEventListener("message", fn)` handlers as `{ type: "message", data }`
+//!   events (up to [`MAX_MESSAGE_CALLBACKS_PER_FRAME`] per frame/wake-up, FIFO,
+//!   `removeEventListener` supported). A throwing timer callback or message
+//!   handler fails the frame like a throwing `onFrame`.
+//!   There is still no fetch, storage or DOM/Canvas surface (`onFrame` draws
+//!   by returning commands).
 //! * [`paint_visualizer`] replays those commands with GPUI painting primitives
 //!   (quads, paths, shaped text) inside the rect of the skin's `Spectrum`
 //!   element, so activating a visualizer plugin in the Plugin Market replaces
@@ -59,6 +65,15 @@ pub const MAX_TIMER_CALLBACKS_PER_FRAME: usize = 32;
 /// Shortest interval accepted by `setInterval` (and the reschedule delay of
 /// repeating timers), in milliseconds.
 pub const MIN_INTERVAL_MS: u64 = 4;
+/// Maximum host→worker messages waiting for a handler (`enqueue_message` /
+/// `VisualizerWorker::send_message`; further messages are rejected).
+pub const MAX_INBOX_MESSAGES: usize = 64;
+/// Maximum worker→host messages queued by `self.postMessage` between host
+/// drains; extra messages are dropped.
+pub const MAX_OUTGOING_MESSAGES: usize = 64;
+/// Maximum message events dispatched before one `onFrame` call (and per
+/// worker wake-up); the rest stay queued for the next frame.
+pub const MAX_MESSAGE_CALLBACKS_PER_FRAME: usize = 32;
 
 /// JS shim evaluated before the plugin source: a no-op `console`, the Web
 /// Worker timer functions and `performance.now()`. Timer callbacks are queued
@@ -314,6 +329,49 @@ function structuredClone(value) {
   for (var j = 0; j < keys.length; j++) out[keys[j]] = structuredClone(value[keys[j]]);
   return out;
 }
+var __momsoryInbox = [];
+var __momsoryOutbox = [];
+var __momsoryMessageListeners = [];
+function addEventListener(type, listener) {
+  if (type !== "message" || typeof listener !== "function") return;
+  if (__momsoryMessageListeners.indexOf(listener) < 0) __momsoryMessageListeners.push(listener);
+}
+function removeEventListener(type, listener) {
+  if (type !== "message") return;
+  for (var i = __momsoryMessageListeners.length - 1; i >= 0; i--) {
+    if (__momsoryMessageListeners[i] === listener) __momsoryMessageListeners.splice(i, 1);
+  }
+}
+function postMessage(message) {
+  if (__momsoryOutbox.length >= __MAX_OUTBOX__) return;
+  // Snapshot at post time like the structured clone in a real Worker: later
+  // mutation of the object must not change the queued message.
+  __momsoryOutbox.push(structuredClone(message));
+}
+function __momsoryDeliver(messageJson) {
+  if (__momsoryInbox.length >= __MAX_INBOX__) return false;
+  __momsoryInbox.push(JSON.parse(messageJson));
+  return true;
+}
+function __momsoryPendingMessages() { return __momsoryInbox.length; }
+function __momsoryTakeOutbox() {
+  var messages = __momsoryOutbox;
+  __momsoryOutbox = [];
+  return JSON.stringify(messages);
+}
+function __momsoryDispatch() {
+  var delivered = 0;
+  while (__momsoryInbox.length > 0 && delivered < __MAX_MESSAGES__) {
+    var data = __momsoryInbox.shift();
+    delivered++;
+    var event = { type: "message", data: data, target: self, currentTarget: self, origin: "", lastEventId: "", source: null, ports: [] };
+    var handler = self.onmessage;
+    if (typeof handler === "function") handler.call(self, event);
+    var listeners = __momsoryMessageListeners.slice();
+    for (var i = 0; i < listeners.length; i++) listeners[i].call(self, event);
+  }
+  return delivered;
+}
 "#;
 
 /// The shim with the Rust-side timer limits substituted.
@@ -324,6 +382,12 @@ fn visualizer_shim() -> String {
         .replace(
             "__MAX_CALLBACKS__",
             &MAX_TIMER_CALLBACKS_PER_FRAME.to_string(),
+        )
+        .replace("__MAX_INBOX__", &MAX_INBOX_MESSAGES.to_string())
+        .replace("__MAX_OUTBOX__", &MAX_OUTGOING_MESSAGES.to_string())
+        .replace(
+            "__MAX_MESSAGES__",
+            &MAX_MESSAGE_CALLBACKS_PER_FRAME.to_string(),
         )
 }
 
@@ -512,16 +576,20 @@ impl VisualizerHost {
     }
 
     /// Runs pending timer callbacks for `frame.time` (clock is monotonic, so
-    /// real-time worker ticks that already advanced the clock are kept) and
-    /// then `onFrame(data)` in the plugin context, and parses its command list.
+    /// real-time worker ticks that already advanced the clock are kept),
+    /// dispatches up to [`MAX_MESSAGE_CALLBACKS_PER_FRAME`] queued host→worker
+    /// messages and then calls `onFrame(data)` in the plugin context, parsing
+    /// its command list.
     pub fn frame(&mut self, frame: &VisualizerFrame) -> Result<Vec<VisualizerCommand>, String> {
         let now_ms = if frame.time.is_finite() {
             frame.time.clamp(0.0, 1.0e9) * 1000.0
         } else {
             0.0
         };
+        self.advance_timers(now_ms)?;
+        self.dispatch_messages()?;
         let code = format!(
-            "{TIMER_ADVANCE_CALL}{now_ms:.3}); JSON.stringify(typeof onFrame === 'function' ? onFrame({}) : [])",
+            "JSON.stringify(typeof onFrame === 'function' ? onFrame({}) : [])",
             frame.to_json()
         );
         let value = self
@@ -535,16 +603,104 @@ impl VisualizerHost {
             .map_err(|error| format!("onFrame returned non-JSON commands: {error}"))?;
         Ok(parse_commands(&parsed))
     }
+
+    /// Queues one host→worker message for the plugin's `self.onmessage` /
+    /// `addEventListener("message", ...)` handlers. Returns an error when the
+    /// inbox is full ([`MAX_INBOX_MESSAGES`]) or the value cannot be
+    /// serialized; the message stays queued until [`Self::dispatch_messages`]
+    /// (or [`Self::frame`]) runs.
+    pub fn enqueue_message(&mut self, message: &Value) -> Result<(), String> {
+        let json = serde_json::to_string(message)
+            .map_err(|error| format!("visualizer message is not JSON: {error}"))?;
+        let literal = serde_json::to_string(&json)
+            .map_err(|error| format!("visualizer message is not JSON: {error}"))?;
+        let accepted = self
+            .context
+            .eval(Source::from_bytes(
+                format!("__momsoryDeliver({literal})").as_bytes(),
+            ))
+            .map_err(|error| format!("message queue failed: {error}"))?
+            .as_boolean()
+            .unwrap_or(false);
+        if accepted {
+            Ok(())
+        } else {
+            Err(format!(
+                "visualizer message inbox is full ({MAX_INBOX_MESSAGES} queued)"
+            ))
+        }
+    }
+
+    /// Delivers up to [`MAX_MESSAGE_CALLBACKS_PER_FRAME`] queued messages in
+    /// FIFO order (calling `self.onmessage` and then registered `message`
+    /// listeners with `{ type: "message", data }`), returning how many were
+    /// dispatched. A throwing handler fails with `message handler failed`.
+    pub fn dispatch_messages(&mut self) -> Result<usize, String> {
+        let delivered = self
+            .context
+            .eval(Source::from_bytes(b"__momsoryDispatch()"))
+            .map_err(|error| format!("message handler failed: {error}"))?;
+        Ok(delivered
+            .as_number()
+            .filter(|value| value.is_finite() && *value >= 0.0)
+            .map(|value| value as usize)
+            .unwrap_or(0))
+    }
+
+    /// Number of queued host→worker messages not yet dispatched.
+    #[allow(dead_code)]
+    pub fn pending_messages(&mut self) -> usize {
+        self.context
+            .eval(Source::from_bytes(b"__momsoryPendingMessages()"))
+            .ok()
+            .and_then(|value| value.as_number())
+            .filter(|value| value.is_finite() && *value >= 0.0)
+            .map(|value| value as usize)
+            .unwrap_or(0)
+    }
+
+    /// Drains the messages the plugin posted with `self.postMessage(...)`
+    /// since the previous call (up to [`MAX_OUTGOING_MESSAGES`] are kept
+    /// between drains; messages are `structuredClone`d snapshots at post time).
+    pub fn take_outgoing_messages(&mut self) -> Vec<Value> {
+        self.context
+            .eval(Source::from_bytes(b"__momsoryTakeOutbox()"))
+            .ok()
+            .and_then(|value| value.as_string())
+            .and_then(|text| serde_json::from_str(&text.to_std_string_escaped()).ok())
+            .unwrap_or_default()
+    }
+}
+
+/// One message for the worker thread: a frame to render or a host→worker
+/// `postMessage` payload. Both wake the worker's `recv_timeout` wait.
+enum WorkerInput {
+    Frame(VisualizerFrame),
+    // No GPUI control posts messages to the visualizer yet; the variant is
+    // driven by tests and available to embedders (`VisualizerWorker::send_message`).
+    #[allow(dead_code)]
+    Message(Value),
+}
+
+/// Forwards the plugin's `self.postMessage` queue to the host side.
+fn drain_outgoing_messages(host: &mut VisualizerHost, tx: &Sender<Value>) {
+    for message in host.take_outgoing_messages() {
+        if tx.send(message).is_err() {
+            break;
+        }
+    }
 }
 
 /// Off-UI-thread plugin executor: a dedicated `momsory-visualizer` thread owns
-/// the Boa context and evaluates `onFrame` for each frame sent to it, mirroring
-/// the web build's Web Worker. The GPUI tick keeps at most one frame in flight
-/// and enforces [`WORKER_FRAME_TIMEOUT`], so a plugin that hangs only costs
-/// its own worker thread (which is abandoned) and the built-in bars return.
+/// the Boa context and evaluates `onFrame` for each frame sent to it (and
+/// dispatches host→worker messages), mirroring the web build's Web Worker.
+/// The GPUI tick keeps at most one frame in flight and enforces
+/// [`WORKER_FRAME_TIMEOUT`], so a plugin that hangs only costs its own worker
+/// thread (which is abandoned) and the built-in bars return.
 pub struct VisualizerWorker {
-    frame_tx: Option<Sender<VisualizerFrame>>,
+    input_tx: Option<Sender<WorkerInput>>,
     result_rx: Receiver<Result<Vec<VisualizerCommand>, String>>,
+    outgoing_rx: Receiver<Value>,
 }
 
 impl VisualizerWorker {
@@ -556,8 +712,9 @@ impl VisualizerWorker {
 
     /// Same as [`VisualizerWorker::start`] with an explicit init timeout.
     pub fn start_with_timeout(script: String, init_timeout: Duration) -> Result<Self, String> {
-        let (frame_tx, frame_rx) = mpsc::channel::<VisualizerFrame>();
+        let (input_tx, input_rx) = mpsc::channel::<WorkerInput>();
         let (result_tx, result_rx) = mpsc::channel::<Result<Vec<VisualizerCommand>, String>>();
+        let (outgoing_tx, outgoing_rx) = mpsc::channel::<Value>();
         let (init_tx, init_rx) = mpsc::channel::<Result<(), String>>();
         std::thread::Builder::new()
             .name("momsory-visualizer".to_string())
@@ -572,40 +729,62 @@ impl VisualizerWorker {
                         return;
                     }
                 };
-                // Timers run on the worker thread in real time between frames
-                // (`recv_timeout` to the next due timer), like a Web Worker's
-                // event loop; each frame also advances the clock to its time.
+                // Timers and messages run on the worker thread in real time
+                // between frames (`recv_timeout` to the next due timer, waking
+                // early for a frame or a host→worker message), like a Web
+                // Worker's event loop; each frame also advances the clock to
+                // its time.
                 let started = std::time::Instant::now();
                 loop {
                     let now_ms = started.elapsed().as_secs_f64() * 1000.0;
-                    let frame = match host.next_timer_wait(now_ms) {
-                        Some(wait) => match frame_rx.recv_timeout(wait) {
-                            Ok(frame) => frame,
+                    let input = match host.next_timer_wait(now_ms) {
+                        Some(wait) => match input_rx.recv_timeout(wait) {
+                            Ok(input) => input,
                             Err(mpsc::RecvTimeoutError::Timeout) => {
                                 let now_ms = started.elapsed().as_secs_f64() * 1000.0;
                                 if let Err(error) = host.advance_timers(now_ms) {
                                     let _ = result_tx.send(Err(error));
                                     break;
                                 }
+                                drain_outgoing_messages(&mut host, &outgoing_tx);
                                 continue;
                             }
                             Err(mpsc::RecvTimeoutError::Disconnected) => break,
                         },
-                        None => match frame_rx.recv() {
-                            Ok(frame) => frame,
+                        None => match input_rx.recv() {
+                            Ok(input) => input,
                             Err(_) => break,
                         },
                     };
-                    if result_tx.send(host.frame(&frame)).is_err() {
-                        break;
+                    match input {
+                        WorkerInput::Message(message) => {
+                            let outcome = host
+                                .enqueue_message(&message)
+                                .and_then(|()| host.dispatch_messages().map(|_| ()));
+                            drain_outgoing_messages(&mut host, &outgoing_tx);
+                            if let Err(error) = outcome {
+                                let _ = result_tx.send(Err(error));
+                                break;
+                            }
+                        }
+                        WorkerInput::Frame(frame) => {
+                            let result = host.frame(&frame);
+                            // Keep outgoing messages flowing even if onFrame
+                            // (or a timer/message handler it dispatched) threw.
+                            drain_outgoing_messages(&mut host, &outgoing_tx);
+                            if result_tx.send(result).is_err() {
+                                break;
+                            }
+                        }
                     }
                 }
             })
             .map_err(|error| format!("visualizer worker thread: {error}"))?;
         match init_rx.recv_timeout(init_timeout) {
             Ok(Ok(())) => Ok(Self {
-                frame_tx: Some(frame_tx),
+                input_tx: Some(input_tx),
                 result_rx,
+                outgoing_rx,
             }),
             Ok(Err(error)) => Err(error),
             Err(_) => Err("visualizer plugin load timed out".to_string()),
@@ -615,10 +794,21 @@ impl VisualizerWorker {
     /// Queues one frame (the caller keeps at most one frame in flight). Returns
     /// false when the worker thread is no longer running.
     pub fn send_frame(&mut self, frame: VisualizerFrame) -> bool {
-        let Some(tx) = self.frame_tx.as_ref() else {
+        let Some(tx) = self.input_tx.as_ref() else {
             return false;
         };
-        tx.send(frame).is_ok()
+        tx.send(WorkerInput::Frame(frame)).is_ok()
+    }
+
+    /// Queues one host→worker `postMessage` payload; the worker delivers it to
+    /// the plugin's `onmessage` / `message` listeners as soon as it wakes.
+    /// Returns false when the worker thread is no longer running.
+    #[allow(dead_code)]
+    pub fn send_message(&mut self, message: Value) -> bool {
+        let Some(tx) = self.input_tx.as_ref() else {
+            return false;
+        };
+        tx.send(WorkerInput::Message(message)).is_ok()
     }
 
     /// Non-blocking poll for the in-flight frame result.
@@ -629,13 +819,26 @@ impl VisualizerWorker {
             Err(TryRecvError::Disconnected) => Some(Err("visualizer worker stopped".to_string())),
         }
     }
+
+    /// Non-blocking drain of the messages the plugin posted with
+    /// `self.postMessage(...)` since the last call.
+    pub fn poll_messages(&mut self) -> Vec<Value> {
+        let mut messages = Vec::new();
+        loop {
+            match self.outgoing_rx.try_recv() {
+                Ok(message) => messages.push(message),
+                Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
+            }
+        }
+        messages
+    }
 }
 
 impl Drop for VisualizerWorker {
     fn drop(&mut self) {
-        // Closing the frame channel lets the worker thread exit after the
-        // frame it is currently evaluating (if any).
-        self.frame_tx.take();
+        // Closing the input channel lets the worker thread exit after the
+        // frame (or message) it is currently evaluating.
+        self.input_tx.take();
     }
 }
 
@@ -1081,9 +1284,10 @@ pub fn paint_visualizer(
 #[cfg(test)]
 mod tests {
     use super::{
-        DESIGN_HEIGHT, DESIGN_WIDTH, MAX_COMMANDS, MAX_POLYLINE_POINTS, MAX_TEXT_CHARS,
-        TextCommandAlign, VisualizerCommand, VisualizerFrame, VisualizerHost, VisualizerWorker,
-        css_color, parse_commands, parse_font_spec,
+        DESIGN_HEIGHT, DESIGN_WIDTH, MAX_COMMANDS, MAX_INBOX_MESSAGES,
+        MAX_MESSAGE_CALLBACKS_PER_FRAME, MAX_OUTGOING_MESSAGES, MAX_POLYLINE_POINTS,
+        MAX_TEXT_CHARS, TextCommandAlign, VisualizerCommand, VisualizerFrame, VisualizerHost,
+        VisualizerWorker, css_color, parse_commands, parse_font_spec,
     };
     use crate::skin_render::parse_css_color;
     use gpui_kit::hsla;
@@ -1527,6 +1731,254 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(4));
         }
+    }
+
+    #[test]
+    fn worker_message_channel_dispatches_inbox_and_collects_outbox() {
+        let frame = VisualizerFrame {
+            bars: [0.0; 32],
+            width: DESIGN_WIDTH,
+            height: DESIGN_HEIGHT,
+            dpr: 1.0,
+            playing: true,
+            time: 0.1,
+        };
+        let script = r##"
+            var log = [];
+            function listener(event) { log.push("listener:" + event.data.n); }
+            addEventListener("message", listener);
+            addEventListener("message", listener);
+            self.onmessage = function (event) {
+                if (event.type !== "message" || event.target !== self || event.currentTarget !== self) {
+                    throw new Error("bad event shape");
+                }
+                log.push("prop:" + event.data.n + ":" + event.data.text);
+                postMessage({ n: event.data.n, seen: log.length });
+            };
+            function onFrame() {
+                return [["text", log.join("|"), 0, 0, "10px monospace", "#fff"]];
+            }
+        "##;
+        let mut host = VisualizerHost::new(script).expect("message plugin loads");
+        host.enqueue_message(&json!({"n": 1, "text": "가"}))
+            .unwrap();
+        host.enqueue_message(&json!({"n": 2, "text": "나"}))
+            .unwrap();
+        assert_eq!(host.pending_messages(), 2);
+        assert_eq!(host.dispatch_messages().unwrap(), 2);
+        assert_eq!(host.pending_messages(), 0);
+        let outgoing = host.take_outgoing_messages();
+        assert_eq!(outgoing.len(), 2);
+        // onmessage runs first (posting while the log holds only its own
+        // entry), then the deduplicated registered listener.
+        assert_eq!(outgoing[0]["n"].as_i64(), Some(1));
+        assert_eq!(outgoing[0]["seen"].as_i64(), Some(1));
+        assert_eq!(outgoing[1]["n"].as_i64(), Some(2));
+        assert_eq!(outgoing[1]["seen"].as_i64(), Some(3));
+        assert!(host.take_outgoing_messages().is_empty());
+        // A message queued before frame() is delivered before onFrame.
+        host.enqueue_message(&json!({"n": 3, "text": "다"}))
+            .unwrap();
+        let commands = host.frame(&frame).expect("frame with message");
+        match &commands[0] {
+            VisualizerCommand::Text { text, .. } => assert_eq!(
+                text,
+                "prop:1:가|listener:1|prop:2:나|listener:2|prop:3:다|listener:3"
+            ),
+            other => panic!("expected text, got {other:?}"),
+        }
+        let outgoing = host.take_outgoing_messages();
+        assert_eq!(outgoing.len(), 1);
+        assert_eq!(outgoing[0]["n"].as_i64(), Some(3));
+        assert_eq!(outgoing[0]["seen"].as_i64(), Some(5));
+        assert_eq!(host.dispatch_messages().unwrap(), 0);
+
+        // removeEventListener stops delivery; other event types are ignored.
+        let mut removed = VisualizerHost::new(
+            r##"
+                var calls = [];
+                function first(e) { calls.push("first:" + e.data); }
+                function second(e) { calls.push("second:" + e.data); }
+                addEventListener("message", first);
+                addEventListener("message", second);
+                addEventListener("click", first);
+                removeEventListener("message", first);
+                removeEventListener("click", second);
+                function onFrame() {
+                    return [["text", calls.join("|"), 0, 0, "10px monospace", "#fff"]];
+                }
+            "##,
+        )
+        .expect("listener plugin loads");
+        removed.enqueue_message(&json!("x")).unwrap();
+        assert_eq!(removed.dispatch_messages().unwrap(), 1);
+        let commands = removed.frame(&frame).expect("listener frame");
+        match &commands[0] {
+            VisualizerCommand::Text { text, .. } => assert_eq!(text, "second:x"),
+            other => panic!("expected text, got {other:?}"),
+        }
+
+        // The inbox holds at most MAX_INBOX_MESSAGES and each dispatch
+        // delivers at most MAX_MESSAGE_CALLBACKS_PER_FRAME messages.
+        let mut limited = VisualizerHost::new(
+            "var count = 0; self.onmessage = function () { count++; }; function onFrame() { count += 0; return []; }",
+        )
+        .expect("limited plugin loads");
+        for index in 0..MAX_INBOX_MESSAGES {
+            limited.enqueue_message(&json!(index)).unwrap();
+        }
+        let error = limited.enqueue_message(&json!("overflow")).unwrap_err();
+        assert!(error.contains("inbox is full"), "{error}");
+        assert_eq!(limited.pending_messages(), MAX_INBOX_MESSAGES);
+        assert_eq!(
+            limited.dispatch_messages().unwrap(),
+            MAX_MESSAGE_CALLBACKS_PER_FRAME
+        );
+        assert_eq!(
+            limited.pending_messages(),
+            MAX_INBOX_MESSAGES - MAX_MESSAGE_CALLBACKS_PER_FRAME
+        );
+        assert_eq!(
+            limited.dispatch_messages().unwrap(),
+            MAX_INBOX_MESSAGES - MAX_MESSAGE_CALLBACKS_PER_FRAME
+        );
+        assert_eq!(limited.dispatch_messages().unwrap(), 0);
+
+        // Outgoing messages are cloned at post time and capped.
+        let mut outbox = VisualizerHost::new(
+            r##"
+                function onFrame() {
+                    var payload = { n: 0 };
+                    for (var i = 0; i < 70; i++) { payload.n = i; postMessage(payload); }
+                    payload.n = 999;
+                    return [];
+                }
+            "##,
+        )
+        .expect("outbox plugin loads");
+        outbox.frame(&frame).expect("outbox frame");
+        let posted = outbox.take_outgoing_messages();
+        assert_eq!(posted.len(), MAX_OUTGOING_MESSAGES);
+        assert_eq!(posted[0]["n"].as_i64(), Some(0));
+        assert_eq!(
+            posted[MAX_OUTGOING_MESSAGES - 1]["n"].as_i64(),
+            Some(MAX_OUTGOING_MESSAGES as i64 - 1)
+        );
+
+        // Handler exceptions fail the dispatch/frame; uncopyable messages
+        // throw DataCloneError like a real Worker.
+        let mut failing = VisualizerHost::new(
+            "self.onmessage = function () { throw new Error('bad message'); }; function onFrame() { return []; }",
+        )
+        .expect("failing plugin loads");
+        failing.enqueue_message(&json!({"x": 1})).unwrap();
+        let error = failing.dispatch_messages().unwrap_err();
+        assert!(
+            error.contains("message handler failed") && error.contains("bad message"),
+            "{error}"
+        );
+        assert_eq!(failing.pending_messages(), 0);
+        failing.enqueue_message(&json!({"x": 2})).unwrap();
+        let error = failing.frame(&frame).unwrap_err();
+        assert!(
+            error.contains("message handler failed") && error.contains("bad message"),
+            "{error}"
+        );
+        let mut clone_error = VisualizerHost::new(
+            "function onFrame() { self.postMessage(function () {}); return []; }",
+        )
+        .expect("clone error plugin loads");
+        let error = clone_error.frame(&frame).unwrap_err();
+        assert!(error.contains("DataCloneError"), "{error}");
+    }
+
+    #[test]
+    fn worker_thread_exchanges_messages_with_the_plugin() {
+        let frame = VisualizerFrame {
+            bars: [0.0; 32],
+            width: DESIGN_WIDTH,
+            height: DESIGN_HEIGHT,
+            dpr: 1.0,
+            playing: true,
+            time: 0.0,
+        };
+        let script = r##"
+            var last = "none";
+            self.onmessage = function (event) {
+                if (event.data.type === "ping") {
+                    last = "pong:" + event.data.n;
+                    postMessage({ type: "pong", n: event.data.n });
+                }
+            };
+            function onFrame() {
+                return [["text", last, 0, 0, "10px monospace", "#fff"]];
+            }
+        "##;
+        let mut worker = VisualizerWorker::start(script.to_string()).expect("worker starts");
+        assert!(worker.send_frame(frame.clone()));
+        let commands = wait_worker(&mut worker, std::time::Duration::from_secs(2))
+            .expect("frame result")
+            .expect("frame renders");
+        match &commands[0] {
+            VisualizerCommand::Text { text, .. } => assert_eq!(text, "none"),
+            other => panic!("expected text, got {other:?}"),
+        }
+        assert!(worker.poll_messages().is_empty());
+        assert!(worker.send_message(json!({"type": "ping", "n": 7})));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut received = Vec::new();
+        while received.is_empty() && std::time::Instant::now() < deadline {
+            received.extend(worker.poll_messages());
+            if received.is_empty() {
+                std::thread::sleep(std::time::Duration::from_millis(4));
+            }
+        }
+        assert_eq!(received.len(), 1);
+        assert_eq!(received[0]["type"].as_str(), Some("pong"));
+        assert_eq!(received[0]["n"].as_i64(), Some(7));
+        assert!(worker.poll().is_none());
+        assert!(worker.send_frame(frame.clone()));
+        let commands = wait_worker(&mut worker, std::time::Duration::from_secs(2))
+            .expect("second frame result")
+            .expect("second frame renders");
+        match &commands[0] {
+            VisualizerCommand::Text { text, .. } => assert_eq!(text, "pong:7"),
+            other => panic!("expected text, got {other:?}"),
+        }
+
+        // Timers can call postMessage too; the worker loop forwards the
+        // outbox after a timer tick.
+        let mut ticking = VisualizerWorker::start(
+            "setInterval(function () { postMessage({ tick: 1 }); }, 5); function onFrame() { return []; }"
+                .to_string(),
+        )
+        .expect("ticking worker starts");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut ticks = Vec::new();
+        while ticks.is_empty() && std::time::Instant::now() < deadline {
+            ticks.extend(ticking.poll_messages());
+            if ticks.is_empty() {
+                std::thread::sleep(std::time::Duration::from_millis(4));
+            }
+        }
+        assert!(!ticks.is_empty(), "timer never posted a message");
+        assert_eq!(ticks[0]["tick"].as_i64(), Some(1));
+
+        // A throwing message handler is reported through the result channel
+        // so the host can fall back to the built-in spectrum.
+        let mut handler_error = VisualizerWorker::start(
+            "self.onmessage = function () { throw new Error('bad handler'); }; function onFrame() { return []; }"
+                .to_string(),
+        )
+        .expect("handler error worker starts");
+        assert!(handler_error.send_message(json!({"x": 1})));
+        let error = wait_worker(&mut handler_error, std::time::Duration::from_secs(2))
+            .expect("handler error result")
+            .unwrap_err();
+        assert!(
+            error.contains("message handler failed") && error.contains("bad handler"),
+            "{error}"
+        );
     }
 
     #[test]

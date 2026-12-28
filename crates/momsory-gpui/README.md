@@ -862,7 +862,31 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `structuredClone({label:"web"})`, `btoa("hi")`/`atob("aGk=")`): the skin
     Spectrum slot rendered `한글 😀 10` and `aGk= hi web true`; unit tests
     cover round-trips, UTF-8 bytes, BOM handling, cloning independence and the
-    error paths. Commands
+    error paths. The shim also implements a bounded Web Worker **message
+    channel**: `self.postMessage(message)` snapshots the value with
+    `structuredClone` at post time into an outbox (at most 64 queued messages,
+    extras dropped) which the host drains through
+    `VisualizerHost::take_outgoing_messages` / `VisualizerWorker::poll_messages`
+    (the GPUI tick discards them since the web contract paints only returned
+    commands). Host→worker messages (`VisualizerHost::enqueue_message`,
+    `VisualizerWorker::send_message`) enter a 64-message JSON inbox and are
+    delivered FIFO to `self.onmessage` and then
+    `addEventListener("message", fn)` listeners (deduplicated,
+    `removeEventListener` supported, other event types ignored) as
+    `{ type: "message", data, target, currentTarget, ... }` events, at most 32
+    per frame/wake-up; a throwing handler fails the plugin with `message
+    handler failed` and an uncopyable payload throws `DataCloneError`. In the
+    worker thread a message wakes the timer wait immediately and its reply is
+    forwarded to the host side. Verified in the GUI with `msg-visualizer`
+    (`self.postMessage` every frame with `self.onmessage`/`addEventListener`
+    registered: the Spectrum slot showed `post x51 listeners:0`,
+    `onmessage:function`, `postMessage:function`) and `badmsg-visualizer`
+    (`postMessage` of a function: notice `시각화 플러그인 실행 실패:
+    badmsg-visualizer — 기본 스펙트럼으로 전환` with the built-in bars back).
+    Unit tests cover inbox/outbox ordering, clone snapshots, listener
+    add/remove/dedupe, inbox/outbox/callback limits, handler and clone errors,
+    and the worker-thread exchange (frame, reply message, timer-posted
+    message, handler error). Commands
     are parsed with the web host's defaults/limits (512 commands, 64-point
     polylines, 200-char text) for `rect`, `vgradient` (16 horizontal bands),
     `circle`, `ring`, `line`, `polyline` and `text` (shaped GPUI line, CSS
@@ -1095,8 +1119,10 @@ cover-heavy libraries.
   visualizer host supports `setTimeout`/`setInterval`/`clearTimeout`/
   `clearInterval`/`queueMicrotask` and `performance.now()` (worker thread,
   bounded timers/callbacks, fail on timer throw), `self === globalThis`,
-  `atob`/`btoa`, UTF-8 `TextEncoder`/`TextDecoder` and `structuredClone`;
-  there is still no Web Worker `postMessage`/`onmessage` event protocol,
+  `atob`/`btoa`, UTF-8 `TextEncoder`/`TextDecoder`, `structuredClone` and a
+  bounded Worker message channel (`self.postMessage` outbox drained by the
+  host; host→worker inbox dispatched to `onmessage`/`message` listeners);
+  the GPUI UI has no message producer or consumer yet, and there is still no
   fetch/storage or DOM/Canvas API (plugins draw by returning commands from
   `onFrame`). Timed-out workers are
   abandoned rather than killed: a pathological script that never yields to

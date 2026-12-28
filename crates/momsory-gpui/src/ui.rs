@@ -1537,6 +1537,11 @@ impl MomsoryApp {
         if self.visualizer.is_some() {
             let mut failure: Option<(String, String)> = None;
             if let Some(runtime) = self.visualizer.as_mut() {
+                // Drain `self.postMessage` output so the worker→host channel
+                // stays bounded; the GPUI host has no consumer for plugin
+                // messages yet (the web contract only paints returned
+                // commands).
+                let _outgoing = runtime.worker.poll_messages();
                 // Drain the in-flight frame result (if any) before deciding
                 // whether to send the next frame; at most one stays in flight.
                 match runtime.worker.poll() {
