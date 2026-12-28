@@ -623,13 +623,49 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     with the environment revocations before every package verification
     (`fetch_plugin_package` receives the loaded index's list), so a leaked
     key can be revoked by publishing a new index without an app update.
+    **Per-publisher delegation**: the index may carry `delegations` (at most
+    32 records `{ "publisher": "<kebab id>", "pubkey": "<base64 .pub>",
+    "signature": "<base64 minisign .sig>" }`; pubkey/signature are
+    canonicalized to single-line base64, duplicate publisher+key pairs and
+    malformed values are rejected at parse time) and an entry may name
+    `publisher` (must be declared by at least one delegation). Each delegation
+    is a statement `momsory-plugin-publisher-v1:<publisher>:<base64 .pub>`
+    (`delegation_message()`) signed by a **root-trusted key** (`minisign
+    .sig`, same legacy `Ed` format). Before verifying an entry's package,
+    `trust_for_publisher` checks every delegation for that publisher against
+    the root trust (`fail closed`: revoked/unknown root signer or a bad
+    signature rejects the install, even for unsigned entries) and adds the
+    delegated keys to the root keys; delegated keys whose id is revoked stay
+    out of the trust and a package signed by them reports
+    `…서명 키 <ID>가 폐기되었습니다…`. Keys delegated to one publisher never
+    verify another publisher's packages (`…일치하는 신뢰 키가 없습니다`), root
+    keys can still sign for any publisher, and entries without `publisher`
+    behave exactly as before. Cards show a `게시자 <id>` chip next to
+    `서명 있음`; a publisher-signed install notice ends
+    `· minisign 서명 검증됨 (게시자 <id> 위임 키)`. Verified in the GUI with a
+    local Node fixture (root key + publisher keys A/B/C, index
+    `delegations`: acme→A, acme→C, beta→B, `revokedKeys: [<C id>]`,
+    `MOMSORY_GPUI_PLUGIN_REQUIRE_SIGNATURE=1`): cards showed `게시자 acme` /
+    `게시자 beta`, `Acme One` (signed by A) and `Beta Two` (signed by B)
+    installed and created only `plugins/plug-acme` + `plugins/plug-beta`
+    (notices `… · minisign 서명 검증됨 (게시자 acme 위임 키)` /
+    `(게시자 beta 위임 키)`), `Cross Fail` (publisher acme, signed by B)
+    failed with `…서명 키 ID C2516A06EDABEE88와 일치하는 신뢰 키가 없습니다
+    (신뢰 키 2개)` (root + A; C revoked), and `Revoked Key` (signed by C)
+    failed with `플러그인 서명 키 EBE37EA968D6B62E가 폐기되었습니다 — 다른
+    키로 서명된 패키지를 사용하세요`, leaving no folders. Unit tests cover
+    parse validation/limits, cache round-trip, publisher isolation, rotation
+    within a publisher, tampered/outsider-signed delegations, revoked
+    delegated keys and revoked root signers; static test vectors live in the
+    tests module.
     Malformed key/revocation entries fail closed. Unsigned entries
     stay installable unless `MOMSORY_GPUI_PLUGIN_REQUIRE_SIGNATURE=1|true|yes|on`
     (then `…에는 minisign 서명이 없습니다`), and
     `MOMSORY_GPUI_PLUGIN_REQUIRE_SIGNED_VERSION=1|true|yes|on` rejects
     signatures without a `version:` field (`플러그인 서명에 버전 정보(version:)가
     없습니다`); successful installs of signed packages end the notice with
-    `· minisign 서명 검증됨`. Once verified, the ZIP is unpacked
+    `· minisign 서명 검증됨` (or the publisher variant above). Once verified,
+    the ZIP is unpacked
     **in memory** (`zip` crate; ≤ 64 entries, ≤ 8 MiB/file, ≤ 16 MiB total,
     forward-slash safe relative paths only, no `..`/absolute/drive/backslash,
     hidden metadata like `__MACOSX/` and `.DS_Store` skipped, directories
@@ -908,8 +944,15 @@ cover-heavy libraries.
   entry lists `signature` (or when the strict env flags are set); key
   rotation (several trusted keys in `MOMSORY_GPUI_PLUGIN_PUBKEY`) and
   revocation (environment `MOMSORY_GPUI_PLUGIN_REVOKED_KEYS` plus the index's
-  `revokedKeys`) are implemented, but there are no per-publisher keys or
-  delegation, revocation only applies to the last fetched/cached index (no
+  `revokedKeys`) are implemented, along with **per-publisher key delegation**
+  (index `delegations` signed by a root-trusted key over
+  `momsory-plugin-publisher-v1:<publisher>:<base64 .pub>`; entries name
+  `publisher`; keys of one publisher never verify another publisher's package;
+  every delegation for the entry's publisher must verify fail-closed),
+  but delegation is one level only (no transitive delegation and no
+  separate/web-of-trust publisher registry — the index itself is the
+  transport and delegations are checked against the app's root keys),
+  revocation only applies to the last fetched/cached index (no
   separate signed revocation feed is fetched before the index is loaded),
   unsigned packages are still accepted by default, and signing tooling
   (producing `.sig` files from the maintainer key) is external to the app.
@@ -1129,6 +1172,13 @@ permissions and screenshots before install.
 - **Plugin Market** in-app: browse `momsory-plugins` index, view permissions,
   install / update / disable / uninstall. Updates are verified against hashes
   (and optionally signatures) before extraction into the user plugin folder.
+  **Publisher keys** are delegated by the index: `delegations` entries
+  `{ "publisher", "pubkey", "signature" }` are minisign signatures by a
+  root-trusted key over `momsory-plugin-publisher-v1:<publisher>:<base64 .pub>`;
+  a plugin entry with `"publisher": "<id>"` accepts signatures from any key
+  delegated to that publisher (or a root key) and from no other publisher's
+  keys. `revokedKeys` / `MOMSORY_GPUI_PLUGIN_REVOKED_KEYS` revoke delegated
+  keys too; invalid delegations for the entry's publisher fail closed.
 - Built-in plugins stay embedded; community plugins live in
   `%APPDATA%\com.momsory.desktop\plugins\<id>\` (or portable equivalent).
 - Hosting/process mirrors the theme gallery: `momsory-plugins` repo, GitHub
@@ -1137,8 +1187,8 @@ permissions and screenshots before install.
 ## Next milestones
 
 1. Publish the `momsory-themes` (with `preview` colors) and
-   `momsory-plugins` (with `sha256` + minisign `signature`) GitHub Pages
-   indexes and point the gallery/market default URLs at them.
+   `momsory-plugins` (with `sha256`, minisign `signature` and `delegations`)
+   GitHub Pages indexes and point the gallery/market default URLs at them.
 2. A real NSIS installer E2E run for the updater.
 3. Per-element font-size mixing in the Mix panel, and variable-font axis
    selection for bundled theme fonts (font stacks + TTF/OTF/WOFF2/WOFF

@@ -31,6 +31,17 @@
 //!   `MOMSORY_GPUI_PLUGIN_REQUIRE_SIGNED_VERSION=1|true|yes|on` additionally
 //!   requires the `version:` field. A declared signature that fails
 //!   verification always rejects the package.
+//! * Publisher delegation: the index may carry `delegations` — records
+//!   `{ publisher, pubkey, signature }` where a root-trusted key signs
+//!   `momsory-plugin-publisher-v1:<publisher>:<base64 .pub>`
+//!   ([`delegation_message`]). Entries with a `publisher` accept packages
+//!   signed by that publisher's delegated keys (and still by a root key);
+//!   keys delegated to another publisher never verify them. Every delegation
+//!   for the entry's publisher must verify against a root key (fail closed:
+//!   revoked/unknown signer or a bad signature rejects the install), and
+//!   `revokedKeys` / `MOMSORY_GPUI_PLUGIN_REVOKED_KEYS` apply to delegated keys
+//!   as well. A `publisher` on an entry must be declared by at least one
+//!   delegation.
 //! * Installation: the resulting `path -> bytes` map is validated and written
 //!   by `AppCore::install_user_plugin(expected_id, &files)` into
 //!   `<config>/plugins/<id>/` (manifest checked with `plugin-host`,
@@ -44,12 +55,20 @@
 //!   "name": "Momsory Plugins",
 //!   "updated": "2026-12-27",
 //!   "revokedKeys": ["<optional 16-hex key id or base64 .pub>"],
+//!   "delegations": [
+//!     {
+//!       "publisher": "acme",
+//!       "pubkey": "<base64 of the publisher's minisign .pub text>",
+//!       "signature": "<base64 .sig by a root key over delegation_message()>"
+//!     }
+//!   ],
 //!   "plugins": [
 //!     {
 //!       "id": "pulse-lines",
 //!       "name": "Pulse Lines",
 //!       "version": "1.0.0",
 //!       "author": "momsory",
+//!       "publisher": "<optional publisher id declared in delegations>",
 //!       "description": "…",
 //!       "kind": "visualizer",
 //!       "permissions": ["spectrum"],
@@ -110,6 +129,8 @@ pub const CACHE_DIR_NAME: &str = "plugin-gallery";
 pub const PLUGIN_KINDS: [&str; 4] = ["dsp", "visualizer", "action", "vumeter"];
 /// Maximum number of `revokedKeys` entries accepted in one index.
 pub const MAX_REVOKED_KEYS: usize = 64;
+/// Maximum number of `delegations` records accepted in one index.
+pub const MAX_DELEGATIONS: usize = 32;
 
 /// A remote plugin market index (`index.json`).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -123,6 +144,8 @@ pub struct PluginIndex {
     /// so a maintainer can revoke a leaked signing key by publishing a new
     /// index without shipping an app update.
     pub revoked_keys: Vec<String>,
+    /// Root-signed delegations binding a publisher id to its signing key(s).
+    pub delegations: Vec<PublisherDelegation>,
     pub plugins: Vec<RemotePluginEntry>,
 }
 
@@ -133,9 +156,23 @@ impl Default for PluginIndex {
             name: String::new(),
             updated: String::new(),
             revoked_keys: Vec::new(),
+            delegations: Vec::new(),
             plugins: Vec::new(),
         }
     }
+}
+
+/// One root-signed publisher key delegation carried by the plugin index.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PublisherDelegation {
+    /// Publisher id (same kebab rule as plugin ids).
+    pub publisher: String,
+    /// Canonical base64 of the delegated minisign `.pub` text.
+    pub pubkey: String,
+    /// Canonical base64 of the minisign `.sig` over
+    /// [`delegation_message`] made by a root-trusted key.
+    pub signature: String,
 }
 
 /// One plugin listed in a remote plugin index.
@@ -157,6 +194,9 @@ pub struct RemotePluginEntry {
     /// Optional base64-wrapped minisign `.sig` over the raw ZIP bytes (same
     /// format as the updater manifest's `signature`).
     pub signature: String,
+    /// Optional publisher id declared in the index `delegations`; packages
+    /// signed by that publisher's delegated keys (or a root key) verify.
+    pub publisher: String,
 }
 
 /// Result of [`fetch_index`].
@@ -242,6 +282,74 @@ pub fn parse_index(raw: &str) -> Result<PluginIndex, String> {
         }
     }
     index.revoked_keys = revoked;
+    // Publisher delegations: publisher id, valid minisign `.pub`, non-empty
+    // signature shape; pubkey/signature are canonicalized (single-line
+    // base64) so the signed message and cached index round-trip stably.
+    if index.delegations.len() > MAX_DELEGATIONS {
+        return Err(format!(
+            "원격 인덱스의 delegations가 너무 많습니다 ({}개 > 최대 {MAX_DELEGATIONS}개)",
+            index.delegations.len()
+        ));
+    }
+    let mut delegations: Vec<PublisherDelegation> = Vec::new();
+    let mut delegated_publishers: BTreeSet<String> = BTreeSet::new();
+    let mut seen_delegations: BTreeSet<(String, [u8; 8])> = BTreeSet::new();
+    for mut delegation in index.delegations {
+        delegation.publisher = delegation.publisher.trim().to_string();
+        if !valid_plugin_id(&delegation.publisher) {
+            return Err(format!(
+                "원격 인덱스 delegations의 publisher가 올바르지 않습니다: '{}' (소문자·숫자·-, 2~64자)",
+                delegation.publisher
+            ));
+        }
+        let pubkey_text = decode_base64_text(delegation.pubkey.trim()).map_err(|error| {
+            format!(
+                "게시자 '{}' 위임 공개 키 오류: {error}",
+                delegation.publisher
+            )
+        })?;
+        PublicKey::decode(&pubkey_text).map_err(|error| {
+            format!(
+                "게시자 '{}' 위임 공개 키 파싱 실패: {error}",
+                delegation.publisher
+            )
+        })?;
+        delegation.pubkey =
+            base64::engine::general_purpose::STANDARD.encode(pubkey_text.as_bytes());
+        let key_id = public_key_id(&delegation.pubkey)
+            .map_err(|error| format!("게시자 '{}' 위임 공개 키: {error}", delegation.publisher))?;
+        if !seen_delegations.insert((delegation.publisher.clone(), key_id)) {
+            return Err(format!(
+                "원격 인덱스 delegations에 중복된 키가 있습니다: 게시자 '{}' 키 {}",
+                delegation.publisher,
+                format_key_id(&key_id)
+            ));
+        }
+        delegation.signature = delegation.signature.trim().to_string();
+        if delegation.signature.is_empty() {
+            return Err(format!(
+                "게시자 '{}' 위임에 signature가 없습니다",
+                delegation.publisher
+            ));
+        }
+        let signature_text = decode_base64_text(&delegation.signature).map_err(|error| {
+            format!(
+                "게시자 '{}' 위임 signature 오류: {error}",
+                delegation.publisher
+            )
+        })?;
+        Signature::decode(&signature_text).map_err(|error| {
+            format!(
+                "게시자 '{}' 위임 signature가 올바른 minisign 서명이 아닙니다: {error}",
+                delegation.publisher
+            )
+        })?;
+        delegation.signature =
+            base64::engine::general_purpose::STANDARD.encode(signature_text.as_bytes());
+        delegated_publishers.insert(delegation.publisher.clone());
+        delegations.push(delegation);
+    }
+    index.delegations = delegations;
     let builtin_ids = app_core::builtin_plugin_ids();
     let mut seen = BTreeSet::new();
     let mut entries = Vec::with_capacity(index.plugins.len());
@@ -286,6 +394,21 @@ pub fn parse_index(raw: &str) -> Result<PluginIndex, String> {
         }
         entry.author = entry.author.trim().to_string();
         entry.about = entry.about.trim().to_string();
+        entry.publisher = entry.publisher.trim().to_string();
+        if !entry.publisher.is_empty() {
+            if !valid_plugin_id(&entry.publisher) {
+                return Err(format!(
+                    "플러그인 '{}'의 publisher가 올바르지 않습니다: '{}' (소문자·숫자·-, 2~64자)",
+                    entry.id, entry.publisher
+                ));
+            }
+            if !delegated_publishers.contains(&entry.publisher) {
+                return Err(format!(
+                    "플러그인 '{}'의 publisher '{}'에 대한 위임이 delegations에 없습니다",
+                    entry.id, entry.publisher
+                ));
+            }
+        }
         entry.kind = entry.kind.trim().to_ascii_lowercase();
         if !PLUGIN_KINDS.contains(&entry.kind.as_str()) {
             return Err(format!(
@@ -436,6 +559,14 @@ pub fn signature_key_id(signature_b64: &str) -> Result<[u8; 8], String> {
     Ok(id)
 }
 
+/// Canonical message a root-trusted key signs to delegate `pubkey_b64` to
+/// `publisher`: `momsory-plugin-publisher-v1:<publisher>:<base64 .pub>`.
+/// `pubkey_b64` is the canonical (single-line, whitespace-free) base64 of the
+/// minisign `.pub` text produced by [`parse_index`].
+pub fn delegation_message(publisher: &str, pubkey_b64: &str) -> Vec<u8> {
+    format!("momsory-plugin-publisher-v1:{publisher}:{pubkey_b64}").into_bytes()
+}
+
 /// Uppercase 16-hex key id (e.g. `BB1B3CE9697AED5A`), as printed by minisign.
 pub fn format_key_id(id: &[u8; 8]) -> String {
     id.iter().map(|byte| format!("{byte:02X}")).collect()
@@ -538,6 +669,74 @@ pub fn plugin_trust_with_revoked(index_revoked: &[String]) -> Result<PluginTrust
             .unwrap_or(false)
     });
     Ok(trust)
+}
+
+/// Resolves the effective trust for a plugin entry published by `publisher`:
+/// the root keys plus every key delegated to `publisher` by root-signed
+/// delegation records. Delegations are verified fail-closed:
+/// * every delegation for `publisher` must be signed by a root key whose key
+///   id matches the delegation signature; a revoked signer, an unknown signer
+///   or a bad signature is an error;
+/// * a delegated key whose id is revoked stays out of the trusted keys (a
+///   package signed by it is then rejected as revoked);
+/// * no delegation at all for a non-empty `publisher` is an error.
+///
+/// Delegations for other publishers are ignored here, so a key delegated to
+/// one publisher cannot verify another publisher's packages. An empty
+/// `publisher` keeps the root trust unchanged.
+pub fn trust_for_publisher(
+    publisher: &str,
+    delegations: &[PublisherDelegation],
+    root: &PluginTrust,
+) -> Result<PluginTrust, String> {
+    if publisher.is_empty() {
+        return Ok(root.clone());
+    }
+    let matching: Vec<&PublisherDelegation> = delegations
+        .iter()
+        .filter(|delegation| delegation.publisher == publisher)
+        .collect();
+    if matching.is_empty() {
+        return Err(format!(
+            "플러그인 게시자 '{publisher}'에 대한 위임이 인덱스에 없습니다"
+        ));
+    }
+    let mut keys = root.keys.clone();
+    for delegation in matching {
+        let signer_id = signature_key_id(&delegation.signature)
+            .map_err(|error| format!("게시자 '{publisher}' 위임 서명 오류: {error}"))?;
+        if root.revoked.contains(&signer_id) {
+            return Err(format!(
+                "게시자 '{publisher}' 위임 서명 키 {}가 폐기되었습니다 — 다른 키로 서명된 위임을 사용하세요",
+                format_key_id(&signer_id)
+            ));
+        }
+        let Some(root_key) = root
+            .keys
+            .iter()
+            .find(|key| public_key_id(key).ok() == Some(signer_id))
+        else {
+            return Err(format!(
+                "게시자 '{publisher}' 위임 서명 검증 실패: 서명 키 ID {}와 일치하는 루트 신뢰 키가 없습니다",
+                format_key_id(&signer_id)
+            ));
+        };
+        let message = delegation_message(publisher, &delegation.pubkey);
+        verify_plugin_signature(&message, &delegation.signature, root_key)
+            .map_err(|error| format!("게시자 '{publisher}' 위임 서명 검증 실패: {error}"))?;
+        let key_id = public_key_id(&delegation.pubkey)
+            .map_err(|error| format!("게시자 '{publisher}' 위임 공개 키: {error}"))?;
+        if root.revoked.contains(&key_id) {
+            continue;
+        }
+        if !keys.contains(&delegation.pubkey) {
+            keys.push(delegation.pubkey.clone());
+        }
+    }
+    Ok(PluginTrust {
+        keys,
+        revoked: root.revoked.clone(),
+    })
 }
 
 fn env_flag(name: &str) -> bool {
@@ -682,6 +881,29 @@ pub fn verify_plugin_package(
     let trusted_comment = verify_plugin_signature(zip, &entry.signature, key)?;
     verify_plugin_signed_version(&trusted_comment, &entry.version, require_signed_version)?;
     Ok(true)
+}
+
+/// [`verify_plugin_package`] with publisher delegation support: resolves the
+/// effective trust through [`trust_for_publisher`] (root keys + the keys
+/// delegated to `entry.publisher`), then applies the same hash / signature /
+/// version checks. Entries without a `publisher` behave exactly like
+/// [`verify_plugin_package`].
+pub fn verify_plugin_package_with_delegations(
+    entry: &RemotePluginEntry,
+    zip: &[u8],
+    root: &PluginTrust,
+    delegations: &[PublisherDelegation],
+    require_signature: bool,
+    require_signed_version: bool,
+) -> Result<bool, String> {
+    let trust = trust_for_publisher(&entry.publisher, delegations, root)?;
+    verify_plugin_package(
+        entry,
+        zip,
+        &trust,
+        require_signature,
+        require_signed_version,
+    )
 }
 
 /// Same kebab rule as plugin ids in `plugin-host`.
@@ -914,17 +1136,19 @@ pub struct PluginPackage {
 }
 
 /// Downloads the plugin ZIP for `entry`, verifies `sha256` and the minisign
-/// `signature` (see [`verify_plugin_package`]) against the trust resolved by
-/// [`plugin_trust_with_revoked`] (`index_revoked` = the index's `revokedKeys`),
-/// and returns the unpacked `relative path -> bytes` map ready for
-/// `AppCore::install_user_plugin`.
+/// `signature` (see [`verify_plugin_package_with_delegations`]) against the
+/// root trust resolved by [`plugin_trust_with_revoked`] (`index_revoked` = the
+/// index's `revokedKeys`) plus the publisher keys delegated by
+/// `delegations`, and returns the unpacked `relative path -> bytes` map ready
+/// for `AppCore::install_user_plugin`.
 #[allow(dead_code)]
 pub fn fetch_plugin_package(
     index_url: &str,
     entry: &RemotePluginEntry,
     index_revoked: &[String],
+    delegations: &[PublisherDelegation],
 ) -> Result<PluginPackage, String> {
-    fetch_plugin_package_cancellable(index_url, entry, index_revoked, None)
+    fetch_plugin_package_cancellable(index_url, entry, index_revoked, delegations, None)
 }
 
 /// Like [`fetch_plugin_package`], but abortable: once `cancel` is set the ZIP
@@ -934,16 +1158,18 @@ pub fn fetch_plugin_package_cancellable(
     index_url: &str,
     entry: &RemotePluginEntry,
     index_revoked: &[String],
+    delegations: &[PublisherDelegation],
     cancel: Option<&AtomicBool>,
 ) -> Result<PluginPackage, String> {
     let url = remote_themes::resolve_theme_url(index_url, &entry.file)
         .map_err(|error| format!("플러그인 파일 URL 오류: {error}"))?;
     let bytes = remote_themes::http_get_cancellable(&url, MAX_PLUGIN_ZIP_BYTES, cancel)?;
     let trust = plugin_trust_with_revoked(index_revoked)?;
-    let signed = verify_plugin_package(
+    let signed = verify_plugin_package_with_delegations(
         entry,
         &bytes,
         &trust,
+        delegations,
         require_signature(),
         require_signed_version(),
     )?;
@@ -972,6 +1198,21 @@ mod tests {
     /// variables (`PUBKEY_ENV`, `REVOKED_KEYS_ENV`, the updater key) so they
     /// cannot observe each other's temporary values under parallel execution.
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    const VEC_ROOT: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDZBOUM5Q0IzQTZDNkZDRTAKUldScW5KeXpwc2I4NENjSkRPdVdYQ2FSQVVtZU04aDFLS2RqblVVN0tvZ0swM1lLN1paNXN4TGMK";
+    const VEC_ACME_A: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDk4MUQyNUNGRjNFODk2NzMKUldTWUhTWFA4K2lXY3hxWHExVGNsOXd5Q3p2bkExRTZhRXVTMkluaURqazJKMHFZR1FVOThXQVIK";
+    const VEC_BETA_B: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDhFQzBBMkUyMDlCRjkzNjYKUldTT3dLTGlDYitUWmxYNmpEakEzcEtmaERtWmppcGZVRVRqeGl0MXpBTlZQb0J6cTVxVmpubngK";
+    const VEC_ACME_C: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDk2MERFODU3MTEwRDJENEEKUldTV0RlaFhFUTB0U3A3bUFEcVgyb2l0MitzME52L2xEdFcrTFlnaVZTUHhSUTkvOWdiVmlmRVkK";
+    const VEC_OUTSIDER: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQ3RjM0Qzc0QjQwRjBEMEQKUldSSDgweDB0QThORFhzTGpxYlJRcm8yeFduYnZENkNuZzNIb21rMW9wRm8rVjg1MCs0em9kNGQK";
+    const VEC_DELEGATION_ACME_A: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIG1vbXNvcnkgdGVzdCBrZXkgcm9vdApSV1Jxbkp5enBzYjg0RVZEMjNHSEhzTUhJL2RwN1dnOFlzSDY0NFR1cFdoWnVockFjZGU3VGs3SzNxRmhwano5U0c1WGZSUXA3TFZzWXF0MG5RQnJ2Ri9KUE55OTVMZHo1QTA9CnRydXN0ZWQgY29tbWVudDogdGltZXN0YW1wOjE3MDAwMDAxMDAJZmlsZTpkZWxlZ2F0aW9uOmFjbWUKbVVYL0szUGVzaWUyVHI0Q3UwVXMwMmgvS0FsYnJWdVZGNDBsaGwwcmc4WDU5YTIzUVZUY1N1L0NHaEI1RjVjVDl5aGtiblpJZEYrQUlQS0pUQXArREE9PQo=";
+    const VEC_DELEGATION_BETA_B: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIG1vbXNvcnkgdGVzdCBrZXkgcm9vdApSV1Jxbkp5enBzYjg0SzV5bUFHN2RjUzNLMVNWYjBKKzhFMWxDcnE1ZlB4Q2RiWEdzdURqWmt4Q1RZeEREckhiampSenJRcmNLdXE0SVNhMktPZE95eHZwRjRXWWlUV1RkUUE9CnRydXN0ZWQgY29tbWVudDogdGltZXN0YW1wOjE3MDAwMDAxMDEJZmlsZTpkZWxlZ2F0aW9uOmJldGEKT3I2b0FkQit6STVHVTUyRGJLck9ISWxmc1p6S1B0M1FoekRXVVQzMnpMdys1emVpRk01YlFvVmJ4SFlsWnpUTEJYUjQ2Z0pjRG1TRzZ5RVE3QUVIQmc9PQo=";
+    const VEC_DELEGATION_ACME_C: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIG1vbXNvcnkgdGVzdCBrZXkgcm9vdApSV1Jxbkp5enBzYjg0SGkvdFhjczRjZmYzSWpNV1o5ZnFBYnVORlJDdTBVcTRDUEMwTlRwQU8zcEQ5L2ZQTTRmOTlpR21KVDlOUjdoTHA2eUYyL3RBaUk4ZjRzcWRNbGJ1QWM9CnRydXN0ZWQgY29tbWVudDogdGltZXN0YW1wOjE3MDAwMDAxMDIJZmlsZTpkZWxlZ2F0aW9uOmFjbWUKaE9hclNieG00Q3R0NEtaOTUveUQ3ZnZ0WXBRYWkwZ05YRXR6cmtkZVdUVlNrWXNiTEczNFUvSTVZVXo0SlcxdDFNYnI5dnFnMXdodEY2Sk54NEplQWc9PQo=";
+    const VEC_DELEGATION_ACME_B_BY_OUTSIDER: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIG1vbXNvcnkgdGVzdCBrZXkgb3V0c2lkZXIKUldSSDgweDB0QThORFJtekhGcDVwc1JXUWV5TlNuUEZMSTJFbjlBMmZWZGZBYWlodGlOMlRvU0RpWXVua0pxbkt1Q0piSTAxaWxGZjMxMWN4ZzMzWDE5NmNpY0l3VVp2MXdFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzAwMDAwMTAzCWZpbGU6ZGVsZWdhdGlvbjphY21lCk1aUVJtbzVHek5qeFU1VFozU1EwTXJVS2U1RzNadFlGTytSSEZyamZzc1I3U3NHYUliZmtFUEhVSU5VMXpFQVRNYVlZbXJoK0Q4WDVFTXZvTzlQV0F3PT0K";
+    const VEC_PKG_ROOT: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIG1vbXNvcnkgdGVzdCBrZXkgcm9vdApSV1Jxbkp5enBzYjg0RXBaSDVMcWF5TDR6eXA2Um1jeTZ0ektwdCt5M0N2MkdhTkdDNjdlZDd3SDJ3MFpsLzdsZFRPd1IwSjRla2dqK0hrUnJMbFordTErSjR4ZC9STHQrQVk9CnRydXN0ZWQgY29tbWVudDogdGltZXN0YW1wOjE3MDAwMDAyMDAJZmlsZTp0ZXN0CXZlcnNpb246MS4wLjAKVy85cUVjSCtrWUlCNkRIWU01aWRpYmxzdjdPZDgrMGs3UEJ1VmdkQmRzWXh5SE5yaWNaU2IwMUR4OTMvODJocVlDT3FFdTlXOHFReGw3NkxyWjdlRHc9PQo=";
+    const VEC_PKG_ACME_A: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIG1vbXNvcnkgdGVzdCBrZXkgYWNtZS1hClJXU1lIU1hQOCtpV2MxcVhVZE9pcFI5bFZVQ2UycWc2SWJ0MDJSTk5NbDloazltNGw5T0Z1OWduWjNRWFZkMWozYVVHLy92WlNhU3k4K3N3WFJVS2hrUXNJU2xhQUcxMGdBMD0KdHJ1c3RlZCBjb21tZW50OiB0aW1lc3RhbXA6MTcwMDAwMDIwMAlmaWxlOnRlc3QJdmVyc2lvbjoxLjAuMApGcnR3MFFaaGFMaE1DQUlySmdlcHdocVZMc2tadEQycWVOaE9hNnVHQVJpN0prcnkwVjdLamFsVk0yR2ZWQUlIZnNUbUVnT24vQTZhNkVmWGlibDZCUT09Cg==";
+    const VEC_PKG_BETA_B: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIG1vbXNvcnkgdGVzdCBrZXkgYmV0YS1iClJXU093S0xpQ2IrVFp1MlkxdEM5QVpnMURZQTFWK0RhclVBZlF3ZllUdVQxcUJoM3l3VDlvUkQycW95a3dBTEhpZEc0cHBMakJsMlBaZ0dPRDlQOHhKdU42UlpHNWFwUVFRaz0KdHJ1c3RlZCBjb21tZW50OiB0aW1lc3RhbXA6MTcwMDAwMDIwMAlmaWxlOnRlc3QJdmVyc2lvbjoxLjAuMApsWTkwaVJLVFdZbkZsUTNZRThmalU3U1FrZExMbzZlNUhQV1dLaXFUSWJENHJ2S3RHemhOQXhvZGx3NkJxNDI2UlRONjEyQ0tRYUFWcm9JMjJXd2VDdz09Cg==";
+    const VEC_PKG_ACME_C: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIG1vbXNvcnkgdGVzdCBrZXkgYWNtZS1jClJXU1dEZWhYRVEwdFNqeXgzeG5oN3dpM2o4a2crdXB0RkpjcEhTeGEzeE5xdlhUeDk1Q09Ka3JzbEdQYksvWlRFK2hKc0M0bks5N2xZK0hqTXloTGwwazBpV0pWcWJWR0NRMD0KdHJ1c3RlZCBjb21tZW50OiB0aW1lc3RhbXA6MTcwMDAwMDIwMAlmaWxlOnRlc3QJdmVyc2lvbjoxLjAuMAozWnJJdk5jTkgwSnRjYk1OejUxTVNqa2ErOWR1eHNQbkdUVUFpNzE3dlRma1dJWWZ4Vk1zbVo4TkdJdmlRbHBrK2JDcFh4TGRmdFBNWXpsNUpvUytEdz09Cg==";
+    const VEC_PKG_OUTSIDER: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIG1vbXNvcnkgdGVzdCBrZXkgb3V0c2lkZXIKUldSSDgweDB0QThORFRxaWkyK1grK1dqNitMVmUrdG9FYjE2WlV2N3Z6MEw3TE8yTUhZOUpjK080SFltTDRSS0VZREs5L0dCYWVzcXhsVU05S0R3MU1MTmFZL3ZEamE0SEFBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzAwMDAwMjAwCWZpbGU6dGVzdAl2ZXJzaW9uOjEuMC4wCmRQR1gydVJEb2NuZlNIbFo5eWJncllodWFtNWJHVzgxUWlMcysvNDV4ZFZiWUhrM2xZNkhTQ25qQTA2Rk5UU3k4dlo1SWRNM1p2aXh6K3pZU1k3MkFBPT0K";
 
     const PLUGIN_MANIFEST: &str = r#"{
       "abiVersion": 1,
@@ -1244,7 +1485,7 @@ mod tests {
 
         // Good package: hash verified then unpacked in memory.
         let good = &fetched.index.plugins[0];
-        let package = fetch_plugin_package(&index_url, good, &[]).expect("package downloads");
+        let package = fetch_plugin_package(&index_url, good, &[], &[]).expect("package downloads");
         assert!(!package.signed, "no signature in the index entry");
         let files = package.files;
         assert_eq!(files["plugin.json"], PLUGIN_MANIFEST.as_bytes());
@@ -1252,12 +1493,12 @@ mod tests {
 
         // Wrong hash (signature of the package vs index) is rejected.
         let bad = &fetched.index.plugins[1];
-        let error = fetch_plugin_package(&index_url, bad, &[]).unwrap_err();
+        let error = fetch_plugin_package(&index_url, bad, &[], &[]).unwrap_err();
         assert!(error.contains("해시"), "unexpected error: {error}");
 
         // Missing file: HTTP 404.
         let missing = &fetched.index.plugins[2];
-        let error = fetch_plugin_package(&index_url, missing, &[]).unwrap_err();
+        let error = fetch_plugin_package(&index_url, missing, &[], &[]).unwrap_err();
         assert!(error.contains("404"), "unexpected error: {error}");
 
         // Test server answers 500 from the 5th request: same URL uses the cache.
@@ -1297,7 +1538,8 @@ mod tests {
             file: "file:///C:/evil.zip".to_string(),
             ..Default::default()
         };
-        let error = fetch_plugin_package("http://127.0.0.1:9/index.json", &entry, &[]).unwrap_err();
+        let error =
+            fetch_plugin_package("http://127.0.0.1:9/index.json", &entry, &[], &[]).unwrap_err();
         assert!(error.contains("URL"), "unexpected error: {error}");
     }
 
@@ -1656,13 +1898,13 @@ mod tests {
             std::env::remove_var(super::REQUIRE_SIGNATURE_ENV);
             std::env::remove_var(super::REQUIRE_SIGNED_VERSION_ENV);
         }
-        let result = fetch_plugin_package(&index_url, entry, &[]);
+        let result = fetch_plugin_package(&index_url, entry, &[], &[]);
         // Index-carried revocation (`revokedKeys`): the same signed entry is
         // rejected as revoked before the tampered-bytes check runs.
         let revoked_list = [super::format_key_id(
             &super::public_key_id(&pubkey).expect("key id"),
         )];
-        let revoked_result = fetch_plugin_package(&index_url, entry, &revoked_list);
+        let revoked_result = fetch_plugin_package(&index_url, entry, &revoked_list, &[]);
         unsafe {
             for (name, value) in [
                 (super::PUBKEY_ENV, saved_pub),
@@ -1881,7 +2123,13 @@ mod tests {
         let worker_cancel = cancel.clone();
         let worker_entry = entry.clone();
         let handle = thread::spawn(move || {
-            fetch_plugin_package_cancellable(&base_url, &worker_entry, &[], Some(&worker_cancel))
+            fetch_plugin_package_cancellable(
+                &base_url,
+                &worker_entry,
+                &[],
+                &[],
+                Some(&worker_cancel),
+            )
         });
         thread::sleep(Duration::from_millis(260));
         cancel.store(true, Ordering::SeqCst);
@@ -1891,5 +2139,417 @@ mod tests {
         assert!(is_cancelled_error(&error));
         assert!(started.elapsed() < Duration::from_secs(3));
         let _ = fs::remove_dir_all(root);
+    }
+
+    fn vec_delegation(publisher: &str, pubkey: &str, signature: &str) -> serde_json::Value {
+        serde_json::json!({
+            "publisher": publisher,
+            "pubkey": pubkey,
+            "signature": signature,
+        })
+    }
+
+    fn vec_entry(publisher: &str, signature: &str) -> RemotePluginEntry {
+        RemotePluginEntry {
+            id: "pulse-lines".to_string(),
+            version: "1.0.0".to_string(),
+            kind: "visualizer".to_string(),
+            file: "plugins/pulse-lines.zip".to_string(),
+            sha256: sha256_hex(b"test"),
+            signature: signature.to_string(),
+            publisher: publisher.to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn publisher_delegations_parse_validate_and_roundtrip_cache() {
+        use super::{PublisherDelegation, parse_index};
+        let index = serde_json::json!({
+            "version": 1,
+            "delegations": [
+                vec_delegation(" acme ", VEC_ACME_A, VEC_DELEGATION_ACME_A),
+                vec_delegation("beta", VEC_BETA_B, VEC_DELEGATION_BETA_B),
+            ],
+            "plugins": [
+                { "id": "pulse-lines", "version": "1.0.0", "kind": "visualizer", "file": "plugins/pulse-lines.zip", "publisher": " acme " },
+                { "id": "plain-one", "version": "1.0.0", "kind": "action", "file": "plugins/plain-one.zip" }
+            ]
+        })
+        .to_string();
+        let parsed = parse_index(&index).expect("delegations parse");
+        assert_eq!(parsed.delegations.len(), 2);
+        assert_eq!(
+            parsed.delegations[0],
+            PublisherDelegation {
+                publisher: "acme".to_string(),
+                pubkey: VEC_ACME_A.to_string(),
+                signature: VEC_DELEGATION_ACME_A.to_string(),
+            }
+        );
+        assert_eq!(parsed.delegations[1].publisher, "beta");
+        assert_eq!(parsed.plugins[0].publisher, "acme");
+        assert!(parsed.plugins[1].publisher.is_empty());
+
+        // Old indexes stay valid: delegations default to empty.
+        let old = parse_index(r#"{"version":1,"plugins":[]}"#).expect("old index");
+        assert!(old.delegations.is_empty());
+        let old = parse_index(
+            r#"{"version":1,"plugins":[{"id":"pulse-lines","version":"1.0.0","kind":"action","file":"a.zip"}]}"#,
+        )
+        .expect("old entry");
+        assert!(old.plugins[0].publisher.is_empty());
+
+        // Invalid delegation shapes fail closed at parse time.
+        let parse_with = |delegations: serde_json::Value, publisher: &str| {
+            let body = serde_json::json!({
+                "version": 1,
+                "delegations": delegations,
+                "plugins": [{ "id": "pulse-lines", "version": "1.0.0", "kind": "visualizer", "file": "p.zip", "publisher": publisher }]
+            })
+            .to_string();
+            parse_index(&body)
+        };
+        let valid = || {
+            vec![
+                vec_delegation("acme", VEC_ACME_A, VEC_DELEGATION_ACME_A),
+                vec_delegation("beta", VEC_BETA_B, VEC_DELEGATION_BETA_B),
+            ]
+        };
+        let acme = vec_delegation("acme", VEC_ACME_A, VEC_DELEGATION_ACME_A);
+        let cases: Vec<(serde_json::Value, &str, &str)> = vec![
+            (
+                serde_json::json!([vec_delegation("Acme", VEC_ACME_A, VEC_DELEGATION_ACME_A)]),
+                "acme",
+                "publisher가 올바르지",
+            ),
+            (
+                serde_json::json!([vec_delegation("../x", VEC_ACME_A, VEC_DELEGATION_ACME_A)]),
+                "acme",
+                "publisher가 올바르지",
+            ),
+            (
+                serde_json::json!([vec_delegation(
+                    "acme",
+                    "not-base64!!",
+                    VEC_DELEGATION_ACME_A
+                )]),
+                "acme",
+                "위임 공개 키",
+            ),
+            (
+                serde_json::json!([vec_delegation(
+                    "acme",
+                    &base64::engine::general_purpose::STANDARD.encode(b"hello"),
+                    VEC_DELEGATION_ACME_A
+                )]),
+                "acme",
+                "공개 키 파싱 실패",
+            ),
+            (
+                serde_json::json!([vec_delegation("acme", VEC_ACME_A, "")]),
+                "acme",
+                "signature가 없습니다",
+            ),
+            (
+                serde_json::json!([vec_delegation("acme", VEC_ACME_A, "not-base64!!")]),
+                "acme",
+                "위임 signature",
+            ),
+            (
+                serde_json::json!([vec_delegation(
+                    "acme",
+                    VEC_ACME_A,
+                    &base64::engine::general_purpose::STANDARD.encode(b"hello")
+                )]),
+                "acme",
+                "minisign 서명이 아닙니다",
+            ),
+            (
+                serde_json::json!([acme.clone(), acme.clone()]),
+                "acme",
+                "중복된 키",
+            ),
+            (
+                serde_json::json!(valid()),
+                "Bad Pub",
+                "publisher가 올바르지",
+            ),
+            (
+                serde_json::json!(valid()),
+                "gamma",
+                "delegations에 없습니다",
+            ),
+        ];
+        for (delegations, publisher, needle) in cases {
+            let error = parse_with(delegations.clone(), publisher).unwrap_err();
+            assert!(
+                error.contains(needle),
+                "delegations={delegations} publisher={publisher}: {error}"
+            );
+        }
+        // Too many delegations are rejected before anything else.
+        let too_many: Vec<_> = (0..=super::MAX_DELEGATIONS)
+            .map(|index| vec_delegation(&format!("pub-{index}"), VEC_ACME_A, VEC_DELEGATION_ACME_A))
+            .collect();
+        let error = parse_with(serde_json::json!(too_many), "").unwrap_err();
+        assert!(error.contains("너무 많습니다"), "{error}");
+
+        // The cached index round-trips the normalized delegations.
+        let root = temp_dir("delegations-cache");
+        let plugins = root.join("plugins");
+        save_cached_index(&plugins, "http://x/index.json", &parsed, 42).expect("save cache");
+        let (loaded, fetched_at) =
+            load_cached_index(&plugins, "http://x/index.json").expect("load cache");
+        assert_eq!(loaded, parsed);
+        assert_eq!(fetched_at, 42);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn publisher_delegations_scope_verify_and_fail_closed() {
+        use super::{
+            PluginTrust, PublisherDelegation, delegation_message, format_key_id, public_key_id,
+            trust_for_publisher, verify_plugin_package_with_delegations,
+        };
+        let root = PluginTrust::single(VEC_ROOT);
+        let delegations = vec![
+            PublisherDelegation {
+                publisher: "acme".to_string(),
+                pubkey: VEC_ACME_A.to_string(),
+                signature: VEC_DELEGATION_ACME_A.to_string(),
+            },
+            PublisherDelegation {
+                publisher: "beta".to_string(),
+                pubkey: VEC_BETA_B.to_string(),
+                signature: VEC_DELEGATION_BETA_B.to_string(),
+            },
+            PublisherDelegation {
+                publisher: "acme".to_string(),
+                pubkey: VEC_ACME_C.to_string(),
+                signature: VEC_DELEGATION_ACME_C.to_string(),
+            },
+        ];
+        assert_eq!(
+            delegation_message("acme", VEC_ACME_A),
+            format!("momsory-plugin-publisher-v1:acme:{VEC_ACME_A}").into_bytes()
+        );
+
+        // Effective trust: root key + only this publisher's delegated keys.
+        let acme_trust = trust_for_publisher("acme", &delegations, &root).expect("acme trust");
+        assert_eq!(acme_trust.keys, vec![VEC_ROOT, VEC_ACME_A, VEC_ACME_C]);
+        assert!(acme_trust.revoked.is_empty());
+        let beta_trust = trust_for_publisher("beta", &delegations, &root).expect("beta trust");
+        assert_eq!(beta_trust.keys, vec![VEC_ROOT, VEC_BETA_B]);
+        assert_eq!(trust_for_publisher("", &delegations, &root).unwrap(), root);
+        let error = trust_for_publisher("gamma", &delegations, &root).unwrap_err();
+        assert!(error.contains("위임이 인덱스에 없습니다"), "{error}");
+
+        // Publisher packages verify with their delegated key under strict mode.
+        let acme_a = vec_entry("acme", VEC_PKG_ACME_A);
+        assert_eq!(
+            verify_plugin_package_with_delegations(
+                &acme_a,
+                b"test",
+                &root,
+                &delegations,
+                true,
+                true
+            ),
+            Ok(true)
+        );
+        // Second delegated key (rotation within the publisher) also verifies.
+        let acme_c = vec_entry("acme", VEC_PKG_ACME_C);
+        assert_eq!(
+            verify_plugin_package_with_delegations(
+                &acme_c,
+                b"test",
+                &root,
+                &delegations,
+                true,
+                true
+            ),
+            Ok(true)
+        );
+        let beta_b = vec_entry("beta", VEC_PKG_BETA_B);
+        assert_eq!(
+            verify_plugin_package_with_delegations(
+                &beta_b,
+                b"test",
+                &root,
+                &delegations,
+                true,
+                true
+            ),
+            Ok(true)
+        );
+        // A root key can still sign for any publisher.
+        let acme_root = vec_entry("acme", VEC_PKG_ROOT);
+        assert_eq!(
+            verify_plugin_package_with_delegations(
+                &acme_root,
+                b"test",
+                &root,
+                &delegations,
+                true,
+                true
+            ),
+            Ok(true)
+        );
+        // Isolation: beta's key never verifies acme's package and vice versa.
+        let acme_b = vec_entry("acme", VEC_PKG_BETA_B);
+        let error = verify_plugin_package_with_delegations(
+            &acme_b,
+            b"test",
+            &root,
+            &delegations,
+            false,
+            false,
+        )
+        .unwrap_err();
+        assert!(error.contains("일치하는 신뢰 키가 없습니다"), "{error}");
+        assert!(error.contains("신뢰 키 3개"), "{error}");
+        let beta_a = vec_entry("beta", VEC_PKG_ACME_A);
+        let error = verify_plugin_package_with_delegations(
+            &beta_a,
+            b"test",
+            &root,
+            &delegations,
+            false,
+            false,
+        )
+        .unwrap_err();
+        assert!(error.contains("일치하는 신뢰 키가 없습니다"), "{error}");
+        assert!(error.contains("신뢰 키 2개"), "{error}");
+        // A key without a delegation (outsider) never verifies, even if the
+        // index entry names a publisher.
+        let acme_outsider = vec_entry("acme", VEC_PKG_OUTSIDER);
+        let error = verify_plugin_package_with_delegations(
+            &acme_outsider,
+            b"test",
+            &root,
+            &delegations,
+            false,
+            false,
+        )
+        .unwrap_err();
+        assert!(error.contains("일치하는 신뢰 키가 없습니다"), "{error}");
+        // Entries without a publisher keep using root keys only.
+        let plain_root = vec_entry("", VEC_PKG_ROOT);
+        assert_eq!(
+            verify_plugin_package_with_delegations(
+                &plain_root,
+                b"test",
+                &root,
+                &delegations,
+                true,
+                true
+            ),
+            Ok(true)
+        );
+        let plain_outsider = vec_entry("", VEC_PKG_OUTSIDER);
+        let error = verify_plugin_package_with_delegations(
+            &plain_outsider,
+            b"test",
+            &root,
+            &delegations,
+            false,
+            false,
+        )
+        .unwrap_err();
+        assert!(error.contains("일치하는 신뢰 키가 없습니다"), "{error}");
+
+        // Tampered delegations fail closed: swapping the publisher (beta's
+        // delegation re-labeled as acme) or the key breaks the root signature.
+        let mut tampered_publisher = delegations.clone();
+        tampered_publisher[1].publisher = "acme".to_string();
+        let error = trust_for_publisher("acme", &tampered_publisher, &root).unwrap_err();
+        assert!(error.contains("위임 서명 검증 실패"), "{error}");
+        let mut tampered_key = delegations.clone();
+        tampered_key[0].pubkey = VEC_ACME_C.to_string();
+        let error = trust_for_publisher("acme", &tampered_key, &root).unwrap_err();
+        assert!(error.contains("위임 서명 검증 실패"), "{error}");
+        // A delegation signed by a non-root key, or appended alongside valid
+        // ones, rejects the publisher (fail closed), even for unsigned entries.
+        let outsider_delegation = PublisherDelegation {
+            publisher: "acme".to_string(),
+            pubkey: VEC_BETA_B.to_string(),
+            signature: VEC_DELEGATION_ACME_B_BY_OUTSIDER.to_string(),
+        };
+        let error = trust_for_publisher("acme", &[outsider_delegation.clone()], &root).unwrap_err();
+        assert!(
+            error.contains("일치하는 루트 신뢰 키가 없습니다"),
+            "{error}"
+        );
+        let mut mixed = delegations.clone();
+        mixed.push(outsider_delegation);
+        let error = trust_for_publisher("acme", &mixed, &root).unwrap_err();
+        assert!(
+            error.contains("일치하는 루트 신뢰 키가 없습니다"),
+            "{error}"
+        );
+        let unsigned = vec_entry("acme", "");
+        let error =
+            verify_plugin_package_with_delegations(&unsigned, b"test", &root, &mixed, false, false)
+                .unwrap_err();
+        assert!(error.contains("위임 서명 검증 실패"), "{error}");
+        // Entries whose publisher has no delegation at all are rejected.
+        let error = trust_for_publisher("gamma", &[], &root).unwrap_err();
+        assert!(error.contains("위임이 인덱스에 없습니다"), "{error}");
+
+        // Revoked delegated key: excluded from trust; a package signed by it
+        // is reported as revoked, while the publisher's other key still works.
+        let acme_c_id = public_key_id(VEC_ACME_C).expect("acme c id");
+        let revoked_trust = PluginTrust {
+            keys: vec![VEC_ROOT.to_string()],
+            revoked: vec![acme_c_id],
+        };
+        let trust = trust_for_publisher("acme", &delegations, &revoked_trust).expect("trust");
+        assert_eq!(trust.keys, vec![VEC_ROOT, VEC_ACME_A]);
+        assert_eq!(trust.revoked, vec![acme_c_id]);
+        let error = verify_plugin_package_with_delegations(
+            &acme_c,
+            b"test",
+            &revoked_trust,
+            &delegations,
+            false,
+            false,
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("폐기되었습니다") && error.contains(&format_key_id(&acme_c_id)),
+            "{error}"
+        );
+        assert_eq!(
+            verify_plugin_package_with_delegations(
+                &acme_a,
+                b"test",
+                &revoked_trust,
+                &delegations,
+                true,
+                true
+            ),
+            Ok(true)
+        );
+        // Revoked root signer: delegation itself is rejected with its key id.
+        let root_id = public_key_id(VEC_ROOT).expect("root id");
+        let revoked_root = PluginTrust {
+            keys: vec![VEC_ROOT.to_string()],
+            revoked: vec![root_id],
+        };
+        let error = trust_for_publisher("acme", &delegations, &revoked_root).unwrap_err();
+        assert!(
+            error.contains("위임 서명 키")
+                && error.contains("폐기되었습니다")
+                && error.contains(&format_key_id(&root_id)),
+            "{error}"
+        );
+        // Wrong root key: delegation signer matches no trusted root key.
+        let other_root = PluginTrust::single(VEC_OUTSIDER);
+        let error = trust_for_publisher("acme", &delegations, &other_root).unwrap_err();
+        assert!(
+            error.contains("일치하는 루트 신뢰 키가 없습니다"),
+            "{error}"
+        );
     }
 }

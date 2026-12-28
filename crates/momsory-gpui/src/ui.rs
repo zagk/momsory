@@ -251,6 +251,8 @@ struct PluginGalleryState {
     /// Key ids revoked by the loaded index (`revokedKeys`), merged with the
     /// environment revocations when a package is verified.
     revoked_keys: Vec<String>,
+    /// Publisher key delegations carried by the loaded index (`delegations`).
+    delegations: Vec<remote_plugins::PublisherDelegation>,
     /// Search text: every whitespace-separated term must appear (case
     /// insensitive) in the entry's id, name, author, kind, about or
     /// permissions.
@@ -704,6 +706,7 @@ impl MomsoryApp {
                 index_url: index_url.clone(),
                 entries: Vec::new(),
                 revoked_keys: Vec::new(),
+                delegations: Vec::new(),
                 query: String::new(),
                 kind: None,
                 visible: REMOTE_PAGE_SIZE,
@@ -720,6 +723,7 @@ impl MomsoryApp {
             {
                 let count = index.plugins.len();
                 gallery.revoked_keys = index.revoked_keys;
+                gallery.delegations = index.delegations;
                 gallery.entries = index.plugins;
                 gallery.loaded = true;
                 gallery.from_cache = true;
@@ -3192,11 +3196,13 @@ impl MomsoryApp {
                 let remote_plugins::PluginIndex {
                     name,
                     revoked_keys,
+                    delegations,
                     plugins: entries,
                     ..
                 } = index;
                 let count = entries.len();
                 self.remote_plugins.revoked_keys = revoked_keys;
+                self.remote_plugins.delegations = delegations;
                 self.remote_plugins.entries = entries;
                 self.remote_plugins.loaded = true;
                 self.remote_plugins.from_cache = from_cache;
@@ -3243,6 +3249,7 @@ impl MomsoryApp {
         };
         let index_url = self.remote_plugins.index_url.clone();
         let revoked = self.remote_plugins.revoked_keys.clone();
+        let delegations = self.remote_plugins.delegations.clone();
         let id_owned = entry.id.clone();
         self.remote_plugins.installing = Some(id_owned.clone());
         self.remote_plugins.error = None;
@@ -3253,6 +3260,7 @@ impl MomsoryApp {
                 &index_url,
                 &entry,
                 &revoked,
+                &delegations,
                 Some(&cancel),
             )
         });
@@ -3282,6 +3290,13 @@ impl MomsoryApp {
                 return;
             }
         }
+        let publisher = self
+            .remote_plugins
+            .entries
+            .iter()
+            .find(|entry| entry.id == id)
+            .map(|entry| entry.publisher.clone())
+            .unwrap_or_default();
         let result = outcome.and_then(|package| {
             let manifest = self.core.install_user_plugin(&id, &package.files)?;
             Ok((
@@ -3296,13 +3311,15 @@ impl MomsoryApp {
             Ok((plugin_id, name, version, kind, signed)) => {
                 self.remote_plugins.error = None;
                 self.state = self.core.state();
+                let signed_label = if !signed {
+                    String::new()
+                } else if publisher.is_empty() {
+                    " · minisign 서명 검증됨".to_string()
+                } else {
+                    format!(" · minisign 서명 검증됨 (게시자 {publisher} 위임 키)")
+                };
                 self.notice = Some(format!(
-                    "원격 플러그인 설치됨: {name} v{version} ({kind}){} · 아래 로컬 카탈로그에서 켜고 끌 수 있습니다",
-                    if signed {
-                        " · minisign 서명 검증됨"
-                    } else {
-                        ""
-                    }
+                    "원격 플러그인 설치됨: {name} v{version} ({kind}){signed_label} · 아래 로컬 카탈로그에서 켜고 끌 수 있습니다",
                 ));
                 eprintln!(
                     "[plugins] 설치: {plugin_id} v{version} ({kind}){}",
@@ -16238,6 +16255,18 @@ impl MomsoryApp {
                                 .text_size(px(9.))
                                 .text_color(c(p.accent))
                                 .child("서명 있음"),
+                        )
+                    })
+                    .when(!entry.publisher.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .px(px(5.))
+                                .py(px(1.))
+                                .rounded(px(4.))
+                                .bg(c(p.accent_alt).opacity(0.16))
+                                .text_size(px(9.))
+                                .text_color(c(p.accent_alt))
+                                .child(format!("게시자 {}", entry.publisher)),
                         )
                     }),
             )
