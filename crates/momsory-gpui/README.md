@@ -152,6 +152,22 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
   border), clicking the sidebar background unfocused the input and Space
   resumed playback (0:02/0:03), and Ctrl+Q while the search input was focused
   exited the process
+- **Window geometry restore** (`gpui-state.json` `window`): the tick observes
+  `Window::window_bounds()` (restore bounds + maximized/fullscreen flag) and
+  saves `{ x, y, width, height, maximized }` once the geometry has been stable
+  for 500 ms, so a drag or resize writes once instead of every frame. On
+  launch `restore_window_bounds` rejects non-finite or below-minimum
+  (940×620) geometry, shrinks oversized windows and clamps off-screen
+  positions to the display containing the saved origin (else the primary
+  display) so the titlebar stays reachable, and opens
+  `WindowBounds::Windowed` or `WindowBounds::Maximized`; missing/invalid state
+  falls back to the centered 1180×760 window. Unit tests cover
+  `saved_bounds_from_window` (windowed vs maximized restore bounds) and
+  `restored_window_geometry` clamping/fallbacks. GUI verified: moving/resizing
+  the window to outer `110,70 1080×700` saved inner `x=118 y=74 w=1064 h=692`
+  and a restart restored the exact outer rect; `SW_MAXIMIZE` saved
+  `maximized: true` with the same restore bounds, and the next launch opened
+  zoomed (`IsZoomed`) with those restore bounds
 - Playlist panel (queue) grouped by folder with the same 4 views as the Tauri
   app (`AppCore::set_playlist_view`, persisted and restored on restart):
   - **list**: collapsible folder headers + rows (index, title, artist, time)

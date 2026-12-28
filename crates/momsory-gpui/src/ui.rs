@@ -110,7 +110,27 @@ struct PrototypeState {
     active_theme: String,
     /// Library grid view shows individual track tiles instead of folder tiles.
     library_grid_tracks: bool,
+    /// Last windowed geometry + maximized flag, restored on launch.
+    window: Option<SavedWindowBounds>,
 }
+
+/// Window geometry persisted to `gpui-state.json` (`window: { x, y, width,
+/// height, maximized }`); `x`/`y`/`width`/`height` are the restore (windowed)
+/// bounds in logical pixels even while maximized.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct SavedWindowBounds {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    maximized: bool,
+}
+
+const MIN_WINDOW_WIDTH: f32 = 940.0;
+const MIN_WINDOW_HEIGHT: f32 = 620.0;
+/// Quiet time after the last window move/resize before geometry is persisted.
+const WINDOW_SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MarketView {
@@ -571,6 +591,11 @@ pub struct MomsoryApp {
     watcher: FolderWatcher,
     /// Source list last synced to the watcher (`None` before the startup sync).
     watch_synced: Option<Vec<String>>,
+    /// Last observed window geometry (from `Window::window_bounds`), the last
+    /// persisted geometry, and the debounce deadline for saving changes.
+    window_bounds_observed: Option<SavedWindowBounds>,
+    window_bounds_saved: Option<SavedWindowBounds>,
+    window_bounds_save_at: Option<Instant>,
     skin: Option<LoadedSkin>,
     editor: Option<SkinEditorState>,
     editor_name_input: Entity<InputState>,
@@ -733,10 +758,7 @@ impl MomsoryApp {
             register_theme_bundle_fonts(cx, &themes, &themes_dir, &mut font_registry);
         theme_warnings.extend(bundle_warnings);
         resolve_theme_fonts(cx, &mut themes);
-        let saved = fs::read_to_string(&state_path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<PrototypeState>(&text).ok())
-            .unwrap_or_default();
+        let saved = load_prototype_state(&state_path);
         let saved_theme_idx = themes
             .iter()
             .position(|theme| theme.id == saved.active_theme)
@@ -1216,6 +1238,9 @@ impl MomsoryApp {
             root_focus,
             watcher,
             watch_synced: None,
+            window_bounds_observed: None,
+            window_bounds_saved: saved.window,
+            window_bounds_save_at: None,
             editor_syncing_inputs: false,
             editor_canvas_drag: None,
             editor_pan_drag: None,
@@ -1561,6 +1586,7 @@ impl MomsoryApp {
         if self.sync_and_apply_watch() {
             dirty = true;
         }
+        self.track_window_bounds(window);
         let mut visualizer_dirty = self.sync_visualizer();
         if self.visualizer.is_some() {
             let mut failure: Option<(String, String)> = None;
@@ -2507,9 +2533,33 @@ impl MomsoryApp {
         let state = PrototypeState {
             active_theme: self.saved_theme_id.clone(),
             library_grid_tracks: self.library_grid_tracks,
+            window: self.window_bounds_saved,
         };
         let json = serde_json::to_string_pretty(&state).map_err(|error| error.to_string())?;
         fs::write(&self.state_path, json).map_err(|error| error.to_string())
+    }
+
+    /// Observes `window.window_bounds()` each tick and persists geometry to
+    /// `gpui-state.json` once it has been stable for [`WINDOW_SAVE_DEBOUNCE`]
+    /// (so a drag/resize writes once at the end instead of every frame).
+    fn track_window_bounds(&mut self, window: &Window) {
+        let observed = saved_bounds_from_window(window.window_bounds());
+        if self.window_bounds_observed == Some(observed) {
+            if let Some(save_at) = self.window_bounds_save_at {
+                if Instant::now() >= save_at {
+                    self.window_bounds_save_at = None;
+                    if self.window_bounds_saved != Some(observed) {
+                        self.window_bounds_saved = Some(observed);
+                        if let Err(error) = self.persist_theme_state() {
+                            eprintln!("[window-state] 저장 실패: {error}");
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        self.window_bounds_observed = Some(observed);
+        self.window_bounds_save_at = Some(Instant::now() + WINDOW_SAVE_DEBOUNCE);
     }
 
     /// Switches the library grid between folder tiles and individual track
@@ -20162,6 +20212,112 @@ fn global_shortcut_for(
     None
 }
 
+/// Converts GPUI's current window bounds (which keep the restore bounds while
+/// maximized/fullscreen) into the persisted geometry.
+fn saved_bounds_from_window(bounds: WindowBounds) -> SavedWindowBounds {
+    let (inner, maximized) = match bounds {
+        WindowBounds::Windowed(inner) => (inner, false),
+        WindowBounds::Maximized(inner) | WindowBounds::Fullscreen(inner) => (inner, true),
+    };
+    SavedWindowBounds {
+        x: inner.origin.x.as_f32().round(),
+        y: inner.origin.y.as_f32().round(),
+        width: inner.size.width.as_f32().round(),
+        height: inner.size.height.as_f32().round(),
+        maximized,
+    }
+}
+
+/// Sanitizes persisted geometry and keeps at least part of the window inside
+/// the chosen display (`(left, top, right, bottom)` in logical px). Returns
+/// `(x, y, width, height)` or `None` when the saved geometry is unusable
+/// (non-finite or smaller than the window minimum).
+fn restored_window_geometry(
+    saved: SavedWindowBounds,
+    display: Option<(f32, f32, f32, f32)>,
+) -> Option<(f32, f32, f32, f32)> {
+    if !saved.x.is_finite()
+        || !saved.y.is_finite()
+        || !saved.width.is_finite()
+        || !saved.height.is_finite()
+        || saved.width < MIN_WINDOW_WIDTH
+        || saved.height < MIN_WINDOW_HEIGHT
+    {
+        return None;
+    }
+    let mut width = saved.width.min(16000.0);
+    let mut height = saved.height.min(16000.0);
+    let mut x = saved.x;
+    let mut y = saved.y;
+    if let Some((left, top, right, bottom)) = display {
+        let display_width = (right - left).max(1.0);
+        let display_height = (bottom - top).max(1.0);
+        width = width
+            .min(display_width)
+            .max(MIN_WINDOW_WIDTH.min(display_width));
+        height = height
+            .min(display_height)
+            .max(MIN_WINDOW_HEIGHT.min(display_height));
+        // Keep a titlebar-sized slice horizontally and the titlebar itself
+        // reachable on the display.
+        let min_visible_x = 120.0_f32.min(width);
+        let min_visible_y = 80.0_f32.min(height);
+        x = x.clamp(left - width + min_visible_x, right - min_visible_x);
+        y = y.clamp(top, bottom - min_visible_y);
+    }
+    Some((x.round(), y.round(), width.round(), height.round()))
+}
+
+fn load_prototype_state(path: &std::path::Path) -> PrototypeState {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<PrototypeState>(&text).ok())
+        .unwrap_or_default()
+}
+
+/// Startup window bounds: the saved geometry when usable (clamped to the
+/// display that contains the saved origin, else the primary display), or the
+/// default centered 1180×760 window.
+fn restore_window_bounds(saved: Option<SavedWindowBounds>, cx: &App) -> WindowBounds {
+    let default = || WindowBounds::centered(None, size(px(1180.), px(760.)), cx);
+    let Some(saved) = saved else {
+        return default();
+    };
+    let displays = cx.displays();
+    let containing = displays.iter().find(|display| {
+        let bounds = display.bounds();
+        let left = bounds.origin.x.as_f32();
+        let top = bounds.origin.y.as_f32();
+        let right = left + bounds.size.width.as_f32();
+        let bottom = top + bounds.size.height.as_f32();
+        saved.x >= left && saved.x < right && saved.y >= top && saved.y < bottom
+    });
+    let display = containing.cloned().or_else(|| cx.primary_display());
+    let display_rect = display.map(|display| {
+        let bounds = display.bounds();
+        let left = bounds.origin.x.as_f32();
+        let top = bounds.origin.y.as_f32();
+        (
+            left,
+            top,
+            left + bounds.size.width.as_f32(),
+            top + bounds.size.height.as_f32(),
+        )
+    });
+    let Some((x, y, width, height)) = restored_window_geometry(saved, display_rect) else {
+        return default();
+    };
+    let inner = Bounds {
+        origin: point(px(x), px(y)),
+        size: size(px(width), px(height)),
+    };
+    if saved.maximized {
+        WindowBounds::Maximized(inner)
+    } else {
+        WindowBounds::Windowed(inner)
+    }
+}
+
 /// Menu label of the enabled `action` plugin providing album-cover lookup
 /// (`action == "cover-finder"`), or `None` when no such plugin is enabled.
 fn cover_finder_menu_label(plugins: &[PluginInfo]) -> Option<String> {
@@ -20227,9 +20383,10 @@ pub fn run(
     let app = gpui_kit::application().with_assets(AllAssets);
     app.run(move |cx| {
         gpui_kit::init(cx);
+        let saved_state = load_prototype_state(&state_path);
         let window_options = WindowOptions {
-            window_bounds: Some(WindowBounds::centered(None, size(px(1180.), px(760.)), cx)),
-            window_min_size: Some(size(px(940.), px(620.))),
+            window_bounds: Some(restore_window_bounds(saved_state.window, cx)),
+            window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
             ..TitleBar::window_options()
         };
         let core_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(core)));
@@ -21451,6 +21608,7 @@ mod tests {
         let state = PrototypeState {
             active_theme: "midnight-studio".to_string(),
             library_grid_tracks: true,
+            window: None,
         };
         let json = serde_json::to_value(&state).expect("serialize");
         assert_eq!(json["activeTheme"], "midnight-studio");
@@ -21458,6 +21616,86 @@ mod tests {
         let back: PrototypeState = serde_json::from_str(&json.to_string()).expect("round trip");
         assert_eq!(back.active_theme, "midnight-studio");
         assert!(back.library_grid_tracks);
+    }
+
+    #[test]
+    fn saved_window_bounds_round_trip_and_clamp_to_display() {
+        use super::{SavedWindowBounds, restored_window_geometry, saved_bounds_from_window};
+        use gpui_kit::{Bounds, WindowBounds, point, px, size};
+        let inner = Bounds {
+            origin: point(px(120.), px(90.)),
+            size: size(px(1060.), px(680.)),
+        };
+        let saved = saved_bounds_from_window(WindowBounds::Windowed(inner));
+        assert_eq!(
+            saved,
+            SavedWindowBounds {
+                x: 120.0,
+                y: 90.0,
+                width: 1060.0,
+                height: 680.0,
+                maximized: false,
+            }
+        );
+        // Maximized/fullscreen keep the restore bounds and set the flag.
+        let maximized = saved_bounds_from_window(WindowBounds::Maximized(inner));
+        assert!(maximized.maximized);
+        assert_eq!(
+            (maximized.x, maximized.y, maximized.width, maximized.height),
+            (120.0, 90.0, 1060.0, 680.0)
+        );
+        // Usable geometry inside the display is kept verbatim.
+        assert_eq!(
+            restored_window_geometry(saved, Some((0.0, 0.0, 1920.0, 1080.0))),
+            Some((120.0, 90.0, 1060.0, 680.0))
+        );
+        // Off-screen positions clamp so the titlebar stays reachable.
+        let offscreen = SavedWindowBounds {
+            x: 5000.0,
+            y: -400.0,
+            ..saved
+        };
+        assert_eq!(
+            restored_window_geometry(offscreen, Some((0.0, 0.0, 1920.0, 1080.0))),
+            Some((1800.0, 0.0, 1060.0, 680.0))
+        );
+        // Oversized windows shrink to the display.
+        let huge = SavedWindowBounds {
+            x: 10.0,
+            y: 10.0,
+            width: 3000.0,
+            height: 2000.0,
+            maximized: false,
+        };
+        assert_eq!(
+            restored_window_geometry(huge, Some((0.0, 0.0, 1920.0, 1080.0))),
+            Some((10.0, 10.0, 1920.0, 1080.0))
+        );
+        // Below-minimum / non-finite geometry falls back to the default window.
+        assert_eq!(
+            restored_window_geometry(
+                SavedWindowBounds {
+                    width: 500.0,
+                    ..saved
+                },
+                None
+            ),
+            None
+        );
+        assert_eq!(
+            restored_window_geometry(
+                SavedWindowBounds {
+                    height: f32::NAN,
+                    ..saved
+                },
+                None
+            ),
+            None
+        );
+        assert_eq!(
+            restored_window_geometry(saved, None),
+            Some((120.0, 90.0, 1060.0, 680.0))
+        );
     }
 
     #[test]
