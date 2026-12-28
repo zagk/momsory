@@ -653,6 +653,10 @@ pub struct MomsoryApp {
     m3u_input: Entity<InputState>,
     queue_query: String,
     queue_search: Entity<InputState>,
+    /// Playlist "색 지정한 곡만 보기" toggle (Tauri `onlyColored`): restricts
+    /// every playlist view to tracks with a custom background color and
+    /// combines with the advanced search query (AND).
+    queue_only_colored: bool,
     smart_name_input: Entity<InputState>,
     queue_sort_open: bool,
     smart_menu_open: bool,
@@ -1304,6 +1308,7 @@ impl MomsoryApp {
             m3u_input,
             queue_query: String::new(),
             queue_search,
+            queue_only_colored: false,
             smart_name_input,
             queue_sort_open: false,
             smart_menu_open: false,
@@ -13980,6 +13985,16 @@ impl MomsoryApp {
         cx.notify();
     }
 
+    /// Toggles the playlist colored-only filter (Tauri Playlist's
+    /// `onlyColored`); it is a view filter only and is not persisted.
+    fn toggle_queue_colored_filter(&mut self, cx: &mut Context<Self>) {
+        self.queue_only_colored = !self.queue_only_colored;
+        self.queue_menu_open = false;
+        self.queue_sort_open = false;
+        self.smart_menu_open = false;
+        cx.notify();
+    }
+
     /// Reorders a track within its folder group. The playlist is painted
     /// grouped by folder, so when a folder's tracks are not contiguous in the
     /// flat queue (e.g. tracks appended later by a library drop or M3U import)
@@ -15463,9 +15478,11 @@ impl MomsoryApp {
 
     fn queue_panel(&self, panel_width: f32, cx: &mut Context<Self>) -> impl IntoElement + 'static {
         let p = *self.palette();
-        let groups = self.queue_groups();
+        let query = self.queue_query.trim().to_string();
+        let searching = !query.is_empty();
+        let only_colored = self.queue_only_colored;
+        let filtering = searching || only_colored;
         let queue_len = self.state.queue.len();
-        let folder_count = groups.len();
         let view = self.state.playlist_view;
         let look = self
             .state
@@ -15473,12 +15490,31 @@ impl MomsoryApp {
             .for_scope(AppearanceScope::Playlist)
             .clone();
         let scale = (look.thumbnail_scale / 100.0).clamp(0.6, 1.6);
-        let searching = !self.queue_query.trim().is_empty();
         let matches: Vec<usize> = if searching {
-            self.core.search_queue(self.queue_query.trim())
+            self.core.search_queue(&query)
         } else {
             Vec::new()
         };
+        // Tauri parity: the advanced-search matches and the colored-only
+        // filter are combined (AND) into the queue indices shown by every
+        // playlist view.
+        let visible = queue_visible_indices(
+            queue_len,
+            searching.then_some(matches.as_slice()),
+            only_colored,
+            |index| {
+                self.state
+                    .queue
+                    .get(index)
+                    .is_some_and(|track| self.state.track_colors.contains_key(&track.id))
+            },
+        );
+        let groups = if filtering {
+            self.queue_groups_filtered(|index| visible.binary_search(&index).is_ok())
+        } else {
+            self.queue_groups()
+        };
+        let folder_count = groups.len();
         let available = (panel_width - 26.0).max(240.0);
         let gallery_min = 168.0 * scale;
         let gallery_cols = (((available + 12.0) / (gallery_min + 12.0)).floor() as usize).max(1);
@@ -15488,15 +15524,16 @@ impl MomsoryApp {
         let masonry_cols = (((available + 12.0) / (masonry_min + 12.0)).floor() as usize).max(1);
         let masonry_col =
             ((available - 12.0 * (masonry_cols as f32 - 1.0)) / masonry_cols as f32).max(140.0);
-        let counts = if searching {
-            format!("{} / {}곡 · 검색", matches.len(), queue_len)
-        } else {
-            match view {
+        let counts = match (searching, only_colored) {
+            (true, true) => format!("{} / {}곡 · 검색 · 색 지정", visible.len(), queue_len),
+            (true, false) => format!("{} / {}곡 · 검색", visible.len(), queue_len),
+            (false, true) => format!("{} / {}곡 · 색 지정", visible.len(), queue_len),
+            (false, false) => match view {
                 PlaylistView::List => format!("{queue_len}곡 · {folder_count}폴더"),
                 PlaylistView::Gallery => format!("{folder_count}개 폴더 · {gallery_cols}열"),
                 PlaylistView::Thumbnail => format!("{queue_len}곡 · {folder_count}앨범"),
                 PlaylistView::Masonry => format!("{folder_count}개 폴더 · {masonry_cols}열"),
-            }
+            },
         };
         let content: AnyElement = if queue_len == 0 {
             div()
@@ -15509,38 +15546,28 @@ impl MomsoryApp {
                     "재생목록이 비어 있습니다. 라이브러리에서 곡을 클릭하거나 끌어다 놓아 추가하세요.",
                 )
                 .into_any_element()
-        } else if searching && matches.is_empty() {
-            div()
+        } else if visible.is_empty() {
+            let (title, hint) = queue_empty_message(&query, only_colored);
+            v_flex()
                 .flex_1()
                 .min_h(px(0.))
+                .gap(px(4.))
                 .p(px(14.))
-                .text_size(px(12.))
-                .text_color(c(p.muted))
-                .child(format!(
-                    "“{}” 검색 결과가 없습니다.",
-                    self.queue_query.trim()
-                ))
+                .child(div().text_size(px(12.)).text_color(c(p.muted)).child(title))
+                .when_some(hint, |el, hint| {
+                    el.child(div().text_size(px(10.5)).text_color(c(p.dim)).child(hint))
+                })
                 .into_any_element()
-        } else if searching {
+        } else {
             // Tauri parity: while a query is active the selected view stays
             // active with the same folder groups, restricted to matching
             // tracks, and every group is shown expanded (`isGroupCollapsed`
-            // ignores the collapse state while filtering).
-            let wanted: BTreeSet<usize> = matches.iter().copied().collect();
-            let search_groups = self.queue_groups_filtered(|index| wanted.contains(&index));
+            // ignores the collapse state while filtering text only; the
+            // colored-only filter keeps the stored collapse state).
             match view {
-                PlaylistView::List => self.queue_list_view(&search_groups, true, cx),
-                PlaylistView::Gallery => self.queue_gallery_view(&search_groups, gallery_tile, cx),
-                PlaylistView::Thumbnail => self.queue_thumb_view(&search_groups, true, cx),
-                PlaylistView::Masonry => {
-                    self.queue_masonry_view(&search_groups, masonry_cols, masonry_col, cx)
-                }
-            }
-        } else {
-            match view {
-                PlaylistView::List => self.queue_list_view(&groups, false, cx),
+                PlaylistView::List => self.queue_list_view(&groups, searching, cx),
                 PlaylistView::Gallery => self.queue_gallery_view(&groups, gallery_tile, cx),
-                PlaylistView::Thumbnail => self.queue_thumb_view(&groups, false, cx),
+                PlaylistView::Thumbnail => self.queue_thumb_view(&groups, searching, cx),
                 PlaylistView::Masonry => {
                     self.queue_masonry_view(&groups, masonry_cols, masonry_col, cx)
                 }
@@ -15602,6 +15629,13 @@ impl MomsoryApp {
                             })
                             .child(Input::new(&self.queue_search).cleanable(true)),
                     )
+                    .child(self.queue_icon_button(
+                        "queue-color-filter-btn",
+                        IconName::Palette,
+                        only_colored,
+                        cx,
+                        |this, _window, cx| this.toggle_queue_colored_filter(cx),
+                    ))
                     .child(self.queue_icon_button(
                         "queue-sort-btn",
                         IconName::ArrowUpDown,
@@ -18911,6 +18945,57 @@ fn group_queue_tracks(
         }
     }
     groups
+}
+
+/// Queue indices shown by the playlist views: all tracks, the advanced-search
+/// matches when a query is active (`search_queue`), optionally restricted to
+/// tracks with a custom background color (`onlyColored`). The two filters
+/// combine as AND; the result stays in queue order without duplicates.
+fn queue_visible_indices(
+    len: usize,
+    query_matches: Option<&[usize]>,
+    only_colored: bool,
+    is_colored: impl Fn(usize) -> bool,
+) -> Vec<usize> {
+    let mut indices: Vec<usize> = match query_matches {
+        Some(matches) => matches
+            .iter()
+            .copied()
+            .filter(|index| *index < len)
+            .collect(),
+        None => (0..len).collect(),
+    };
+    indices.sort_unstable();
+    indices.dedup();
+    if only_colored {
+        indices.retain(|index| is_colored(*index));
+    }
+    indices
+}
+
+/// Empty-state title + hint for the filtered playlist, matching the web
+/// `Playlist.svelte` texts for the colored-only filter alone, colored-only
+/// combined with a search query, and a search query with no matches.
+fn queue_empty_message(query: &str, only_colored: bool) -> (String, Option<&'static str>) {
+    let query = query.trim();
+    if only_colored && query.is_empty() {
+        (
+            "색을 지정한 곡이 없습니다.".to_string(),
+            Some("곡을 우클릭해 색을 지정하면 여기에만 표시됩니다."),
+        )
+    } else if only_colored {
+        (
+            format!("“{query}” 검색 결과 중 색을 지정한 곡이 없습니다."),
+            Some("색 지정 보기를 끄면 검색 결과가 모두 표시됩니다."),
+        )
+    } else {
+        (
+            format!("“{query}” 검색 결과가 없습니다."),
+            Some(
+                "필드 검색: title: artist: album: file: path: folder: ext: · 제외: -단어 · 문구: \"여러 단어\"",
+            ),
+        )
+    }
 }
 
 /// Case-insensitive AND search over a pre-built haystack: every
@@ -22587,6 +22672,106 @@ mod tests {
         assert_eq!(only_beta.len(), 1);
         assert_eq!(only_beta[0].1, "Beta");
         assert!(super::group_queue_tracks(&queue, |_| false).is_empty());
+    }
+
+    #[test]
+    fn colored_only_queue_filter_combines_with_search_and_empty_messages_match_web() {
+        use super::{group_queue_tracks, queue_empty_message, queue_visible_indices};
+        let colored = [1usize, 3, 4];
+        let is_colored = |index: usize| colored.contains(&index);
+        // No query / no filter: the whole queue in order.
+        assert_eq!(
+            queue_visible_indices(5, None, false, is_colored),
+            vec![0, 1, 2, 3, 4]
+        );
+        // Colored-only filter: only tracks with a custom background color.
+        assert_eq!(
+            queue_visible_indices(5, None, true, is_colored),
+            vec![1, 3, 4]
+        );
+        // Search matches + colored-only combine as AND (`query_matches` from
+        // search_queue, restricted to colored tracks), keeping queue order.
+        assert_eq!(
+            queue_visible_indices(5, Some(&[1, 2, 3]), true, is_colored),
+            vec![1, 3]
+        );
+        assert!(queue_visible_indices(5, Some(&[0, 2]), true, is_colored).is_empty());
+        // Unsorted/duplicate/out-of-range search indices are normalized.
+        assert_eq!(
+            queue_visible_indices(5, Some(&[4, 1, 1, 99]), true, is_colored),
+            vec![1, 4]
+        );
+        assert_eq!(
+            queue_visible_indices(0, None, true, is_colored),
+            Vec::<usize>::new()
+        );
+        // The filtered group list drops folders without colored matches, like
+        // the web `galleryGroups`/list derived from `filtered`.
+        let groups = group_queue_tracks(
+            &(0..5)
+                .map(|index| {
+                    let folder = if index < 2 {
+                        "Alpha"
+                    } else if index < 4 {
+                        "Beta"
+                    } else {
+                        "Gamma"
+                    };
+                    super::Track {
+                        id: format!("t{index}"),
+                        path: format!("C:/music/{folder}/{index}.wav"),
+                        file_name: format!("{index}.wav"),
+                        relative_path: format!("{folder}/{index}.wav"),
+                        folder_key: format!("C:/music/{folder}"),
+                        folder_label: folder.to_string(),
+                        cover_path: None,
+                        title: format!("T{index}"),
+                        artist: None,
+                        album: None,
+                        duration_ms: 1000,
+                        track_number: None,
+                        replaygain_track_gain: None,
+                        replaygain_track_peak: None,
+                        replaygain_album_gain: None,
+                        replaygain_album_peak: None,
+                    }
+                })
+                .collect::<Vec<_>>(),
+            |index| [1usize, 3, 4].contains(&index),
+        );
+        let shape: Vec<(&str, Vec<usize>)> = groups
+            .iter()
+            .map(|(_, label, items)| {
+                (
+                    label.as_str(),
+                    items.iter().map(|(index, _)| *index).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            vec![("Alpha", vec![1]), ("Beta", vec![3]), ("Gamma", vec![4]),]
+        );
+        // Empty-state texts (web Playlist.svelte): colored-only alone,
+        // colored-only + query, and a query with no matches (with syntax hint).
+        let (title, hint) = queue_empty_message("", true);
+        assert_eq!(title, "색을 지정한 곡이 없습니다.");
+        assert_eq!(
+            hint,
+            Some("곡을 우클릭해 색을 지정하면 여기에만 표시됩니다.")
+        );
+        let (title, hint) = queue_empty_message("two", true);
+        assert_eq!(title, "“two” 검색 결과 중 색을 지정한 곡이 없습니다.");
+        assert_eq!(
+            hint,
+            Some("색 지정 보기를 끄면 검색 결과가 모두 표시됩니다.")
+        );
+        let (title, hint) = queue_empty_message("zzz", false);
+        assert_eq!(title, "“zzz” 검색 결과가 없습니다.");
+        assert!(
+            hint.expect("search syntax hint")
+                .contains("필드 검색: title:")
+        );
     }
 
     #[test]

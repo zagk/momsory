@@ -205,6 +205,28 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     both thumbnail sections with one matching row each; `one` in the gallery
     showed a single Alpha card (`1곡`, row `01 - One`); clearing restored the
     full cards; `zzz` showed `0 / 4곡 · 검색` with the empty-result message
+    (now with the web syntax hint `필드 검색: title: artist: album: file:
+    path: folder: ext: · 제외: -단어 · 문구: "여러 단어"`)
+  - **colored-only filter** (palette button next to the search box, Tauri
+    Playlist's `onlyColored`): toggles a view filter that keeps only queue
+    tracks with a custom background color (`settings.trackColors`, set via the
+    right-click `배경색` menu); it is not persisted and combines with the
+    search query as AND. Header counts show `N / M곡 · 색 지정`,
+    `N / M곡 · 검색 · 색 지정` (both active) or the normal per-view counts;
+    every playlist view renders the restricted folder groups (empty folders
+    disappear; the colored-only filter respects stored folder collapse state
+    while a search query still forces groups expanded). Empty states match the
+    web: `색을 지정한 곡이 없습니다.` + `곡을 우클릭해 색을 지정하면 여기에만
+    표시됩니다.`, `“query” 검색 결과 중 색을 지정한 곡이 없습니다.` + `색 지정
+    보기를 끄면 검색 결과가 모두 표시됩니다.`. Verified in the GUI with four
+    tracks across Alpha/Beta and two colored rows (`02 - Two`, `03 - Three`):
+    toggling showed the highlighted palette button, `2 / 4곡 · 색 지정` and
+    only those two rows (Alpha/Beta headers `1곡` each); typing `two` showed
+    `1 / 4곡 · 검색 · 색 지정` with only Alpha `02 - Two`; `zzz` showed
+    `0 / 4곡 · 검색 · 색 지정` with the combined empty message; a fresh
+    `trackColors: {}` profile showed `0 / 4곡 · 색 지정` with the colored-only
+    empty message (unit test covers the AND filter, index normalization,
+    filtered grouping and all three empty texts)
   - **sort menu** (`↕` button): 제목/아티스트/앨범/시간/파일명/폴더 sort via
     `AppCore::sort_queue` plus an ascending/descending button that re-sorts
     immediately; the active key gets a check mark and the order persists
