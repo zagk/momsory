@@ -67,6 +67,38 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     right-clicking a tile opened the track menu
   - `SKIN` row cycles `default` (Modern template) → `odyssey` → user skins via
     `AppCore::set_skin` (persisted)
+  - **Panel layout presets** (`ui.openLayout` skin button; `PlayerState.layout`
+    / `AppCore::set_layout`, persisted): the Player view renders the versioned
+    `LayoutConfig` tree (`LayoutNode::Split` row/column + panel leaves, hidden
+    flags skipped) instead of a fixed stack. The `ui.openLayout` action opens
+    the **화면 레이아웃** popover (header with the current preset label, six
+    preset rows with the web descriptions and active highlight, `기본값으로
+    초기화` button, `on_mouse_down_out` close): `기본` (library left, player
+    above playlist), `플레이어 상단` (full-width player top, `[library]
+    [playlist]` below), `플레이어 상단 · 라이브러리 우측` (`[playlist]
+    [library]`), `플레이어 하단`, `플레이어 하단 · 라이브러리 우측`, and
+    `라이브러리 오른쪽` (`[player/playlist column][library]`).
+    `layout_for_preset` mirrors the web `layoutForPreset`: switching presets
+    preserves hidden flags and the tuned library width, unknown ids fall back
+    to `기본`, and column splits lock the player to its natural height with the
+    playlist filling the rest. `ui.toggleLibrary` / `ui.togglePlaylist` now go
+    through `AppCore::set_library_hidden` / `set_playlist_hidden` so the saved
+    tree stays authoritative. The player stage width follows the placement
+    (full window width for `player-top*` / `player-bottom*`, otherwise window
+    minus sidebar and 28 px padding); the sidebar flips its border and
+    splitter handle to the left edge (drag sign inverted) when the library sits
+    on the right. Verified in the GUI: default rendered unchanged; choosing
+    `플레이어 상단` re-laid the player full-width above `[library][playlist]`
+    (`화면 레이아웃: 플레이어 상단`); `플레이어 하단 · 라이브러리 우측` put the
+    playlist top-left and the library top-right above the full-width player;
+    `라이브러리 오른쪽` put the sidebar on the right with the player/playlist
+    column left; dragging the right-side sidebar's left-edge splitter 878→798
+    widened it to 390 px (`libraryWidth: 390`, root sizes `["fill",390]`),
+    restart restored the `library-right` layout and 390 px width, and the
+    popover's `기본값으로 초기화` restored the default layout, 310 px width and
+    unhidden panels (`화면 레이아웃 초기화`). Unit tests cover all six preset
+    trees, preserved is hidden flags/width, normalization, player full-width
+    and library-on-right detection and splitter drag rounding/clamping
   - **Resizable sidebar**: the sidebar width follows `PlayerState.library_width`
     (`AppCore::library_width`, default 310 px, clamped 220–560 px, loaded from
     settings). The 8 px splitter handle on the sidebar's right edge
@@ -984,10 +1016,15 @@ cover-heavy libraries.
   Modern/Odyssey skins do not use it). `Image.inset` 9-slice works for SVG
   and bitmap resources (PNG/JPEG/WebP/GIF/BMP/…, first frame for animated
   GIF/WebP)
-- Layout: the library sidebar width is ported (`AppCore::library_width`,
-  default 310 px, 220–560 px splitter drag, persisted), but Tauri's DockLayout
-  presets/panel rearrangement and the player/playlist splitter are not (GPUI
-  keeps the player above the playlist). Thumbnail scale resizes tiles/cards
+- Layout: the six built-in DockLayout presets and `기본값으로 초기화` work in
+  the Player view from `PlayerState.layout` (persisted), and the library
+  sidebar width (310 px default, 220–560 px, splitter drag on either side,
+  persisted in `libraryWidth` + the layout tree) is ported; the layout popover
+  is anchored under the titlebar instead of at the pointer, double-click
+  splitter reset and custom row-splitter editing (only the library splitter is
+  draggable; Tauri locks the player/playlist split too) are not implemented,
+  and Theme Gallery / Plugin Market / Skin Maker keep the fixed sidebar +
+  content split. Thumbnail scale resizes tiles/cards
   but does not change the sidebar width. Filtered
   native dialogs cover theme JSON, skin images and M3U files; folder pickers
   still use GPUI's generic platform dialog and validation still happens after

@@ -16,8 +16,9 @@ use std::time::{Duration, Instant};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use app_core::{
-    AppCore, AppearanceScope, AppearanceSettings, LibraryView, PlaybackStatus, PlayerState,
-    PlaylistView, PluginInfo, RepeatMode, ReplayGainMode, SortKey, Track, read_cover_thumb_bytes,
+    AppCore, AppearanceScope, AppearanceSettings, LAYOUT_VERSION, LayoutConfig, LayoutDirection,
+    LayoutNode, LayoutSize, LibraryView, PanelId, PlaybackStatus, PlayerState, PlaylistView,
+    PluginInfo, RepeatMode, ReplayGainMode, SortKey, Track, read_cover_thumb_bytes,
 };
 use gpui_kit::assets::{AllAssets, IconName};
 use gpui_kit::component::button::*;
@@ -468,6 +469,10 @@ struct SidebarResize {
     start_x: f32,
     start_width: f32,
     width: f32,
+    /// +1 when the splitter is on the sidebar's right edge (library on the
+    /// left), -1 when the sidebar is on the right and the splitter is on its
+    /// left edge.
+    sign: f32,
 }
 
 /// Right-click AIMP VU skin picker anchored at the click position.
@@ -609,6 +614,8 @@ pub struct MomsoryApp {
     vu_menu: Option<VuMenuState>,
     /// Library sidebar splitter drag; on release persists `library_width`.
     sidebar_resize: Option<SidebarResize>,
+    /// Popover opened by the `ui.openLayout` skin action.
+    layout_menu_open: bool,
     knob_wheel_accum: f32,
     vu_shown: [f32; 2],
     vu_peak: [f32; 2],
@@ -684,6 +691,8 @@ impl MomsoryApp {
         instance_guard: SingleInstanceGuard,
     ) -> Self {
         let state = core.state();
+        let initial_library_hidden = state.library_hidden;
+        let initial_playlist_hidden = state.playlist_hidden;
         core.set_spectrum_active(true);
         let flags = Arc::new(UiShellFlags {
             hwnd: AtomicIsize::new(0),
@@ -1192,8 +1201,8 @@ impl MomsoryApp {
             default_dir,
             appearance_color_inputs,
             options_color_error: None,
-            library_hidden: false,
-            playlist_hidden: false,
+            library_hidden: initial_library_hidden,
+            playlist_hidden: initial_playlist_hidden,
             queue_menu_open: false,
             m3u_input,
             queue_query: String::new(),
@@ -1220,6 +1229,7 @@ impl MomsoryApp {
             vu_analog_failed_id: None,
             vu_menu: None,
             sidebar_resize: None,
+            layout_menu_open: false,
             knob_wheel_accum: 0.0,
             vu_shown: [0.0; 2],
             vu_peak: [0.0; 2],
@@ -9332,16 +9342,35 @@ impl MomsoryApp {
             }
             "player.toggleMute" => self.toggle_mute(window, cx),
             "ui.toggleLibrary" => {
-                self.library_hidden = !self.library_hidden;
+                let hidden = !self.library_hidden;
+                match self.core.set_library_hidden(hidden) {
+                    Ok(()) => {
+                        self.state = self.core.state();
+                        self.library_hidden = self.state.layout.panel_hidden(PanelId::Library);
+                        self.playlist_hidden = self.state.layout.panel_hidden(PanelId::Playlist);
+                        self.sidebar_resize = None;
+                    }
+                    Err(error) => self.notice = Some(error),
+                }
                 cx.notify();
             }
             "ui.togglePlaylist" => {
-                self.playlist_hidden = !self.playlist_hidden;
+                let hidden = !self.playlist_hidden;
+                match self.core.set_playlist_hidden(hidden) {
+                    Ok(()) => {
+                        self.state = self.core.state();
+                        self.library_hidden = self.state.layout.panel_hidden(PanelId::Library);
+                        self.playlist_hidden = self.state.layout.panel_hidden(PanelId::Playlist);
+                    }
+                    Err(error) => self.notice = Some(error),
+                }
                 cx.notify();
             }
             "ui.openOptions" => self.open_options(window, cx),
             "ui.openLayout" => {
-                self.notice = Some("화면 레이아웃 메뉴는 다음 단계입니다".to_string());
+                self.layout_menu_open = !self.layout_menu_open;
+                self.vu_menu = None;
+                self.track_menu = None;
                 cx.notify();
             }
             "window.minimize" => window.minimize_window(),
@@ -10442,7 +10471,13 @@ impl Render for MomsoryApp {
             MarketView::Plugins => self.render_plugins(cx).into_any_element(),
             MarketView::Editor => self.render_editor(window, cx).into_any_element(),
         };
-        let sidebar = if self.library_hidden || self.view == MarketView::Editor {
+        // The Player view renders its own layout tree (library / player /
+        // playlist in any preset arrangement); other views keep the single
+        // sidebar + content split.
+        let sidebar = if self.view == MarketView::Player
+            || self.library_hidden
+            || self.view == MarketView::Editor
+        {
             None
         } else {
             Some(self.render_sidebar(cx).into_any_element())
@@ -10614,6 +10649,9 @@ impl Render for MomsoryApp {
             .when(self.vu_menu.is_some() && self.vu_analog.is_some(), |el| {
                 el.child(self.render_vu_menu(window, cx))
             })
+            .when(self.layout_menu_open, |el| {
+                el.child(self.render_layout_menu(window, cx))
+            })
             .when(self.pending_delete.is_some(), |el| {
                 el.child(self.render_confirm_delete(cx))
             })
@@ -10621,6 +10659,12 @@ impl Render for MomsoryApp {
 }
 
 impl MomsoryApp {
+    /// True when the Player layout puts the library sidebar to the right of
+    /// the player/playlist column (splitter on the sidebar's left edge).
+    fn library_on_right(&self) -> bool {
+        self.view == MarketView::Player && layout_library_on_right(&self.state.layout.root)
+    }
+
     /// Current library sidebar width in px: 0 while hidden or in Skin Maker,
     /// otherwise `AppCore::library_width` (default 310, persisted, clamped
     /// 220..560) or the live width of an in-progress splitter drag.
@@ -10635,15 +10679,43 @@ impl MomsoryApp {
             .clamp(app_core::MIN_LIBRARY_WIDTH, app_core::MAX_LIBRARY_WIDTH)
     }
 
+    /// Horizontal room available to the player skin/card for the current
+    /// layout: full width when the layout puts the player in the root column
+    /// (`player-top*` / `player-bottom*`) or the library is hidden, otherwise
+    /// the window minus the sidebar and the 14 px stage padding on both sides.
+    fn player_stage_width(&self, viewport_width: f32) -> f32 {
+        let full_width = layout_player_full_width(&self.state.layout.root) || self.library_hidden;
+        let sidebar = if full_width {
+            0.0
+        } else {
+            self.sidebar_width()
+        };
+        (viewport_width - sidebar - 28.0).max(560.0)
+    }
+
+    /// Width available to the playlist panel (library and playlist always
+    /// share the window width in every preset, either side by side or as a
+    /// column next to the library).
+    fn queue_panel_width(&self, viewport_width: f32) -> f32 {
+        let sidebar = if self.library_hidden {
+            0.0
+        } else {
+            self.sidebar_width()
+        };
+        (viewport_width - sidebar - 28.0).max(560.0)
+    }
+
     fn start_sidebar_resize(&mut self, mouse_x: f32, cx: &mut Context<Self>) {
         let width = self.sidebar_width();
         if width <= 0.0 {
             return;
         }
+        let sign = if self.library_on_right() { -1.0 } else { 1.0 };
         self.sidebar_resize = Some(SidebarResize {
             start_x: mouse_x,
             start_width: width,
             width,
+            sign,
         });
         cx.notify();
     }
@@ -10652,7 +10724,7 @@ impl MomsoryApp {
         let Some(resize) = self.sidebar_resize.as_mut() else {
             return;
         };
-        let width = clamped_sidebar_width(resize.start_width, resize.start_x, mouse_x);
+        let width = clamped_sidebar_width(resize.start_width, resize.start_x, mouse_x, resize.sign);
         if (resize.width - width).abs() > f32::EPSILON {
             resize.width = width;
             cx.notify();
@@ -10757,13 +10829,15 @@ impl MomsoryApp {
             format!("{folder_count}폴더 · {track_count}곡")
         };
 
+        let on_right = self.library_on_right();
         v_flex()
             .relative()
             .w(px(self.sidebar_width()))
             .h_full()
             .flex_none()
             .bg(c(p.panel))
-            .border_r_1()
+            .when(on_right, |el| el.border_l_1())
+            .when(!on_right, |el| el.border_r_1())
             .border_color(c(p.border))
             .child(
                 h_flex()
@@ -10946,7 +11020,8 @@ impl MomsoryApp {
                     .id("sidebar-resize-handle")
                     .absolute()
                     .top(px(0.))
-                    .right(px(-4.))
+                    .when(on_right, |el| el.left(px(-4.)))
+                    .when(!on_right, |el| el.right(px(-4.)))
                     .w(px(8.))
                     .h_full()
                     .occlude()
@@ -12108,68 +12183,374 @@ impl MomsoryApp {
             })
     }
 
-    fn render_player(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + 'static {
-        if self.skin.is_some() {
-            return self.render_skin_player(window, cx).into_any_element();
-        }
+    /// Renders the Player view as the persisted `AppCore` layout tree
+    /// (library / player / playlist panels, split rows/columns, hidden leaves
+    /// skipped). The three panels are composed by `render_layout_node`; the
+    /// library sidebar width and the `ui.openLayout` preset menu stay in sync
+    /// with `PlayerState.layout`.
+    fn render_player(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let viewport_width = window.viewport_size().width.as_f32();
-        let sidebar_width = self.sidebar_width();
-        let stage_width = (viewport_width - sidebar_width - 28.0).max(560.0);
+        let player_width = self.player_stage_width(viewport_width);
+        let queue_width = self.queue_panel_width(viewport_width);
+        self.render_layout_node(&self.state.layout.root, player_width, queue_width, cx)
+    }
+
+    fn layout_node_hidden_for_render(&self, node: &LayoutNode) -> bool {
+        match node {
+            LayoutNode::Panel { panel, hidden } => {
+                *hidden
+                    || match panel {
+                        PanelId::Library => self.library_hidden,
+                        PanelId::Playlist => self.playlist_hidden,
+                        PanelId::Player => false,
+                    }
+            }
+            LayoutNode::Split { children, .. } => {
+                !children.is_empty()
+                    && children
+                        .iter()
+                        .all(|child| self.layout_node_hidden_for_render(child))
+            }
+        }
+    }
+
+    fn render_layout_node(
+        &self,
+        node: &LayoutNode,
+        player_width: f32,
+        queue_width: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match node {
+            LayoutNode::Panel { panel, .. } => match panel {
+                PanelId::Library => {
+                    if self.library_hidden {
+                        div().into_any_element()
+                    } else {
+                        self.render_sidebar(cx).into_any_element()
+                    }
+                }
+                PanelId::Player => self.render_player_panel(player_width, cx),
+                PanelId::Playlist => {
+                    if self.playlist_hidden {
+                        div().into_any_element()
+                    } else {
+                        self.render_playlist_panel(queue_width, cx)
+                    }
+                }
+            },
+            LayoutNode::Split {
+                direction,
+                sizes,
+                children,
+            } => {
+                let visible: Vec<(usize, &LayoutNode)> = children
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, child)| !self.layout_node_hidden_for_render(child))
+                    .collect();
+                if visible.is_empty() {
+                    return div().into_any_element();
+                }
+                let raw: Vec<LayoutSize> = visible
+                    .iter()
+                    .map(|(index, _)| sizes.get(*index).copied().unwrap_or(LayoutSize::Fill))
+                    .collect();
+                let mut effective = raw.clone();
+                if visible.len() == 1 {
+                    effective[0] = LayoutSize::Fill;
+                } else if !raw.iter().any(|size| matches!(size, LayoutSize::Fill)) {
+                    if let Some(last) = effective.last_mut() {
+                        *last = LayoutSize::Fill;
+                    }
+                }
+                // The player/playlist column is locked: the player keeps its
+                // natural height and the playlist takes the remaining space.
+                if *direction == LayoutDirection::Column
+                    && visible.len() == 2
+                    && visible.iter().any(|(_, child)| {
+                        matches!(
+                            child,
+                            LayoutNode::Panel {
+                                panel: PanelId::Player,
+                                ..
+                            }
+                        )
+                    })
+                {
+                    for (slot, (_, child)) in visible.iter().enumerate() {
+                        effective[slot] = if matches!(
+                            child,
+                            LayoutNode::Panel {
+                                panel: PanelId::Player,
+                                ..
+                            }
+                        ) {
+                            LayoutSize::Auto
+                        } else {
+                            LayoutSize::Fill
+                        };
+                    }
+                }
+                let mut container = div().flex().w_full().h_full().min_w(px(0.)).min_h(px(0.));
+                container = match direction {
+                    LayoutDirection::Row => container.flex_row(),
+                    LayoutDirection::Column => container.flex_col().gap(px(12.)),
+                };
+                for (slot, (_, child)) in visible.iter().enumerate() {
+                    let child_el = self.render_layout_node(child, player_width, queue_width, cx);
+                    let size = effective[slot];
+                    let is_library = matches!(
+                        child,
+                        LayoutNode::Panel {
+                            panel: PanelId::Library,
+                            ..
+                        }
+                    );
+                    let slot_el = match direction {
+                        LayoutDirection::Row => {
+                            let wrap = div().h_full().flex().min_w(px(0.));
+                            let wrap = match size {
+                                LayoutSize::Fill => wrap.flex_1(),
+                                LayoutSize::Auto => wrap.flex_none(),
+                                LayoutSize::Px(value) => {
+                                    let width = if is_library {
+                                        self.sidebar_width()
+                                    } else {
+                                        value.max(0.0)
+                                    };
+                                    wrap.w(px(width)).flex_none()
+                                }
+                            };
+                            wrap.child(child_el)
+                        }
+                        LayoutDirection::Column => {
+                            let wrap = div().w_full().min_w(px(0.)).flex().flex_col();
+                            let wrap = match size {
+                                LayoutSize::Fill => wrap.flex_1().min_h(px(0.)),
+                                LayoutSize::Auto => wrap.flex_none(),
+                                LayoutSize::Px(value) => wrap.h(px(value.max(0.))).flex_none(),
+                            };
+                            wrap.child(child_el)
+                        }
+                    };
+                    container = container.child(slot_el.into_any_element());
+                }
+                container.into_any_element()
+            }
+        }
+    }
+
+    /// Player panel content (skin stage or card + EQ) with the 14 px top/side
+    /// padding shared by every preset; the playlist column gap provides the
+    /// space below it.
+    fn render_player_panel(&self, stage_width: f32, cx: &mut Context<Self>) -> AnyElement {
+        let player: AnyElement = if self.skin.is_some() {
+            self.render_skin_stage(stage_width, cx)
+        } else {
+            self.player_card(cx).into_any_element()
+        };
         v_flex()
-            .flex_1()
-            .min_w(px(0.))
-            .h_full()
+            .w_full()
+            .flex_none()
             .gap(px(12.))
-            .p(px(14.))
-            .child(self.player_card(cx))
+            .px(px(14.))
+            .pt(px(14.))
+            .child(player)
             .when(self.eq_open, |el| el.child(self.eq_panel(cx)))
-            .when(!self.playlist_hidden, |el| {
-                el.child(self.queue_panel(stage_width, cx))
-            })
             .into_any_element()
     }
 
     /// Renders the active declarative skin (`Modern` template, `Odyssey`, or a
     /// user skin) through `SkinRenderer`-equivalent GPUI painting, resized to
     /// the available player stage width with the skin's anchor layout.
-    fn render_skin_player(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + 'static {
+    fn render_skin_stage(&self, stage_width: f32, cx: &mut Context<Self>) -> AnyElement {
         let Some(loaded) = self.skin.as_ref() else {
             return div().into_any_element();
         };
         let mut skin = loaded.bundle.skin.clone();
-        let viewport_width = window.viewport_size().width.as_f32();
-        let sidebar_width = self.sidebar_width();
-        let stage_width = (viewport_width - sidebar_width - 28.0).max(560.0);
         let skin_height = skin.size.height;
         skin_core::layout::resize_skin(&mut skin, stage_width, skin_height);
         let elements = self.skin_elements(&skin.elements, &skin, cx);
-        v_flex()
-            .flex_1()
-            .min_w(px(0.))
+        div()
+            .relative()
+            .w(px(stage_width))
+            .h(px(skin_height))
+            .flex_none()
+            .overflow_hidden()
+            .children(elements)
+            .into_any_element()
+    }
+
+    fn render_playlist_panel(&self, queue_width: f32, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .w_full()
             .h_full()
-            .gap(px(12.))
-            .p(px(14.))
-            .child(
+            .min_h(px(0.))
+            .px(px(14.))
+            .pb(px(14.))
+            .flex()
+            .flex_col()
+            .child(self.queue_panel(queue_width, cx))
+            .into_any_element()
+    }
+
+    fn apply_layout_preset(&mut self, preset: &str, cx: &mut Context<Self>) {
+        let layout = layout_for_preset(preset, &self.state.layout);
+        let label = layout_preset_label(&layout.preset);
+        match self.core.set_layout(layout) {
+            Ok(()) => {
+                self.state = self.core.state();
+                self.library_hidden = self.state.layout.panel_hidden(PanelId::Library);
+                self.playlist_hidden = self.state.layout.panel_hidden(PanelId::Playlist);
+                self.layout_menu_open = false;
+                self.sidebar_resize = None;
+                self.notice = Some(format!("화면 레이아웃: {label}"));
+            }
+            Err(error) => {
+                self.notice = Some(format!("화면 레이아웃 변경 실패: {error}"));
+            }
+        }
+        cx.notify();
+    }
+
+    fn reset_layout_preset(&mut self, cx: &mut Context<Self>) {
+        let layout = LayoutConfig::default_layout(app_core::DEFAULT_LIBRARY_WIDTH, false, false);
+        match self.core.set_layout(layout) {
+            Ok(()) => {
+                self.state = self.core.state();
+                self.library_hidden = false;
+                self.playlist_hidden = false;
+                self.layout_menu_open = false;
+                self.sidebar_resize = None;
+                self.notice = Some("화면 레이아웃 초기화".to_string());
+            }
+            Err(error) => {
+                self.notice = Some(format!("화면 레이아웃 초기화 실패: {error}"));
+            }
+        }
+        cx.notify();
+    }
+
+    /// `ui.openLayout` popover: preset rows (same labels/descriptions as the
+    /// Tauri `LayoutMenu`) + default reset, anchored below the titlebar on the
+    /// right.
+    fn render_layout_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = *self.palette();
+        let viewport = window.viewport_size();
+        let current_preset = self.state.layout.preset.clone();
+        let menu_height = 46.0 + LAYOUT_PRESET_INFO.len() as f32 * 48.0 + 46.0 + 12.0;
+        let (mx, my) = clamp_menu_position(
+            viewport.width.as_f32() - 284.0,
+            44.0,
+            268.0,
+            menu_height,
+            viewport.width.as_f32(),
+            viewport.height.as_f32(),
+        );
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for (id, label, desc) in LAYOUT_PRESET_INFO {
+            let active = current_preset == id;
+            let id_owned = id.to_string();
+            rows.push(
                 div()
-                    .relative()
-                    .w(px(stage_width))
-                    .h(px(skin_height))
-                    .flex_none()
-                    .overflow_hidden()
-                    .children(elements),
+                    .id(SharedString::from(format!("layout-preset-{id}")))
+                    .w_full()
+                    .px(px(8.))
+                    .py(px(6.))
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(if active {
+                        c(p.accent)
+                    } else {
+                        c(p.border_soft)
+                    })
+                    .when(active, |el| el.bg(c(p.accent).opacity(0.14)))
+                    .hover(|style| style.bg(c(p.panel_alt)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        this.apply_layout_preset(&id_owned, cx);
+                    }))
+                    .child(
+                        v_flex()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(if active { c(p.accent) } else { c(p.text) })
+                                    .child(label),
+                            )
+                            .child(div().text_size(px(9.5)).text_color(c(p.muted)).child(desc)),
+                    )
+                    .into_any_element(),
+            );
+        }
+        v_flex()
+            .id("layout-menu")
+            .absolute()
+            .left(px(mx))
+            .top(px(my))
+            .w(px(268.))
+            .p(px(10.))
+            .gap(px(6.))
+            .rounded(px(12.))
+            .bg(c(p.panel))
+            .border_1()
+            .border_color(c(p.border))
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _window, cx| {
+                if this.layout_menu_open {
+                    this.layout_menu_open = false;
+                    cx.notify();
+                }
+            }))
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(4.))
+                    .pb(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(c(p.text))
+                            .child("화면 레이아웃"),
+                    )
+                    .child(
+                        div()
+                            .font_family(p.font_mono)
+                            .text_size(px(9.5))
+                            .text_color(c(p.dim))
+                            .child(layout_preset_label(&current_preset)),
+                    ),
             )
-            .when(self.eq_open, |el| el.child(self.eq_panel(cx)))
-            .when(!self.playlist_hidden, |el| {
-                el.child(self.queue_panel(stage_width, cx))
-            })
+            .children(rows)
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .pt(px(6.))
+                    .border_t_1()
+                    .border_color(c(p.border_soft))
+                    .child(
+                        Button::new("layout-reset")
+                            .compact()
+                            .secondary()
+                            .label("기본값으로 초기화")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                this.reset_layout_preset(cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .font_family(p.font_mono)
+                            .text_size(px(8.5))
+                            .text_color(c(p.dim))
+                            .child("너비는 사이드바 경계 드래그"),
+                    ),
+            )
             .into_any_element()
     }
 
@@ -18172,10 +18553,295 @@ fn custom_track_color_luminance(hex: &str) -> Option<f32> {
     Some(relative_luminance(value))
 }
 
-/// Splitter preview width: drag delta from the starting width, rounded to
-/// whole pixels and clamped to `AppCore`'s 220..560 library range.
-fn clamped_sidebar_width(start_width: f32, start_x: f32, mouse_x: f32) -> f32 {
-    (start_width + (mouse_x - start_x))
+/// Built-in panel layout presets (same ids/labels/descriptions as the Tauri
+/// `LayoutMenu` / `LAYOUT_PRESETS`).
+const LAYOUT_PRESET_INFO: [(&str, &str, &str); 6] = [
+    (
+        "default",
+        "기본",
+        "라이브러리 왼쪽 · 플레이어 위 / 재생목록 아래",
+    ),
+    (
+        "player-top",
+        "플레이어 상단",
+        "플레이어 전체 너비 · 아래 [라이브러리][재생목록]",
+    ),
+    (
+        "player-top-library-right",
+        "플레이어 상단 · 라이브러리 우측",
+        "플레이어 전체 너비 · 아래 [재생목록][라이브러리 우측]",
+    ),
+    (
+        "player-bottom",
+        "플레이어 하단",
+        "아래 플레이어 전체 너비 · 위 [라이브러리][재생목록]",
+    ),
+    (
+        "player-bottom-library-right",
+        "플레이어 하단 · 라이브러리 우측",
+        "아래 플레이어 전체 너비 · 위 [재생목록][라이브러리 우측]",
+    ),
+    (
+        "library-right",
+        "라이브러리 오른쪽",
+        "플레이어·재생목록 왼쪽 · 라이브러리 오른쪽",
+    ),
+];
+
+fn layout_preset_label(preset: &str) -> &'static str {
+    LAYOUT_PRESET_INFO
+        .iter()
+        .find(|(id, _, _)| *id == preset)
+        .map(|(_, label, _)| *label)
+        .unwrap_or("사용자 지정")
+}
+
+fn layout_panel(panel: PanelId, hidden: bool) -> LayoutNode {
+    LayoutNode::Panel { panel, hidden }
+}
+
+fn layout_split(
+    direction: LayoutDirection,
+    sizes: Vec<LayoutSize>,
+    children: Vec<LayoutNode>,
+) -> LayoutNode {
+    LayoutNode::Split {
+        direction,
+        sizes,
+        children,
+    }
+}
+
+fn layout_tree_panel_hidden(node: &LayoutNode, panel: PanelId) -> bool {
+    match node {
+        LayoutNode::Panel {
+            panel: current,
+            hidden,
+        } => *current == panel && *hidden,
+        LayoutNode::Split { children, .. } => children
+            .iter()
+            .any(|child| layout_tree_panel_hidden(child, panel)),
+    }
+}
+
+fn layout_tree_contains_panel(node: &LayoutNode, panel: PanelId) -> bool {
+    match node {
+        LayoutNode::Panel { panel: current, .. } => *current == panel,
+        LayoutNode::Split { children, .. } => children
+            .iter()
+            .any(|child| layout_tree_contains_panel(child, panel)),
+    }
+}
+
+fn layout_tree_panel_size(node: &LayoutNode, panel: PanelId) -> Option<LayoutSize> {
+    match node {
+        LayoutNode::Panel { .. } => None,
+        LayoutNode::Split {
+            sizes, children, ..
+        } => {
+            for (index, child) in children.iter().enumerate() {
+                match child {
+                    LayoutNode::Panel { panel: current, .. } if *current == panel => {
+                        return sizes.get(index).copied();
+                    }
+                    LayoutNode::Panel { .. } => {}
+                    LayoutNode::Split { .. } => {
+                        if let Some(size) = layout_tree_panel_size(child, panel) {
+                            return Some(size);
+                        }
+                    }
+                }
+            }
+            None
+        }
+    }
+}
+
+/// Port of the web `layoutForPreset`: moves the three panels into the preset
+/// arrangement while keeping the current hidden flags and library width.
+/// Unknown preset ids fall back to the default arrangement.
+fn layout_for_preset(preset: &str, current: &LayoutConfig) -> LayoutConfig {
+    let library_hidden = layout_tree_panel_hidden(&current.root, PanelId::Library);
+    let player_hidden = layout_tree_panel_hidden(&current.root, PanelId::Player);
+    let playlist_hidden = layout_tree_panel_hidden(&current.root, PanelId::Playlist);
+    let library_size = match layout_tree_panel_size(&current.root, PanelId::Library) {
+        Some(LayoutSize::Px(px)) if px.is_finite() => {
+            LayoutSize::Px(px.clamp(app_core::MIN_LIBRARY_WIDTH, app_core::MAX_LIBRARY_WIDTH))
+        }
+        _ => LayoutSize::Px(app_core::DEFAULT_LIBRARY_WIDTH),
+    };
+    let player_size = LayoutSize::Auto;
+    let panes = || {
+        (
+            layout_panel(PanelId::Player, player_hidden),
+            layout_panel(PanelId::Library, library_hidden),
+            layout_panel(PanelId::Playlist, playlist_hidden),
+        )
+    };
+    let (preset_id, root) = match preset {
+        "player-top" => {
+            let (player, library, playlist) = panes();
+            (
+                "player-top",
+                layout_split(
+                    LayoutDirection::Column,
+                    vec![player_size, LayoutSize::Fill],
+                    vec![
+                        player,
+                        layout_split(
+                            LayoutDirection::Row,
+                            vec![library_size, LayoutSize::Fill],
+                            vec![library, playlist],
+                        ),
+                    ],
+                ),
+            )
+        }
+        "player-top-library-right" => {
+            let (player, library, playlist) = panes();
+            (
+                "player-top-library-right",
+                layout_split(
+                    LayoutDirection::Column,
+                    vec![player_size, LayoutSize::Fill],
+                    vec![
+                        player,
+                        layout_split(
+                            LayoutDirection::Row,
+                            vec![LayoutSize::Fill, library_size],
+                            vec![playlist, library],
+                        ),
+                    ],
+                ),
+            )
+        }
+        "player-bottom" => {
+            let (player, library, playlist) = panes();
+            (
+                "player-bottom",
+                layout_split(
+                    LayoutDirection::Column,
+                    vec![LayoutSize::Fill, player_size],
+                    vec![
+                        layout_split(
+                            LayoutDirection::Row,
+                            vec![library_size, LayoutSize::Fill],
+                            vec![library, playlist],
+                        ),
+                        player,
+                    ],
+                ),
+            )
+        }
+        "player-bottom-library-right" => {
+            let (player, library, playlist) = panes();
+            (
+                "player-bottom-library-right",
+                layout_split(
+                    LayoutDirection::Column,
+                    vec![LayoutSize::Fill, player_size],
+                    vec![
+                        layout_split(
+                            LayoutDirection::Row,
+                            vec![LayoutSize::Fill, library_size],
+                            vec![playlist, library],
+                        ),
+                        player,
+                    ],
+                ),
+            )
+        }
+        "library-right" => {
+            let (player, library, playlist) = panes();
+            (
+                "library-right",
+                layout_split(
+                    LayoutDirection::Row,
+                    vec![LayoutSize::Fill, library_size],
+                    vec![
+                        layout_split(
+                            LayoutDirection::Column,
+                            vec![player_size, LayoutSize::Fill],
+                            vec![player, playlist],
+                        ),
+                        library,
+                    ],
+                ),
+            )
+        }
+        _ => {
+            let (player, library, playlist) = panes();
+            (
+                "default",
+                layout_split(
+                    LayoutDirection::Row,
+                    vec![library_size, LayoutSize::Fill],
+                    vec![
+                        library,
+                        layout_split(
+                            LayoutDirection::Column,
+                            vec![player_size, LayoutSize::Fill],
+                            vec![player, playlist],
+                        ),
+                    ],
+                ),
+            )
+        }
+    };
+    LayoutConfig {
+        version: LAYOUT_VERSION,
+        preset: preset_id.to_string(),
+        root,
+    }
+}
+
+/// True when the layout gives the player panel the full window width (the
+/// `player-top*` / `player-bottom*` presets put the player directly in the
+/// root column, so the library does not sit beside it).
+fn layout_player_full_width(node: &LayoutNode) -> bool {
+    match node {
+        LayoutNode::Panel {
+            panel: PanelId::Player,
+            ..
+        } => true,
+        LayoutNode::Split {
+            direction: LayoutDirection::Column,
+            children,
+            ..
+        } => children.iter().any(layout_player_full_width),
+        _ => false,
+    }
+}
+
+/// True when the library panel sits to the right of another visible panel in
+/// its row (so the splitter is on its left edge and drags invert).
+fn layout_library_on_right(node: &LayoutNode) -> bool {
+    fn visit(node: &LayoutNode) -> Option<bool> {
+        match node {
+            LayoutNode::Panel { panel, .. } => (*panel == PanelId::Library).then_some(false),
+            LayoutNode::Split {
+                direction,
+                children,
+                ..
+            } => {
+                let index = children
+                    .iter()
+                    .position(|child| layout_tree_contains_panel(child, PanelId::Library))?;
+                if *direction == LayoutDirection::Row && index > 0 {
+                    return Some(true);
+                }
+                visit(&children[index])
+            }
+        }
+    }
+    visit(node).unwrap_or(false)
+}
+
+/// Splitter preview width: drag delta from the starting width (multiplied by
+/// `sign`, -1 when the sidebar is on the right), rounded to whole pixels and
+/// clamped to `AppCore`'s 220..560 library range.
+fn clamped_sidebar_width(start_width: f32, start_x: f32, mouse_x: f32, sign: f32) -> f32 {
+    (start_width + sign * (mouse_x - start_x))
         .round()
         .clamp(app_core::MIN_LIBRARY_WIDTH, app_core::MAX_LIBRARY_WIDTH)
 }
@@ -19022,7 +19688,8 @@ mod tests {
         element_ancestor_ids, element_color_slot_value, element_color_slots, element_type_name,
         eq_preset_for, explorer_select_arg, find_element, find_element_mut,
         flatten_editor_elements, format_appearance_size, format_control_tooltip, format_gain,
-        format_param_value, group_reorder_swaps, move_element_in_z, next_color_token_name,
+        format_param_value, group_reorder_swaps, layout_for_preset, layout_library_on_right,
+        layout_player_full_width, layout_preset_label, move_element_in_z, next_color_token_name,
         normalize_element_color, normalize_hex_input, parse_css_color, remove_element,
         rename_color_token_refs, rename_element, rename_resource_refs, reorder_folder_order,
         reorder_path_order, replacement_asset_src, resource_key_slug, resource_usage_count,
@@ -20321,13 +20988,136 @@ mod tests {
     #[test]
     fn sidebar_splitter_width_rounds_and_clamps_to_library_range() {
         assert_eq!(
-            clamped_sidebar_width(app_core::DEFAULT_LIBRARY_WIDTH, 300.0, 300.0),
+            clamped_sidebar_width(app_core::DEFAULT_LIBRARY_WIDTH, 300.0, 300.0, 1.0),
             310.0
         );
-        assert_eq!(clamped_sidebar_width(310.0, 300.0, 360.0), 370.0);
-        assert_eq!(clamped_sidebar_width(310.0, 300.0, 290.0), 300.0);
-        assert_eq!(clamped_sidebar_width(310.0, 300.0, 100.0), 220.0);
-        assert_eq!(clamped_sidebar_width(310.0, 300.0, 900.0), 560.0);
-        assert_eq!(clamped_sidebar_width(310.0, 300.0, 300.6), 311.0);
+        assert_eq!(clamped_sidebar_width(310.0, 300.0, 360.0, 1.0), 370.0);
+        assert_eq!(clamped_sidebar_width(310.0, 300.0, 290.0, 1.0), 300.0);
+        assert_eq!(clamped_sidebar_width(310.0, 300.0, 100.0, 1.0), 220.0);
+        assert_eq!(clamped_sidebar_width(310.0, 300.0, 900.0, 1.0), 560.0);
+        assert_eq!(clamped_sidebar_width(310.0, 300.0, 300.6, 1.0), 311.0);
+        // Library on the right: dragging the left-edge splitter left widens it.
+        assert_eq!(clamped_sidebar_width(310.0, 900.0, 840.0, -1.0), 370.0);
+        assert_eq!(clamped_sidebar_width(310.0, 900.0, 990.0, -1.0), 220.0);
+    }
+
+    #[test]
+    fn layout_presets_port_the_web_arrangements_and_preserve_sizes_and_hidden_flags() {
+        use app_core::{LayoutConfig, LayoutDirection, LayoutNode, LayoutSize, PanelId};
+        let current = LayoutConfig::default_layout(432.0, true, true);
+        fn collect_panels(node: &LayoutNode, out: &mut Vec<PanelId>) {
+            match node {
+                LayoutNode::Panel { panel, .. } => out.push(*panel),
+                LayoutNode::Split { children, .. } => {
+                    for child in children {
+                        collect_panels(child, out);
+                    }
+                }
+            }
+        }
+        let presets = [
+            "default",
+            "player-top",
+            "player-top-library-right",
+            "player-bottom",
+            "player-bottom-library-right",
+            "library-right",
+        ];
+        for preset in presets {
+            let layout = layout_for_preset(preset, &current);
+            assert_eq!(layout.preset, preset);
+            assert_eq!(layout.version, app_core::LAYOUT_VERSION);
+            assert!(layout.clone().normalized().is_ok(), "{preset}");
+            // Hidden flags and the tuned library width survive preset switches.
+            assert!(layout.panel_hidden(PanelId::Library), "{preset}");
+            assert!(layout.panel_hidden(PanelId::Playlist), "{preset}");
+            assert_eq!(layout.library_width(), Some(432.0), "{preset}");
+            let mut order = Vec::new();
+            collect_panels(&layout.root, &mut order);
+            assert_eq!(order.len(), 3, "{preset}: {order:?}");
+        }
+        // Unknown ids fall back to the default arrangement.
+        let fallback = layout_for_preset("nope", &current);
+        assert_eq!(fallback.preset, "default");
+
+        // Default: library left, player above playlist on the right.
+        let default = layout_for_preset("default", &current);
+        assert!(!layout_player_full_width(&default.root));
+        assert!(!layout_library_on_right(&default.root));
+        match &default.root {
+            LayoutNode::Split {
+                direction: LayoutDirection::Row,
+                children,
+                ..
+            } => {
+                assert!(matches!(
+                    children[0],
+                    LayoutNode::Panel {
+                        panel: PanelId::Library,
+                        ..
+                    }
+                ));
+                match &children[1] {
+                    LayoutNode::Split {
+                        direction: LayoutDirection::Column,
+                        sizes,
+                        children,
+                    } => {
+                        assert_eq!(sizes, &[LayoutSize::Auto, LayoutSize::Fill]);
+                        assert!(matches!(
+                            children[0],
+                            LayoutNode::Panel {
+                                panel: PanelId::Player,
+                                ..
+                            }
+                        ));
+                        assert!(matches!(
+                            children[1],
+                            LayoutNode::Panel {
+                                panel: PanelId::Playlist,
+                                ..
+                            }
+                        ));
+                    }
+                    other => panic!("unexpected default right side: {other:?}"),
+                }
+            }
+            other => panic!("unexpected default root: {other:?}"),
+        }
+
+        // player-top: full-width player above [library][playlist].
+        let player_top = layout_for_preset("player-top", &current);
+        assert!(layout_player_full_width(&player_top.root));
+        assert!(!layout_library_on_right(&player_top.root));
+        // player-top-library-right: playlist left, library right in the bottom row.
+        let player_top_right = layout_for_preset("player-top-library-right", &current);
+        assert!(layout_player_full_width(&player_top_right.root));
+        assert!(layout_library_on_right(&player_top_right.root));
+        // player-bottom variants put the full-width player below the row.
+        let player_bottom = layout_for_preset("player-bottom", &current);
+        assert!(layout_player_full_width(&player_bottom.root));
+        assert!(!layout_library_on_right(&player_bottom.root));
+        assert!(layout_library_on_right(
+            &layout_for_preset("player-bottom-library-right", &current).root
+        ));
+        // library-right: [player/playlist column][library].
+        let library_right = layout_for_preset("library-right", &current);
+        assert!(!layout_player_full_width(&library_right.root));
+        assert!(layout_library_on_right(&library_right.root));
+        match &library_right.root {
+            LayoutNode::Split { children, .. } => {
+                assert!(matches!(
+                    children[1],
+                    LayoutNode::Panel {
+                        panel: PanelId::Library,
+                        ..
+                    }
+                ));
+            }
+            other => panic!("unexpected library-right root: {other:?}"),
+        }
+        // Labels match the web menu; unknown/custom shows 사용자 지정.
+        assert_eq!(layout_preset_label("library-right"), "라이브러리 오른쪽");
+        assert_eq!(layout_preset_label("custom"), "사용자 지정");
     }
 }
