@@ -3,8 +3,8 @@
 //! Mirrors the remote theme gallery (`remote_themes.rs`) for plugins:
 //!
 //! * Index URL: `MOMSORY_GPUI_PLUGIN_INDEX` (full URL of an `index.json`),
-//!   falling back to [`DEFAULT_PLUGIN_INDEX_URL`] (planned GitHub Pages host of
-//!   the `momsory-plugins` repository, not published yet).
+//!   falling back to [`DEFAULT_PLUGIN_INDEX_URL`] (the GitHub Pages host of
+//!   the `momsory-plugins` repository).
 //! * Index fetch: WinHTTP GET with the last good index cached at
 //!   `<config>/plugin-gallery/index.json` keyed by URL (offline fallback).
 //! * Package download: the entry's `file` (resolved relative to the index URL
@@ -111,7 +111,7 @@ pub const REQUIRE_SIGNATURE_ENV: &str = "MOMSORY_GPUI_PLUGIN_REQUIRE_SIGNATURE";
 /// `1|true|yes|on` → the signature's trusted comment must carry a `version:`
 /// field matching the index `version`.
 pub const REQUIRE_SIGNED_VERSION_ENV: &str = "MOMSORY_GPUI_PLUGIN_REQUIRE_SIGNED_VERSION";
-/// Placeholder GitHub Pages URL of the planned `momsory-plugins` repository.
+/// Default GitHub Pages index of the `momsory-plugins` repository.
 pub const DEFAULT_PLUGIN_INDEX_URL: &str = "https://zagk.github.io/momsory-plugins/index.json";
 /// Reject indexes larger than this (256 KiB).
 pub const MAX_INDEX_BYTES: usize = 256 * 1024;

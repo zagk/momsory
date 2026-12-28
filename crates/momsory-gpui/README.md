@@ -671,12 +671,16 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     **native visualizer plugin host** (below). The former mock
     community-market cards are replaced by the **remote plugin market**
     section at the top of the page (below)
-  - **Remote plugin market (prototype, `src/remote_plugins.rs` +
-    `AppCore::install_user_plugin`/`remove_user_plugin`)**: the Plugin Market
-    scroll area starts with a `원격 플러그인 마켓` section. The index URL comes
-    from `MOMSORY_GPUI_PLUGIN_INDEX` (full URL of `index.json`, e.g.
-    `http://127.0.0.1:8770/index.json`) or the placeholder
-    `https://zagk.github.io/momsory-plugins/index.json`. `원격 새로고침`
+  - **Remote plugin market (published GitHub Pages index,
+    `src/remote_plugins.rs` + `AppCore::install_user_plugin`/
+    `remove_user_plugin`)**: the Plugin Market scroll area starts with a
+    `원격 플러그인 마켓` section. The index URL comes from
+    `MOMSORY_GPUI_PLUGIN_INDEX` (full URL of `index.json`, e.g.
+    `http://127.0.0.1:8770/index.json`, for local testing) or the published
+    `https://zagk.github.io/momsory-plugins/index.json` (repo
+    `zagk/momsory-plugins`; `coral-rings` and `sunset-bars` visualizers,
+    SHA-256 + minisign `signature` + root-signed publisher delegation).
+    `원격 새로고침`
     fetches the index asynchronously with WinHTTP (256 KiB cap), validates it
     (version 1, plugin kebab ids, no built-in id collisions, no duplicates,
     version token, kind in `dsp`/`visualizer`/`action`/`vumeter`, permission
@@ -1174,10 +1178,12 @@ cover-heavy libraries.
   binding is implemented, but `MOMSORY_UPDATER_REQUIRE_SIGNED_VERSION`
   defaults to off for older signatures. SMTC hardware-key handling is
   exercised by the OS only (see the SMTC section)
-- GitHub Pages remote theme gallery: the **prototype is implemented** (below),
-  but the `momsory-themes` repository / GitHub Pages `index.json` is not
-  published yet, so the default URL is a placeholder and the gallery is tested
-  against a local HTTP server via `MOMSORY_GPUI_THEME_INDEX`. The remote
+- GitHub Pages remote theme gallery: **published** at
+  `https://zagk.github.io/momsory-themes/index.json` (repo
+  `zagk/momsory-themes`: 5 themes `aurora-dusk`, `paper-day`, `rose-quartz`,
+  `nord-frost`, `abel-editorial` — the last bundles Abel WOFF2 — with
+  `preview` colors and SHA-256, plus a static gallery page); local tests use
+  `MOMSORY_GPUI_THEME_INDEX`. The remote
   section has client-side search, mode chips, 정렬 (기본/이름/작성자) and
   "더 보기" paging (no server-side query or download counts; sorting is
   client-side only), only one index/theme request
@@ -1200,8 +1206,11 @@ cover-heavy libraries.
   process-wide (fonts of a deleted theme stay registered until restart), and
   remote `preview` colors do not show fonts.
   Per-element font-size mixing is not implemented
-- Remote plugin market extras: the `momsory-plugins` GitHub Pages index is not
-  hosted yet (default URL is a placeholder; tested against a local server via
+- Remote plugin market extras: **published** at
+  `https://zagk.github.io/momsory-plugins/index.json` (repo
+  `zagk/momsory-plugins`: `coral-rings` and `sunset-bars` visualizer ZIPs with
+  SHA-256 and minisign signatures by the delegated publisher key `zagk`, plus
+  the root-signed `delegations` record; local tests use
   `MOMSORY_GPUI_PLUGIN_INDEX`); minisign signatures are verified when an
   entry lists `signature` (or when the strict env flags are set); key
   rotation (several trusted keys in `MOMSORY_GPUI_PLUGIN_PUBKEY`) and
@@ -1338,11 +1347,11 @@ Minimal user theme (`<config dir>/themes/sunrise-clay.json` — works as-is):
   portable theme JSON, `JSON 가져오기` validates pasted JSON (Momsory theme,
   VS Code color theme or Windows Terminal scheme — external ones are converted
   to Momsory theme JSON), dedupes the file id and Try-ons the result.
-- **Remote gallery (prototype, `src/remote_themes.rs`)** — *done against a
-  local HTTP server*: the Theme Gallery starts with a `원격 테마 갤러리`
-  section above the local cards. The index URL comes from
+- **Remote gallery (published, `src/remote_themes.rs`)** — *live at the
+  default GitHub Pages URL*: the Theme Gallery starts with a
+  `원격 테마 갤러리` section above the local cards. The index URL comes from
   `MOMSORY_GPUI_THEME_INDEX` (full URL of `index.json`, e.g.
-  `http://127.0.0.1:8765/index.json`) or the placeholder
+  `http://127.0.0.1:8765/index.json`, for local fixtures) or the published
   `https://zagk.github.io/momsory-themes/index.json`. `원격 새로고침` fetches
   the index with WinHTTP (HTTP/HTTPS, system TLS/proxy, 256 KiB cap) on GPUI's
   background executor — the UI stays responsive and shows a spinner /
@@ -1457,11 +1466,11 @@ permissions and screenshots before install.
 
 ## Next milestones
 
-1. Publish the `momsory-themes` (with `preview` colors) and
-   `momsory-plugins` (with `sha256`, minisign `signature` and `delegations`)
-   GitHub Pages indexes and point the gallery/market default URLs at them.
-2. A real NSIS installer E2E run for the updater.
-3. Per-element font-size mixing in the Mix panel, and variable-font axis
+1. A real NSIS installer E2E run for the updater.
+2. Per-element font-size mixing in the Mix panel, and variable-font axis
    selection for bundled theme fonts (font stacks + TTF/OTF/WOFF2/WOFF
    bundles are implemented; variable fonts register at their default
    instance).
+3. Keep the published `momsory-themes` and `momsory-plugins` indexes updated
+   (new themes/plugins are added by PR; signing key for publisher `zagk` stays
+   offline, root key delegates it in the index).

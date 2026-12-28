@@ -1,8 +1,8 @@
 //! Remote theme gallery prototype.
 //!
 //! * Index URL: `MOMSORY_GPUI_THEME_INDEX` (full URL of an `index.json`)
-//!   falling back to [`DEFAULT_THEME_INDEX_URL`] (the planned GitHub Pages
-//!   host of the `momsory-themes` repository, not published yet).
+//!   falling back to [`DEFAULT_THEME_INDEX_URL`] (the GitHub Pages host of
+//!   the `momsory-themes` repository).
 //! * Index fetch: plain HTTP(S) GET through WinHTTP (`http.dll`, system TLS and
 //!   proxy support, no extra TLS crate). The last successfully fetched index
 //!   is cached at `<config>/theme-gallery/index.json` keyed by its URL; when a
@@ -66,7 +66,7 @@ use crate::palette::{is_builtin_theme, validate_theme_file};
 
 /// Environment variable holding the full URL of the gallery index JSON.
 pub const THEME_INDEX_ENV: &str = "MOMSORY_GPUI_THEME_INDEX";
-/// Placeholder GitHub Pages URL of the planned `momsory-themes` repository.
+/// Default GitHub Pages index of the `momsory-themes` repository.
 pub const DEFAULT_THEME_INDEX_URL: &str = "https://zagk.github.io/momsory-themes/index.json";
 /// Reject indexes larger than this (256 KiB).
 pub const MAX_INDEX_BYTES: usize = 256 * 1024;
