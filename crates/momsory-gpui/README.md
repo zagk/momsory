@@ -652,7 +652,19 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `검색·필터와 일치하는 원격 플러그인이 없습니다 (전체 T개).` The same
     search / kind-chip / paging row exists for the remote theme gallery
     (`원격 테마 검색…`, `전체 / dark / light / system`, `filter_remote_themes`).
-    Clicking install downloads the ZIP on the background
+    **Sort** (`remote-plugins-sort` / `remote-themes-sort`): a pill after the
+    chips cycles `기본 → 이름 → 작성자 → 기본` (accent border when not
+    `기본`), resetting paging to one page; `sort_remote_plugins` /
+    `sort_remote_themes` keep the index order for `기본` and otherwise compare
+    name (or author, then name) case-insensitively with id tie-breaks, so
+    sorting composes with the query/chips. Verified with a 3-item fixture
+    (`Zeta Glow`/bob, `alpha dawn`/carol, `Midnight Bloom`/alice): themes in
+    기본 order `Zeta Glow → alpha dawn → Midnight Bloom`, 이름 order
+    `alpha dawn → Midnight Bloom → Zeta Glow`, 작성자 order `Midnight Bloom →
+    Zeta Glow → alpha dawn`; plugins (`Zeta Vis`, `alpha DSP`, `Mid Fx`)
+    기본 `Zeta Vis → alpha DSP → Mid Fx`, 이름 `alpha DSP → Mid Fx → Zeta
+    Vis`, 작성자 `Mid Fx → Zeta Vis → alpha DSP`. Clicking install downloads
+    the ZIP on the background
     executor (`받는 중…`, one install at a time; 8 MiB download cap), verifies
     `sha256` when listed (mismatch → `플러그인 ZIP 해시가 인덱스와 다릅니다…`)
     and the minisign `signature` when listed (base64-wrapped `.sig` over the
@@ -1049,8 +1061,9 @@ cover-heavy libraries.
   but the `momsory-themes` repository / GitHub Pages `index.json` is not
   published yet, so the default URL is a placeholder and the gallery is tested
   against a local HTTP server via `MOMSORY_GPUI_THEME_INDEX`. The remote
-  section has client-side search, mode chips and "더 보기" paging (no server
-  side query, download counts or sort options), only one index/theme request
+  section has client-side search, mode chips, 정렬 (기본/이름/작성자) and
+  "더 보기" paging (no server-side query or download counts; sorting is
+  client-side only), only one index/theme request
   runs at a time, and cancellation is cooperative: `취소` sets a flag that the
   WinHTTP read loop checks between socket reads, so a single blocking call can
   still wait up to its timeout (2.5–6 s) before the request stops; a cancelled
@@ -1085,8 +1098,9 @@ cover-heavy libraries.
   separate signed revocation feed is fetched before the index is loaded),
   unsigned packages are still accepted by default, and signing tooling
   (producing `.sig` files from the maintainer key) is external to the app.
-  Search, kind chips and "더 보기" paging are client-side only (no server-side
-  query, sort or download counts), one install runs at a time (both the index
+  Search, kind chips, 정렬 (기본/이름/작성자) and "더 보기" paging are
+  client-side only (no server-side query or download counts; sorting is
+  client-side only), one install runs at a time (both the index
   refresh and the package download have a cooperative `취소` button; a single
   blocking WinHTTP call can wait up to its 2.5–6 s timeout), and installed
   plugins are not auto-enabled. DSP (`wasm` via wasmtime), action, visualizer
@@ -1247,8 +1261,10 @@ Minimal user theme (`<config dir>/themes/sunrise-clay.json` — works as-is):
   `0 / 0개 표시 · 전체 12개` with the empty-filter message, `DSP` showed the
   4 pulse cards, clearing the query kept the 4 DSP cards, `전체` + `더 보기`
   showed `plug-10`…`plug-12` with the button gone; unit tests cover the query
-  term matching, theme mode / plugin kind chips and field coverage
-  (id/name/author/tags/about/permissions).
+  term matching, theme mode / plugin kind chips, field coverage
+  (id/name/author/tags/about/permissions) and sort orders (기본/이름/작성자,
+  case-insensitive tie-breaks, composed with filters). **Sort** was verified
+  with a 3-theme / 3-plugin index as described in the feature section above.
   **Cancel (`취소`)**: `fetch_index_cancellable`, `download_theme_cancellable`,
   `fetch_plugin_package_cancellable` and `http_get_cancellable` take an
   `AtomicBool` checked before sending, after the response headers and before

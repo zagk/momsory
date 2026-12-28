@@ -226,6 +226,8 @@ struct RemoteGalleryState {
     query: String,
     /// Selected mode chip (`None` = 전체, otherwise `dark`/`light`/`system`).
     mode: Option<&'static str>,
+    /// Client-side sort order of the filtered cards (기본/이름/작성자).
+    sort: RemoteSort,
     /// Number of filtered cards currently shown ("더 보기" adds a page).
     visible: usize,
     loaded: bool,
@@ -261,6 +263,8 @@ struct PluginGalleryState {
     query: String,
     /// Selected kind chip (`None` = 전체, otherwise a `PLUGIN_KINDS` entry).
     kind: Option<&'static str>,
+    /// Client-side sort order of the filtered cards (기본/이름/작성자).
+    sort: RemoteSort,
     /// Number of filtered cards currently shown ("더 보기" adds a page).
     visible: usize,
     loaded: bool,
@@ -740,6 +744,7 @@ impl MomsoryApp {
                 delegations: Vec::new(),
                 query: String::new(),
                 kind: None,
+                sort: RemoteSort::Default,
                 visible: REMOTE_PAGE_SIZE,
                 loaded: false,
                 from_cache: false,
@@ -769,6 +774,7 @@ impl MomsoryApp {
                 entries: Vec::new(),
                 query: String::new(),
                 mode: None,
+                sort: RemoteSort::Default,
                 visible: REMOTE_PAGE_SIZE,
                 loaded: false,
                 from_cache: false,
@@ -16082,7 +16088,11 @@ impl MomsoryApp {
         let p = *self.palette();
         let gallery = &self.remote_gallery;
         let total = gallery.entries.len();
-        let filtered = filter_remote_themes(&gallery.entries, &gallery.query, gallery.mode);
+        let filtered = sort_remote_themes(
+            &gallery.entries,
+            filter_remote_themes(&gallery.entries, &gallery.query, gallery.mode),
+            gallery.sort,
+        );
         let shown = gallery.visible.min(filtered.len());
         let remaining = filtered.len().saturating_sub(shown);
         let filtering = !gallery.query.trim().is_empty() || gallery.mode.is_some();
@@ -16198,6 +16208,34 @@ impl MomsoryApp {
                 gallery.mode == Some("system"),
                 Some("system"),
             ))
+            .child(
+                div()
+                    .id("remote-themes-sort")
+                    .px(px(8.))
+                    .py(px(3.))
+                    .rounded(px(999.))
+                    .border_1()
+                    .border_color(if gallery.sort == RemoteSort::Default {
+                        c(p.border_soft)
+                    } else {
+                        c(p.accent)
+                    })
+                    .cursor_pointer()
+                    .text_size(px(9.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if gallery.sort == RemoteSort::Default {
+                        c(p.muted)
+                    } else {
+                        c(p.accent)
+                    })
+                    .hover(|style| style.text_color(c(p.text)))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                        this.remote_gallery.sort = this.remote_gallery.sort.next();
+                        this.remote_gallery.visible = REMOTE_PAGE_SIZE;
+                        cx.notify();
+                    }))
+                    .child(format!("정렬: {}", gallery.sort.label())),
+            )
             .child(div().flex_1())
             .child(
                 div()
@@ -16785,7 +16823,11 @@ impl MomsoryApp {
         let p = *self.palette();
         let gallery = &self.remote_plugins;
         let total = gallery.entries.len();
-        let filtered = filter_remote_plugins(&gallery.entries, &gallery.query, gallery.kind);
+        let filtered = sort_remote_plugins(
+            &gallery.entries,
+            filter_remote_plugins(&gallery.entries, &gallery.query, gallery.kind),
+            gallery.sort,
+        );
         let shown = gallery.visible.min(filtered.len());
         let remaining = filtered.len().saturating_sub(shown);
         let filtering = !gallery.query.trim().is_empty() || gallery.kind.is_some();
@@ -16896,6 +16938,34 @@ impl MomsoryApp {
                 Some("action"),
             ))
             .child(chip("VU", gallery.kind == Some("vumeter"), Some("vumeter")))
+            .child(
+                div()
+                    .id("remote-plugins-sort")
+                    .px(px(8.))
+                    .py(px(3.))
+                    .rounded(px(999.))
+                    .border_1()
+                    .border_color(if gallery.sort == RemoteSort::Default {
+                        c(p.border_soft)
+                    } else {
+                        c(p.accent)
+                    })
+                    .cursor_pointer()
+                    .text_size(px(9.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if gallery.sort == RemoteSort::Default {
+                        c(p.muted)
+                    } else {
+                        c(p.accent)
+                    })
+                    .hover(|style| style.text_color(c(p.text)))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                        this.remote_plugins.sort = this.remote_plugins.sort.next();
+                        this.remote_plugins.visible = REMOTE_PAGE_SIZE;
+                        cx.notify();
+                    }))
+                    .child(format!("정렬: {}", gallery.sort.label())),
+            )
             .child(div().flex_1())
             .child(
                 div()
@@ -17818,6 +17888,86 @@ fn filter_remote_plugins(
         })
         .map(|(index, _)| index)
         .collect()
+}
+
+/// Client-side sort order for the remote theme/plugin cards (the index has
+/// no server-side query API). `Default` keeps the index order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum RemoteSort {
+    #[default]
+    Default,
+    Name,
+    Author,
+}
+
+impl RemoteSort {
+    fn label(self) -> &'static str {
+        match self {
+            RemoteSort::Default => "기본",
+            RemoteSort::Name => "이름",
+            RemoteSort::Author => "작성자",
+        }
+    }
+
+    fn next(self) -> Self {
+        match self {
+            RemoteSort::Default => RemoteSort::Name,
+            RemoteSort::Name => RemoteSort::Author,
+            RemoteSort::Author => RemoteSort::Default,
+        }
+    }
+}
+
+fn cmp_remote_text(left: &str, right: &str) -> std::cmp::Ordering {
+    left.to_lowercase().cmp(&right.to_lowercase())
+}
+
+/// Sorts the filtered remote theme indices (`Default` keeps index order; `Name`
+/// / `Author` compare case-insensitively and break ties by id). Paging and
+/// filtering still index into the original `entries` slice.
+fn sort_remote_themes(
+    entries: &[RemoteThemeEntry],
+    indices: Vec<usize>,
+    sort: RemoteSort,
+) -> Vec<usize> {
+    let mut sorted = indices;
+    match sort {
+        RemoteSort::Default => {}
+        RemoteSort::Name => sorted.sort_by(|&left, &right| {
+            let (a, b) = (&entries[left], &entries[right]);
+            cmp_remote_text(&a.name, &b.name).then_with(|| cmp_remote_text(&a.id, &b.id))
+        }),
+        RemoteSort::Author => sorted.sort_by(|&left, &right| {
+            let (a, b) = (&entries[left], &entries[right]);
+            cmp_remote_text(&a.author, &b.author)
+                .then_with(|| cmp_remote_text(&a.name, &b.name))
+                .then_with(|| cmp_remote_text(&a.id, &b.id))
+        }),
+    }
+    sorted
+}
+
+/// Sorts the filtered remote plugin indices; see [`sort_remote_themes`].
+fn sort_remote_plugins(
+    entries: &[RemotePluginEntry],
+    indices: Vec<usize>,
+    sort: RemoteSort,
+) -> Vec<usize> {
+    let mut sorted = indices;
+    match sort {
+        RemoteSort::Default => {}
+        RemoteSort::Name => sorted.sort_by(|&left, &right| {
+            let (a, b) = (&entries[left], &entries[right]);
+            cmp_remote_text(&a.name, &b.name).then_with(|| cmp_remote_text(&a.id, &b.id))
+        }),
+        RemoteSort::Author => sorted.sort_by(|&left, &right| {
+            let (a, b) = (&entries[left], &entries[right]);
+            cmp_remote_text(&a.author, &b.author)
+                .then_with(|| cmp_remote_text(&a.name, &b.name))
+                .then_with(|| cmp_remote_text(&a.id, &b.id))
+        }),
+    }
+    sorted
 }
 
 fn slider_value(value: SliderValue) -> f32 {
@@ -20874,7 +21024,10 @@ mod tests {
 
     #[test]
     fn remote_gallery_filters_match_query_terms_and_chips() {
-        use super::{filter_remote_plugins, filter_remote_themes, remote_query_matches};
+        use super::{
+            RemoteSort, filter_remote_plugins, filter_remote_themes, remote_query_matches,
+            sort_remote_plugins, sort_remote_themes,
+        };
         assert_eq!(super::REMOTE_PAGE_SIZE, 9);
         // Query matching: all whitespace-separated terms, case-insensitive.
         assert!(remote_query_matches("Midnight Studio", ""));
@@ -20934,6 +21087,40 @@ mod tests {
         );
         assert!(filter_remote_themes(&themes, "zzz", None).is_empty());
 
+        // Client-side sort order: 기본 keeps index order, 이름 / 작성자 compare
+        // case-insensitively and break ties by id; sorting composes with filters.
+        assert_eq!(RemoteSort::default(), RemoteSort::Default);
+        assert_eq!(RemoteSort::Default.label(), "기본");
+        assert_eq!(RemoteSort::Default.next(), RemoteSort::Name);
+        assert_eq!(RemoteSort::Name.next(), RemoteSort::Author);
+        assert_eq!(RemoteSort::Author.next(), RemoteSort::Default);
+        assert_eq!(
+            sort_remote_themes(&themes, vec![0, 1, 2], RemoteSort::Default),
+            [0, 1, 2]
+        );
+        // Aurora Dusk, Auto Mix, Paper Day ("auRora" < "auTo").
+        assert_eq!(
+            sort_remote_themes(&themes, vec![0, 1, 2], RemoteSort::Name),
+            [0, 2, 1]
+        );
+        // momsory (Aurora Dusk, Paper Day) before tester (Auto Mix).
+        assert_eq!(
+            sort_remote_themes(&themes, vec![0, 1, 2], RemoteSort::Author),
+            [0, 1, 2]
+        );
+        assert_eq!(
+            sort_remote_themes(&themes, vec![2, 1, 0], RemoteSort::Author),
+            [0, 1, 2]
+        );
+        assert_eq!(
+            sort_remote_themes(
+                &themes,
+                filter_remote_themes(&themes, "momsory", None),
+                RemoteSort::Name
+            ),
+            [0, 1]
+        );
+
         let plugin =
             |id: &str, name: &str, kind: &str, author: &str, about: &str, perms: &[&str]| {
                 super::RemotePluginEntry {
@@ -20983,6 +21170,28 @@ mod tests {
         );
         assert!(filter_remote_plugins(&plugins, "momsory", Some("vumeter")).is_empty());
         assert!(filter_remote_plugins(&plugins, "tape dsp", None) == [0]);
+        // Plugin sort: Album Cover, Pulse Lines, Warm Sat by name; by author
+        // momsory (Album Cover, Warm Sat) before tester (Pulse Lines).
+        assert_eq!(
+            sort_remote_plugins(&plugins, vec![0, 1, 2], RemoteSort::Default),
+            [0, 1, 2]
+        );
+        assert_eq!(
+            sort_remote_plugins(&plugins, vec![0, 1, 2], RemoteSort::Name),
+            [2, 1, 0]
+        );
+        assert_eq!(
+            sort_remote_plugins(&plugins, vec![0, 1, 2], RemoteSort::Author),
+            [2, 0, 1]
+        );
+        assert_eq!(
+            sort_remote_plugins(
+                &plugins,
+                filter_remote_plugins(&plugins, "", Some("action")),
+                RemoteSort::Name
+            ),
+            [2]
+        );
     }
 
     #[test]
