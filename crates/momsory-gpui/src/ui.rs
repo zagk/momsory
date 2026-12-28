@@ -607,6 +607,9 @@ pub struct MomsoryApp {
     knob_drag: Option<KnobDragState>,
     knob_tooltip: Option<KnobTooltip>,
     knob_focus: FocusHandle,
+    /// Focusable app root: holds focus when no text input is active so the
+    /// root key listener sees window shortcuts (Space play/pause, Ctrl+Q).
+    root_focus: FocusHandle,
     knob_keyboard: Option<KnobKeyboardState>,
     knob_wheel_id: Option<String>,
     visualizer: Option<VisualizerRuntime>,
@@ -963,6 +966,7 @@ impl MomsoryApp {
             },
         ));
         let knob_focus = cx.focus_handle();
+        let root_focus = cx.focus_handle();
         subscriptions.push(cx.subscribe_in(
             &editor_element_id_input,
             window,
@@ -1198,6 +1202,7 @@ impl MomsoryApp {
             editor_element_color_input,
             editor_resource_src_input,
             knob_focus,
+            root_focus,
             editor_syncing_inputs: false,
             editor_canvas_drag: None,
             editor_pan_drag: None,
@@ -1301,6 +1306,7 @@ impl MomsoryApp {
         app.ensure_cover(cx);
         app.init_window_shell(window, cx);
         app.sync_theme_mix_color_input(window, cx);
+        app.root_focus.focus(window, cx);
 
         // Plays the role of Tauri's 30 Hz host loop: pump the audio engine and
         // push fresh state into the GPUI view.
@@ -1794,6 +1800,90 @@ impl MomsoryApp {
     fn quit_app(&mut self, cx: &mut Context<Self>) {
         self.flags.quitting.store(true, Ordering::SeqCst);
         cx.quit();
+    }
+
+    /// True when one of the app's text inputs currently owns keyboard focus.
+    fn text_input_focused(&self, window: &Window, cx: &App) -> bool {
+        let focused =
+            |input: &Entity<InputState>| input.read(cx).focus_handle(cx).is_focused(window);
+        [
+            &self.editor_name_input,
+            &self.editor_id_input,
+            &self.editor_text_input,
+            &self.editor_fallback_input,
+            &self.editor_element_id_input,
+            &self.editor_resource_path_input,
+            &self.editor_color_input,
+            &self.editor_new_resource_input,
+            &self.editor_color_name_input,
+            &self.editor_resource_name_input,
+            &self.editor_element_color_input,
+            &self.editor_resource_src_input,
+            &self.track_color_input,
+            &self.m3u_input,
+            &self.queue_search,
+            &self.smart_name_input,
+            &self.options_source_input,
+            &self.theme_mix_color_input,
+            &self.remote_theme_filter,
+            &self.remote_plugin_filter,
+            &self.search,
+        ]
+        .into_iter()
+        .any(focused)
+            || self.appearance_color_inputs.values().any(focused)
+    }
+
+    /// Window-level keyboard shortcuts mirroring the web `App.svelte`
+    /// keydown handler: Ctrl+Q quits (even while typing) and Space toggles
+    /// play/pause when no text input has focus and no modifier is held.
+    fn handle_global_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(shortcut) = global_shortcut_for(
+            &event.keystroke.key,
+            &event.keystroke.modifiers,
+            self.text_input_focused(window, cx),
+        ) else {
+            return;
+        };
+        match shortcut {
+            GlobalShortcut::Quit => {
+                cx.stop_propagation();
+                self.quit_app(cx);
+            }
+            GlobalShortcut::TogglePlayback => {
+                // Like the web handler's `!event.repeat`: holding Space must
+                // not flip play/pause every repeat tick.
+                if event.is_held {
+                    return;
+                }
+                cx.stop_propagation();
+                self.toggle_play(window, cx);
+            }
+        }
+    }
+
+    /// A left click that was not claimed by a text input (gpui-component
+    /// inputs call `window.prevent_default()` on any click inside them) moves
+    /// keyboard focus from the input back to the app root, like clicking
+    /// outside a DOM input; this lets Space play/pause again after using the
+    /// search box.
+    fn release_text_input_focus_on_background_click(
+        &mut self,
+        _event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if window.default_prevented() {
+            return;
+        }
+        if self.text_input_focused(window, cx) {
+            self.root_focus.focus(window, cx);
+        }
     }
 
     /// Applies a command requested from the OS media overlay / media keys.
@@ -10567,6 +10657,15 @@ impl Render for MomsoryApp {
             .bg(c(p.bg))
             .text_color(c(p.text))
             .font(palette_ui_font(&p))
+            // Window-level shortcuts (Space play/pause, Ctrl+Q quit) and
+            // click-outside blur for text inputs, matching App.svelte's
+            // window keydown handler and DOM input blur behaviour.
+            .on_key_down(cx.listener(Self::handle_global_key))
+            .track_focus(&self.root_focus)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(Self::release_text_input_focus_on_background_click),
+            )
             .child(
                 TitleBar::new().child(
                     h_flex()
@@ -19899,6 +19998,32 @@ fn image_format_for(bytes: &[u8]) -> Option<ImageFormat> {
     None
 }
 
+/// Window-level shortcuts matching the web host's `App.svelte` keydown
+/// handler.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GlobalShortcut {
+    Quit,
+    TogglePlayback,
+}
+
+/// Maps a keystroke to a window shortcut. Ctrl+Q (or Win/Cmd+Q) always quits,
+/// even while typing; plain Space toggles play/pause unless a text input owns
+/// focus (`isTypingTarget` in the web host). Modified Space (Shift+Space,
+/// Ctrl+Space, …) stays unbound.
+fn global_shortcut_for(
+    key: &str,
+    modifiers: &Modifiers,
+    text_input_focused: bool,
+) -> Option<GlobalShortcut> {
+    if key == "q" && (modifiers.control || modifiers.platform) {
+        return Some(GlobalShortcut::Quit);
+    }
+    if key == "space" && !modifiers.modified() && !text_input_focused {
+        return Some(GlobalShortcut::TogglePlayback);
+    }
+    None
+}
+
 pub fn run(
     core: AppCore,
     settings_root: PathBuf,
@@ -19954,22 +20079,23 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::{
-        AppearanceScope, AppearanceSettings, EQ_PRESETS, MarketView, PlaybackStatus,
-        TRACK_COLOR_PRESETS, absolute_rect_for, appearance_color_key, appearance_target,
-        clamp_menu_position, clamped_sidebar_width, color_token_usage_count, contains_animator,
-        create_default_element, custom_track_color_luminance, cycle_name, duplicate_element,
-        editor_parent_size, element_ancestor_ids, element_color_slot_value, element_color_slots,
-        element_type_name, eq_preset_for, explorer_select_arg, find_element, find_element_mut,
-        flatten_editor_elements, format_appearance_size, format_control_tooltip, format_gain,
-        format_param_value, group_reorder_swaps, layout_for_preset, layout_library_on_right,
-        layout_player_full_width, layout_preset_label, move_element_in_z, next_color_token_name,
-        non_player_sidebar_on_right, normalize_element_color, normalize_hex_input,
-        palette_fallbacks, palette_mono_font, palette_ui_font, parse_css_color, remove_element,
-        rename_color_token_refs, rename_element, rename_resource_refs, reorder_folder_order,
-        reorder_path_order, replacement_asset_src, resource_key_slug, resource_usage_count,
-        scale_skin_preview, selected_root_ids, set_element_color_slot, tray_tooltip_text,
-        unique_element_id, unique_resource_key, unique_skin_copy_id, unique_skin_copy_name,
-        valid_element_id, valid_skin_asset_path, valid_skin_color,
+        AppearanceScope, AppearanceSettings, EQ_PRESETS, GlobalShortcut, MarketView,
+        PlaybackStatus, TRACK_COLOR_PRESETS, absolute_rect_for, appearance_color_key,
+        appearance_target, clamp_menu_position, clamped_sidebar_width, color_token_usage_count,
+        contains_animator, create_default_element, custom_track_color_luminance, cycle_name,
+        duplicate_element, editor_parent_size, element_ancestor_ids, element_color_slot_value,
+        element_color_slots, element_type_name, eq_preset_for, explorer_select_arg, find_element,
+        find_element_mut, flatten_editor_elements, format_appearance_size, format_control_tooltip,
+        format_gain, format_param_value, global_shortcut_for, group_reorder_swaps,
+        layout_for_preset, layout_library_on_right, layout_player_full_width, layout_preset_label,
+        move_element_in_z, next_color_token_name, non_player_sidebar_on_right,
+        normalize_element_color, normalize_hex_input, palette_fallbacks, palette_mono_font,
+        palette_ui_font, parse_css_color, remove_element, rename_color_token_refs, rename_element,
+        rename_resource_refs, reorder_folder_order, reorder_path_order, replacement_asset_src,
+        resource_key_slug, resource_usage_count, scale_skin_preview, selected_root_ids,
+        set_element_color_slot, tray_tooltip_text, unique_element_id, unique_resource_key,
+        unique_skin_copy_id, unique_skin_copy_name, valid_element_id, valid_skin_asset_path,
+        valid_skin_color,
     };
     use skin_core::{Element, Skin as SkinModel};
 
@@ -21371,6 +21497,68 @@ mod tests {
                 &layout.root
             ));
         }
+    }
+
+    #[test]
+    fn global_shortcuts_match_web_keydown_rules() {
+        let modifiers = |control, alt, shift, platform| gpui_kit::Modifiers {
+            control,
+            alt,
+            shift,
+            platform,
+            ..Default::default()
+        };
+        let none = modifiers(false, false, false, false);
+        // Plain Space toggles play/pause only when no text input is focused.
+        assert_eq!(
+            global_shortcut_for("space", &none, false),
+            Some(GlobalShortcut::TogglePlayback)
+        );
+        assert_eq!(global_shortcut_for("space", &none, true), None);
+        // Modified Space (Shift/Ctrl/Alt/Ctrl+Alt) stays unbound.
+        assert_eq!(
+            global_shortcut_for("space", &modifiers(false, false, true, false), false),
+            None
+        );
+        assert_eq!(
+            global_shortcut_for("space", &modifiers(true, false, false, false), false),
+            None
+        );
+        assert_eq!(
+            global_shortcut_for("space", &modifiers(false, true, false, false), false),
+            None
+        );
+        assert_eq!(
+            global_shortcut_for("space", &modifiers(true, true, false, false), false),
+            None
+        );
+        assert_eq!(global_shortcut_for("enter", &none, false), None);
+        // Ctrl+Q (or platform+Q) quits even while typing or with Shift held.
+        assert_eq!(
+            global_shortcut_for("q", &modifiers(true, false, false, false), false),
+            Some(GlobalShortcut::Quit)
+        );
+        assert_eq!(
+            global_shortcut_for("q", &modifiers(true, false, false, false), true),
+            Some(GlobalShortcut::Quit)
+        );
+        assert_eq!(
+            global_shortcut_for("q", &modifiers(false, false, false, true), true),
+            Some(GlobalShortcut::Quit)
+        );
+        assert_eq!(
+            global_shortcut_for("q", &modifiers(true, false, true, false), true),
+            Some(GlobalShortcut::Quit)
+        );
+        assert_eq!(global_shortcut_for("q", &none, false), None);
+        assert_eq!(
+            global_shortcut_for("q", &modifiers(false, false, true, false), false),
+            None
+        );
+        assert_eq!(
+            global_shortcut_for("w", &modifiers(true, false, false, false), false),
+            None
+        );
     }
 
     #[test]

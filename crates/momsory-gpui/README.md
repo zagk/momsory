@@ -133,6 +133,25 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     shrank; restart restored 459 px; dragging left to 108 clamped to 220 px
     (`libraryWidth: 220`) and restart restored 220 px with a wider stage.
     Unit test covers drag rounding and clamping
+- **Window shortcuts** (root `on_key_down` listener on the focusable app root
+  `root_focus`, matching `App.svelte`'s `handleKeydown`): plain **Space**
+  toggles play/pause unless a text input has focus (so spaces can be typed in
+  searches and editors) and ignores key repeats like the web
+  `!event.repeat`; **Ctrl+Q** (or Win/Cmd+Q) quits immediately even while
+  typing. The root is tracked with `track_focus(&root_focus)` and focused at
+  startup; because `gpui-kit` wraps the app in its `Root` layer, a focused
+  root is what puts the listener on GPUI's key dispatch path. A left click
+  outside a text input returns focus to the root (`window.default_prevented()`
+  tells input clicks apart — `gpui-kit` inputs call `prevent_default()` on
+  clicks inside them), mirroring the DOM blur when clicking outside an input;
+  `text_input_focused` checks all 21 app inputs plus the appearance color
+  inputs. Unit test covers the shortcut mapping (`global_shortcut_for`); GUI
+  verified with a 3-second WAV track: Space started playback (pause icon,
+  `재생 중`, 0:01/0:03), Space paused it (`일시정지`), typing `a b` into the
+  focused library search kept playback paused (search `a b` with focus
+  border), clicking the sidebar background unfocused the input and Space
+  resumed playback (0:02/0:03), and Ctrl+Q while the search input was focused
+  exited the process
 - Playlist panel (queue) grouped by folder with the same 4 views as the Tauri
   app (`AppCore::set_playlist_view`, persisted and restored on restart):
   - **list**: collapsible folder headers + rows (index, title, artist, time)
