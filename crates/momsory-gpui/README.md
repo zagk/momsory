@@ -547,7 +547,19 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     plugin version (`설치`, `업데이트` when the index version is newer via
     numeric version compare, `재설치` otherwise) plus `제거` once installed;
     entries with a minisign `signature` also show a `서명 있음` chip next to
-    the permission chips. Clicking install downloads the ZIP on the background
+    the permission chips. **Search / filter / paging** (`filter_remote_plugins`,
+    `REMOTE_PAGE_SIZE = 9`): a row under the header holds the `원격 플러그인
+    검색…` box (every whitespace-separated term must appear case-insensitively
+    in id, name, author, kind, about or permissions — AND), kind chips
+    `전체 / DSP / VIS / ACTION / VU` (combined with the query) and the count
+    (`N / M개 표시 · 전체 T개` while filtering, `T개 중 N개 표시` or `T개`
+    otherwise); only one page of 9 cards is rendered with a
+    `더 보기 (N개 남음)` button adding the next page, the page resets whenever
+    the query or chip changes, and a filter with no matches shows
+    `검색·필터와 일치하는 원격 플러그인이 없습니다 (전체 T개).` The same
+    search / kind-chip / paging row exists for the remote theme gallery
+    (`원격 테마 검색…`, `전체 / dark / light / system`, `filter_remote_themes`).
+    Clicking install downloads the ZIP on the background
     executor (`받는 중…`, one install at a time; 8 MiB download cap), verifies
     `sha256` when listed (mismatch → `플러그인 ZIP 해시가 인덱스와 다릅니다…`)
     and the minisign `signature` when listed (base64-wrapped `.sig` over the
@@ -834,9 +846,10 @@ cover-heavy libraries.
   but the `momsory-themes` repository / GitHub Pages `index.json` is not
   published yet, so the default URL is a placeholder and the gallery is tested
   against a local HTTP server via `MOMSORY_GPUI_THEME_INDEX`. The remote
-  section has no pagination, category filter, search or download counts, only
-  one index/theme request runs at a time (WinHTTP timeouts 2.5–6 s; there is
-  no cancel button), and previews depend on the index's optional `preview`
+  section has client-side search, mode chips and "더 보기" paging (no server
+  side query, download counts or sort options), only one index/theme request
+  runs at a time (WinHTTP timeouts 2.5–6 s; there is no cancel button), and
+  previews depend on the index's optional `preview`
   colors (the theme file itself is only parsed after download). Theme font
   stacks are resolved by GPUI (`resolve_font` + `add_fonts`), so `gpui-kit`
   widgets (buttons, inputs, sliders) use only the resolved primary family
@@ -855,8 +868,9 @@ cover-heavy libraries.
   separate signed revocation feed is fetched before the index is loaded),
   unsigned packages are still accepted by default, and signing tooling
   (producing `.sig` files from the maintainer key) is external to the app.
-  There is no pagination/category filter/search, one install runs at a time
-  with no cancel button, and installed plugins are not auto-enabled. DSP (`wasm` via wasmtime), action and visualizer user plugins
+  Search, kind chips and "더 보기" paging are client-side only (no server-side
+  query, sort or download counts), one install runs at a time with no cancel
+  button, and installed plugins are not auto-enabled. DSP (`wasm` via wasmtime), action and visualizer user plugins
   install and work through the existing core/host; VU-meter skins remain
   selectable only where already supported (not in the GPUI skin picker)
 
@@ -995,7 +1009,22 @@ Minimal user theme (`<config dir>/themes/sunrise-clay.json` — works as-is):
   {"bg","panel","text","accent","accentAlt"}}]}` (`preview` optional).
   Verified end-to-end against a local Node HTTP server with artificial
   latency (loading/installing states, preview cards, install, hash failure,
-  restart with cached offline index)
+  restart with cached offline index). **Search / filter / paging** was
+  verified with local fixtures of 14 themes (`remote-01`…`remote-14`, modes
+  cycling dark/light/system, odd names `Aurora Dusk NN`, even `Paper Day NN`)
+  and 12 plugins (`plug-01`…`plug-12`, kinds cycling DSP/VIS/ACTION): the
+  theme gallery first showed `14개 중 9개 표시`, `aurora` narrowed it to
+  `7 / 7개 표시 · 전체 14개`, adding the `light` chip left 2 cards
+  (`remote-05`, `remote-11`), clearing the query with `light` active showed
+  `5 / 5개 표시 · 전체 14개`; `전체` + `더 보기 (5개 남음)` revealed
+  `remote-10`…`remote-14` and the count became `14개` with the button gone.
+  The plugin market showed `12개 중 9개 표시` + `더 보기 (3개 남음)`, `pulse`
+  matched 4 cards (`4 / 4개 표시 · 전체 12개`), adding `VIS` produced
+  `0 / 0개 표시 · 전체 12개` with the empty-filter message, `DSP` showed the
+  4 pulse cards, clearing the query kept the 4 DSP cards, `전체` + `더 보기`
+  showed `plug-10`…`plug-12` with the button gone; unit tests cover the query
+  term matching, theme mode / plugin kind chips and field coverage
+  (id/name/author/tags/about/permissions)
 - **Gallery** — a separate `momsory-themes` repository hosts `themes/*.json`, a
   GitHub Pages site renders previews, and the app fetches an `index.json`
   (cached offline). Downloads are counted through GitHub Release assets.

@@ -166,9 +166,20 @@ struct VisualizerRuntime {
     frame_sent_at: Option<Instant>,
 }
 
+/// Remote theme / plugin cards shown per "더 보기" page (3 columns × 3 rows
+/// at the default window width).
+const REMOTE_PAGE_SIZE: usize = 9;
+
 struct RemoteGalleryState {
     index_url: String,
     entries: Vec<RemoteThemeEntry>,
+    /// Search text: every whitespace-separated term must appear (case
+    /// insensitive) in the entry's id, name, author, tags or about.
+    query: String,
+    /// Selected mode chip (`None` = 전체, otherwise `dark`/`light`/`system`).
+    mode: Option<&'static str>,
+    /// Number of filtered cards currently shown ("더 보기" adds a page).
+    visible: usize,
     loaded: bool,
     from_cache: bool,
     loading: bool,
@@ -191,6 +202,14 @@ struct PluginGalleryState {
     /// Key ids revoked by the loaded index (`revokedKeys`), merged with the
     /// environment revocations when a package is verified.
     revoked_keys: Vec<String>,
+    /// Search text: every whitespace-separated term must appear (case
+    /// insensitive) in the entry's id, name, author, kind, about or
+    /// permissions.
+    query: String,
+    /// Selected kind chip (`None` = 전체, otherwise a `PLUGIN_KINDS` entry).
+    kind: Option<&'static str>,
+    /// Number of filtered cards currently shown ("더 보기" adds a page).
+    visible: usize,
     loaded: bool,
     from_cache: bool,
     loading: bool,
@@ -548,6 +567,8 @@ pub struct MomsoryApp {
     themes_dir: PathBuf,
     remote_gallery: RemoteGalleryState,
     remote_plugins: PluginGalleryState,
+    remote_theme_filter: Entity<InputState>,
+    remote_plugin_filter: Entity<InputState>,
     plugin_confirm_delete: Option<String>,
     update_state: UpdateState,
     flags: Arc<UiShellFlags>,
@@ -632,6 +653,9 @@ impl MomsoryApp {
                 index_url: index_url.clone(),
                 entries: Vec::new(),
                 revoked_keys: Vec::new(),
+                query: String::new(),
+                kind: None,
+                visible: REMOTE_PAGE_SIZE,
                 loaded: false,
                 from_cache: false,
                 loading: false,
@@ -656,6 +680,9 @@ impl MomsoryApp {
             let mut gallery = RemoteGalleryState {
                 index_url: index_url.clone(),
                 entries: Vec::new(),
+                query: String::new(),
+                mode: None,
+                visible: REMOTE_PAGE_SIZE,
                 loaded: false,
                 from_cache: false,
                 loading: false,
@@ -935,6 +962,38 @@ impl MomsoryApp {
                 }
             },
         ));
+        let remote_theme_filter =
+            cx.new(|cx| InputState::new(window, cx).placeholder("원격 테마 검색…"));
+        subscriptions.push(cx.subscribe_in(
+            &remote_theme_filter,
+            window,
+            |this: &mut Self, input, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let value = input.read(cx).value().to_string();
+                    if this.remote_gallery.query != value {
+                        this.remote_gallery.query = value;
+                        this.remote_gallery.visible = REMOTE_PAGE_SIZE;
+                        cx.notify();
+                    }
+                }
+            },
+        ));
+        let remote_plugin_filter =
+            cx.new(|cx| InputState::new(window, cx).placeholder("원격 플러그인 검색…"));
+        subscriptions.push(cx.subscribe_in(
+            &remote_plugin_filter,
+            window,
+            |this: &mut Self, input, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let value = input.read(cx).value().to_string();
+                    if this.remote_plugins.query != value {
+                        this.remote_plugins.query = value;
+                        this.remote_plugins.visible = REMOTE_PAGE_SIZE;
+                        cx.notify();
+                    }
+                }
+            },
+        ));
         let smart_name_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("이름 (예: Rock 90s)"));
         subscriptions.push(cx.subscribe_in(
@@ -1093,6 +1152,8 @@ impl MomsoryApp {
             theme_bundle_fonts,
             remote_gallery,
             remote_plugins,
+            remote_theme_filter,
+            remote_plugin_filter,
             plugin_confirm_delete: None,
             update_state: UpdateState::default(),
             flags,
@@ -14908,27 +14969,57 @@ impl MomsoryApp {
     fn remote_themes_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = *self.palette();
         let gallery = &self.remote_gallery;
+        let total = gallery.entries.len();
+        let filtered = filter_remote_themes(&gallery.entries, &gallery.query, gallery.mode);
+        let shown = gallery.visible.min(filtered.len());
+        let remaining = filtered.len().saturating_sub(shown);
+        let filtering = !gallery.query.trim().is_empty() || gallery.mode.is_some();
         let installed_ids: Vec<String> = self
             .themes
             .iter()
             .filter(|theme| !is_builtin_theme(theme.id))
             .map(|theme| theme.id.to_string())
             .collect();
-        let cards: Vec<AnyElement> = gallery
-            .entries
+        let cards: Vec<AnyElement> = filtered
             .iter()
-            .enumerate()
-            .map(|(index, entry)| {
+            .take(gallery.visible)
+            .map(|&index| {
+                let entry = &gallery.entries[index];
                 let installed = installed_ids.iter().any(|id| id == &entry.id);
                 self.remote_theme_card(index, entry, installed, cx)
             })
             .collect();
         let body: AnyElement = if !cards.is_empty() {
-            h_flex()
-                .flex_wrap()
-                .gap(px(10.))
-                .items_start()
-                .children(cards)
+            v_flex()
+                .gap(px(8.))
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap(px(10.))
+                        .items_start()
+                        .children(cards),
+                )
+                .when(remaining > 0, |el| {
+                    el.child(
+                        Button::new("remote-themes-more")
+                            .secondary()
+                            .compact()
+                            .label(format!("더 보기 ({remaining}개 남음)"))
+                            .tooltip("다음 원격 테마 카드 묶음을 표시합니다")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                this.remote_gallery.visible += REMOTE_PAGE_SIZE;
+                                cx.notify();
+                            })),
+                    )
+                })
+                .into_any_element()
+        } else if total > 0 && gallery.loaded && gallery.error.is_none() && filtering {
+            div()
+                .text_size(px(11.))
+                .text_color(c(p.muted))
+                .child(format!(
+                    "검색·필터와 일치하는 원격 테마가 없습니다 (전체 {total}개)."
+                ))
                 .into_any_element()
         } else {
             div()
@@ -14941,6 +15032,74 @@ impl MomsoryApp {
                 })
                 .into_any_element()
         };
+        // Search box + mode chips + shown counts (paging resets to one page
+        // whenever the query or chip changes).
+        let chip = |label: &str, active: bool, target: Option<&'static str>| -> AnyElement {
+            div()
+                .id(SharedString::from(format!(
+                    "remote-theme-mode-{}",
+                    target.unwrap_or("all")
+                )))
+                .px(px(8.))
+                .py(px(3.))
+                .rounded(px(999.))
+                .cursor_pointer()
+                .text_size(px(9.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .when(active, |el| el.bg(c(p.accent)).text_color(c(p.cover_bg)))
+                .when(!active, |el| {
+                    el.bg(c(p.control))
+                        .text_color(c(p.muted))
+                        .hover(|style| style.text_color(c(p.text)))
+                })
+                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                    this.remote_gallery.mode = target;
+                    this.remote_gallery.visible = REMOTE_PAGE_SIZE;
+                    cx.notify();
+                }))
+                .child(label.to_string())
+                .into_any_element()
+        };
+        let filter_row = h_flex()
+            .gap(px(5.))
+            .items_center()
+            .flex_wrap()
+            .child(
+                div()
+                    .w(px(180.))
+                    .flex_none()
+                    .rounded(px(8.))
+                    .bg(c(p.cover_bg))
+                    .border_1()
+                    .border_color(if filtering {
+                        c(p.accent)
+                    } else {
+                        c(p.border_soft)
+                    })
+                    .child(Input::new(&self.remote_theme_filter).cleanable(true)),
+            )
+            .child(chip("전체", gallery.mode.is_none(), None))
+            .child(chip("dark", gallery.mode == Some("dark"), Some("dark")))
+            .child(chip("light", gallery.mode == Some("light"), Some("light")))
+            .child(chip(
+                "system",
+                gallery.mode == Some("system"),
+                Some("system"),
+            ))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .font_family(p.font_mono)
+                    .text_size(px(9.5))
+                    .text_color(c(p.dim))
+                    .child(if filtering {
+                        format!("{shown} / {}개 표시 · 전체 {total}개", filtered.len())
+                    } else if total > shown {
+                        format!("{total}개 중 {shown}개 표시")
+                    } else {
+                        format!("{total}개")
+                    }),
+            );
         let status_line: AnyElement = if let Some(error) = gallery.error.as_ref() {
             h_flex()
                 .gap(px(6.))
@@ -15045,6 +15204,7 @@ impl MomsoryApp {
                     ),
             )
             .child(status_line)
+            .child(filter_row)
             .child(body)
             .into_any_element()
     }
@@ -15475,18 +15635,47 @@ impl MomsoryApp {
     fn remote_plugins_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = *self.palette();
         let gallery = &self.remote_plugins;
-        let cards: Vec<AnyElement> = gallery
-            .entries
+        let total = gallery.entries.len();
+        let filtered = filter_remote_plugins(&gallery.entries, &gallery.query, gallery.kind);
+        let shown = gallery.visible.min(filtered.len());
+        let remaining = filtered.len().saturating_sub(shown);
+        let filtering = !gallery.query.trim().is_empty() || gallery.kind.is_some();
+        let cards: Vec<AnyElement> = filtered
             .iter()
-            .enumerate()
-            .map(|(index, entry)| self.remote_plugin_card(index, entry, cx))
+            .take(gallery.visible)
+            .map(|&index| self.remote_plugin_card(index, &gallery.entries[index], cx))
             .collect();
         let body: AnyElement = if !cards.is_empty() {
-            h_flex()
-                .flex_wrap()
-                .gap(px(10.))
-                .items_start()
-                .children(cards)
+            v_flex()
+                .gap(px(8.))
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap(px(10.))
+                        .items_start()
+                        .children(cards),
+                )
+                .when(remaining > 0, |el| {
+                    el.child(
+                        Button::new("remote-plugins-more")
+                            .secondary()
+                            .compact()
+                            .label(format!("더 보기 ({remaining}개 남음)"))
+                            .tooltip("다음 원격 플러그인 카드 묶음을 표시합니다")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                this.remote_plugins.visible += REMOTE_PAGE_SIZE;
+                                cx.notify();
+                            })),
+                    )
+                })
+                .into_any_element()
+        } else if total > 0 && gallery.loaded && gallery.error.is_none() && filtering {
+            div()
+                .text_size(px(11.))
+                .text_color(c(p.muted))
+                .child(format!(
+                    "검색·필터와 일치하는 원격 플러그인이 없습니다 (전체 {total}개)."
+                ))
                 .into_any_element()
         } else {
             div()
@@ -15499,6 +15688,79 @@ impl MomsoryApp {
                 })
                 .into_any_element()
         };
+        // Search box + kind chips + shown counts (paging resets to one page
+        // whenever the query or chip changes).
+        let chip = |label: &str, active: bool, target: Option<&'static str>| -> AnyElement {
+            div()
+                .id(SharedString::from(format!(
+                    "remote-plugin-kind-{}",
+                    target.unwrap_or("all")
+                )))
+                .px(px(8.))
+                .py(px(3.))
+                .rounded(px(999.))
+                .cursor_pointer()
+                .text_size(px(9.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .when(active, |el| el.bg(c(p.accent)).text_color(c(p.cover_bg)))
+                .when(!active, |el| {
+                    el.bg(c(p.control))
+                        .text_color(c(p.muted))
+                        .hover(|style| style.text_color(c(p.text)))
+                })
+                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                    this.remote_plugins.kind = target;
+                    this.remote_plugins.visible = REMOTE_PAGE_SIZE;
+                    cx.notify();
+                }))
+                .child(label.to_string())
+                .into_any_element()
+        };
+        let filter_row = h_flex()
+            .gap(px(5.))
+            .items_center()
+            .flex_wrap()
+            .child(
+                div()
+                    .w(px(180.))
+                    .flex_none()
+                    .rounded(px(8.))
+                    .bg(c(p.cover_bg))
+                    .border_1()
+                    .border_color(if filtering {
+                        c(p.accent)
+                    } else {
+                        c(p.border_soft)
+                    })
+                    .child(Input::new(&self.remote_plugin_filter).cleanable(true)),
+            )
+            .child(chip("전체", gallery.kind.is_none(), None))
+            .child(chip("DSP", gallery.kind == Some("dsp"), Some("dsp")))
+            .child(chip(
+                "VIS",
+                gallery.kind == Some("visualizer"),
+                Some("visualizer"),
+            ))
+            .child(chip(
+                "ACTION",
+                gallery.kind == Some("action"),
+                Some("action"),
+            ))
+            .child(chip("VU", gallery.kind == Some("vumeter"), Some("vumeter")))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .font_family(p.font_mono)
+                    .text_size(px(9.5))
+                    .text_color(c(p.dim))
+                    .child(if filtering {
+                        format!("{shown} / {}개 표시 · 전체 {total}개", filtered.len())
+                    } else if total > shown {
+                        format!("{total}개 중 {shown}개 표시")
+                    } else {
+                        format!("{total}개")
+                    }),
+            );
         let status_line: AnyElement = if let Some(error) = gallery.error.as_ref() {
             h_flex()
                 .gap(px(6.))
@@ -15603,6 +15865,7 @@ impl MomsoryApp {
                     ),
             )
             .child(status_line)
+            .child(filter_row)
             .child(body)
             .into_any_element()
     }
@@ -16297,6 +16560,73 @@ fn group_queue_tracks(
         }
     }
     groups
+}
+
+/// Case-insensitive AND search over a pre-built haystack: every
+/// whitespace-separated term of `query` must appear in `haystack` (an empty
+/// query matches everything).
+fn remote_query_matches(haystack: &str, query: &str) -> bool {
+    let haystack = haystack.to_lowercase();
+    query
+        .split_whitespace()
+        .all(|term| haystack.contains(&term.to_lowercase()))
+}
+
+/// Indices of remote theme entries matching `query` (id, name, author, tags,
+/// about) and the optional mode chip (`dark` / `light` / `system`), in index
+/// order. Used by the remote theme gallery's search box, mode chips and
+/// "더 보기" paging.
+fn filter_remote_themes(
+    entries: &[RemoteThemeEntry],
+    query: &str,
+    mode: Option<&str>,
+) -> Vec<usize> {
+    entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| mode.is_none_or(|mode| entry.mode.eq_ignore_ascii_case(mode)))
+        .filter(|(_, entry)| {
+            let haystack = format!(
+                "{} {} {} {} {}",
+                entry.id,
+                entry.name,
+                entry.author,
+                entry.tags.join(" "),
+                entry.about
+            );
+            remote_query_matches(&haystack, query)
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// Indices of remote plugin entries matching `query` (id, name, author,
+/// kind, about, permissions) and the optional kind chip (`dsp` /
+/// `visualizer` / `action` / `vumeter`), in index order. Used by the remote
+/// plugin market's search box, kind chips and "더 보기" paging.
+fn filter_remote_plugins(
+    entries: &[RemotePluginEntry],
+    query: &str,
+    kind: Option<&str>,
+) -> Vec<usize> {
+    entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| kind.is_none_or(|kind| entry.kind.eq_ignore_ascii_case(kind)))
+        .filter(|(_, entry)| {
+            let haystack = format!(
+                "{} {} {} {} {} {}",
+                entry.id,
+                entry.name,
+                entry.author,
+                entry.kind,
+                entry.about,
+                entry.permissions.join(" ")
+            );
+            remote_query_matches(&haystack, query)
+        })
+        .map(|(index, _)| index)
+        .collect()
 }
 
 fn slider_value(value: SliderValue) -> f32 {
@@ -19044,5 +19374,118 @@ mod tests {
         let back: PrototypeState = serde_json::from_str(&json.to_string()).expect("round trip");
         assert_eq!(back.active_theme, "midnight-studio");
         assert!(back.library_grid_tracks);
+    }
+
+    #[test]
+    fn remote_gallery_filters_match_query_terms_and_chips() {
+        use super::{filter_remote_plugins, filter_remote_themes, remote_query_matches};
+        assert_eq!(super::REMOTE_PAGE_SIZE, 9);
+        // Query matching: all whitespace-separated terms, case-insensitive.
+        assert!(remote_query_matches("Midnight Studio", ""));
+        assert!(remote_query_matches("Midnight Studio", "   "));
+        assert!(remote_query_matches("Midnight Studio", "  NIGHT   stu "));
+        assert!(!remote_query_matches("Midnight Studio", "night zzz"));
+        assert!(!remote_query_matches("", "x"));
+
+        let theme = |id: &str, name: &str, author: &str, tags: &[&str], mode: &str, about: &str| {
+            super::RemoteThemeEntry {
+                id: id.to_string(),
+                name: name.to_string(),
+                author: author.to_string(),
+                about: about.to_string(),
+                tags: tags.iter().map(|tag| tag.to_string()).collect(),
+                mode: mode.to_string(),
+                ..Default::default()
+            }
+        };
+        let themes = vec![
+            theme(
+                "aurora-dusk",
+                "Aurora Dusk",
+                "momsory",
+                &["dark", "aurora"],
+                "dark",
+                "Northern lights above a quiet lake",
+            ),
+            theme(
+                "paper-day",
+                "Paper Day",
+                "momsory",
+                &["light", "paper"],
+                "light",
+                "Warm paper tones",
+            ),
+            theme(
+                "auto-mix",
+                "Auto Mix",
+                "tester",
+                &["auto"],
+                "system",
+                "Follows Windows",
+            ),
+        ];
+        assert_eq!(filter_remote_themes(&themes, "", None), [0, 1, 2]);
+        assert_eq!(filter_remote_themes(&themes, "", Some("dark")), [0]);
+        assert_eq!(filter_remote_themes(&themes, "", Some("system")), [2]);
+        assert_eq!(filter_remote_themes(&themes, "paper", None), [1]); // tag + about
+        assert_eq!(filter_remote_themes(&themes, "TESTER", None), [2]); // author
+        assert_eq!(filter_remote_themes(&themes, "dusk mom", None), [0]); // name + author (AND)
+        assert_eq!(filter_remote_themes(&themes, "lake", None), [0]); // about
+        assert_eq!(
+            filter_remote_themes(&themes, "aurora", Some("light")),
+            Vec::<usize>::new(),
+            "query and chip are combined"
+        );
+        assert!(filter_remote_themes(&themes, "zzz", None).is_empty());
+
+        let plugin =
+            |id: &str, name: &str, kind: &str, author: &str, about: &str, perms: &[&str]| {
+                super::RemotePluginEntry {
+                    id: id.to_string(),
+                    name: name.to_string(),
+                    kind: kind.to_string(),
+                    author: author.to_string(),
+                    about: about.to_string(),
+                    permissions: perms.iter().map(|perm| perm.to_string()).collect(),
+                    ..Default::default()
+                }
+            };
+        let plugins = vec![
+            plugin(
+                "warm-sat",
+                "Warm Sat",
+                "dsp",
+                "momsory",
+                "Tape saturation",
+                &["audio"],
+            ),
+            plugin(
+                "pulse-lines",
+                "Pulse Lines",
+                "visualizer",
+                "tester",
+                "Ring visualizer",
+                &["spectrum", "storage"],
+            ),
+            plugin(
+                "cover-finder",
+                "Album Cover",
+                "action",
+                "momsory",
+                "Find cover art",
+                &["network"],
+            ),
+        ];
+        assert_eq!(filter_remote_plugins(&plugins, "", None), [0, 1, 2]);
+        assert_eq!(filter_remote_plugins(&plugins, "", Some("visualizer")), [1]);
+        assert_eq!(filter_remote_plugins(&plugins, "pulse", None), [1]);
+        assert_eq!(filter_remote_plugins(&plugins, "spectrum", None), [1]); // permission token
+        assert_eq!(filter_remote_plugins(&plugins, "cover", None), [2]);
+        assert_eq!(
+            filter_remote_plugins(&plugins, "momsory", Some("action")),
+            [2]
+        );
+        assert!(filter_remote_plugins(&plugins, "momsory", Some("vumeter")).is_empty());
+        assert!(filter_remote_plugins(&plugins, "tape dsp", None) == [0]);
     }
 }
