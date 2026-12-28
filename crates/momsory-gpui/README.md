@@ -483,7 +483,16 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     by NSIS was removed manually); `%APPDATA%\com.momsory.desktop\settings.json`
     stayed byte-identical (SHA-256 `592A…E90B`). The real v0.1.5 `latest.json`
     signature also verified with the embedded updater key and version binding
-    (0.1.5 accepted, 0.1.6 rejected).
+    (0.1.5 accepted, 0.1.6 rejected). **GUI-driven GPUI E2E**: the v0.1.4 GPUI
+    build (Options → scrolled to 업데이트) checked the live GitHub release
+    (`새 버전 v0.1.5 사용 가능 (현재 v0.1.4)`), `다운로드 & 검증` fetched
+    `latest.json` + the 12.51 MiB installer from GitHub Releases and verified
+    them with the embedded key (`minisign 서명 검증 완료 · v0.1.5 · 12.51 MiB`),
+    and clicking `설치 시작` exited GPUI with code 0 while the spawned
+    `/P /UPDATE` installer updated the temp v0.1.4 install in place to 0.1.5
+    (exe + `DisplayVersion` 0.1.5, install path preserved); cleanup uninstall
+    removed the temp install and registry key, and the real app-data settings
+    stayed byte-identical.
   - **Resumable downloads**: the `.part` file is kept together with a
     `.<installer>.part.json` marker naming its source URL. When a transfer is
     interrupted (connection error, early EOF before `Content-Length`, or the
@@ -1184,11 +1193,10 @@ cover-heavy libraries.
   abandoned rather than killed: a pathological script that never yields to
   Boa's loop limit keeps its thread alive until the process exits (it no
   longer blocks the UI or the built-in bars)
-- Updater extras: the real NSIS install → `/P /UPDATE` → uninstall E2E was run
-  against the published v0.1.4 → v0.1.5 release assets (see above); the GPUI
-  `설치 시작` button click itself is not driven under GUI automation (it
-  spawns the same `/P /UPDATE` arguments covered by unit tests); resume
-  requires servers to honour `Range`/`Content-Range`. Signed-version
+- Updater extras: the real NSIS install → `/P /UPDATE` → uninstall E2E and
+  the GUI-driven GPUI `설치 시작` flow were verified against the published
+  v0.1.4 → v0.1.5 release assets (see above); resume requires servers to
+  honour `Range`/`Content-Range`. Signed-version
   binding is implemented, but `MOMSORY_UPDATER_REQUIRE_SIGNED_VERSION`
   defaults to off for older signatures. SMTC hardware-key handling is
   exercised by the OS only (see the SMTC section)
@@ -1494,5 +1502,3 @@ permissions and screenshots before install.
 2. Keep the published `momsory-themes` and `momsory-plugins` indexes updated
    (new themes/plugins are added by PR; signing key for publisher `zagk` stays
    offline, root key delegates it in the index).
-3. Drive the GPUI `설치 시작` button under GUI automation on top of the
-   verified real NSIS `/P /UPDATE` flow (release v0.1.5).
