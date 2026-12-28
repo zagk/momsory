@@ -10,6 +10,13 @@
 //!   and a no-op `console`, then calls `JSON.stringify(onFrame(data))` once per
 //!   frame. The plugin's return value never touches the host outside the JSON
 //!   string, which is parsed into a bounded [`VisualizerCommand`] list.
+//!   A small JS shim provides Web Worker timer APIs (`setTimeout`,
+//!   `setInterval`, `clearTimeout`, `clearInterval`, `queueMicrotask`) and
+//!   `performance.now()`: due callbacks run in the worker thread right before
+//!   each `onFrame` using the frame clock (`data.time`), with bounded timers
+//!   ([`MAX_TIMERS`] active) and callbacks ([`MAX_TIMER_CALLBACKS_PER_FRAME`]
+//!   per frame, intervals clamped to ≥ 4 ms). A throwing timer callback fails
+//!   the frame like a throwing `onFrame`.
 //! * [`paint_visualizer`] replays those commands with GPUI painting primitives
 //!   (quads, paths, shaped text) inside the rect of the skin's `Spectrum`
 //!   element, so activating a visualizer plugin in the Plugin Market replaces
@@ -40,6 +47,107 @@ pub const LOOP_ITERATION_LIMIT: u64 = 1_000_000;
 pub const RECURSION_LIMIT: usize = 64;
 /// JS value stack limit for plugin code (bytes).
 pub const STACK_SIZE_LIMIT: usize = 256 * 1024;
+/// Maximum simultaneously active JS timers (`setTimeout` / `setInterval`).
+pub const MAX_TIMERS: usize = 64;
+/// Maximum timer callbacks executed before one `onFrame` call.
+pub const MAX_TIMER_CALLBACKS_PER_FRAME: usize = 32;
+/// Shortest interval accepted by `setInterval` (and the reschedule delay of
+/// repeating timers), in milliseconds.
+pub const MIN_INTERVAL_MS: u64 = 4;
+
+/// JS shim evaluated before the plugin source: a no-op `console`, the Web
+/// Worker timer functions and `performance.now()`. Timer callbacks are queued
+/// in JS and only run when [`TIMER_ADVANCE_CALL`] advances the frame clock
+/// from Rust; they never spawn threads or touch the host UI.
+const VISUALIZER_SHIM: &str = r#"
+var console = { log: function(){}, info: function(){}, warn: function(){}, error: function(){}, debug: function(){} };
+var __momsoryTimers = [];
+var __momsoryTimerSeq = 1;
+var __momsoryTimerNow = 0;
+var performance = { now: function () { return __momsoryTimerNow; } };
+function __momsoryCompact() {
+  var kept = [];
+  for (var i = 0; i < __momsoryTimers.length; i++) {
+    if (__momsoryTimers[i].active) kept.push(__momsoryTimers[i]);
+  }
+  __momsoryTimers = kept;
+  return __momsoryTimers.length;
+}
+function setTimeout(fn, delay) {
+  if (typeof fn !== "function") return 0;
+  if (__momsoryTimers.length >= __MAX_TIMERS__ && __momsoryCompact() >= __MAX_TIMERS__) return 0;
+  var wait = Number(delay);
+  if (!isFinite(wait) || wait < 0) wait = 0;
+  var args = Array.prototype.slice.call(arguments, 2);
+  var id = __momsoryTimerSeq++;
+  __momsoryTimers.push({ id: id, fn: fn, args: args, delay: wait, due: __momsoryTimerNow + wait, repeat: false, active: true });
+  return id;
+}
+function setInterval(fn, delay) {
+  if (typeof fn !== "function") return 0;
+  if (__momsoryTimers.length >= __MAX_TIMERS__ && __momsoryCompact() >= __MAX_TIMERS__) return 0;
+  var wait = Number(delay);
+  if (!isFinite(wait) || wait < __MIN_INTERVAL_MS__) wait = __MIN_INTERVAL_MS__;
+  var args = Array.prototype.slice.call(arguments, 2);
+  var id = __momsoryTimerSeq++;
+  __momsoryTimers.push({ id: id, fn: fn, args: args, delay: wait, due: __momsoryTimerNow + wait, repeat: true, active: true });
+  return id;
+}
+function clearTimeout(id) {
+  for (var i = 0; i < __momsoryTimers.length; i++) {
+    if (__momsoryTimers[i].id === id) __momsoryTimers[i].active = false;
+  }
+}
+function clearInterval(id) { clearTimeout(id); }
+function queueMicrotask(fn) { if (typeof fn === "function") setTimeout(fn, 0); }
+function __momsoryNextDue() {
+  var best = -1;
+  for (var i = 0; i < __momsoryTimers.length; i++) {
+    var timer = __momsoryTimers[i];
+    if (timer.active && (best < 0 || timer.due < best)) best = timer.due;
+  }
+  return best;
+}
+function __momsoryAdvance(nowMs) {
+  if (nowMs > __momsoryTimerNow) __momsoryTimerNow = nowMs;
+  var due = [];
+  for (var i = 0; i < __momsoryTimers.length; i++) {
+    var timer = __momsoryTimers[i];
+    if (timer.active && timer.due <= __momsoryTimerNow) due.push(timer);
+  }
+  if (due.length > 1) {
+    due.sort(function (a, b) { return a.due - b.due || a.id - b.id; });
+  }
+  var fired = 0;
+  for (var j = 0; j < due.length && fired < __MAX_CALLBACKS__; j++) {
+    var current = due[j];
+    if (!current.active) continue;
+    fired++;
+    if (current.repeat) {
+      current.due = __momsoryTimerNow + current.delay;
+    } else {
+      current.active = false;
+    }
+    current.fn.apply(undefined, current.args);
+  }
+  __momsoryCompact();
+}
+"#;
+
+/// The shim with the Rust-side timer limits substituted.
+fn visualizer_shim() -> String {
+    VISUALIZER_SHIM
+        .replace("__MAX_TIMERS__", &MAX_TIMERS.to_string())
+        .replace("__MIN_INTERVAL_MS__", &MIN_INTERVAL_MS.to_string())
+        .replace(
+            "__MAX_CALLBACKS__",
+            &MAX_TIMER_CALLBACKS_PER_FRAME.to_string(),
+        )
+}
+
+/// Prefix of the per-frame evaluation: advances the JS timer clock to the
+/// frame time (milliseconds) so due timer callbacks run before `onFrame`.
+const TIMER_ADVANCE_CALL: &str = "__momsoryAdvance(";
 /// Reference size the plugin draws against (the skin `Spectrum` host size).
 pub const DESIGN_WIDTH: f32 = 200.0;
 pub const DESIGN_HEIGHT: f32 = 78.0;
@@ -164,11 +272,11 @@ impl VisualizerHost {
             limits.set_recursion_limit(RECURSION_LIMIT);
             limits.set_stack_size_limit(STACK_SIZE_LIMIT);
         }
-        // Web Workers have a console; give plugins the same no-op surface so
-        // debug logging never fails the sandboxed host.
-        let shim = "var console = { log: function(){}, info: function(){}, warn: function(){}, error: function(){}, debug: function(){} };";
+        // Web Workers have a console, timers and performance.now(); give
+        // plugins the same sandboxed surface so logging/timers never fail on
+        // an undefined global.
         context
-            .eval(Source::from_bytes(shim))
+            .eval(Source::from_bytes(visualizer_shim().as_bytes()))
             .map_err(|error| format!("visualizer shim error: {error}"))?;
         context
             .eval(Source::from_bytes(script.as_bytes()))
@@ -186,10 +294,52 @@ impl VisualizerHost {
         Ok(Self { context })
     }
 
-    /// Runs `onFrame(data)` in the plugin context and parses its command list.
+    /// Evaluates one `__momsoryAdvance(now_ms)` call: runs due timer
+    /// callbacks (and `queueMicrotask` callbacks) up to the per-frame cap.
+    pub fn advance_timers(&mut self, now_ms: f64) -> Result<(), String> {
+        let now_ms = if now_ms.is_finite() {
+            now_ms.clamp(0.0, 1.0e12)
+        } else {
+            0.0
+        };
+        self.context
+            .eval(Source::from_bytes(
+                format!("{TIMER_ADVANCE_CALL}{now_ms:.3});").as_bytes(),
+            ))
+            .map(|_| ())
+            .map_err(|error| format!("timer callback failed: {error}"))
+    }
+
+    /// Time until the earliest active timer is due (`None` when no timers are
+    /// scheduled); 0 when one is already due.
+    pub fn next_timer_wait(&mut self, now_ms: f64) -> Option<Duration> {
+        let due = self
+            .context
+            .eval(Source::from_bytes(b"__momsoryNextDue()"))
+            .ok()?
+            .as_number()?;
+        if !due.is_finite() || due < 0.0 {
+            return None;
+        }
+        let wait_ms = due - now_ms;
+        if wait_ms <= 0.0 {
+            Some(Duration::ZERO)
+        } else {
+            Some(Duration::from_secs_f64(wait_ms / 1000.0))
+        }
+    }
+
+    /// Runs pending timer callbacks for `frame.time` (clock is monotonic, so
+    /// real-time worker ticks that already advanced the clock are kept) and
+    /// then `onFrame(data)` in the plugin context, and parses its command list.
     pub fn frame(&mut self, frame: &VisualizerFrame) -> Result<Vec<VisualizerCommand>, String> {
+        let now_ms = if frame.time.is_finite() {
+            frame.time.clamp(0.0, 1.0e9) * 1000.0
+        } else {
+            0.0
+        };
         let code = format!(
-            "JSON.stringify(typeof onFrame === 'function' ? onFrame({}) : [])",
+            "{TIMER_ADVANCE_CALL}{now_ms:.3}); JSON.stringify(typeof onFrame === 'function' ? onFrame({}) : [])",
             frame.to_json()
         );
         let value = self
@@ -240,7 +390,30 @@ impl VisualizerWorker {
                         return;
                     }
                 };
-                while let Ok(frame) = frame_rx.recv() {
+                // Timers run on the worker thread in real time between frames
+                // (`recv_timeout` to the next due timer), like a Web Worker's
+                // event loop; each frame also advances the clock to its time.
+                let started = std::time::Instant::now();
+                loop {
+                    let now_ms = started.elapsed().as_secs_f64() * 1000.0;
+                    let frame = match host.next_timer_wait(now_ms) {
+                        Some(wait) => match frame_rx.recv_timeout(wait) {
+                            Ok(frame) => frame,
+                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                                let now_ms = started.elapsed().as_secs_f64() * 1000.0;
+                                if let Err(error) = host.advance_timers(now_ms) {
+                                    let _ = result_tx.send(Err(error));
+                                    break;
+                                }
+                                continue;
+                            }
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        },
+                        None => match frame_rx.recv() {
+                            Ok(frame) => frame,
+                            Err(_) => break,
+                        },
+                    };
                     if result_tx.send(host.frame(&frame)).is_err() {
                         break;
                     }
@@ -927,6 +1100,150 @@ mod tests {
         )
         .expect("console shim works");
         assert_eq!(console_ok.frame(&frame).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn timers_advance_with_frame_clock_and_support_clear_and_args() {
+        let script = r##"
+            var timeoutFired = 0;
+            var intervalTicks = 0;
+            var clearedFired = 0;
+            var cancelled = setTimeout(function () { clearedFired = 1; }, 5);
+            clearTimeout(cancelled);
+            setTimeout(function (a, b) { timeoutFired = a + b; }, 50, 2, 5);
+            var intervalId = setInterval(function () {
+                intervalTicks++;
+                if (intervalTicks >= 3) clearInterval(intervalId);
+            }, 20);
+            function onFrame(data) {
+                return [["circle", intervalTicks, timeoutFired, performance.now() / 1000, "#fff"],
+                        ["circle", clearedFired, 0, 0, "#000"]];
+            }
+        "##;
+        let mut host = VisualizerHost::new(script).expect("timer plugin loads");
+        let frame_at = |time: f64| VisualizerFrame {
+            bars: [0.0; 32],
+            width: DESIGN_WIDTH,
+            height: DESIGN_HEIGHT,
+            dpr: 1.0,
+            playing: true,
+            time,
+        };
+        let circle = |host: &mut VisualizerHost, time: f64| -> (f32, f32, f32) {
+            let commands = host.frame(&frame_at(time)).expect("frame renders");
+            match (&commands[0], &commands[1]) {
+                (
+                    VisualizerCommand::Circle { x, y, radius, .. },
+                    VisualizerCommand::Circle { x: cleared_x, .. },
+                ) => {
+                    assert_eq!(*cleared_x, 0.0, "clearTimeout prevented the callback");
+                    (*x, *y, *radius)
+                }
+                other => panic!("unexpected commands: {other:?}"),
+            }
+        };
+        // Nothing is due at t=0 (the 5 ms timeout was cleared); the 20 ms
+        // interval fires at 20/40/60 ms and clears itself on the third tick.
+        assert_eq!(circle(&mut host, 0.0), (0.0, 0.0, 0.0));
+        assert_eq!(circle(&mut host, 0.019), (0.0, 0.0, 0.019));
+        assert_eq!(circle(&mut host, 0.020), (1.0, 0.0, 0.020));
+        // At 50 ms the interval (due at 40 ms) and the 50 ms timeout (args
+        // 2 + 5 = 7) both run before onFrame; performance.now() matches time.
+        let (ticks, fired, now_seconds) = circle(&mut host, 0.050);
+        assert_eq!((ticks, fired), (2.0, 7.0));
+        assert!((now_seconds - 0.050).abs() < 0.0005);
+        assert_eq!(circle(&mut host, 0.071).0, 3.0);
+        // Cleared interval no longer fires; one-shot timeout stays consumed.
+        assert_eq!(circle(&mut host, 0.500), (3.0, 7.0, 0.500));
+        // The shim exposes the next due time to the worker loop.
+        let due = host.next_timer_wait(500.0);
+        assert!(due.is_none(), "all timers finished: {due:?}");
+
+        // setInterval clamps delays below 4 ms (one callback per frame) and a
+        // single frame executes at most MAX_TIMER_CALLBACKS_PER_FRAME due
+        // callbacks; the rest stay queued for the next frame.
+        let interval = r##"
+            var n = 0;
+            setInterval(function () { n++; }, 0);
+            function onFrame() { return [["circle", n, 0, 1, "#fff"]]; }
+        "##;
+        let mut host = VisualizerHost::new(interval).expect("interval plugin loads");
+        assert_eq!(
+            host.next_timer_wait(0.0),
+            Some(std::time::Duration::from_millis(super::MIN_INTERVAL_MS))
+        );
+        let count = |host: &mut VisualizerHost, time: f64| -> f32 {
+            match &host.frame(&frame_at(time)).expect("frame")[0] {
+                VisualizerCommand::Circle { x, .. } => *x,
+                other => panic!("unexpected command: {other:?}"),
+            }
+        };
+        assert_eq!(count(&mut host, 0.004), 1.0);
+        assert_eq!(count(&mut host, 0.008), 2.0);
+
+        let burst = r##"
+            var n = 0;
+            for (var i = 0; i < 50; i++) setTimeout(function () { n++; }, 10);
+            function onFrame() { return [["circle", n, 0, 1, "#fff"]]; }
+        "##;
+        let mut host = VisualizerHost::new(burst).expect("burst plugin loads");
+        assert_eq!(
+            count(&mut host, 0.020),
+            super::MAX_TIMER_CALLBACKS_PER_FRAME as f32
+        );
+        assert_eq!(count(&mut host, 0.021), 50.0);
+
+        // At most MAX_TIMERS timers can be active at once.
+        let many = r##"
+            var accepted = 0;
+            for (var i = 0; i < 100; i++) { if (setTimeout(function () {}, 1000) > 0) accepted++; }
+            function onFrame() { return [["circle", accepted, 0, 1, "#fff"]]; }
+        "##;
+        let mut host = VisualizerHost::new(many).expect("many timers load");
+        let commands = host.frame(&frame_at(0.0)).expect("frame");
+        match &commands[0] {
+            VisualizerCommand::Circle { x, .. } => assert_eq!(*x, super::MAX_TIMERS as f32),
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn timer_callback_errors_fail_the_frame_and_worker_timers_run_between_frames() {
+        let frame_at = |time: f64| VisualizerFrame {
+            bars: [0.0; 32],
+            width: DESIGN_WIDTH,
+            height: DESIGN_HEIGHT,
+            dpr: 1.0,
+            playing: true,
+            time,
+        };
+        let mut throwing = VisualizerHost::new(
+            "setTimeout(function () { throw new Error('timer boom'); }, 10); function onFrame() { return []; }",
+        )
+        .expect("plugin loads");
+        let error = throwing.frame(&frame_at(0.02)).unwrap_err();
+        assert!(error.contains("timer boom"), "unexpected error: {error}");
+
+        // In the worker thread, timers run on their own real-time schedule
+        // while waiting for frames (not only when a frame arrives).
+        let script = r##"
+            var ticks = 0;
+            setInterval(function () { ticks++; }, 15);
+            function onFrame() { return [["circle", ticks, 0, 1, "#fff"]]; }
+        "##;
+        let mut worker = VisualizerWorker::start(script.to_string()).expect("worker starts");
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        assert!(worker.send_frame(frame_at(0.08)));
+        let commands = wait_worker(&mut worker, std::time::Duration::from_secs(2))
+            .expect("frame result arrives")
+            .expect("frame renders");
+        match &commands[0] {
+            VisualizerCommand::Circle { x, .. } => {
+                assert!(*x >= 1.0, "real-time interval fired while idle: {x}");
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+        drop(worker);
     }
 
     fn wait_worker(

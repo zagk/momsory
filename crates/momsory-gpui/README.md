@@ -741,7 +741,24 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `{ bars: number[32], width: 200, height: 78, dpr: 1, playing, time }` and
     its return value crosses the worker boundary only as
     `JSON.stringify(...)`. Sandbox limits: loop iterations 1,000,000 per call
-    frame, recursion 64, stack 256 KiB, and a no-op `console` shim. Commands
+    frame, recursion 64, stack 256 KiB, and a no-op `console` shim. The shim
+    also provides Web Worker timers and `performance.now()` (ms since the
+    worker started): `setTimeout(fn, delay, ...args)`, `setInterval`,
+    `clearTimeout`/`clearInterval` and `queueMicrotask` (a 0 ms timer), with at
+    most 64 active timers, intervals clamped to ≥ 4 ms and at most 32 timer
+    callbacks per frame (the rest stay queued for the next frame; intervals
+    reschedule from "now", so a long stall does not fire a burst). In the
+    worker thread timers run in real time between frames (`recv_timeout` to
+    the next due timestamp) and each frame also advances the clock to
+    `data.time`; a throwing timer callback fails the plugin like a throwing
+    `onFrame`. Verified in the GUI with a `timer-visualizer` fixture plugin
+    (`setInterval` 140 ms cycling a tick counter, a 60 ms `setTimeout` boot
+    flag, `performance.now()` text): three captures showed `tick 4 boot` /
+    `now 1498`, `tick 2 boot` / `now 2093` and `tick 0 boot` / `now 2708`,
+    with the yellow circle moving and the boot circle growing. Unit tests
+    cover frame-clock timer ordering, cleared timers, extra callback args,
+    the 4 ms interval clamp, the 32-callback/64-timer limits, timer
+    exceptions and real-time firing in the worker thread. Commands
     are parsed with the web host's defaults/limits (512 commands, 64-point
     polylines, 200-char text) for `rect`, `vgradient` (16 horizontal bands),
     `circle`, `ring`, `line`, `polyline` and `text` (shaped GPUI line, CSS
@@ -959,9 +976,12 @@ cover-heavy libraries.
   picking (the dialog filter is a convenience, not a security boundary)
 - Visualizer host extras: the analog VU meter (`kind: "vumeter"`) is rendered
   natively (needle rotation is CPU pre-rasterized in 0.5° buckets, at most
-  every 50 ms, 512 px long-side cap, instead of a GPU transform), but the JS
-  visualizer host has no Web Worker `postMessage` protocol, timers or DOM/Web
-  APIs (plugins that only define `onFrame` work). Timed-out workers are
+  every 50 ms, 512 px long-side cap, instead of a GPU transform); the JS
+  visualizer host supports `setTimeout`/`setInterval`/`clearTimeout`/
+  `clearInterval`/`queueMicrotask` and `performance.now()` (worker thread,
+  bounded timers/callbacks, fail on timer throw) but has no Web Worker
+  `postMessage` protocol or DOM/Web APIs (plugins that only define `onFrame`
+  work). Timed-out workers are
   abandoned rather than killed: a pathological script that never yields to
   Boa's loop limit keeps its thread alive until the process exits (it no
   longer blocks the UI or the built-in bars)
