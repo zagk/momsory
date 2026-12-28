@@ -37,6 +37,7 @@ use crate::palette::{
 };
 use crate::remote_plugins::{self, RemotePluginEntry};
 use crate::remote_themes::{self, RemoteThemeEntry, RemoteThemePreview, ThemeIndex};
+use crate::scan::{ScanEvent, ScanHandle};
 use crate::single_instance::{self, SingleInstanceGuard};
 use crate::skin_render::{
     LoadedSkin, eval_bool_binding, eval_text_binding, knob_circle_polygon, knob_line_quad,
@@ -596,6 +597,9 @@ pub struct MomsoryApp {
     window_bounds_observed: Option<SavedWindowBounds>,
     window_bounds_saved: Option<SavedWindowBounds>,
     window_bounds_save_at: Option<Instant>,
+    /// Background initial/add scan thread currently running (progress events
+    /// update `AppCore::set_scan_progress`, the final event applies the result).
+    scan_job: Option<ScanHandle>,
     skin: Option<LoadedSkin>,
     editor: Option<SkinEditorState>,
     editor_name_input: Entity<InputState>,
@@ -1241,6 +1245,7 @@ impl MomsoryApp {
             window_bounds_observed: None,
             window_bounds_saved: saved.window,
             window_bounds_save_at: None,
+            scan_job: None,
             editor_syncing_inputs: false,
             editor_canvas_drag: None,
             editor_pan_drag: None,
@@ -1345,6 +1350,13 @@ impl MomsoryApp {
         app.init_window_shell(window, cx);
         app.sync_theme_mix_color_input(window, cx);
         app.root_focus.focus(window, cx);
+        // Deferred startup core: run the initial library scan on a background
+        // thread (`momsory-scan`) so the window is responsive immediately.
+        if app.state.scanning {
+            let request = app.core.begin_scan();
+            app.state = app.core.state();
+            app.scan_job = Some(crate::scan::spawn_initial(request));
+        }
         // Start watching the library sources without scheduling a full rescan
         // (the initial scan above already covered them); later source/watch
         // changes sync with `rescan: true`.
@@ -1558,8 +1570,8 @@ impl MomsoryApp {
         for action in smtc_actions {
             self.apply_smtc_action(action, window, cx);
         }
+        let mut dirty = self.poll_scan_job(window, cx);
         let tick = self.core.tick();
-        let mut dirty = false;
         if let Some(state) = tick.state {
             self.state = state;
             self.duration_ms = self
@@ -2035,10 +2047,183 @@ impl MomsoryApp {
     /// runtime). A plugin that fails to load is remembered until another
     /// plugin is picked so the built-in spectrum stays visible without
     /// retrying every tick.
+    /// Drains scan-worker events: progress updates go to
+    /// `AppCore::set_scan_progress`, the final outcome finishes the scan
+    /// (`finish_background_scan` / `finish_add_paths_scan`) and refreshes the
+    /// library state, covers and notice. Returns true when the UI should
+    /// repaint.
+    fn poll_scan_job(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(job) = self.scan_job.as_ref() else {
+            return false;
+        };
+        let mut events = Vec::new();
+        while let Ok(event) = job.events.try_recv() {
+            events.push(event);
+        }
+        if events.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        let mut finished = false;
+        for event in events {
+            match event {
+                ScanEvent::Progress { scanned, total } => {
+                    self.core.set_scan_progress(scanned, total);
+                    self.sync_from_state(window, cx);
+                    changed = true;
+                }
+                ScanEvent::Initial { request, outcome } => {
+                    let cancelled = outcome.cancelled;
+                    let scanned = outcome.scanned;
+                    let total = outcome.total;
+                    let summary = self.core.finish_background_scan(&request, outcome);
+                    self.sync_from_state(window, cx);
+                    self.ensure_library_covers();
+                    self.ensure_cover(cx);
+                    self.notice = Some(if cancelled {
+                        format!(
+                            "스캔 취소됨: {scanned}/{total}곡 불러옴 (+{} -{} ~{})",
+                            summary.added, summary.removed, summary.updated
+                        )
+                    } else {
+                        format!(
+                            "음악을 불러왔습니다: {}곡 (+{} -{} ~{})",
+                            self.state.library_tracks.len(),
+                            summary.added,
+                            summary.removed,
+                            summary.updated
+                        )
+                    });
+                    finished = true;
+                    changed = true;
+                }
+                ScanEvent::Add { request, outcome } => {
+                    let cancelled = outcome.cancelled;
+                    let added = self.core.finish_add_paths_scan(&request, outcome);
+                    self.sync_from_state(window, cx);
+                    self.ensure_library_covers();
+                    self.ensure_cover(cx);
+                    self.notice = Some(if cancelled {
+                        format!("음악 폴더 추가 취소: {added}곡 불러옴")
+                    } else {
+                        format!("음악 폴더 추가: {added}곡 불러옴")
+                    });
+                    finished = true;
+                    changed = true;
+                }
+            }
+        }
+        if finished {
+            self.scan_job = None;
+        }
+        changed
+    }
+
+    /// `스캔 취소`: sets the scan worker's cooperative cancel flag; the worker
+    /// stops at the next file boundary and the partial result is applied.
+    fn cancel_scan(&mut self, cx: &mut Context<Self>) {
+        let Some(job) = self.scan_job.as_ref() else {
+            return;
+        };
+        if !job.cancel.swap(true, Ordering::SeqCst) {
+            self.notice = Some("스캔 취소 중…".to_string());
+            cx.notify();
+        }
+    }
+
+    /// Full-width banner shown below the titlebar while `state.scanning`:
+    /// `음악을 불러오는 중… N / total곡 (P%)`, progress bar and `스캔 취소`.
+    fn render_scan_banner(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = *self.palette();
+        let (scanned, total) = self
+            .state
+            .scan_progress
+            .as_ref()
+            .map(|progress| (progress.scanned, progress.total))
+            .unwrap_or((0, 0));
+        let ratio = if total > 0 {
+            (scanned as f32 / total as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let label = if total > 0 {
+            format!(
+                "음악을 불러오는 중… {scanned} / {total}곡 ({}%)",
+                (ratio * 100.0).round() as u32
+            )
+        } else {
+            "음악을 불러오는 중…".to_string()
+        };
+        h_flex()
+            .w_full()
+            .flex_none()
+            .px(px(14.))
+            .py(px(8.))
+            .gap(px(12.))
+            .items_center()
+            .bg(c(p.panel_alt))
+            .border_b_1()
+            .border_color(c(p.border))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c(p.text))
+                    .child(label),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .max_w(px(360.))
+                    .h(px(5.))
+                    .rounded(px(99.))
+                    .overflow_hidden()
+                    .bg(c(p.control))
+                    .child(
+                        div()
+                            .h_full()
+                            .w(relative(ratio))
+                            .rounded(px(99.))
+                            .bg(c(p.accent)),
+                    ),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .id("scan-cancel")
+                    .flex_none()
+                    .px(px(10.))
+                    .py(px(5.))
+                    .rounded(px(7.))
+                    .bg(c(p.panel))
+                    .border_1()
+                    .border_color(c(p.border))
+                    .cursor_pointer()
+                    .hover(|style| style.border_color(c(p.accent)))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                        this.cancel_scan(cx);
+                    }))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(p.text))
+                            .child("스캔 취소"),
+                    ),
+            )
+            .into_any_element()
+    }
+
     /// Keeps the folder watcher in sync with `watchFolders` + the source list
     /// and applies debounced filesystem batches from the UI thread. Returns
     /// true when the library changed and the UI should repaint.
     fn sync_and_apply_watch(&mut self) -> bool {
+        // Hold watcher batches while a background scan is running (the scan
+        // applies the authoritative library; queued batches flush afterwards).
+        if self.scan_job.is_some() || self.state.scanning {
+            return false;
+        }
         let desired = watch_sources(self.state.watch_folders, &self.state.sources);
         if self.watch_synced.as_ref() != Some(&desired) {
             self.watcher.sync(desired.clone());
@@ -3355,27 +3540,29 @@ impl MomsoryApp {
         );
     }
 
-    /// Adds one or more music folders/files to the core and refreshes the UI.
+    /// Adds one or more music folders/files through a background
+    /// `momsory-add-scan` thread (`begin_add_scan` + `run_add_paths_scan` +
+    /// `finish_add_paths_scan` in the tick) so large folders never block the
+    /// window; the banner shows progress and `스캔 취소`.
     fn add_music_paths(&mut self, paths: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         if paths.is_empty() {
             self.notice = Some("추가할 음악 폴더가 없습니다".to_string());
             cx.notify();
             return;
         }
-        match self.core.add_paths(&paths) {
-            Ok(tracks) => {
-                self.notice = Some(if paths.len() == 1 {
-                    format!("음악 폴더 추가: {}곡 불러옴", tracks.len())
-                } else {
-                    format!(
-                        "음악 폴더 {}개 추가: {}곡 불러옴",
-                        paths.len(),
-                        tracks.len()
-                    )
-                });
+        if self.scan_job.is_some() || self.state.scanning {
+            self.notice = Some("이미 음악 스캔이 진행 중입니다".to_string());
+            cx.notify();
+            return;
+        }
+        match self.core.begin_add_scan(&paths) {
+            Ok(request) => {
+                self.state = self.core.state();
                 self.options_source_input
                     .update(cx, |input, cx| input.set_value("", window, cx));
-                self.after_core_change(window, cx);
+                self.scan_job = Some(crate::scan::spawn_add(request));
+                self.notice = Some("음악 폴더 스캔 중…".to_string());
+                cx.notify();
             }
             Err(error) => {
                 self.notice = Some(error);
@@ -10817,6 +11004,9 @@ impl Render for MomsoryApp {
                         ),
                 ),
             )
+            .when(self.state.scanning, |el| {
+                el.child(self.render_scan_banner(cx))
+            })
             .child(
                 h_flex()
                     .flex_1()

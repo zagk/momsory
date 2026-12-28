@@ -17,6 +17,7 @@ mod font_bundles;
 mod palette;
 mod remote_plugins;
 mod remote_themes;
+mod scan;
 mod single_instance;
 mod skin_render;
 mod smtc;
@@ -104,18 +105,6 @@ fn main() {
         return;
     }
     let start_hidden = args.iter().any(|arg| arg == "--hidden");
-    let mut core = match AppCore::new_with_storage(
-        Some(config_path.clone()),
-        Some(default_dir.clone()),
-        portable,
-    ) {
-        Ok(core) => core,
-        Err(error) => {
-            eprintln!("momsory-gpui: 미디어 설정 초기화 실패: {error}");
-            std::process::exit(1);
-        }
-    };
-
     let mut music_paths: Vec<String> = args
         .into_iter()
         .filter(|arg| !arg.starts_with("--"))
@@ -129,6 +118,30 @@ fn main() {
             music_paths.push(path.to_string());
         }
     }
+    // Without explicit CLI/env paths the initial library scan runs on a
+    // background thread (window appears immediately, progress banner +
+    // `스캔 취소`); explicit startup paths keep the synchronous add so they are
+    // in the library before the first frame.
+    let core_result = if music_paths.is_empty() {
+        AppCore::new_deferred_with_storage(
+            Some(config_path.clone()),
+            Some(default_dir.clone()),
+            portable,
+        )
+    } else {
+        AppCore::new_with_storage(
+            Some(config_path.clone()),
+            Some(default_dir.clone()),
+            portable,
+        )
+    };
+    let mut core = match core_result {
+        Ok(core) => core,
+        Err(error) => {
+            eprintln!("momsory-gpui: 미디어 설정 초기화 실패: {error}");
+            std::process::exit(1);
+        }
+    };
     if !music_paths.is_empty() {
         if let Err(error) = core.add_paths(&music_paths) {
             eprintln!("momsory-gpui: 음악 경로 추가 실패: {error}");
