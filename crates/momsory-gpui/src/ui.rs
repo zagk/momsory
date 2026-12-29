@@ -12583,12 +12583,25 @@ impl MomsoryApp {
         } else {
             serde_json::json!({})
         };
+        // Read-only palette snapshot of the active player skin (plain data for
+        // the one-way theme ← skin bridge; tool pages still have no skin APIs
+        // and can never write skin.json). `null` when no skin is loaded.
+        let skin_snapshot = self.skin.as_ref().map(|loaded| {
+            let skin = &loaded.bundle.skin;
+            serde_json::json!({
+                "id": skin.id,
+                "name": skin.name,
+                "colors": skin.theme.colors,
+                "chromePalette": skin.chrome_palette,
+            })
+        });
         let init_message = serde_json::json!({
             "type": "init",
             "theme": theme,
             "storage": storage,
             "plugin": { "id": plugin.id, "name": plugin.name },
-            "place": { "id": place.id, "label": place.label }
+            "place": { "id": place.id, "label": place.label },
+            "skin": skin_snapshot,
         });
         let now = Instant::now();
         self.close_plugin_page(cx);

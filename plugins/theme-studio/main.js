@@ -86,6 +86,9 @@ var lastSavedId = "";
 var previews = 0;
 // Snapshot of the saved/active theme state (`initial`) used by `isDirty()`.
 var savedSnapshot = "";
+// Read-only palette snapshot of the active player skin from init.skin (plain
+// data for the one-way theme ← skin bridge; never touches skin.json).
+var skinSnapshot = null;
 var undoStack = [];
 var redoStack = [];
 var liveBase = null;
@@ -285,6 +288,105 @@ function currentFontPresetId() {
     }
   }
   return CUSTOM_PRESET_LABEL;
+}
+
+function normalizeSkinHex(value) {
+  if (typeof value !== "string") return "";
+  var text = value.trim().toLowerCase();
+  if (/^#[0-9a-f]{3}$/.test(text)) {
+    return "#" + text.charAt(1) + text.charAt(1) + text.charAt(2) + text.charAt(2) + text.charAt(3) + text.charAt(3);
+  }
+  return /^#[0-9a-f]{6}$/.test(text) ? text : "";
+}
+
+function sanitizeSkinSnapshot(value) {
+  if (!value || typeof value !== "object") return null;
+  var colors = {};
+  var rawColors = value.colors && typeof value.colors === "object" ? value.colors : {};
+  var keys = Object.keys(rawColors).slice(0, 64);
+  for (var i = 0; i < keys.length; i++) {
+    var hex = normalizeSkinHex(rawColors[keys[i]]);
+    if (hex) colors[String(keys[i]).slice(0, 48)] = hex;
+  }
+  var chrome = {};
+  var rawChrome = value.chromePalette && typeof value.chromePalette === "object" ? value.chromePalette : null;
+  if (rawChrome) {
+    var chromeKeys = ["panel", "panelAlt", "text", "muted", "border", "control", "onControl", "accent", "accentAlt"];
+    for (var k = 0; k < chromeKeys.length; k++) {
+      var chromeHex = normalizeSkinHex(rawChrome[chromeKeys[k]]);
+      if (chromeHex) chrome[chromeKeys[k]] = chromeHex;
+    }
+  }
+  return {
+    id: typeof value.id === "string" ? value.id.slice(0, 64) : "",
+    name: typeof value.name === "string" && value.name ? value.name.slice(0, 80) : (typeof value.id === "string" ? value.id.slice(0, 80) : "스킨"),
+    colors: colors,
+    chromePalette: chrome
+  };
+}
+
+// Maps a skin's arbitrary theme color tokens (e.g. Modern's accent/panel/mode
+// or Odyssey's paper/ink/brand-orange) onto the 14 app-theme slots. Explicit
+// skin.chromePalette values win; secondary slots are derived with the same
+// mixHex ratios as the color presets; the mode follows the background
+// luminance. Returns null when the skin has no recognizable core colors.
+function skinPaletteColors() {
+  if (!skinSnapshot) return null;
+  var raw = skinSnapshot.colors || {};
+  var source = {};
+  var keys = Object.keys(raw);
+  for (var i = 0; i < keys.length; i++) {
+    var hex = normalizeSkinHex(raw[keys[i]]);
+    if (hex) source[keys[i].toLowerCase()] = hex;
+  }
+  if (Object.keys(source).length === 0) return null;
+  var chrome = skinSnapshot.chromePalette || {};
+  var pick = function (names) {
+    for (var n = 0; n < names.length; n++) {
+      if (Object.prototype.hasOwnProperty.call(source, names[n])) return source[names[n]];
+    }
+    return "";
+  };
+  var bg = chrome.bg || pick(["bg", "background", "window", "base", "mode", "paper"]);
+  var panel = chrome.panel || pick(["panel", "surface", "paper-light", "paper", "mode", "control"]);
+  if (!bg && !panel) return null;
+  var text = chrome.text || pick(["text", "ink", "foreground", "fg", "cream"]);
+  var muted = chrome.muted || pick(["muted", "ink-soft", "artist", "badge-text", "subtle"]);
+  var dim = pick(["dim", "line", "mode-icon", "border-soft", "border"]);
+  var accent = chrome.accent || pick(["accent", "brand-orange", "amber", "yellow", "brand-red"]);
+  var accentAlt = chrome.accentAlt || pick(["accent-2", "yellow", "brand-red", "amber"]);
+  var border = chrome.border || pick(["border", "line", "control-border", "mode-border"]);
+  var borderSoft = pick(["border-soft", "line", "border"]);
+  var control = chrome.control || pick(["control", "mode", "paper-light", "panel"]);
+  var onControl = chrome.onControl || pick(["on-control", "text", "ink", "cream"]);
+  var panelAlt = chrome.panelAlt || pick(["panel-alt", "panelalt"]);
+  var coverBg = pick(["cover-bg", "coverbg", "mode", "screen", "paper-light", "panel"]);
+  var lightBg;
+  if (!bg) {
+    var panelLum = relativeLuminance(panel);
+    bg = panelLum !== null && panelLum >= 0.45 ? mixHex(panel, "#ffffff", 0.35) : mixHex(panel, "#000000", 0.24);
+  }
+  lightBg = (relativeLuminance(bg) || 0) >= 0.45;
+  if (!panel) panel = lightBg ? mixHex(bg, "#000000", 0.05) : mixHex(bg, "#ffffff", 0.06);
+  if (!text) text = lightBg ? "#1d232b" : "#e9eef5";
+  if (!accent) accent = lightBg ? "#b45309" : "#ffa42b";
+  if (!border) border = mixHex(panel, text, 0.16);
+  if (!borderSoft) borderSoft = mixHex(panel, text, 0.09);
+  if (!panelAlt) panelAlt = mixHex(panel, text, 0.07);
+  if (!muted) muted = mixHex(text, panel, 0.36);
+  if (!dim) dim = mixHex(text, panel, 0.56);
+  if (!accentAlt) accentAlt = mixHex(accent, panel, 0.10);
+  if (!control) control = panelAlt;
+  if (!onControl) onControl = text;
+  if (!coverBg) coverBg = mixHex(panel, bg, 0.5);
+  return {
+    mode: lightBg ? "light" : "dark",
+    colors: {
+      bg: bg, panel: panel, panelAlt: panelAlt, border: border, borderSoft: borderSoft,
+      text: text, muted: muted, dim: dim, accent: accent, accentAlt: accentAlt,
+      control: control, onControl: onControl, coverBg: coverBg, glow: accent
+    }
+  };
 }
 
 function isValidHex(value) {
@@ -519,15 +621,22 @@ function tree() {
   if (error) {
     children.push({ type: "text", text: "⚠ " + error });
   }
-  children.push(section("presets", "프리셋", false, [
+  var presetChildren = [
     { type: "text", text: "선택하면 즉시 적용됩니다. 색상 프리셋은 14가지 색과 모드를, 글꼴 프리셋은 UI·고정폭 글꼴을 바꾸며 이름·설명·스타일은 유지합니다.", muted: true },
     { type: "choice", id: "preset", label: "색상 프리셋", value: currentPresetId(), options: PRESET_OPTIONS },
     { type: "choice", id: "fontPreset", label: "글꼴 프리셋", value: currentFontPresetId(), options: FONT_PRESET_OPTIONS },
-    { type: "row", children: [
-      { type: "button", id: "undo", label: labelWithCount("실행 취소", undoStack.length) },
-      { type: "button", id: "redo", label: labelWithCount("다시 실행", redoStack.length) }
-    ]}
-  ]));
+    { type: "text", text: skinSnapshot ? "활성 스킨: " + skinSnapshot.name + " (" + skinSnapshot.id + ") — 색상 " + Object.keys(skinSnapshot.colors).length + "개" : "활성 스킨 없음 — 스킨을 선택하면 색상 팔레트를 가져올 수 있습니다", muted: true }
+  ];
+  if (skinSnapshot) {
+    presetChildren.push({ type: "row", children: [
+      { type: "button", id: "import-skin", label: "활성 스킨 색상 가져오기" }
+    ]});
+  }
+  presetChildren.push({ type: "row", children: [
+    { type: "button", id: "undo", label: labelWithCount("실행 취소", undoStack.length) },
+    { type: "button", id: "redo", label: labelWithCount("다시 실행", redoStack.length) }
+  ]});
+  children.push(section("presets", "프리셋", false, presetChildren));
   children.push(section("info", "기본 정보", false, [
     { type: "input", id: "name", label: "이름", value: state.name, placeholder: "테마 이름 (최대 40자)", maxLength: 40 },
     { type: "text", text: "저장 id 미리보기: " + (state.name ? slugFor(state.name) : "(이름 필요)"), muted: true },
@@ -700,6 +809,7 @@ onmessage = function (event) {
     }
     previews = 0;
     savedSnapshot = dirtySnapshot(initial);
+    skinSnapshot = sanitizeSkinSnapshot(msg.skin);
     undoStack = [];
     redoStack = [];
     liveBase = null;
@@ -823,6 +933,29 @@ onmessage = function (event) {
     if (!postPreview("Theme Studio 미리보기: " + state.name)) {
       postMessage({ type: "notice", text: "미리보기 불가: " + errorText() });
     }
+    postUi();
+  } else if (msg.id === "import-skin" && msg.action === "click") {
+    var skinPalette = skinPaletteColors();
+    if (!skinPalette) {
+      postMessage({
+        type: "notice",
+        text: skinSnapshot ? "활성 스킨에서 팔레트 색상을 찾지 못했습니다" : "활성 스킨이 없습니다"
+      });
+      postUi();
+      return;
+    }
+    beginAction();
+    for (var s = 0; s < COLOR_FIELDS.length; s++) {
+      var skinColorKey = COLOR_FIELDS[s][0];
+      state.colors[skinColorKey] = skinPalette.colors[skinColorKey];
+    }
+    state.mode = skinPalette.mode;
+    persist();
+    var skinPreview = postPreview("");
+    postMessage({
+      type: "notice",
+      text: "스킨 팔레트 적용: " + skinSnapshot.name + " (" + skinPalette.mode + ")" + (skinPreview ? "" : " — " + errorText())
+    });
     postUi();
   } else if (msg.id === "fix-contrast" && msg.action === "click") {
     // Dry-run the repair on a copy so a passing theme adds no history entry.

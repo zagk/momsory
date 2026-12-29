@@ -1219,10 +1219,16 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     slow script never blocks opening the page) with the visualizer runtime
     limits, a no-op `console`, `self = globalThis`, required
     `onmessage(event)` and `postMessage(message)` (JSON clone via
-    stringify/parse), and sends `{type:"init", theme, storage, plugin, place}`
-    where `theme` is the current palette as portable theme JSON and `storage`
-    is the plugin's stored JSON object (`{}` unless the plugin was granted
-    `storage`). Host→plugin events are `{type:"event", id, action, value?}`
+    stringify/parse), and sends `{type:"init", theme, storage, plugin, place,
+    skin}` where `theme` is the current palette as portable theme JSON,
+    `storage` is the plugin's stored JSON object (`{}` unless the plugin was
+    granted `storage`), and `skin` is a read-only plain-data snapshot of the
+    active player skin (`{id, name, colors: {"<token>": "#rrggbb"},
+    chromePalette: {panel, panelAlt, text, muted, border, control, onControl,
+    accent, accentAlt} | null}`, or `null` when no skin is loaded) for the
+    one-way theme ← skin bridge — colors only, never elements/resources/fonts,
+    and tool pages still have no skin APIs and can never write `skin.json`.
+    Host→plugin events are `{type:"event", id, action, value?}`
     (`action` = `click`, `toggle`, `change` for committed choices/sliders/
     inputs, `input` for every live edit of an inline input before commit, or
     `cancel` with the control id when the inline editor is dismissed without
@@ -1420,6 +1426,42 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     one sets the UI/mono names immediately with notice `글꼴 프리셋 적용:
     <name>`; the first clears both so `fonts` is omitted from preview/save and
     missing installed families fall through the normal font resolution).
+    The `프리셋` section also shows the active skin snapshot from `init.skin`:
+    `활성 스킨: <name> (<id>) — 색상 N개` plus a `활성 스킨 색상 가져오기`
+    button (or `활성 스킨 없음 — 스킨을 선택하면 색상 팔레트를 가져올 수
+    있습니다` with no button when `init.skin` is `null`). `skinPaletteColors()`
+    maps the skin's arbitrary tokens onto the 14 theme slots: `chromePalette`
+    values win for the chrome slots, otherwise token-name candidates are
+    checked (bg ← bg/background/window/base/mode/paper, panel ← panel/surface/
+    paper-light/paper/mode/control, text ← text/ink/foreground/fg/cream, muted
+    ← muted/ink-soft/artist/badge-text/subtle, dim ← dim/line/mode-icon/
+    border-soft/border, accent ← accent/brand-orange/amber/yellow/brand-red,
+    accentAlt ← accent-2/yellow/brand-red/amber, border ← border/line/
+    control-border/mode-border, borderSoft ← border-soft/line/border, control
+    ← control/mode/paper-light/panel, onControl ← on-control/text/ink/cream,
+    panelAlt ← panel-alt, coverBg ← cover-bg/mode/screen/paper-light/panel);
+    missing slots fall back to deterministic `mixHex` ratios (mode = light when
+    the background luminance ≥ 0.45), `#rgb` expands to `#rrggbb`, non-hex
+    values are ignored, and a skin with no recognizable core color returns
+    null (`활성 스킨에서 팔레트 색상을 찾지 못했습니다`, no preview/storage/undo
+    entry; without a skin the button is hidden and `활성 스킨이 없습니다` is
+    reported if somehow clicked). Applying pushes one undo entry, sets all 14
+    colors + mode, persists the draft, live-previews and notifies `스킨 팔레트
+    적용: <name> (dark|light)`; the derived preset choice then shows `사용자
+    지정` and the unsaved-changes line switches to dirty. Unit test
+    `theme_studio_imports_active_skin_palette` covers a Modern-like dark skin
+    (direct tokens + derived panelAlt, notice `… Modern (dark)`, draft, dirty
+    status, undo back to the base theme), an Odyssey-like light skin
+    (paper/ink/brand-orange → light mode, coverBg from `screen`), a skin with
+    `chromePalette` precedence (chrome slots win, dim/coverBg mixed), an
+    unrecognized-token skin (notice, no preview/storage, no undo entry) and no
+    skin (button hidden, guidance text). GUI-verified with a 2-track fixture
+    and the default `Modern` skin (one captured frame): the `프리셋` section
+    showed `활성 스킨: Modern (modern) — 색상 21개` and the compact `활성 스킨
+    색상 가져오기` button; clicking it (no further captures) wrote draft
+    `{mode:"dark", colors:{accent:"#ffa42b", accentAlt:"#ff7a18",
+    panel:"#121820", bg:"#121922", text:"#e9eef5", panelAlt:"#21272f", …}}`
+    with the process still alive and no stderr errors.
     GUI-verified with a 2-track fixture (`actionPluginsEnabled:
     ["theme-studio"]`, built-in `Midnight Studio` active): the first view
     showed `사용자 지정` / `기본 글꼴 (비움)`; ▶ on the color preset wrapped
@@ -2229,9 +2271,13 @@ Rules that keep the boundary stable:
    shown), it goes to Skin Maker / `skin.json`. If it changes the surrounding
    UI or the whole window's look (chrome palette, chrome fonts, layout of
    app-level panels, backdrop/motion), it is an app-theme option, authored by
-   Theme Studio / theme JSON. **One-way bridge (optional, future):** Theme
-   Studio may start a theme from the active skin's palette snapshot passed as
-   plain data; Skin Maker never edits or overrides the app theme.
+   Theme Studio / theme JSON. **One-way bridge (implemented):** Theme Studio
+   can start a theme from the active player skin's palette: the host passes a
+   read-only `init.skin` snapshot (`{id, name, colors, chromePalette}` — colors
+   only, no elements/resources/fonts) and the `활성 스킨 색상 가져오기` button
+   maps it onto the 14 theme colors + mode as one undoable edit; Skin Maker
+   never edits or overrides the app theme, and tool pages have no skin write
+   APIs.
 6. **Current status.** GPUI enforces rules 1–3 (app chrome and `palette()`
    follow the app theme / `plugin_theme_preview`; `tool` pages have no skin
    APIs), `skin.chrome` is not read by the GPUI renderer, and the built-in

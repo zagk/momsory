@@ -4,8 +4,12 @@
 //! visualizer host, no fetch/timers) and talks to the host with a small
 //! message protocol:
 //!
-//! * Host → plugin: `{ "type": "init", "theme": { … }, "place": { … } }` once
-//!   when the page opens, `{ "type": "event", "id", "action", "value"? }` for
+//! * Host → plugin: `{ "type": "init", "theme": { … }, "storage": { … },
+//!   "plugin": { "id", "name" }, "place": { "id", "label" }, "skin": { "id",
+//!   "name", "colors": { token: "#rrggbb" }, "chromePalette": { … } | null }
+//!   | null }` once when the page opens (`skin` is a read-only color snapshot
+//!   of the active player skin for the one-way theme ← skin bridge; tool pages
+//!   never get skin write APIs), `{ "type": "event", "id", "action", "value"? }` for
 //!   each control interaction (`action` = `click`, `toggle`, `change`, or
 //!   `cancel` when an inline input editor is dismissed without committing),
 //!   and — after the plugin opts in with a `tick`
@@ -2026,6 +2030,268 @@ onmessage = function (event) {
             .request(&json!({ "type": "event", "id": "reload", "action": "click" }))
             .expect("reload draft");
         assert_eq!(status(&messages), clean);
+    }
+
+    #[test]
+    fn theme_studio_imports_active_skin_palette() {
+        fn ui_tree(messages: &[Value]) -> PageTree {
+            let ui = messages
+                .iter()
+                .rev()
+                .find(|message| message["type"] == "ui")
+                .expect("ui message");
+            parse_page_tree(&ui["tree"]).expect("skin tree")
+        }
+        fn has_button(messages: &[Value], id: &str) -> bool {
+            let tree = ui_tree(messages);
+            page_children(&tree.root)
+                .into_iter()
+                .any(|node| matches!(node, PageNode::Button { id: bid, .. } if bid == id))
+        }
+        fn texts(messages: &[Value]) -> Vec<String> {
+            let tree = ui_tree(messages);
+            page_children(&tree.root)
+                .into_iter()
+                .filter_map(|node| match node {
+                    PageNode::Text { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        }
+        fn status(messages: &[Value]) -> String {
+            texts(messages)
+                .into_iter()
+                .find(|text| text.contains("저장되지 않은") || text.contains("변경 사항 없음"))
+                .expect("dirty status")
+        }
+        fn preset_value(messages: &[Value]) -> String {
+            let tree = ui_tree(messages);
+            page_children(&tree.root)
+                .into_iter()
+                .find_map(|node| match node {
+                    PageNode::Choice { id, value, .. } if id == "preset" => Some(value.clone()),
+                    _ => None,
+                })
+                .expect("preset choice")
+        }
+        fn theme_preview(messages: &[Value]) -> Value {
+            messages
+                .iter()
+                .find(|message| message["type"] == "theme-preview")
+                .expect("theme-preview")["theme"]
+                .clone()
+        }
+        fn notice_text(messages: &[Value]) -> String {
+            messages
+                .iter()
+                .find(|message| message["type"] == "notice")
+                .and_then(|message| message["text"].as_str())
+                .unwrap_or_default()
+                .to_string()
+        }
+        let source = include_str!("../../../plugins/theme-studio/main.js");
+        let base = json!({
+            "momsory": "theme", "version": 1, "name": "Skin Import", "author": "momsory", "mode": "dark",
+            "colors": { "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" }
+        });
+
+        // 1) Modern-like skin: direct token names map onto the 14 theme slots
+        // and the secondary slots are derived deterministically.
+        let modern_skin = json!({
+            "id": "modern", "name": "Modern",
+            "colors": {
+                "accent": "#FFA42B", "accent-2": "#ff7a18", "artist": "#b6c3d3",
+                "border": "#222d3a", "border-soft": "#1a222c", "control": "#17202a",
+                "dim": "#5c6a7b", "mode": "#121922", "muted": "#8795a7",
+                "panel": "#121820", "text": "#e9eef5", "track": "#263140", "white": "#fff"
+            }
+        });
+        let mut worker = PageWorker::spawn(source).expect("spawn skin worker");
+        let messages = worker
+            .request(&json!({ "type": "init", "theme": base, "storage": {}, "skin": modern_skin }))
+            .expect("modern init");
+        assert!(has_button(&messages, "import-skin"));
+        assert!(
+            texts(&messages)
+                .iter()
+                .any(|text| text == "활성 스킨: Modern (modern) — 색상 13개"),
+            "{:?}",
+            texts(&messages)
+        );
+        assert_eq!(preset_value(&messages), "사용자 지정");
+        assert!(status(&messages).starts_with("변경 사항 없음"));
+
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "import-skin", "action": "click" }))
+            .expect("import modern");
+        let preview = theme_preview(&messages);
+        for (key, expected) in [
+            ("bg", "#121922"),
+            ("panel", "#121820"),
+            ("text", "#e9eef5"),
+            ("muted", "#8795a7"),
+            ("dim", "#5c6a7b"),
+            ("accent", "#ffa42b"),
+            ("accentAlt", "#ff7a18"),
+            ("border", "#222d3a"),
+            ("borderSoft", "#1a222c"),
+            ("control", "#17202a"),
+            ("onControl", "#e9eef5"),
+            ("glow", "#ffa42b"),
+        ] {
+            assert_eq!(preview["colors"][key], expected, "modern {key}");
+        }
+        assert_eq!(preview["mode"], "dark");
+        let panel_alt = preview["colors"]["panelAlt"].as_str().expect("panelAlt");
+        assert!(
+            panel_alt.starts_with('#') && panel_alt.len() == 7,
+            "{panel_alt}"
+        );
+        assert_ne!(panel_alt, "#121820");
+        assert_eq!(notice_text(&messages), "스킨 팔레트 적용: Modern (dark)");
+        let storage = messages
+            .iter()
+            .find(|message| message["type"] == "storage-set")
+            .expect("modern storage");
+        assert_eq!(storage["data"]["draft"]["colors"]["accent"], "#ffa42b");
+        assert_eq!(storage["data"]["draft"]["mode"], "dark");
+        assert!(status(&messages).starts_with("● 저장되지 않은 변경 사항 있음"));
+        // Importing is one undoable action; undo restores the previous theme.
+        let undone = worker
+            .request(&json!({ "type": "event", "id": "undo", "action": "click" }))
+            .expect("undo skin import");
+        let preview = theme_preview(&undone);
+        assert_eq!(preview["colors"]["accent"], "#ffaa44");
+        assert_eq!(preview["colors"]["bg"], "#101820");
+        assert!(status(&undone).starts_with("변경 사항 없음"));
+
+        // 2) Odyssey-like skin with arbitrary token names: paper/ink and
+        // brand-orange map to a light theme.
+        let odyssey_skin = json!({
+            "id": "odyssey", "name": "Odyssey",
+            "colors": {
+                "paper": "#e8e2d4", "paper-light": "#f2ede1", "ink": "#2b2523",
+                "ink-soft": "#51463d", "muted": "#7d6f5f", "line": "#3d342e",
+                "amber": "#e3a83a", "yellow": "#e6c04a", "brand-orange": "#d8692c",
+                "brand-red": "#c8392b", "cream": "#fff4dc", "screen": "#161b1f",
+                "strip": "#2a2423", "strip-text": "#e9dfcb"
+            }
+        });
+        let mut worker = PageWorker::spawn(source).expect("spawn odyssey worker");
+        worker
+            .request(&json!({ "type": "init", "theme": base, "storage": {}, "skin": odyssey_skin }))
+            .expect("odyssey init");
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "import-skin", "action": "click" }))
+            .expect("import odyssey");
+        let preview = theme_preview(&messages);
+        for (key, expected) in [
+            ("bg", "#e8e2d4"),
+            ("panel", "#f2ede1"),
+            ("text", "#2b2523"),
+            ("muted", "#7d6f5f"),
+            ("dim", "#3d342e"),
+            ("accent", "#d8692c"),
+            ("accentAlt", "#e6c04a"),
+            ("border", "#3d342e"),
+            ("borderSoft", "#3d342e"),
+            ("control", "#f2ede1"),
+            ("onControl", "#2b2523"),
+            ("coverBg", "#161b1f"),
+            ("glow", "#d8692c"),
+        ] {
+            assert_eq!(preview["colors"][key], expected, "odyssey {key}");
+        }
+        assert_eq!(preview["mode"], "light");
+        assert_eq!(notice_text(&messages), "스킨 팔레트 적용: Odyssey (light)");
+
+        // 3) An explicit skin.chromePalette wins over token-name picks for
+        // the chrome slots; missing slots (dim/coverBg) still fall back to
+        // deterministic mixes.
+        let chrome_skin = json!({
+            "id": "custom", "name": "Custom Skin",
+            "colors": { "paper": "#ffffff", "ink": "#000000", "accent": "#00ff00" },
+            "chromePalette": {
+                "panel": "#101010", "panelAlt": "#181818", "text": "#f0f0f0",
+                "muted": "#a0a0a0", "border": "#303030", "control": "#202020",
+                "onControl": "#ffffff", "accent": "#112233", "accentAlt": "#445566"
+            }
+        });
+        let mut worker = PageWorker::spawn(source).expect("spawn chrome worker");
+        worker
+            .request(&json!({ "type": "init", "theme": base, "storage": {}, "skin": chrome_skin }))
+            .expect("chrome init");
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "import-skin", "action": "click" }))
+            .expect("import chrome");
+        let preview = theme_preview(&messages);
+        for (key, expected) in [
+            ("bg", "#ffffff"),
+            ("panel", "#101010"),
+            ("panelAlt", "#181818"),
+            ("text", "#f0f0f0"),
+            ("muted", "#a0a0a0"),
+            ("border", "#303030"),
+            ("control", "#202020"),
+            ("onControl", "#ffffff"),
+            ("accent", "#112233"),
+            ("accentAlt", "#445566"),
+            ("glow", "#112233"),
+            ("coverBg", "#888888"),
+        ] {
+            assert_eq!(preview["colors"][key], expected, "chrome {key}");
+        }
+        let dim = preview["colors"]["dim"].as_str().expect("dim");
+        assert!(dim.starts_with('#') && dim.len() == 7, "{dim}");
+        assert_eq!(preview["mode"], "light");
+
+        // 4) Unrecognized tokens: button exists, click shows a notice, and
+        // nothing is previewed, stored, or pushed onto the undo stack.
+        let blank_skin = json!({
+            "id": "blank", "name": "Blank Skin",
+            "colors": { "foo": "#123456", "bar": "rgb(1, 2, 3)" }
+        });
+        let mut worker = PageWorker::spawn(source).expect("spawn blank worker");
+        let messages = worker
+            .request(&json!({ "type": "init", "theme": base, "storage": {}, "skin": blank_skin }))
+            .expect("blank init");
+        assert!(has_button(&messages, "import-skin"));
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "import-skin", "action": "click" }))
+            .expect("import blank");
+        assert_eq!(
+            notice_text(&messages),
+            "활성 스킨에서 팔레트 색상을 찾지 못했습니다"
+        );
+        assert!(
+            !messages
+                .iter()
+                .any(|message| message["type"] == "theme-preview")
+        );
+        assert!(
+            !messages
+                .iter()
+                .any(|message| message["type"] == "storage-set")
+        );
+        // No undo entry was pushed by the failed import.
+        let undone = worker
+            .request(&json!({ "type": "event", "id": "undo", "action": "click" }))
+            .expect("undo after failed import");
+        assert_eq!(notice_text(&undone), "실행 취소할 변경이 없습니다");
+
+        // 5) No active skin: no import button, guidance text instead.
+        let mut worker = PageWorker::spawn(source).expect("spawn skinless worker");
+        let messages = worker
+            .request(&json!({ "type": "init", "theme": base, "storage": {} }))
+            .expect("skinless init");
+        assert!(!has_button(&messages, "import-skin"));
+        assert!(
+            texts(&messages)
+                .iter()
+                .any(|text| text.starts_with("활성 스킨 없음")),
+            "{:?}",
+            texts(&messages)
+        );
     }
 
     #[test]
