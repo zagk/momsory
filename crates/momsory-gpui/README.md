@@ -1363,8 +1363,16 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `설명 배율 (caption)` over 0.8–1.3 × in 0.05 steps, UI and monospace font
     names; invalid font names or missing
     name/author block preview/save with an inline `⚠` message and notice),
-    `색상` with all 14 theme colors (each an `input color:true` swatch/hex
-    row), `Try on`, `테마 저장`, `현재 테마 불러오기`, plus a summary line
+    `색상` with a WCAG contrast report line (`대비 검사: 통과 (7개 조합)` or
+    `⚠ 낮은 대비: label ratio/min · …` for text/panel ≥4.5, text/bg ≥4.5,
+    muted/panel ≥3.0, dim/panel ≥2.2, accent/panel ≥3.0, accentAlt/panel ≥3.0
+    and onControl/control ≥4.5) plus all 14 theme colors (each an
+    `input color:true` swatch/hex row), `Try on`, `테마 저장`, `현재 테마
+    불러오기`, `대비 보정` (dry-runs a repair of only failing foreground
+    colors toward white/black in 5% steps over two passes; when nothing needs
+    fixing it posts `대비 보정: 변경 없음` with no preview/draft/history,
+    otherwise it pushes one undo entry, persists the draft, previews live and
+    notifies `대비 보정: N개 색상 조정 (keys…)`), plus a summary line
     (`미리보기 N회 · 색상 14개 · 모서리 <corners> [· 줄무늬] [· 밀도 compact]
     [· 배경 gradient] [· 모션 reduced] [· 글자 <scale>×] [· 역할 제목 <h>× ·
     본문 <b>× · 설명 <c>×] [· 마지막 저장 id: …]`). It
@@ -1532,6 +1540,18 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     (view 220 ms, toast 200 ms) complete well before the 250 ms click-settle
     used for screenshots, so the captured frames show the settled opacity-1
     layout in both modes.
+    Contrast checking was GUI-verified in an eleventh fixture (2 folders, a
+    local `low-contrast.json` theme with panel/text `#101010`/`#555555` etc.
+    active via `gpui-state.json`, Theme Studio enabled): the `색상` section
+    showed `⚠ 낮은 대비: 글자/패널 2.55/4.5 · 글자/배경 2.55/4.5 · 보조
+    글자/패널 1.95/3.0 · 희미한 글자/패널 1.51/2.2 · 강조/패널 1.51/3.0 ·
+    강조 2/패널 1.51/3.0 · 컨트롤 글자/컨트롤 1.00/4.5`; clicking `대비 보정`
+    showed toast `대비 보정: 6개 색상 조정 (text, muted, dim, accent,
+    accentAlt, onControl)`, previewed lighter readable colors across the
+    window, saved draft `text:#808080`, `muted:#606060`, `dim:#525252`,
+    `accent/accentAlt:#666666`, `onControl:#7c7c7c` (panel/control `#101010`
+    unchanged, summary `미리보기 1회 · 색상 14개 · 모서리 default`), and the
+    section heading updated to `대비 검사: 통과 (7개 조합)`.
     Unit tests verify the built-in manifest parses as a `tool` with the
     `studio` place and both capabilities;
     `theme_studio_page_edits_style_and_avoids_builtin_theme_ids` drives the
@@ -1560,9 +1580,13 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     role sliders' initial values/ranges (0.8–1.3 step 0.05), heading/caption/
     body changes updating `theme-preview` and draft `roleHeading`/`roleBody`/
     `roleCaption`, `typeRoles` export on save, and undo restoring the previous
-    body value; and `theme_studio_motion_choice_previews_and_saves` checks the
+    body value; `theme_studio_motion_choice_previews_and_saves` checks the
     two-option `motion` choice (init `reduced`), `reduced → full → reduced`
-    previews and draft updates, and `style.motion` in `theme-save`
+    previews and draft updates, and `style.motion` in `theme-save`; and
+    `theme_studio_contrast_check_and_fix` checks the low-contrast warning
+    listing, the `대비 보정` preview/draft/notice with all seven WCAG ratios
+    passing afterward, the `대비 보정: 변경 없음` no-op (no preview/storage),
+    and undo restoring the original low-contrast colors and warning
   - **Skin Maker**: the sidebar `Skin Maker` row opens a full-window editor
     (library sidebar hidden) that starts from the active skin (built-in /
     Modern skins open as an editable copy, user skins open in place so saving

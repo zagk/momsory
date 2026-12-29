@@ -1942,6 +1942,165 @@ onmessage = function (event) {
     }
 
     #[test]
+    fn theme_studio_contrast_check_and_fix() {
+        fn page_texts(messages: &[Value]) -> Vec<String> {
+            fn collect(node: &PageNode, out: &mut Vec<String>) {
+                match node {
+                    PageNode::Text { text, .. } => out.push(text.clone()),
+                    PageNode::Row { children } | PageNode::Column { children } => {
+                        for child in children {
+                            collect(child, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let Some(ui) = messages
+                .iter()
+                .rev()
+                .find(|message| message["type"] == "ui")
+            else {
+                return Vec::new();
+            };
+            let tree = parse_page_tree(&ui["tree"]).expect("contrast tree");
+            let mut out = Vec::new();
+            collect(&tree.root, &mut out);
+            out
+        }
+
+        let mut worker = PageWorker::spawn(include_str!("../../../plugins/theme-studio/main.js"))
+            .expect("spawn theme studio worker");
+        let theme = json!({
+            "momsory": "theme",
+            "version": 1,
+            "name": "Low Contrast",
+            "author": "momsory",
+            "mode": "dark",
+            "colors": {
+                "bg": "#101010", "panel": "#101010", "text": "#555555",
+                "muted": "#444444", "dim": "#333333", "accent": "#333333",
+                "accentAlt": "#333333", "control": "#101010", "onControl": "#101010"
+            }
+        });
+        let messages = worker
+            .request(&json!({ "type": "init", "theme": theme, "storage": {} }))
+            .expect("init messages");
+        let texts = page_texts(&messages);
+        let warning = texts
+            .iter()
+            .find(|text| text.starts_with("⚠ 낮은 대비:"))
+            .expect("contrast warning");
+        assert!(warning.contains("글자/패널"), "{warning}");
+        assert!(warning.contains("컨트롤 글자/컨트롤"), "{warning}");
+        assert!(!texts.iter().any(|text| text.starts_with("대비 검사: 통과")));
+
+        // Fixing the contrast adjusts the failing foreground colors, previews
+        // and drafts them, and turns the warning into the passing summary.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "fix-contrast", "action": "click"
+            }))
+            .expect("fix contrast");
+        let notice = messages
+            .iter()
+            .find(|message| message["type"] == "notice")
+            .expect("fix notice");
+        let notice_text = notice["text"].as_str().unwrap_or_default();
+        assert!(
+            notice_text.starts_with("대비 보정: ") && notice_text.contains("개 색상 조정"),
+            "{notice_text}"
+        );
+        let preview = messages
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("fix preview");
+        let colors = preview["theme"]["colors"].as_object().expect("colors");
+        assert_eq!(colors.len(), 14);
+        assert_ne!(colors["text"], "#555555");
+        assert_ne!(colors["muted"], "#444444");
+        assert_ne!(colors["dim"], "#333333");
+        assert_ne!(colors["accent"], "#333333");
+        assert_ne!(colors["accentAlt"], "#333333");
+        assert_ne!(colors["onControl"], "#101010");
+        // Light ink on the dark panel (#101010).
+        let lum = |key: &str| -> f64 {
+            let hex = colors[key].as_str().unwrap();
+            let channel = |shift: u32| -> f64 {
+                let v = u8::from_str_radix(&hex[1 + shift as usize..3 + shift as usize], 16)
+                    .expect("hex") as f64
+                    / 255.0;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * channel(0) + 0.7152 * channel(2) + 0.0722 * channel(4)
+        };
+        let ratio = |fg: &str, bg: &str| -> f64 {
+            let (a, b) = (lum(fg), lum(bg));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        };
+        assert!(ratio("text", "panel") >= 4.5, "text/panel");
+        assert!(ratio("text", "bg") >= 4.5, "text/bg");
+        assert!(ratio("muted", "panel") >= 3.0, "muted/panel");
+        assert!(ratio("dim", "panel") >= 2.2, "dim/panel");
+        assert!(ratio("accent", "panel") >= 3.0, "accent/panel");
+        assert!(ratio("accentAlt", "panel") >= 3.0, "accentAlt/panel");
+        assert!(ratio("onControl", "control") >= 4.5, "onControl/control");
+        let storage = messages
+            .iter()
+            .find(|message| message["type"] == "storage-set")
+            .expect("fix storage");
+        assert_eq!(
+            storage["data"]["draft"]["colors"]["text"],
+            colors["text"].clone()
+        );
+        let texts = page_texts(&messages);
+        assert!(
+            texts
+                .iter()
+                .any(|text| text == "대비 검사: 통과 (7개 조합)")
+        );
+
+        // A second click on the already-passing theme changes nothing and adds
+        // no preview/history step.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "fix-contrast", "action": "click"
+            }))
+            .expect("fix contrast again");
+        let notice = messages
+            .iter()
+            .find(|message| message["type"] == "notice")
+            .expect("no-op notice");
+        assert_eq!(notice["text"], "대비 보정: 변경 없음");
+        assert!(
+            !messages
+                .iter()
+                .any(|message| message["type"] == "theme-preview")
+        );
+        assert!(
+            !messages
+                .iter()
+                .any(|message| message["type"] == "storage-set")
+        );
+
+        // Undo restores the low-contrast colors and warning.
+        let undo = worker
+            .request(&json!({ "type": "event", "id": "undo", "action": "click" }))
+            .expect("undo fix");
+        let preview = undo
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("undo preview");
+        assert_eq!(preview["theme"]["colors"]["text"], "#555555");
+        assert_eq!(preview["theme"]["colors"]["muted"], "#444444");
+        let texts = page_texts(&undo);
+        assert!(texts.iter().any(|text| text.starts_with("⚠ 낮은 대비:")));
+    }
+
+    #[test]
     fn tick_interval_validation_accepts_zero_and_bounded_integers() {
         assert_eq!(
             parse_tick_interval(&json!({ "type": "tick", "intervalMs": 0 })),

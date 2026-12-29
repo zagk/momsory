@@ -62,6 +62,19 @@ for (var fontPresetOptionIndex = 0; fontPresetOptionIndex < FONT_PRESETS.length;
   FONT_PRESET_OPTIONS.push({ value: FONT_PRESETS[fontPresetOptionIndex].id, label: FONT_PRESETS[fontPresetOptionIndex].name });
 }
 
+// Contrast pairs checked in the Theme Studio (WCAG relative-luminance
+// ratios). The "대비 보정" action nudges only the failing foreground colors
+// toward white/black until they clear these minimums.
+var CONTRAST_CHECKS = [
+  { fg: "text", bg: "panel", min: 4.5, label: "글자/패널" },
+  { fg: "text", bg: "bg", min: 4.5, label: "글자/배경" },
+  { fg: "muted", bg: "panel", min: 3.0, label: "보조 글자/패널" },
+  { fg: "dim", bg: "panel", min: 2.2, label: "희미한 글자/패널" },
+  { fg: "accent", bg: "panel", min: 3.0, label: "강조/패널" },
+  { fg: "accentAlt", bg: "panel", min: 3.0, label: "강조 2/패널" },
+  { fg: "onControl", bg: "control", min: 4.5, label: "컨트롤 글자/컨트롤" }
+];
+
 var state = null;
 var initial = null;
 var lastSavedId = "";
@@ -142,6 +155,81 @@ function presetColors(preset) {
     coverBg: mixHex(preset.panel, preset.bg, 0.5),
     glow: preset.accent
   };
+}
+
+function linearChannel(value) {
+  var c = value / 255;
+  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+function relativeLuminance(hex) {
+  var rgb = hexToRgb(hex);
+  if (!rgb) return null;
+  return 0.2126 * linearChannel(rgb[0]) +
+    0.7152 * linearChannel(rgb[1]) +
+    0.0722 * linearChannel(rgb[2]);
+}
+
+function contrastRatio(a, b) {
+  var la = relativeLuminance(a);
+  var lb = relativeLuminance(b);
+  if (la === null || lb === null) return null;
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+}
+
+function formatRatio(value) {
+  return (Math.round(value * 100) / 100).toFixed(2);
+}
+
+function contrastIssues() {
+  var issues = [];
+  for (var i = 0; i < CONTRAST_CHECKS.length; i++) {
+    var check = CONTRAST_CHECKS[i];
+    var ratio = contrastRatio(state.colors[check.fg], state.colors[check.bg]);
+    if (ratio !== null && ratio < check.min) {
+      issues.push({ check: check, ratio: ratio });
+    }
+  }
+  return issues;
+}
+
+function contrastSummary() {
+  var issues = contrastIssues();
+  if (issues.length === 0) {
+    return "대비 검사: 통과 (" + CONTRAST_CHECKS.length + "개 조합)";
+  }
+  var parts = [];
+  for (var i = 0; i < issues.length; i++) {
+    parts.push(issues[i].check.label + " " + formatRatio(issues[i].ratio) + "/" + issues[i].check.min);
+  }
+  return "⚠ 낮은 대비: " + parts.join(" · ");
+}
+
+function fixContrastColors() {
+  var changed = {};
+  // Two passes: a foreground shared by several checks (e.g. text against
+  // panel and bg) is re-checked after the first adjustment.
+  for (var pass = 0; pass < 2; pass++) {
+    for (var i = 0; i < CONTRAST_CHECKS.length; i++) {
+      var check = CONTRAST_CHECKS[i];
+      var bg = state.colors[check.bg];
+      var ratio = contrastRatio(state.colors[check.fg], bg);
+      if (ratio === null || ratio >= check.min) continue;
+      var whiteRatio = contrastRatio("#ffffff", bg);
+      var blackRatio = contrastRatio("#000000", bg);
+      var target = (whiteRatio === null ? 0 : whiteRatio) >= (blackRatio === null ? 0 : blackRatio) ? "#ffffff" : "#000000";
+      for (var step = 5; step <= 100; step += 5) {
+        var candidate = mixHex(state.colors[check.fg], target, step / 100);
+        var candidateRatio = contrastRatio(candidate, bg);
+        if (candidateRatio !== null && candidateRatio >= check.min) {
+          state.colors[check.fg] = candidate;
+          changed[check.fg] = true;
+          break;
+        }
+      }
+    }
+  }
+  return Object.keys(changed);
 }
 
 function applyPreset(preset) {
@@ -387,6 +475,8 @@ function tree() {
     { type: "input", id: "monoFont", label: "고정폭 글꼴", value: state.monoFont, placeholder: "비우면 기본 글꼴", maxLength: 48 }
   ]});
   children.push({ type: "heading", text: "색상" });
+  var contrastIssuesList = contrastIssues();
+  children.push({ type: "text", text: contrastSummary(), muted: contrastIssuesList.length === 0 });
   for (var i = 0; i < COLOR_FIELDS.length; i++) {
     var key = COLOR_FIELDS[i][0];
     children.push({
@@ -402,7 +492,8 @@ function tree() {
   children.push({ type: "row", children: [
     { type: "button", id: "try-on", label: "Try on", primary: true },
     { type: "button", id: "save", label: "테마 저장" },
-    { type: "button", id: "reload", label: "현재 테마 불러오기" }
+    { type: "button", id: "reload", label: "현재 테마 불러오기" },
+    { type: "button", id: "fix-contrast", label: "대비 보정" }
   ]});
   var summary = "미리보기 " + previews + "회 · 색상 " + COLOR_FIELDS.length +
     "개 · 모서리 " + state.corners + (state.stripes ? " · 줄무늬" : "") +
@@ -611,6 +702,27 @@ onmessage = function (event) {
     if (!postPreview("Theme Studio 미리보기: " + state.name)) {
       postMessage({ type: "notice", text: "미리보기 불가: " + errorText() });
     }
+    postUi();
+  } else if (msg.id === "fix-contrast" && msg.action === "click") {
+    // Dry-run the repair on a copy so a passing theme adds no history entry.
+    var originalState = state;
+    state = JSON.parse(JSON.stringify(state));
+    var fixedColors = fixContrastColors();
+    state = originalState;
+    if (fixedColors.length === 0) {
+      postMessage({ type: "notice", text: "대비 보정: 변경 없음" });
+      postUi();
+      return;
+    }
+    beginAction();
+    fixContrastColors();
+    persist();
+    var fixedPreview = postPreview("");
+    postMessage({
+      type: "notice",
+      text: "대비 보정: " + fixedColors.length + "개 색상 조정 (" + fixedColors.join(", ") + ")" +
+        (fixedPreview ? "" : " — " + errorText())
+    });
     postUi();
   } else if (msg.id === "save" && msg.action === "click") {
     var error = errorText();
