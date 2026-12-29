@@ -12673,6 +12673,18 @@ impl MomsoryApp {
             .filter(|theme| !is_builtin_theme(theme.id))
             .map(|theme| theme.id)
             .collect();
+        // Bundled theme folders (`<themes>/<id>/theme.json`) among them: their
+        // ids cannot be `theme-save` targets (an `<id>.json` would shadow the
+        // folder), so pages can reject them inline before asking the host.
+        let bundle_theme_ids: Vec<&str> = self
+            .themes
+            .iter()
+            .filter(|theme| {
+                !is_builtin_theme(theme.id)
+                    && crate::palette::is_bundle_theme_dir(&self.themes_dir, theme.id)
+            })
+            .map(|theme| theme.id)
+            .collect();
         let init_message = serde_json::json!({
             "type": "init",
             "theme": theme,
@@ -12682,6 +12694,7 @@ impl MomsoryApp {
             "place": { "id": place.id, "label": place.label },
             "skin": skin_snapshot,
             "userThemes": user_theme_ids,
+            "bundleThemes": bundle_theme_ids,
         });
         let now = Instant::now();
         self.close_plugin_page(cx);

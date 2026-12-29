@@ -89,6 +89,10 @@ var savedSnapshot = "";
 // User-authored theme ids on disk from init.userThemes (not built-ins), used
 // to warn when saving would overwrite an existing theme file.
 var existingThemeIds = {};
+// Bundle folder theme ids (<themes>/<id>/theme.json) from init.bundleThemes.
+// These ids belong to bundle folders: saving <id>.json would shadow the
+// folder, so they are rejected like built-in ids (the host refuses them too).
+var bundleThemeIds = {};
 // Read-only palette snapshot of the active player skin from init.skin (plain
 // data for the one-way theme ← skin bridge; never touches skin.json).
 var skinSnapshot = null;
@@ -510,6 +514,7 @@ function customIdError(id) {
     return "저장 id는 소문자·숫자·- 2~64자, 앞뒤/연속 - 불가";
   }
   if (hasOwnKey(BUILTIN_THEME_IDS, id)) return "저장 id로 내장 테마 id를 사용할 수 없습니다";
+  if (hasOwnKey(bundleThemeIds, id)) return "저장 id로 번들 테마 폴더 id를 사용할 수 없습니다";
   return "";
 }
 
@@ -937,11 +942,15 @@ function tree() {
   ]});
   children.push(section("presets", "프리셋", false, presetChildren));
   var saveId = saveIdForState();
-  var overwriteExisting = !!saveId && hasOwnKey(existingThemeIds, saveId) && existingThemeIds[saveId] === true;
+  var bundleConflict = !!saveId && hasOwnKey(bundleThemeIds, saveId);
+  var overwriteExisting = !!saveId && !bundleConflict &&
+    hasOwnKey(existingThemeIds, saveId) && existingThemeIds[saveId] === true;
+  var saveIdNote = bundleConflict ? " (번들 테마 폴더 id — 저장 불가)" :
+    (overwriteExisting ? " (기존 테마 덮어쓰기)" : "");
   children.push(section("info", "기본 정보", false, [
     { type: "input", id: "name", label: "이름", value: state.name, placeholder: "테마 이름 (최대 40자)", maxLength: 40 },
     { type: "input", id: "saveId", label: "저장 id (선택 · 비우면 이름에서 자동)", value: state.saveId, placeholder: "예: my-theme (소문자·숫자·-)", maxLength: 64 },
-    { type: "text", text: "저장 id 미리보기: " + (saveId ? saveId + (overwriteExisting ? " (기존 테마 덮어쓰기)" : "") : "(이름 필요)"), muted: true },
+    { type: "text", text: "저장 id 미리보기: " + (saveId ? saveId + saveIdNote : "(이름 필요)"), muted: true },
     { type: "row", children: [
       { type: "input", id: "author", label: "작성자", value: state.author, placeholder: "작성자", maxLength: 40 },
       { type: "input", id: "about", label: "설명", value: state.about, placeholder: "짧은 설명 (최대 160자)", maxLength: 160 }
@@ -1109,6 +1118,9 @@ onmessage = function (event) {
   var msg = event.data;
   if (msg.type === "init") {
     var saved = msg.storage && typeof msg.storage === "object" ? msg.storage : {};
+    // Known ids must be ready before activeThemeSaveId() validates themeId.
+    existingThemeIds = sanitizeThemeIds(msg.userThemes);
+    bundleThemeIds = sanitizeThemeIds(msg.bundleThemes);
     initial = stateFromTheme(msg.theme);
     initial.saveId = activeThemeSaveId(msg.themeId, initial);
     if (saved.draft && typeof saved.draft === "object") {
@@ -1122,7 +1134,6 @@ onmessage = function (event) {
     var hasSavedDraft = !!(saved.draft && typeof saved.draft === "object");
     var restoreDraftPreview = hasSavedDraft && dirtySnapshot(state) !== savedSnapshot;
     skinSnapshot = sanitizeSkinSnapshot(msg.skin);
-    existingThemeIds = sanitizeThemeIds(msg.userThemes);
     undoStack = [];
     redoStack = [];
     liveBase = null;
@@ -1319,6 +1330,16 @@ onmessage = function (event) {
     var error = errorText();
     if (!state.name) error = "테마 이름을 입력하세요";
     else if (!state.author) error = "작성자를 입력하세요";
+    else if (!error) {
+      // A name-derived slug can hit a bundle folder id even when the manual
+      // saveId field is empty; block it here instead of letting the host
+      // reject the save after lastSavedId was already recorded. (An invalid
+      // manual saveId is already reported by errorText().)
+      var saveTarget = saveIdForState();
+      if (saveTarget && hasOwnKey(bundleThemeIds, saveTarget)) {
+        error = "번들 테마 폴더 id에는 저장할 수 없습니다: " + saveTarget + " (다른 이름을 사용하세요)";
+      }
+    }
     if (error) {
       postMessage({ type: "notice", text: "저장 불가: " + error });
       postUi();

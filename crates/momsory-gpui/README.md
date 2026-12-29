@@ -1236,7 +1236,7 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     limits, a no-op `console`, `self = globalThis`, required
     `onmessage(event)` and `postMessage(message)` (JSON clone via
     stringify/parse), and sends `{type:"init", theme, themeId, storage, plugin,
-    place, skin, userThemes}` where `theme` is the kept theme (or the current
+    place, skin, userThemes, bundleThemes}` where `theme` is the kept theme (or the current
     Mix Try on) as portable theme JSON — a live preview from a previously open
     plugin page is discarded, not handed to the new page — `themeId` is that
     active theme's id (so pages can restore a manual save id; `""` when no
@@ -1249,7 +1249,10 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     and tool pages still have no skin APIs and can never write `skin.json` —
     and `userThemes` lists non-built-in theme ids currently on disk
     (`<themes>/*.json`, built-ins excluded) so pages can warn before
-    overwriting an existing theme.
+    overwriting an existing theme; `bundleThemes` is the subset owned by a
+    `<themes>/<id>/theme.json` bundle folder (`palette::is_bundle_theme_dir`),
+    which must not become `<id>.json` save targets (Theme Studio rejects them
+    inline before the host's own `theme-save` guard would fire).
     Host→plugin events are `{type:"event", id, action, value?}`
     (`action` = `click`, `toggle`, `change` for committed choices/sliders/
     inputs, `input` for every live edit of an inline input before commit, or
@@ -1599,6 +1602,19 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     after a manual save (draft saveId `""`) is dirty on reopen with the draft
     preview restored; missing/invalid `themeId` (`Bad_ID`, non-string) keeps
     the legacy empty `saveId` and clean state. Unit test
+    `theme_studio_bundle_folder_ids_cannot_be_save_targets` covers
+    `init.bundleThemes` (invalid/duplicate entries ignored): the name slug
+    `hand-bundle` shows `저장 id 미리보기: hand-bundle (번들 테마 폴더 id —
+    저장 불가)` with the plain `테마 저장` label, no inline ⚠ banner and live
+    previews still working, while save posts no `theme-save`/`lastSavedId` and
+    notices `저장 불가: 번들 테마 폴더 id에는 저장할 수 없습니다: hand-bundle
+    (다른 이름을 사용하세요)`; a manual `hand-bundle` shows `⚠ 저장 id로 번들
+    테마 폴더 id를 사용할 수 없습니다`, blocks previews and notices `저장 불가:
+    저장 id로 번들 테마 폴더 id를 사용할 수 없습니다`; `my-theme` clears the
+    error and saves; an active bundle theme (`themeId: "hand-bundle"`) keeps
+    `saveId` empty, blocks save, and renaming to `Hand Bundle Copy` saves
+    `hand-bundle-copy`; without `bundleThemes` the id falls back to the normal
+    overwrite preview/label and saves. Unit test
     `theme_studio_custom_save_id_overrides_slug_and_validates` covers the empty
     `saveId` input (`maxLength 64`), `" My Theme "` normalizing to `my-theme`
     with overwrite preview/label from `userThemes`, `theme-save` using
@@ -1696,7 +1712,16 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     or `⚠ 저장 id로 내장 테마 id를 사용할 수 없습니다` (built-in id checks are
     own-property lookups, so `constructor` is an ordinary user id) and blocks `테마 저장`
     with `저장 불가: …` (a manual id lets non-ASCII-named themes use a readable
-    id; saving keeps it in the saved snapshot so `현재 테마 불러오기` restores
+    id; a manual id owned by a bundle folder theme from `init.bundleThemes`
+    shows `⚠ 저장 id로 번들 테마 폴더 id를 사용할 수 없습니다` instead; a
+    name-derived slug hitting a bundle id raises no inline error — previews
+    keep working — and its preview line reads `<id> (번들 테마 폴더 id — 저장
+    불가)` with no overwrite marker, while `테마 저장` is blocked with `저장
+    불가: 번들 테마 폴더 id에는 저장할 수 없습니다: <id> (다른 이름을
+    사용하세요)` without posting `theme-save` or recording `lastSavedId`; an
+    active bundle theme `init.themeId` is therefore not taken as a manual save
+    id and saving it requires another saveId or a rename; saving keeps a
+    manual id in the saved snapshot so `현재 테마 불러오기` restores
     it; on init, `activeThemeSaveId(init.themeId, initial)` seeds that saved
     snapshot with the active theme's manual id — `init.themeId` is kept when
     it differs from `slugFor(initial.name)` and is not a built-in/invalid id,

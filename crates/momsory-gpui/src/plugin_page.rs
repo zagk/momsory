@@ -8,10 +8,13 @@
 //!   theme id>", "storage": { … },
 //!   "plugin": { "id", "name" }, "place": { "id", "label" }, "skin": { "id",
 //!   "name", "colors": { token: "#rrggbb" }, "chromePalette": { … } | null }
-//!   | null, "userThemes": ["<user theme id>", …] }` once when the page opens
+//!   | null, "userThemes": ["<user theme id>", …], "bundleThemes": ["<bundle
+//!   theme folder id>", …] }` once when the page opens
 //!   (`skin` is a read-only color snapshot of the active player skin for the
 //!   one-way theme ← skin bridge; `userThemes` lists non-built-in theme ids on
-//!   disk so a page can warn before overwriting one; tool pages never get skin
+//!   disk so a page can warn before overwriting one; `bundleThemes` is the
+//!   subset owned by a `<themes>/<id>/theme.json` bundle folder, which must
+//!   not be `<id>.json` save targets; tool pages never get skin
 //!   write APIs), `{ "type": "event", "id", "action", "value"? }` for
 //!   each control interaction (`action` = `click`, `toggle`, `change`, or
 //!   `cancel` when an inline input editor is dismissed without committing; a
@@ -5586,6 +5589,253 @@ onmessage = function (event) {
             .expect("plain init");
         assert_eq!(preview_line(&messages), "저장 id 미리보기: overwrite-test");
         assert_eq!(save_label(&messages), "테마 저장");
+    }
+
+    #[test]
+    fn theme_studio_bundle_folder_ids_cannot_be_save_targets() {
+        fn ui_tree(messages: &[Value]) -> PageTree {
+            let ui = messages
+                .iter()
+                .rev()
+                .find(|message| message["type"] == "ui")
+                .expect("ui message");
+            parse_page_tree(&ui["tree"]).expect("bundle id tree")
+        }
+        fn page_texts(messages: &[Value]) -> Vec<String> {
+            let tree = ui_tree(messages);
+            page_children(&tree.root)
+                .into_iter()
+                .filter_map(|node| match node {
+                    PageNode::Text { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        }
+        fn input_value(messages: &[Value], id: &str) -> String {
+            let tree = ui_tree(messages);
+            page_children(&tree.root)
+                .into_iter()
+                .find_map(|node| match node {
+                    PageNode::Input {
+                        id: input_id,
+                        value,
+                        ..
+                    } if input_id == id => Some(value.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing input {id}"))
+        }
+        fn preview_line(messages: &[Value]) -> String {
+            page_texts(messages)
+                .into_iter()
+                .find(|text| text.starts_with("저장 id 미리보기:"))
+                .expect("save id preview")
+        }
+        fn save_label(messages: &[Value]) -> String {
+            let tree = ui_tree(messages);
+            page_children(&tree.root)
+                .into_iter()
+                .find_map(|node| match node {
+                    PageNode::Button { id, label, .. } if id == "save" => Some(label.clone()),
+                    _ => None,
+                })
+                .expect("save button")
+        }
+        fn error_banner(messages: &[Value]) -> Option<String> {
+            page_texts(messages)
+                .into_iter()
+                .find(|text| text.starts_with("⚠ "))
+        }
+        fn status(messages: &[Value]) -> String {
+            page_texts(messages)
+                .into_iter()
+                .find(|text| text.contains("저장되지 않은") || text.contains("변경 사항 없음"))
+                .expect("dirty status")
+        }
+        fn notice_text(messages: &[Value]) -> String {
+            messages
+                .iter()
+                .find(|message| message["type"] == "notice")
+                .and_then(|message| message["text"].as_str())
+                .unwrap_or_default()
+                .to_string()
+        }
+        fn preview_of(messages: &[Value]) -> Option<Value> {
+            messages
+                .iter()
+                .find(|message| message["type"] == "theme-preview")
+                .map(|message| message["theme"].clone())
+        }
+        fn theme_save_of(messages: &[Value]) -> Option<Value> {
+            messages
+                .iter()
+                .find(|message| message["type"] == "theme-save")
+                .cloned()
+        }
+        let source = include_str!("../../../plugins/theme-studio/main.js");
+        let theme = json!({
+            "momsory": "theme", "version": 1, "name": "Hand Bundle", "author": "momsory", "mode": "dark",
+            "colors": { "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" }
+        });
+
+        // 1) The name slug "hand-bundle" hits a bundle folder id: the preview
+        // line explains the conflict (not the overwrite marker), no inline
+        // error is raised (so live previews keep working) and save is blocked
+        // without posting theme-save or recording lastSavedId.
+        let mut worker = PageWorker::spawn(source).expect("spawn bundle-id worker");
+        let messages = worker
+            .request(&json!({
+                "type": "init", "theme": theme, "storage": {},
+                "userThemes": ["hand-bundle", "other-theme"],
+                "bundleThemes": ["hand-bundle", "Bad_ID", 5, ""]
+            }))
+            .expect("bundle-id init");
+        assert_eq!(input_value(&messages, "saveId"), "");
+        assert_eq!(
+            preview_line(&messages),
+            "저장 id 미리보기: hand-bundle (번들 테마 폴더 id — 저장 불가)"
+        );
+        assert_eq!(save_label(&messages), "테마 저장");
+        assert_eq!(error_banner(&messages), None);
+        assert!(status(&messages).starts_with("변경 사항 없음"));
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "color-accent", "action": "change", "value": "#1188ff"
+            }))
+            .expect("bundle-id color");
+        assert_eq!(
+            preview_of(&messages).expect("preview still works")["colors"]["accent"],
+            "#1188ff"
+        );
+        assert!(status(&messages).starts_with("● 저장되지 않은 변경 사항 있음"));
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "save", "action": "click" }))
+            .expect("bundle-id save");
+        assert!(theme_save_of(&messages).is_none());
+        assert_eq!(
+            notice_text(&messages),
+            "저장 불가: 번들 테마 폴더 id에는 저장할 수 없습니다: hand-bundle (다른 이름을 사용하세요)"
+        );
+        // The rejected save must not be recorded as the last saved id.
+        assert!(
+            !page_texts(&messages)
+                .iter()
+                .any(|text| text.contains("마지막 저장 id")),
+            "{:?}",
+            page_texts(&messages)
+        );
+
+        // 2) A manual saveId naming a bundle folder shows the inline error
+        // (built-in style), blocks previews and blocks save.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "saveId", "action": "change", "value": "hand-bundle"
+            }))
+            .expect("manual bundle id");
+        assert_eq!(input_value(&messages, "saveId"), "hand-bundle");
+        assert_eq!(
+            error_banner(&messages).as_deref(),
+            Some("⚠ 저장 id로 번들 테마 폴더 id를 사용할 수 없습니다")
+        );
+        assert_eq!(
+            preview_line(&messages),
+            "저장 id 미리보기: hand-bundle (번들 테마 폴더 id — 저장 불가)"
+        );
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "color-accent", "action": "change", "value": "#22aa88"
+            }))
+            .expect("blocked preview");
+        assert!(preview_of(&messages).is_none());
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "save", "action": "click" }))
+            .expect("manual bundle save");
+        assert!(theme_save_of(&messages).is_none());
+        assert_eq!(
+            notice_text(&messages),
+            "저장 불가: 저장 id로 번들 테마 폴더 id를 사용할 수 없습니다"
+        );
+
+        // 3) Another manual id clears the error and saves normally.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "saveId", "action": "change", "value": "my-theme"
+            }))
+            .expect("free manual id");
+        assert_eq!(error_banner(&messages), None);
+        assert_eq!(preview_line(&messages), "저장 id 미리보기: my-theme");
+        assert_eq!(save_label(&messages), "테마 저장");
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "save", "action": "click" }))
+            .expect("free manual save");
+        let save = theme_save_of(&messages).expect("theme-save");
+        assert_eq!(save["id"], "my-theme");
+        assert_eq!(save["theme"]["colors"]["accent"], "#22aa88");
+        assert!(status(&messages).starts_with("변경 사항 없음"));
+
+        // 4) Active theme is the bundle folder theme itself (themeId =
+        // bundle id): the saveId field stays empty (not inferred as a manual
+        // id), the conflict hint shows, and saving is blocked until the theme
+        // is renamed to a free id.
+        let mut active_bundle = PageWorker::spawn(source).expect("spawn active bundle worker");
+        let messages = active_bundle
+            .request(&json!({
+                "type": "init", "theme": theme, "themeId": "hand-bundle", "storage": {},
+                "userThemes": ["hand-bundle"], "bundleThemes": ["hand-bundle"]
+            }))
+            .expect("active bundle init");
+        assert_eq!(input_value(&messages, "saveId"), "");
+        assert_eq!(
+            preview_line(&messages),
+            "저장 id 미리보기: hand-bundle (번들 테마 폴더 id — 저장 불가)"
+        );
+        assert_eq!(error_banner(&messages), None);
+        assert!(status(&messages).starts_with("변경 사항 없음"));
+        let messages = active_bundle
+            .request(&json!({ "type": "event", "id": "save", "action": "click" }))
+            .expect("active bundle save");
+        assert!(theme_save_of(&messages).is_none());
+        assert_eq!(
+            notice_text(&messages),
+            "저장 불가: 번들 테마 폴더 id에는 저장할 수 없습니다: hand-bundle (다른 이름을 사용하세요)"
+        );
+        let messages = active_bundle
+            .request(&json!({
+                "type": "event", "id": "name", "action": "change", "value": "Hand Bundle Copy"
+            }))
+            .expect("rename copy");
+        assert_eq!(
+            preview_line(&messages),
+            "저장 id 미리보기: hand-bundle-copy"
+        );
+        let messages = active_bundle
+            .request(&json!({ "type": "event", "id": "save", "action": "click" }))
+            .expect("save copy");
+        let save = theme_save_of(&messages).expect("copy theme-save");
+        assert_eq!(save["id"], "hand-bundle-copy");
+
+        // 5) Without `bundleThemes` (older host) the bundle id behaves like
+        // any existing user theme: overwrite preview/label, save allowed (the
+        // host still has the final say).
+        let mut legacy = PageWorker::spawn(source).expect("spawn legacy worker");
+        let messages = legacy
+            .request(&json!({
+                "type": "init", "theme": theme, "storage": {},
+                "userThemes": ["hand-bundle"]
+            }))
+            .expect("legacy init");
+        assert_eq!(
+            preview_line(&messages),
+            "저장 id 미리보기: hand-bundle (기존 테마 덮어쓰기)"
+        );
+        assert_eq!(save_label(&messages), "덮어쓰기 저장");
+        let messages = legacy
+            .request(&json!({ "type": "event", "id": "save", "action": "click" }))
+            .expect("legacy save");
+        assert_eq!(
+            theme_save_of(&messages).expect("legacy save")["id"],
+            "hand-bundle"
+        );
     }
 
     #[test]
