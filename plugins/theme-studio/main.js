@@ -724,6 +724,36 @@ function postPreview(note) {
   return true;
 }
 
+// Known theme JSON fields (mirrors palette.rs ThemeFile with
+// deny_unknown_fields, so pasted JSON with stray keys is rejected before any
+// draft/preview side effect instead of failing later in the host).
+var THEME_TOP_KEYS = { momsory: true, version: true, name: true, author: true, about: true, tags: true, mode: true, fonts: true, colors: true, style: true };
+var THEME_COLOR_KEYS = {};
+for (var themeColorKeyIndex = 0; themeColorKeyIndex < COLOR_FIELDS.length; themeColorKeyIndex++) {
+  THEME_COLOR_KEYS[COLOR_FIELDS[themeColorKeyIndex][0]] = true;
+}
+var THEME_FONT_KEYS = { ui: true, mono: true };
+var THEME_STYLE_KEYS = { corners: true, stripes: true, density: true, textScale: true, typeRoles: true, widgetScales: true, motion: true, backdrop: true };
+var THEME_ROLE_KEYS = { heading: true, body: true, caption: true };
+var THEME_WIDGET_KEYS = { sidebar: true, playlist: true, player: true, pages: true };
+
+function unknownThemeField(parsed) {
+  var firstUnknown = function (obj, allowed, prefix) {
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return "";
+    for (var key in obj) {
+      if (!Object.prototype.hasOwnProperty.call(obj, key)) continue;
+      if (!Object.prototype.hasOwnProperty.call(allowed, key)) return prefix + key;
+    }
+    return "";
+  };
+  return firstUnknown(parsed, THEME_TOP_KEYS, "") ||
+    firstUnknown(parsed.colors, THEME_COLOR_KEYS, "colors.") ||
+    firstUnknown(parsed.fonts, THEME_FONT_KEYS, "fonts.") ||
+    firstUnknown(parsed.style, THEME_STYLE_KEYS, "style.") ||
+    (parsed.style ? firstUnknown(parsed.style.typeRoles, THEME_ROLE_KEYS, "style.typeRoles.") : "") ||
+    (parsed.style ? firstUnknown(parsed.style.widgetScales, THEME_WIDGET_KEYS, "style.widgetScales.") : "");
+}
+
 // JSON 붙여넣기: the host answers a clipboard-read request with the clipboard
 // text (empty when unavailable/too large). Accepts only momsory theme JSON
 // with the four required core colors and loads it as one undoable edit.
@@ -749,6 +779,12 @@ function importClipboardTheme(raw) {
     isHexColor(parsed.colors.text) && isHexColor(parsed.colors.accent);
   if (!validTheme) {
     postMessage({ type: "notice", text: "JSON 붙여넣기 실패: momsory 테마 JSON이 아닙니다 (momsory, version 1, colors.bg/panel/text/accent 필요)" });
+    postUi();
+    return;
+  }
+  var badThemeField = unknownThemeField(parsed);
+  if (badThemeField) {
+    postMessage({ type: "notice", text: "JSON 붙여넣기 실패: 지원하지 않는 필드: " + badThemeField });
     postUi();
     return;
   }

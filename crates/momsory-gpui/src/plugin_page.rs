@@ -2471,6 +2471,51 @@ onmessage = function (event) {
                     .any(|message| message["type"] == "storage-set")
             );
         }
+        // Unknown fields anywhere in the theme JSON are rejected with the
+        // dotted field path (mirrors the host's deny_unknown_fields), before
+        // any draft/preview side effect.
+        let base_theme = json!({
+            "momsory": "theme", "version": 1, "name": "Fields Test",
+            "colors": { "bg": "#101010", "panel": "#1a1a1a", "text": "#f5f5f5", "accent": "#ff8800" }
+        });
+        let mut cases: Vec<(Value, &str)> = Vec::new();
+        let mut top = base_theme.clone();
+        top["foo"] = json!(1);
+        cases.push((top, "foo"));
+        let mut colors = base_theme.clone();
+        colors["colors"]["accent2"] = json!("#112233");
+        cases.push((colors, "colors.accent2"));
+        let mut fonts = base_theme.clone();
+        fonts["fonts"] = json!({ "display": "Inter", "ui": "Inter" });
+        cases.push((fonts, "fonts.display"));
+        let mut style = base_theme.clone();
+        style["style"] = json!({ "shadow": true, "corners": "round" });
+        cases.push((style, "style.shadow"));
+        let mut roles = base_theme.clone();
+        roles["style"] = json!({ "typeRoles": { "title": 1.1 } });
+        cases.push((roles, "style.typeRoles.title"));
+        let mut widgets = base_theme.clone();
+        widgets["style"] = json!({ "widgetScales": { "header": 1.1 } });
+        cases.push((widgets, "style.widgetScales.header"));
+        for (bad_theme, field) in cases {
+            let messages = worker
+                .request(&json!({
+                    "type": "event", "id": "paste-json", "action": "clipboard",
+                    "value": bad_theme.to_string()
+                }))
+                .expect("unknown field paste");
+            assert_eq!(
+                notice_text(&messages),
+                format!("JSON 붙여넣기 실패: 지원하지 않는 필드: {field}")
+            );
+            assert!(preview_of(&messages).is_none());
+            assert!(
+                !messages
+                    .iter()
+                    .any(|message| message["type"] == "storage-set")
+            );
+        }
+
         // No invalid paste produced a preview, storage write, or undo entry:
         // the undo stack is still empty after the earlier undo.
         let undone = worker

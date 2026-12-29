@@ -1485,8 +1485,10 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     name/author/about/tags/mode/14 colors/UI font stack/mono font/
     style.widgetScales, persists the draft, notifies `JSON 붙여넣기: <name>`,
     marks dirty, and undoes in one step; empty clipboard, malformed JSON,
-    non-theme JSON, missing accent and missing/version-2 `version` are rejected
-    with notices and no preview/storage/undo entry) cover `JSON 붙여넣기`. GUI-verified without
+    non-theme JSON, missing accent, missing/version-2 `version` and unknown
+    fields (top level, colors, fonts, style, typeRoles, widgetScales) are
+    rejected with notices and no preview/storage/undo entry) cover
+    `JSON 붙여넣기`. GUI-verified without
     captures: after `Set-Clipboard` to a `Clipboard Import` theme JSON
     (`accent: #58a6ff`, `fonts.ui: ["Inter", "Segoe UI"]`, `style.corners:
     "soft"`, `textScale: 1.05`, `widgetScales: {sidebar: 1.1, pages: 0.95}`,
@@ -1634,7 +1636,13 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `colors.bg/panel/text/accent` → `JSON 붙여넣기 실패: momsory 테마 JSON이
     아닙니다 (momsory, version 1, colors.bg/panel/text/accent 필요)` (the
     version check matches the host parser's `version must be 1` rule before
-    any draft/preview side effect). A valid theme loads through
+    any draft/preview side effect). Unknown keys anywhere in the pasted JSON
+    (top level, `colors`, `fonts`, `style`, `style.typeRoles`,
+    `style.widgetScales`) are rejected with `JSON 붙여넣기 실패: 지원하지 않는
+    필드: <path>` (e.g. `foo`, `colors.accent2`, `fonts.display`,
+    `style.shadow`, `style.typeRoles.title`, `style.widgetScales.header`),
+    mirroring the host's `deny_unknown_fields` before any side effect. A valid
+    theme loads through
     `stateFromTheme(parsed)` as one undoable edit (`beginAction`), persists
     the draft, previews it, notifies `JSON 붙여넣기: <name>` and marks the
     state dirty; when the JSON has the four core colors (`bg`/`panel`/
