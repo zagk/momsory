@@ -1125,8 +1125,13 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     Verified in the GUI with a `state-visualizer` fixture: clicking the `tone`
     track showed `state: tone / playing` + `frame playing:true`, and Space
     pause updated it to `state: tone / paused` + `frame playing:false`. The
-    host still has no consumer for plugin→host `self.postMessage` output (it
-    is drained to bound the channel). `fetch(input, init)` returns a Promise for a
+    UI tick drains plugin→host `self.postMessage` output and consumes
+    `{ "type": "notice", "text": "…" }` as the bottom notice via
+    `parse_visualizer_notice` (trimmed, non-empty, at most 200 chars; the last
+    valid notice in a tick wins, a worker failure notice still overrides it,
+    other/invalid messages are ignored); unit test
+    `outgoing_notice_messages_are_parsed_and_bounded` covers trimming, the
+    200-char boundary and ignored shapes. `fetch(input, init)` returns a Promise for a
     Response-like object (`url`, `status`, `statusText`, `ok`, `bodyUsed`,
     `text()`, `json()`, `arrayBuffer()`, `bytes()`, `clone()`; a second body
     read rejects with TypeError and `clone()` rejects after consumption):
@@ -2364,9 +2369,11 @@ cover-heavy libraries.
   `fetch` (`data:` URLs always; background HTTP(S) GETs with 2 MiB cap and 16
   pending limit only when `MOMSORY_GPUI_VISUALIZER_FETCH=1|true|yes|on`);
   the GPUI UI produces player-state messages (`type: "state"`, playing +
-  current track) for `onmessage` handlers but has no consumer for plugin
-  `self.postMessage` output yet, and there is still no storage or DOM/Canvas
-  API (plugins draw by returning commands from `onFrame`). Timed-out workers are
+  current track) for `onmessage` handlers and consumes plugin→host
+  `self.postMessage` `{type:"notice", text}` messages as the bottom notice
+  (trimmed 1–200 chars, last per tick wins, invalid/other messages ignored),
+  and there is still no storage or DOM/Canvas API (plugins draw by returning
+  commands from `onFrame`). Timed-out workers are
   abandoned rather than killed: a pathological script that never yields to
   Boa's loop limit keeps its thread alive until the process exits (it no
   longer blocks the UI or the built-in bars)

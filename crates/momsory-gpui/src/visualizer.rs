@@ -25,7 +25,11 @@
 //!   `addEventListener("message", fn)` handlers as `{ type: "message", data }`
 //!   events (up to [`MAX_MESSAGE_CALLBACKS_PER_FRAME`] per frame/wake-up, FIFO,
 //!   `removeEventListener` supported). A throwing timer callback or message
-//!   handler fails the frame like a throwing `onFrame`.
+//!   handler fails the frame like a throwing `onFrame`. The GPUI UI tick
+//!   drains worker→host messages and consumes `{ "type": "notice", "text" }`
+//!   ([`parse_visualizer_notice`], trimmed 1–[`MAX_VISUALIZER_NOTICE_CHARS`]
+//!   chars; the last valid notice in a tick becomes the bottom notice, a
+//!   worker failure notice still wins); all other messages are ignored.
 //!   `fetch(input, init)` returns a Promise for a Response-like object with
 //!   `text()` / `json()` / `arrayBuffer()` / `bytes()` / `clone()`:
 //!   `data:` URLs resolve immediately; `http(s)://` GETs are executed on
@@ -61,6 +65,22 @@ pub const MAX_COMMANDS: usize = 512;
 pub const MAX_POLYLINE_POINTS: usize = 64;
 /// Maximum number of characters painted by a `text` command.
 pub const MAX_TEXT_CHARS: usize = 200;
+/// Maximum characters of a `{ "type": "notice", "text" }` worker→host message.
+pub const MAX_VISUALIZER_NOTICE_CHARS: usize = 200;
+
+/// Parses a visualizer plugin `self.postMessage` notice:
+/// `{ "type": "notice", "text": "<trimmed 1..=200 chars>" }`. Other message
+/// types, non-string/blank text and overlong text return `None` (ignored).
+pub fn parse_visualizer_notice(message: &Value) -> Option<String> {
+    if message.get("type").and_then(Value::as_str) != Some("notice") {
+        return None;
+    }
+    let text = message.get("text").and_then(Value::as_str)?.trim();
+    if text.is_empty() || text.chars().count() > MAX_VISUALIZER_NOTICE_CHARS {
+        return None;
+    }
+    Some(text.to_string())
+}
 /// Loop iterations allowed per JS call frame and frame evaluation.
 pub const LOOP_ITERATION_LIMIT: u64 = 1_000_000;
 /// JS recursion limit for plugin code.
@@ -1611,9 +1631,9 @@ mod tests {
     use super::{
         DESIGN_HEIGHT, DESIGN_WIDTH, MAX_COMMANDS, MAX_FETCH_BYTES, MAX_INBOX_MESSAGES,
         MAX_MESSAGE_CALLBACKS_PER_FRAME, MAX_OUTGOING_MESSAGES, MAX_PENDING_FETCHES,
-        MAX_POLYLINE_POINTS, MAX_TEXT_CHARS, TextCommandAlign, VisualizerCommand, VisualizerFrame,
-        VisualizerHost, VisualizerWorker, WORKER_INIT_TIMEOUT, css_color, fetch_env_enabled,
-        parse_commands, parse_font_spec,
+        MAX_POLYLINE_POINTS, MAX_TEXT_CHARS, MAX_VISUALIZER_NOTICE_CHARS, TextCommandAlign,
+        VisualizerCommand, VisualizerFrame, VisualizerHost, VisualizerWorker, WORKER_INIT_TIMEOUT,
+        css_color, fetch_env_enabled, parse_commands, parse_font_spec, parse_visualizer_notice,
     };
     use crate::skin_render::parse_css_color;
     use gpui_kit::hsla;
@@ -2672,5 +2692,35 @@ mod tests {
         let fallback = hsla(0.5, 0.5, 0.5, 1.0);
         assert_eq!(css_color("not-a-color", fallback), fallback);
         assert!(parse_css_color("rgba(255,164,43,0.9)").is_some());
+    }
+
+    #[test]
+    fn outgoing_notice_messages_are_parsed_and_bounded() {
+        assert_eq!(
+            parse_visualizer_notice(&json!({ "type": "notice", "text": "  시각화 준비됨  " }))
+                .as_deref(),
+            Some("시각화 준비됨")
+        );
+        let max = "가".repeat(MAX_VISUALIZER_NOTICE_CHARS);
+        assert_eq!(
+            parse_visualizer_notice(&json!({ "type": "notice", "text": max }))
+                .map(|text| text.chars().count()),
+            Some(MAX_VISUALIZER_NOTICE_CHARS)
+        );
+        for ignored in [
+            json!({ "type": "notice" }),
+            json!({ "type": "notice", "text": "" }),
+            json!({ "type": "notice", "text": "   " }),
+            json!({ "type": "notice", "text": 5 }),
+            json!({ "type": "notice", "text": "x".repeat(MAX_VISUALIZER_NOTICE_CHARS + 1) }),
+            json!({ "type": "state", "text": "not a notice" }),
+            json!("notice"),
+        ] {
+            assert_eq!(
+                parse_visualizer_notice(&ignored),
+                None,
+                "{ignored} must be ignored"
+            );
+        }
     }
 }

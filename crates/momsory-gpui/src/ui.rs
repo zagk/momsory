@@ -60,7 +60,7 @@ use crate::tray::{TrayAction, TrayClient, TrayHandle};
 use crate::updater::{self, UpdateInfo};
 use crate::visualizer::{
     DESIGN_HEIGHT, DESIGN_WIDTH, VisualizerCommand, VisualizerFrame, VisualizerWorker,
-    WORKER_FRAME_TIMEOUT, paint_visualizer,
+    WORKER_FRAME_TIMEOUT, paint_visualizer, parse_visualizer_notice,
 };
 use crate::vu_analog;
 use crate::watcher::FolderWatcher;
@@ -1847,12 +1847,17 @@ impl MomsoryApp {
         let mut visualizer_dirty = self.sync_visualizer();
         if self.visualizer.is_some() {
             let mut failure: Option<(String, String)> = None;
+            let mut visualizer_notice: Option<String> = None;
             if let Some(runtime) = self.visualizer.as_mut() {
                 // Drain `self.postMessage` output so the worker→host channel
-                // stays bounded; the GPUI host has no consumer for plugin
-                // messages yet (the web contract only paints returned
-                // commands).
-                let _outgoing = runtime.worker.poll_messages();
+                // stays bounded. The GPUI host consumes `{type:"notice", text}`
+                // messages (shown as the bottom notice; the last valid one in
+                // a tick wins) and ignores all other plugin messages.
+                for message in runtime.worker.poll_messages() {
+                    if let Some(text) = parse_visualizer_notice(&message) {
+                        visualizer_notice = Some(text);
+                    }
+                }
                 // Push play/pause and current-track metadata to the plugin's
                 // `onmessage`/`message` listeners whenever they change (GPUI
                 // extension; the web bootstrap owns onmessage for frames).
@@ -1905,6 +1910,9 @@ impl MomsoryApp {
                         }
                     }
                 }
+            }
+            if let Some(text) = visualizer_notice {
+                self.notice = Some(text);
             }
             if let Some((id, error)) = failure {
                 self.visualizer = None;
