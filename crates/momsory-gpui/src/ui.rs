@@ -627,6 +627,10 @@ pub struct MomsoryApp {
     editor: Option<SkinEditorState>,
     editor_name_input: Entity<InputState>,
     editor_id_input: Entity<InputState>,
+    /// Optional skin metadata inputs (`author` / `description`, trimmed,
+    /// empty clears to `None`) in the inspector's 스킨 정보 section.
+    editor_author_input: Entity<InputState>,
+    editor_description_input: Entity<InputState>,
     editor_text_input: Entity<InputState>,
     editor_fallback_input: Entity<InputState>,
     editor_element_id_input: Entity<InputState>,
@@ -944,6 +948,10 @@ impl MomsoryApp {
 
         let editor_name_input = cx.new(|cx| InputState::new(window, cx).placeholder("스킨 이름"));
         let editor_id_input = cx.new(|cx| InputState::new(window, cx).placeholder("skin-id"));
+        let editor_author_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("작성자 (선택)"));
+        let editor_description_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("설명 (선택)"));
         let editor_text_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("표시할 텍스트"));
         let editor_fallback_input =
@@ -1113,6 +1121,30 @@ impl MomsoryApp {
             },
         ));
         subscriptions.push(cx.subscribe_in(
+            &editor_author_input,
+            window,
+            |this: &mut Self, input, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) && !this.editor_syncing_inputs {
+                    let value = input.read(cx).value().to_string();
+                    this.editor_set_optional_meta(value, true, cx);
+                } else if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                    this.editor_end_input_edit("skin-author");
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &editor_description_input,
+            window,
+            |this: &mut Self, input, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) && !this.editor_syncing_inputs {
+                    let value = input.read(cx).value().to_string();
+                    this.editor_set_optional_meta(value, false, cx);
+                } else if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                    this.editor_end_input_edit("skin-description");
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
             &editor_text_input,
             window,
             |this: &mut Self, input, event: &InputEvent, _window, cx| {
@@ -1278,6 +1310,8 @@ impl MomsoryApp {
             editor: None,
             editor_name_input,
             editor_id_input,
+            editor_author_input,
+            editor_description_input,
             editor_text_input,
             editor_fallback_input,
             editor_element_id_input,
@@ -1952,6 +1986,8 @@ impl MomsoryApp {
         [
             &self.editor_name_input,
             &self.editor_id_input,
+            &self.editor_author_input,
+            &self.editor_description_input,
             &self.editor_text_input,
             &self.editor_fallback_input,
             &self.editor_element_id_input,
@@ -4766,6 +4802,8 @@ impl MomsoryApp {
         };
         let name = editor.draft.name.clone();
         let id = editor.draft.id.clone();
+        let author = editor.draft.author.clone().unwrap_or_default();
+        let description = editor.draft.description.clone().unwrap_or_default();
         let (text, fallback) = match editor
             .selected_id
             .as_deref()
@@ -4841,6 +4879,10 @@ impl MomsoryApp {
             .update(cx, |input, cx| input.set_value(name, window, cx));
         self.editor_id_input
             .update(cx, |input, cx| input.set_value(id, window, cx));
+        self.editor_author_input
+            .update(cx, |input, cx| input.set_value(author, window, cx));
+        self.editor_description_input
+            .update(cx, |input, cx| input.set_value(description, window, cx));
         self.editor_element_id_input
             .update(cx, |input, cx| input.set_value(element_id, window, cx));
         self.editor_text_input
@@ -4866,6 +4908,37 @@ impl MomsoryApp {
             editor.selected_resource = resource_selected;
             editor.selected_slot = slot_selected;
             editor.multi_selected = multi_selected;
+        }
+    }
+
+    /// Updates the optional skin `author` or `description` metadata from its
+    /// inspector input: trimmed, empty clears the field to `None`, coalesced
+    /// into one undo step per typing session (like the name/id inputs).
+    fn editor_set_optional_meta(&mut self, value: String, author: bool, cx: &mut Context<Self>) {
+        let next = optional_meta_value(&value);
+        let changed = self.editor.as_ref().is_some_and(|editor| {
+            if author {
+                editor.draft.author != next
+            } else {
+                editor.draft.description != next
+            }
+        });
+        if !changed {
+            return;
+        }
+        self.editor_begin_input_edit(if author {
+            "skin-author"
+        } else {
+            "skin-description"
+        });
+        if let Some(editor) = self.editor.as_mut() {
+            if author {
+                editor.draft.author = next;
+            } else {
+                editor.draft.description = next;
+            }
+            editor.error = None;
+            cx.notify();
         }
     }
 
@@ -5112,6 +5185,155 @@ impl MomsoryApp {
         }
         self.rebuild_editor_preview();
         cx.notify();
+    }
+
+    /// Toggles skin-level `responsive` (default true; off stores `false`),
+    /// matching web `setResponsive`; one undo step.
+    fn editor_toggle_responsive(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.as_ref() else {
+            return;
+        };
+        let next = !editor.draft.responsive;
+        self.editor_push_undo();
+        if let Some(editor) = self.editor.as_mut() {
+            editor.draft.responsive = next;
+            editor.error = None;
+        }
+        cx.notify();
+    }
+
+    /// Steps the authored skin width (axis 0, 120–4000) or height (axis 1,
+    /// 60–4000) by `delta` px, re-flowing top-level elements by their anchors
+    /// and clamping into the new root (`setSkinSize`); one undo step.
+    fn editor_cycle_skin_size(&mut self, axis: usize, delta: f32, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.as_ref() else {
+            return;
+        };
+        let old = if axis == 0 {
+            editor.draft.size.width
+        } else {
+            editor.draft.size.height
+        };
+        let next = next_skin_dimension(old, axis, delta);
+        if (next - old).abs() < 0.01 {
+            return;
+        }
+        self.editor_push_undo();
+        if let Some(editor) = self.editor.as_mut() {
+            let old_size = (editor.draft.size.width, editor.draft.size.height);
+            let width = if axis == 0 {
+                next
+            } else {
+                editor.draft.size.width
+            };
+            let height = if axis == 1 {
+                next
+            } else {
+                editor.draft.size.height
+            };
+            resize_skin_draft(&mut editor.draft.elements, old_size, (width, height));
+            editor.draft.size.width = width;
+            editor.draft.size.height = height;
+            editor.error = None;
+        }
+        self.rebuild_editor_preview();
+        cx.notify();
+    }
+
+    /// Inspector `스킨 정보` section (shown with and without a selected
+    /// element, like the web inspector): author/description inputs, authored
+    /// width/height cycles and the responsive toggle.
+    fn editor_skin_info_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = *self.palette();
+        let Some(editor) = self.editor.as_ref() else {
+            return div().into_any_element();
+        };
+        let draft = &editor.draft;
+        let responsive = draft.responsive;
+        v_flex()
+            .gap(px(6.))
+            .child(
+                div()
+                    .pt(px(6.))
+                    .border_t_1()
+                    .border_color(c(p.border_soft))
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(c(p.text))
+                    .child("스킨 정보"),
+            )
+            .child(
+                v_flex()
+                    .gap(px(3.))
+                    .child(
+                        div()
+                            .text_size(px(9.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(p.muted))
+                            .child("작성자"),
+                    )
+                    .child(
+                        div()
+                            .rounded(px(7.))
+                            .bg(c(p.panel_alt))
+                            .child(Input::new(&self.editor_author_input).cleanable(false)),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .gap(px(3.))
+                    .child(
+                        div()
+                            .text_size(px(9.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(p.muted))
+                            .child("설명"),
+                    )
+                    .child(
+                        div()
+                            .rounded(px(7.))
+                            .bg(c(p.panel_alt))
+                            .child(
+                                Input::new(&self.editor_description_input).cleanable(false),
+                            ),
+                    ),
+            )
+            .child(self.editor_cycle_row(
+                "너비 (px)",
+                format!("{:.0} px", draft.size.width),
+                "ed-skin-width",
+                cx,
+                |this, cx| this.editor_cycle_skin_size(0, -10.0, cx),
+                |this, cx| this.editor_cycle_skin_size(0, 10.0, cx),
+            ))
+            .child(self.editor_cycle_row(
+                "높이 (px)",
+                format!("{:.0} px", draft.size.height),
+                "ed-skin-height",
+                cx,
+                |this, cx| this.editor_cycle_skin_size(1, -10.0, cx),
+                |this, cx| this.editor_cycle_skin_size(1, 10.0, cx),
+            ))
+            .child(self.editor_action_button(
+                "ed-skin-responsive".to_string(),
+                if responsive {
+                    "늘리기 (responsive): 켜짐"
+                } else {
+                    "늘리기 (responsive): 꺼짐"
+                },
+                responsive,
+                cx,
+                |this, cx| this.editor_toggle_responsive(cx),
+            ))
+            .child(
+                div()
+                    .text_size(px(9.))
+                    .text_color(c(p.dim))
+                    .child(
+                        "켜짐: 스테이지 폭에 맞춰 늘리고 최상위 요소를 앵커 규칙으로 재배치합니다(저장 폭 미만으로는 줄이지 않음). 꺼짐: 저장한 크기로 고정합니다. 편집 캔버스는 항상 선언 크기입니다.",
+                    ),
+            )
+            .into_any_element()
     }
 
     fn editor_zoom_step(&mut self, direction: i32, cx: &mut Context<Self>) {
@@ -8342,6 +8564,7 @@ impl MomsoryApp {
                 )
                 .child(self.editor_theme_colors_section(cx))
                 .child(self.editor_resources_section(cx))
+                .child(self.editor_skin_info_section(cx))
                 .into_any_element();
         };
         let kind = element_type_name(element);
@@ -8942,6 +9165,7 @@ impl MomsoryApp {
         );
         rows.push(self.editor_theme_colors_section(cx));
         rows.push(self.editor_resources_section(cx));
+        rows.push(self.editor_skin_info_section(cx));
         v_flex().gap(px(9.)).children(rows).into_any_element()
     }
 
@@ -20575,6 +20799,35 @@ fn set_element_anchor(element: &mut Element, anchor: Anchor) {
     }
 }
 
+/// Optional skin metadata (author / description): trimmed, empty clears to
+/// `None` (web `setAuthor` / `setDescription`).
+fn optional_meta_value(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+/// Next authored skin dimension for a width (axis 0, 120–4000 px) or height
+/// (axis 1, 60–4000 px) step, rounded (web `setSkinSize`).
+fn next_skin_dimension(current: f32, axis: usize, delta: f32) -> f32 {
+    let (min, max) = if axis == 0 {
+        (120.0, 4000.0)
+    } else {
+        (60.0, 4000.0)
+    };
+    (current + delta).clamp(min, max).round()
+}
+
+/// Re-flows top-level elements when the authored skin size changes (web
+/// `setSkinSize`): `resize_children` by anchors, then clamp into the new root.
+fn resize_skin_draft(elements: &mut [Element], old: (f32, f32), new: (f32, f32)) {
+    skin_core::layout::resize_children(elements, old, new);
+    clamp_children_to_bounds(elements, new.0, new.1);
+}
+
 /// Size a skin is rendered at in the player stage (web `SkinRenderer`):
 /// responsive skins stretch their width to the stage (never below the authored
 /// size) and keep the authored height; fixed (`responsive: false`) skins stay
@@ -22739,6 +22992,39 @@ mod tests {
             panic!("wide must stay a container");
         };
         assert_eq!(wide.children[0].rect(), [105.0, 52.0, 15.0, 8.0]);
+    }
+
+    #[test]
+    fn skin_meta_values_dimensions_and_size_resize_follow_web_rules() {
+        use super::{
+            next_skin_dimension, optional_meta_value, resize_skin_draft, set_element_anchor,
+            toggle_anchor_edge,
+        };
+        use skin_core::AnchorEdge;
+        // Author/description: trimmed, empty clears to None.
+        assert_eq!(optional_meta_value(""), None);
+        assert_eq!(optional_meta_value("   "), None);
+        assert_eq!(
+            optional_meta_value("  Momsory  "),
+            Some("Momsory".to_string())
+        );
+        // Authored skin dimensions: width 120–4000, height 60–4000, rounded.
+        assert_eq!(next_skin_dimension(768.0, 0, 10.0), 778.0);
+        assert_eq!(next_skin_dimension(120.0, 0, -10.0), 120.0);
+        assert_eq!(next_skin_dimension(4000.0, 0, 10.0), 4000.0);
+        assert_eq!(next_skin_dimension(60.0, 1, -10.0), 60.0);
+        assert_eq!(next_skin_dimension(281.0, 1, 10.0), 291.0);
+        assert_eq!(next_skin_dimension(120.4, 0, 0.0), 120.0);
+        // Skin size changes re-flow top-level elements by anchors, then clamp.
+        let mut skin = sample_skin();
+        let next_anchor = toggle_anchor_edge(skin.elements[0].anchor(), AnchorEdge::Right);
+        set_element_anchor(&mut skin.elements[0], next_anchor);
+        resize_skin_draft(&mut skin.elements, (200.0, 100.0), (400.0, 150.0));
+        assert_eq!(skin.elements[0].rect(), [0.0, 0.0, 400.0, 100.0]);
+        assert_eq!(skin.elements[1].rect(), [10.0, 20.0, 100.0, 50.0]);
+        resize_skin_draft(&mut skin.elements, (400.0, 150.0), (120.0, 60.0));
+        assert_eq!(skin.elements[0].rect(), [0.0, 0.0, 120.0, 60.0]);
+        assert_eq!(skin.elements[1].rect(), [10.0, 10.0, 100.0, 50.0]);
     }
 
     #[test]

@@ -1207,6 +1207,29 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
       (including centered/all-off), default anchor round-trip, per-variant
       anchor writes and `responsive_skin_size` (responsive stretch/floor and
       fixed skins)
+    - **스킨 정보 섹션** (Tauri inspector "스킨 정보", shown with or without a
+      selected element at the bottom of the inspector): `작성자` / `설명`
+      inputs trimmed on every change, empty clears the metadata to `None`
+      (omitted from saved canonical JSON), each typing session coalesced into
+      one undo step like the name/id inputs; `너비 (px)` / `높이 (px)` cycle
+      rows (±10 px, rounded, width 120–4000 / height 60–4000) re-flow
+      top-level elements through `resize_skin_draft` (`skin_core::layout::
+      resize_children` by anchors, then `clamp_children_to_bounds`), rebuild
+      the preview and record one undo step; `늘리기 (responsive): 켜짐/꺼짐`
+      toggles the saved `responsive` flag (default on, off writes
+      `responsive: false`, one undo step) with the web hint that the editing
+      canvas always uses the authored size. GUI verified on Modern: scrolled
+      the inspector to `스킨 정보` (`momsory` author and template description
+      prefilled), replaced author with `  Mobs  ` and description with
+      `  테스트 스킨 설명  ` (inputs showed trimmed `Mobs` / `테스트 스킨 설명`),
+      stepped width `768 px` → `778 px` and height `281 px` → `291 px`,
+      toggled responsive to `꺼짐`, and `복사본으로 저장` wrote
+      `skins/modern-copy/skin.json` with `author: "Mobs"`,
+      `description: "테스트 스킨 설명"`, `size: {width: 778, height: 291}` and
+      `responsive: false` (the stretched background anchored to all edges
+      re-flowed to `[0,0,778,291]`). Unit test covers metadata trimming/empty
+      clearing, dimension rounding/clamps and anchored re-flow + clamping on
+      skin resize
     - **컨테이너로 이동 / 부모 표시** (Tauri `moveSelectedTo` / `containerTargets`):
       the inspector header shows a `↳ <부모 컨테이너>` pill for nested elements
       and the rect section shows the coordinate hint (`컨테이너 'id' 기준 상대
@@ -1252,8 +1275,8 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
       reordered; a single Undo restored root rect `159/65/362/31` and removed
       the parent pill. Unit test covers deepest/smallest precedence, current
       parent and own-subtree exclusion and root-element targeting
-    - **Undoable text inputs**: the skin name, skin id, 요소 ID and Text
-      `text`/`fallback` inputs are part of the undo stack. Each typing session
+    - **Undoable text inputs**: the skin name, skin id, 작성자/설명, 요소 ID and
+      Text `text`/`fallback` inputs are part of the undo stack. Each typing session
       is coalesced into **one** undo step (`EditorInputSession`: the first real
       change pushes a draft snapshot, later keystrokes in the same field are
       folded into it; blur, Enter, selecting another element, undo/redo or any
