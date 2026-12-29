@@ -1215,10 +1215,26 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     Declarative nodes: `heading`, `text` (`muted`), `row`, `column`, `button`
     (`primary`), `choice` (`value` + 1–32 string/`{value,label}` options, ◀/▶
     wrapping through `choice_neighbor`), `toggle`, `input` (`value`, optional
-    `placeholder` 1–80 chars, `color` swatch flag, `maxLength` 1–200) and
+    `placeholder` 1–80 chars, `color` swatch flag, `maxLength` 1–200),
     `slider` (finite numeric `value` in `min..max`, `step > 0`, optional `unit`
     1–12 chars; ◀/▶ step through `step_page_number` with float-noise rounding,
-    buttons disabled at the bounds, display via `format_page_number`). `input`
+    buttons disabled at the bounds, display via `format_page_number`),
+    `divider` (1 px horizontal rule in `border_soft`) and `section` (a titled
+    collapsible group: required `title` 1–80 chars, optional `id`
+    `[A-Za-z0-9_-]{1,64}`, optional `collapsed` hint defaulting to `false`,
+    and a `children` array of up to 24 nodes). A section renders as a rounded
+    bordered card: the header row is clickable (chevron `▾`/`▸`, bold title,
+    `접기`/`펼치기` hint, hover background) and the expanded body is indented
+    under a top border; collapsed sections do not build their children's
+    elements at all. **Collapse state is host-local and never sent to the
+    plugin**: `SectionCollapseState` keeps a session-only override map keyed
+    by `<plugin-id>::id:<id>` or `<plugin-id>::title:<title>` (an explicit
+    `id` keeps the user's choice when the title changes; plugins never share
+    keys), `is_collapsed` lets a user override win over the plugin's
+    `collapsed` hint, and `toggle` flips and records it before `cx.notify()`
+    — the plugin receives no event, so re-rendered trees from its own events
+    and reopening the page in the same session keep the user's sections open
+    or closed. `input`
     controls show a clickable value row (plus a swatch parsed from the color
     value when `color: true`); clicking opens one shared inline editor
     (`plugin_page_input`, focused automatically) with `적용`/`취소`, where
@@ -1231,10 +1247,15 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     (`plugin_page_syncing_input` suppresses the seeding change when the editor
     opens), so plugins can validate or live-preview partial values before
     commit; sliders send numeric `change` events.
-    Limits are 200 nodes, depth 8, 24 children per row/column, 32 options,
-    120/400/80/80/200/80/12 char text bounds and `[A-Za-z0-9_-]{1,64}` control
-    ids, with unknown types/oversized or out-of-range nodes rejected by
-    `parse_page_tree`. With `looks`, the host validates `theme-preview`
+    Limits are 200 nodes, depth 8, 24 children per row/column/section, 32
+    options, 120/400/80/80/200/80/12 char text bounds and
+    `[A-Za-z0-9_-]{1,64}` control ids, with unknown types/oversized or
+    out-of-range nodes rejected by `parse_page_tree`. Each non-trivial node
+    kind renders in its own `#[inline(never)]` helper (`plugin_page_row`,
+    `plugin_page_section`, `plugin_page_choice`, …) because the debug build's
+    single match frame was ~443 KiB and nested sections/rows overflowed the
+    main thread stack at depth 2; `plugin_page_node` is now only a small
+    dispatcher. With `looks`, the host validates `theme-preview`
     themes with `palette::validate_theme_file` for a kebab id, resolves fonts,
     applies the palette live as `plugin_theme_preview` (taking precedence in
     `palette()` and applied to gpui-kit), and `theme-save` writes canonical
@@ -1380,7 +1401,34 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     notifies `대비 보정: N개 색상 조정 (keys…)`), plus a summary line
     (`미리보기 N회 · 색상 14개 · 모서리 <corners> [· 줄무늬] [· 밀도 compact]
     [· 배경 gradient] [· 모션 reduced] [· 글자 <scale>×] [· 역할 제목 <h>× ·
-    본문 <b>× · 설명 <c>×] [· 마지막 저장 id: …]`). It
+    본문 <b>× · 설명 <c>×] [· 마지막 저장 id: …]`).
+    The page groups its controls into five collapsible `section` cards:
+    `프리셋` (id `presets`, expanded), `기본 정보` (`info`, expanded), `스타일`
+    (`style`, collapsed by default, with a `divider` between the layout
+    choices and the typography sliders/fonts), `색상` (`colors`, collapsed)
+    and `미리보기 · 저장` (`actions`, expanded with the action row and summary
+    line), so the initial view fits the presets, basic info and action buttons
+    with far less scrolling. GUI-verified with a 2-track fixture and
+    `actionPluginsEnabled: ["theme-studio"]`: the first view showed `프리셋`
+    and `기본 정보` expanded, `스타일`/`색상` collapsed with `펼치기`, and
+    `미리보기 · 저장` with `Try on`/`테마 저장`/`현재 테마 불러오기`/`대비
+    보정` all visible; expanding `스타일` revealed corners, stripes, density,
+    backdrop, motion, the divider, the textScale/role sliders and font inputs;
+    clicking `목록 줄무늬` switched it to `켜짐` (`draft.stripes: true`,
+    summary `· 줄무늬`, `실행 취소 (1)`); expanding `색상` showed `대비 검사:
+    통과 (7개 조합)` and the 14 swatch rows; stepping `색상 프리셋` ▶ to
+    Dracula re-rendered the purple theme and both `스타일` and `색상` stayed
+    expanded across the plugin's tree rebuild (`실행 취소 (2)`, `미리보기
+    2회`); clicking the `강조 (accent)` row opened the inline editor with
+    `적용`/`취소` and `취소` closed it without changing `#bd93f9`; switching to
+    Player and reopening Theme Studio kept the host override so `색상` was
+    still expanded; `테마 저장` wrote `themes/midnight-studio-custom.json`
+    (`name: "Midnight Studio"`, accent `#bd93f9`, tags `dark/modern/amber`,
+    `style.stripes: true`) and showed `플러그인 테마 저장: Midnight Studio
+    (midnight-studio-custom) → …`. Unit tests parse `section`/`divider` nodes
+    (valid shapes, default-expanded, title/id/children limits, nesting depth)
+    and cover `SectionCollapseState` defaults, toggling, title renames with an
+    explicit id, title-keyed sections and plugin-id isolation. It
     starts from `init.theme` (current palette exported as theme JSON, including
     `style` when non-default) unless a saved draft exists in `init.storage`;
     every edit persists the draft via `storage-set`

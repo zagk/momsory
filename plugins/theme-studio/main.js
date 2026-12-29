@@ -445,69 +445,78 @@ function postPreview(note) {
   return true;
 }
 
+function section(id, title, collapsed, children) {
+  return { type: "section", id: id, title: title, collapsed: collapsed, children: children };
+}
+
 function tree() {
   var children = [
     { type: "heading", text: "Theme Studio" },
-    { type: "text", text: "앱 테마의 14가지 색·폰트·모드·모서리·배경·줄무늬·배치 밀도·모션·글자 배율·역할별 배율을 편집하고 라이브로 미리 본 뒤 저장합니다. 입력 중에는 자동 미리보기, Enter/적용 시 저장 초안에 반영됩니다.", muted: true }
+    { type: "text", text: "앱 테마의 14가지 색·폰트·모드·모서리·배경·줄무늬·배치 밀도·모션·글자 배율·역할별 배율을 편집하고 라이브로 미리 본 뒤 저장합니다. 섹션 제목을 클릭하면 접거나 펼칩니다. 입력 중에는 자동 미리보기, Enter/적용 시 저장 초안에 반영됩니다.", muted: true }
   ];
   var error = errorText();
   if (error) {
     children.push({ type: "text", text: "⚠ " + error });
   }
-  children.push({ type: "heading", text: "프리셋" });
-  children.push({ type: "text", text: "선택하면 즉시 적용됩니다. 색상 프리셋은 14가지 색과 모드를, 글꼴 프리셋은 UI·고정폭 글꼴을 바꾸며 이름·설명·스타일은 유지합니다.", muted: true });
-  children.push({ type: "choice", id: "preset", label: "색상 프리셋", value: COLOR_PRESETS[presetIndex].id, options: PRESET_OPTIONS });
-  children.push({ type: "choice", id: "fontPreset", label: "글꼴 프리셋", value: FONT_PRESETS[fontPresetIndex].id, options: FONT_PRESET_OPTIONS });
-  children.push({ type: "row", children: [
-    { type: "button", id: "undo", label: labelWithCount("실행 취소", undoStack.length) },
-    { type: "button", id: "redo", label: labelWithCount("다시 실행", redoStack.length) }
-  ]});
-  children.push({ type: "heading", text: "테마 정보" });
-  children.push({ type: "input", id: "name", label: "이름", value: state.name, placeholder: "테마 이름 (최대 40자)", maxLength: 40 });
-  children.push({ type: "text", text: "저장 id 미리보기: " + (state.name ? slugFor(state.name) : "(이름 필요)"), muted: true });
-  children.push({ type: "row", children: [
-    { type: "input", id: "author", label: "작성자", value: state.author, placeholder: "작성자", maxLength: 40 },
-    { type: "input", id: "about", label: "설명", value: state.about, placeholder: "짧은 설명 (최대 160자)", maxLength: 160 }
-  ]});
-  children.push({ type: "input", id: "tags", label: "태그 (쉼표 구분)", value: state.tags.join(", "), placeholder: "예: dark, modern, amber (최대 12개)", maxLength: 120 });
-  children.push({ type: "choice", id: "mode", label: "모드", value: state.mode, options: [
-    { value: "dark", label: "다크" },
-    { value: "light", label: "라이트" },
-    { value: "system", label: "시스템" }
-  ]});
-  children.push({ type: "choice", id: "corners", label: "모서리", value: state.corners, options: [
-    { value: "default", label: "기본" },
-    { value: "square", label: "각짐 (square)" },
-    { value: "soft", label: "부드러움 (soft)" },
-    { value: "round", label: "둥글게 (round)" }
-  ]});
-  children.push({ type: "toggle", id: "stripes", label: "목록 줄무늬 (stripes)", value: state.stripes });
-  children.push({ type: "choice", id: "density", label: "배치 밀도 (density)", value: state.density, options: [
-    { value: "default", label: "보통 (default)" },
-    { value: "compact", label: "촘촘히 (compact)" }
-  ]});
-  children.push({ type: "choice", id: "backdrop", label: "배경 스타일 (backdrop)", value: state.backdrop, options: [
-    { value: "solid", label: "단색 (solid)" },
-    { value: "gradient", label: "그라데이션 (gradient)" }
-  ]});
-  children.push({ type: "choice", id: "motion", label: "모션 (motion)", value: state.motion, options: [
-    { value: "full", label: "전체 (full)" },
-    { value: "reduced", label: "줄이기 (reduced)" }
-  ]});
-  children.push({ type: "slider", id: "textScale", label: "글자 배율 (textScale)", value: state.textScale, min: 0.85, max: 1.2, step: 0.05, unit: "×" });
-  children.push({ type: "slider", id: "roleHeading", label: "제목 배율 (heading)", value: state.roleHeading, min: 0.8, max: 1.3, step: 0.05, unit: "×" });
-  children.push({ type: "slider", id: "roleBody", label: "본문 배율 (body)", value: state.roleBody, min: 0.8, max: 1.3, step: 0.05, unit: "×" });
-  children.push({ type: "slider", id: "roleCaption", label: "설명 배율 (caption)", value: state.roleCaption, min: 0.8, max: 1.3, step: 0.05, unit: "×" });
-  children.push({ type: "row", children: [
-    { type: "input", id: "uiFont", label: "UI 글꼴", value: state.uiFont, placeholder: "비우면 기본 글꼴", maxLength: 48 },
-    { type: "input", id: "monoFont", label: "고정폭 글꼴", value: state.monoFont, placeholder: "비우면 기본 글꼴", maxLength: 48 }
-  ]});
-  children.push({ type: "heading", text: "색상" });
+  children.push(section("presets", "프리셋", false, [
+    { type: "text", text: "선택하면 즉시 적용됩니다. 색상 프리셋은 14가지 색과 모드를, 글꼴 프리셋은 UI·고정폭 글꼴을 바꾸며 이름·설명·스타일은 유지합니다.", muted: true },
+    { type: "choice", id: "preset", label: "색상 프리셋", value: COLOR_PRESETS[presetIndex].id, options: PRESET_OPTIONS },
+    { type: "choice", id: "fontPreset", label: "글꼴 프리셋", value: FONT_PRESETS[fontPresetIndex].id, options: FONT_PRESET_OPTIONS },
+    { type: "row", children: [
+      { type: "button", id: "undo", label: labelWithCount("실행 취소", undoStack.length) },
+      { type: "button", id: "redo", label: labelWithCount("다시 실행", redoStack.length) }
+    ]}
+  ]));
+  children.push(section("info", "기본 정보", false, [
+    { type: "input", id: "name", label: "이름", value: state.name, placeholder: "테마 이름 (최대 40자)", maxLength: 40 },
+    { type: "text", text: "저장 id 미리보기: " + (state.name ? slugFor(state.name) : "(이름 필요)"), muted: true },
+    { type: "row", children: [
+      { type: "input", id: "author", label: "작성자", value: state.author, placeholder: "작성자", maxLength: 40 },
+      { type: "input", id: "about", label: "설명", value: state.about, placeholder: "짧은 설명 (최대 160자)", maxLength: 160 }
+    ]},
+    { type: "input", id: "tags", label: "태그 (쉼표 구분)", value: state.tags.join(", "), placeholder: "예: dark, modern, amber (최대 12개)", maxLength: 120 },
+    { type: "choice", id: "mode", label: "모드", value: state.mode, options: [
+      { value: "dark", label: "다크" },
+      { value: "light", label: "라이트" },
+      { value: "system", label: "시스템" }
+    ]}
+  ]));
+  children.push(section("style", "스타일", true, [
+    { type: "choice", id: "corners", label: "모서리", value: state.corners, options: [
+      { value: "default", label: "기본" },
+      { value: "square", label: "각짐 (square)" },
+      { value: "soft", label: "부드러움 (soft)" },
+      { value: "round", label: "둥글게 (round)" }
+    ]},
+    { type: "toggle", id: "stripes", label: "목록 줄무늬 (stripes)", value: state.stripes },
+    { type: "choice", id: "density", label: "배치 밀도 (density)", value: state.density, options: [
+      { value: "default", label: "보통 (default)" },
+      { value: "compact", label: "촘촘히 (compact)" }
+    ]},
+    { type: "choice", id: "backdrop", label: "배경 스타일 (backdrop)", value: state.backdrop, options: [
+      { value: "solid", label: "단색 (solid)" },
+      { value: "gradient", label: "그라데이션 (gradient)" }
+    ]},
+    { type: "choice", id: "motion", label: "모션 (motion)", value: state.motion, options: [
+      { value: "full", label: "전체 (full)" },
+      { value: "reduced", label: "줄이기 (reduced)" }
+    ]},
+    { type: "divider" },
+    { type: "slider", id: "textScale", label: "글자 배율 (textScale)", value: state.textScale, min: 0.85, max: 1.2, step: 0.05, unit: "×" },
+    { type: "slider", id: "roleHeading", label: "제목 배율 (heading)", value: state.roleHeading, min: 0.8, max: 1.3, step: 0.05, unit: "×" },
+    { type: "slider", id: "roleBody", label: "본문 배율 (body)", value: state.roleBody, min: 0.8, max: 1.3, step: 0.05, unit: "×" },
+    { type: "slider", id: "roleCaption", label: "설명 배율 (caption)", value: state.roleCaption, min: 0.8, max: 1.3, step: 0.05, unit: "×" },
+    { type: "row", children: [
+      { type: "input", id: "uiFont", label: "UI 글꼴", value: state.uiFont, placeholder: "비우면 기본 글꼴", maxLength: 48 },
+      { type: "input", id: "monoFont", label: "고정폭 글꼴", value: state.monoFont, placeholder: "비우면 기본 글꼴", maxLength: 48 }
+    ]}
+  ]));
+  var colorChildren = [];
   var contrastIssuesList = contrastIssues();
-  children.push({ type: "text", text: contrastSummary(), muted: contrastIssuesList.length === 0 });
+  colorChildren.push({ type: "text", text: contrastSummary(), muted: contrastIssuesList.length === 0 });
   for (var i = 0; i < COLOR_FIELDS.length; i++) {
     var key = COLOR_FIELDS[i][0];
-    children.push({
+    colorChildren.push({
       type: "input",
       id: "color-" + key,
       label: COLOR_FIELDS[i][1] + " (" + key + ")",
@@ -517,12 +526,7 @@ function tree() {
       maxLength: 7
     });
   }
-  children.push({ type: "row", children: [
-    { type: "button", id: "try-on", label: "Try on", primary: true },
-    { type: "button", id: "save", label: "테마 저장" },
-    { type: "button", id: "reload", label: "현재 테마 불러오기" },
-    { type: "button", id: "fix-contrast", label: "대비 보정" }
-  ]});
+  children.push(section("colors", "색상", true, colorChildren));
   var summary = "미리보기 " + previews + "회 · 색상 " + COLOR_FIELDS.length +
     "개 · 모서리 " + state.corners + (state.stripes ? " · 줄무늬" : "") +
     (state.density === "compact" ? " · 밀도 compact" : "") +
@@ -534,7 +538,15 @@ function tree() {
     summary += " · 역할 제목 " + state.roleHeading + "× · 본문 " + state.roleBody + "× · 설명 " + state.roleCaption + "×";
   }
   if (lastSavedId) summary += " · 마지막 저장 id: " + lastSavedId;
-  children.push({ type: "text", text: summary, muted: true });
+  children.push(section("actions", "미리보기 · 저장", false, [
+    { type: "row", children: [
+      { type: "button", id: "try-on", label: "Try on", primary: true },
+      { type: "button", id: "save", label: "테마 저장" },
+      { type: "button", id: "reload", label: "현재 테마 불러오기" },
+      { type: "button", id: "fix-contrast", label: "대비 보정" }
+    ]},
+    { type: "text", text: summary, muted: true }
+  ]));
   return { type: "page", title: "Theme Studio", children: children };
 }
 

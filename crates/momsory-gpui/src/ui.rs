@@ -40,9 +40,9 @@ use crate::palette::{
     mix_palettes_custom, mix_slot_get, relative_luminance, resolve_palette_fonts, theme_to_json,
 };
 use crate::plugin_page::{
-    PAGE_TIMEOUT, PageNode, PageTree, PageWorker, choice_neighbor, format_page_number,
-    is_tick_message, parse_page_tree, parse_plugin_storage, parse_tick_interval, step_page_number,
-    validate_plugin_storage,
+    PAGE_TIMEOUT, PageNode, PageTree, PageWorker, SectionCollapseState, choice_neighbor,
+    format_page_number, is_tick_message, parse_page_tree, parse_plugin_storage,
+    parse_tick_interval, step_page_number, validate_plugin_storage,
 };
 use crate::remote_plugins::{self, RemotePluginEntry};
 use crate::remote_themes::{self, RemoteThemeEntry, RemoteThemePreview, ThemeIndex};
@@ -816,6 +816,9 @@ pub struct MomsoryApp {
     /// single in-flight request was sent (polled by the UI tick).
     plugin_page_queue: VecDeque<Value>,
     plugin_page_inflight: Option<PluginPageInflight>,
+    /// Host-local expand/collapse choices for `section` nodes on plugin pages
+    /// (never sent to the plugin, kept for the session).
+    plugin_page_sections: SectionCollapseState,
     theme_confirm_delete: Option<String>,
     themes_dir: PathBuf,
     remote_gallery: RemoteGalleryState,
@@ -1524,6 +1527,7 @@ impl MomsoryApp {
             plugin_page_syncing_input: false,
             plugin_page_queue: VecDeque::new(),
             plugin_page_inflight: None,
+            plugin_page_sections: SectionCollapseState::default(),
             theme_confirm_delete: None,
             themes_dir,
             state_path,
@@ -13139,6 +13143,10 @@ impl MomsoryApp {
             )
     }
 
+    /// Renders one declarative page node. Every non-trivial node kind is
+    /// rendered in its own `#[inline(never)]` helper: in unoptimized builds the
+    /// combined match used a ~440 KiB stack frame per call, so nested
+    /// sections/rows overflowed the main thread stack after two levels.
     fn plugin_page_node(&self, node: &PageNode, cx: &mut Context<Self>) -> AnyElement {
         let p = *self.palette();
         match node {
@@ -13153,355 +13161,487 @@ impl MomsoryApp {
                 .text_color(c(if *muted { p.muted } else { p.text }))
                 .child(text.clone())
                 .into_any_element(),
-            PageNode::Row { children } => {
-                let nodes: Vec<AnyElement> = children
-                    .iter()
-                    .map(|child| self.plugin_page_node(child, cx))
-                    .collect();
-                h_flex()
-                    .gap(px(p.space(6.)))
-                    .items_center()
-                    .flex_wrap()
-                    .children(nodes)
-                    .into_any_element()
-            }
-            PageNode::Column { children } => {
-                let nodes: Vec<AnyElement> = children
-                    .iter()
-                    .map(|child| self.plugin_page_node(child, cx))
-                    .collect();
-                v_flex()
-                    .gap(px(p.space(8.)))
-                    .w_full()
-                    .children(nodes)
-                    .into_any_element()
-            }
-            PageNode::Button { id, label, primary } => {
-                let click_id = id.clone();
-                let mut button = Button::new(SharedString::from(format!("page-btn-{id}")))
-                    .compact()
-                    .label(label.clone());
-                button = if *primary {
-                    button.primary()
-                } else {
-                    button.secondary()
-                };
-                button
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                        this.plugin_page_event(&click_id, "click", None, cx);
-                    }))
-                    .into_any_element()
-            }
-            PageNode::Toggle { id, label, value } => {
-                let toggle_id = id.clone();
-                let next = !*value;
-                h_flex()
-                    .gap(px(p.space(8.)))
-                    .items_center()
-                    .child(
-                        div()
-                            .text_size(px(p.font_size(11.5)))
-                            .text_color(c(p.text))
-                            .child(label.clone()),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("page-toggle-{id}")))
-                            .compact()
-                            .when(*value, |button| button.primary())
-                            .when(!*value, |button| button.secondary())
-                            .label(if *value { "켜짐" } else { "꺼짐" })
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                                this.plugin_page_event(
-                                    &toggle_id,
-                                    "toggle",
-                                    Some(Value::Bool(next)),
-                                    cx,
-                                );
-                            })),
-                    )
-                    .into_any_element()
-            }
-            PageNode::Choice {
-                id,
-                label,
-                value,
-                options,
-            } => {
-                let current_label = options
-                    .iter()
-                    .find(|option| option.value == *value)
-                    .map(|option| option.label.clone())
-                    .unwrap_or_else(|| value.clone());
-                let prev = choice_neighbor(options, value, false);
-                let next = choice_neighbor(options, value, true);
-                let prev_id = id.clone();
-                let next_id = id.clone();
-                v_flex()
-                    .gap(px(p.space(3.)))
-                    .child(
-                        div()
-                            .text_size(px(p.font_size(9.5)))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c(p.muted))
-                            .child(label.clone()),
-                    )
-                    .child(
-                        h_flex()
-                            .gap(px(p.space(4.)))
-                            .items_center()
-                            .child(
-                                Button::new(SharedString::from(format!("page-choice-{id}-prev")))
-                                    .compact()
-                                    .secondary()
-                                    .label("◀")
-                                    .on_click(cx.listener(
-                                        move |this, _: &ClickEvent, _window, cx| {
-                                            if let Some(value) = prev.clone() {
-                                                this.plugin_page_event(
-                                                    &prev_id,
-                                                    "change",
-                                                    Some(Value::String(value)),
-                                                    cx,
-                                                );
-                                            }
-                                        },
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(120.))
-                                    .text_align(gpui_kit::TextAlign::Center)
-                                    .font(palette_mono_font(&p))
-                                    .text_size(px(p.font_size(11.)))
-                                    .text_color(c(p.text))
-                                    .child(current_label),
-                            )
-                            .child(
-                                Button::new(SharedString::from(format!("page-choice-{id}-next")))
-                                    .compact()
-                                    .secondary()
-                                    .label("▶")
-                                    .on_click(cx.listener(
-                                        move |this, _: &ClickEvent, _window, cx| {
-                                            if let Some(value) = next.clone() {
-                                                this.plugin_page_event(
-                                                    &next_id,
-                                                    "change",
-                                                    Some(Value::String(value)),
-                                                    cx,
-                                                );
-                                            }
-                                        },
-                                    )),
-                            ),
-                    )
-                    .into_any_element()
-            }
-            PageNode::Input {
-                id,
-                label,
-                value,
-                placeholder,
-                color,
-                max_length,
-            } => {
-                let editing = self
-                    .plugin_page_edit
-                    .as_ref()
-                    .is_some_and(|edit| edit.id == *id);
-                if editing {
-                    h_flex()
-                        .gap(px(p.space(6.)))
-                        .items_center()
-                        .flex_wrap()
-                        .child(
-                            div()
-                                .text_size(px(p.font_size(9.5)))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(c(p.muted))
-                                .child(label.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(180.))
-                                .rounded(px(p.corner_radius(7.)))
-                                .bg(c(p.panel_alt))
-                                .child(Input::new(&self.plugin_page_input).cleanable(false)),
-                        )
-                        .child(
-                            Button::new(SharedString::from(format!("page-input-apply-{id}")))
-                                .compact()
-                                .primary()
-                                .label("적용")
-                                .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                    this.plugin_page_commit_input(cx);
-                                })),
-                        )
-                        .child(
-                            Button::new(SharedString::from(format!("page-input-cancel-{id}")))
-                                .compact()
-                                .secondary()
-                                .label("취소")
-                                .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                    this.plugin_page_cancel_edit(cx);
-                                })),
-                        )
-                        .into_any_element()
-                } else {
-                    let swatch = color.then(|| {
-                        let swatch_color = parse_css_color(value).unwrap_or(c(p.border));
-                        div()
-                            .size(px(16.))
-                            .flex_none()
-                            .rounded(px(p.corner_radius(4.)))
-                            .bg(swatch_color)
-                            .border_1()
-                            .border_color(c(p.border_soft))
-                            .into_any_element()
-                    });
-                    let empty = value.is_empty();
-                    let display = if empty {
-                        placeholder
-                            .clone()
-                            .unwrap_or_else(|| "(값 없음)".to_string())
-                    } else {
-                        value.clone()
-                    };
-                    let click_id = id.clone();
-                    let click_value = value.clone();
-                    let max = *max_length;
-                    v_flex()
-                        .gap(px(p.space(3.)))
-                        .child(
-                            div()
-                                .text_size(px(p.font_size(9.5)))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(c(p.muted))
-                                .child(label.clone()),
-                        )
-                        .child(
-                            h_flex()
-                                .id(SharedString::from(format!("page-input-{id}")))
-                                .gap(px(p.space(7.)))
-                                .items_center()
-                                .px(px(p.space(8.)))
-                                .py(px(p.space(5.)))
-                                .rounded(px(p.corner_radius(7.)))
-                                .bg(c(p.panel_alt))
-                                .border_1()
-                                .border_color(c(p.border_soft))
-                                .cursor_pointer()
-                                .hover(|style| style.border_color(c(p.accent)))
-                                .when_some(swatch, |el, swatch| el.child(swatch))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(0.))
-                                        .truncate()
-                                        .font(palette_mono_font(&p))
-                                        .text_size(px(p.font_size(10.5)))
-                                        .text_color(c(if empty { p.dim } else { p.text }))
-                                        .child(display),
-                                )
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .text_size(px(p.font_size(9.)))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(c(p.accent))
-                                        .child("편집"),
-                                )
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    this.plugin_page_begin_edit(
-                                        &click_id,
-                                        &click_value,
-                                        max,
-                                        window,
-                                        cx,
-                                    );
-                                })),
-                        )
-                        .into_any_element()
-                }
-            }
-            PageNode::Slider {
-                id,
-                label,
-                value,
-                min,
-                max,
-                step,
-                unit,
-            } => {
-                let prev = step_page_number(*value, *min, *max, *step, false);
-                let next = step_page_number(*value, *min, *max, *step, true);
-                let can_prev = (prev - *value).abs() > 1.0e-9;
-                let can_next = (next - *value).abs() > 1.0e-9;
-                let value_text = match unit {
-                    Some(unit) => format!("{} {unit}", format_page_number(*value)),
-                    None => format_page_number(*value),
-                };
-                let prev_id = id.clone();
-                let next_id = id.clone();
-                let prev_button = Button::new(SharedString::from(format!("page-slider-{id}-prev")))
-                    .compact()
-                    .secondary()
-                    .label("◀")
-                    .disabled(!can_prev)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                        this.plugin_page_event(
-                            &prev_id,
-                            "change",
-                            Some(serde_json::json!(prev)),
-                            cx,
-                        );
-                    }));
-                let next_button = Button::new(SharedString::from(format!("page-slider-{id}-next")))
-                    .compact()
-                    .secondary()
-                    .label("▶")
-                    .disabled(!can_next)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                        this.plugin_page_event(
-                            &next_id,
-                            "change",
-                            Some(serde_json::json!(next)),
-                            cx,
-                        );
-                    }));
-                v_flex()
-                    .gap(px(p.space(3.)))
-                    .child(
-                        div()
-                            .text_size(px(p.font_size(9.5)))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c(p.muted))
-                            .child(label.clone()),
-                    )
-                    .child(
-                        h_flex()
-                            .gap(px(p.space(4.)))
-                            .items_center()
-                            .child(prev_button)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(100.))
-                                    .text_align(gpui_kit::TextAlign::Center)
-                                    .font(palette_mono_font(&p))
-                                    .text_size(px(p.font_size(11.)))
-                                    .text_color(c(p.text))
-                                    .child(value_text),
-                            )
-                            .child(next_button),
-                    )
-                    .into_any_element()
-            }
+            PageNode::Row { .. } => self.plugin_page_row(node, cx),
+            PageNode::Column { .. } => self.plugin_page_column(node, cx),
+            PageNode::Button { .. } => self.plugin_page_button(node, cx),
+            PageNode::Toggle { .. } => self.plugin_page_toggle(node, cx),
+            PageNode::Choice { .. } => self.plugin_page_choice(node, cx),
+            PageNode::Input { .. } => self.plugin_page_input(node, cx),
+            PageNode::Slider { .. } => self.plugin_page_slider(node, cx),
+            PageNode::Divider => div()
+                .w_full()
+                .h(px(1.))
+                .flex_none()
+                .bg(c(p.border_soft))
+                .into_any_element(),
+            PageNode::Section { .. } => self.plugin_page_section(node, cx),
         }
     }
 
+    #[inline(never)]
+    fn plugin_page_row(&self, node: &PageNode, cx: &mut Context<Self>) -> AnyElement {
+        let p = *self.palette();
+        let PageNode::Row { children } = node else {
+            unreachable!("plugin_page_row");
+        };
+        let nodes: Vec<AnyElement> = children
+            .iter()
+            .map(|child| self.plugin_page_node(child, cx))
+            .collect();
+        h_flex()
+            .gap(px(p.space(6.)))
+            .items_center()
+            .flex_wrap()
+            .children(nodes)
+            .into_any_element()
+    }
+
+    #[inline(never)]
+    fn plugin_page_column(&self, node: &PageNode, cx: &mut Context<Self>) -> AnyElement {
+        let p = *self.palette();
+        let PageNode::Column { children } = node else {
+            unreachable!("plugin_page_column");
+        };
+        let nodes: Vec<AnyElement> = children
+            .iter()
+            .map(|child| self.plugin_page_node(child, cx))
+            .collect();
+        v_flex()
+            .gap(px(p.space(8.)))
+            .w_full()
+            .children(nodes)
+            .into_any_element()
+    }
+
+    #[inline(never)]
+    fn plugin_page_button(&self, node: &PageNode, cx: &mut Context<Self>) -> AnyElement {
+        let PageNode::Button { id, label, primary } = node else {
+            unreachable!("plugin_page_button");
+        };
+        let click_id = id.clone();
+        let mut button = Button::new(SharedString::from(format!("page-btn-{id}")))
+            .compact()
+            .label(label.clone());
+        button = if *primary {
+            button.primary()
+        } else {
+            button.secondary()
+        };
+        button
+            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                this.plugin_page_event(&click_id, "click", None, cx);
+            }))
+            .into_any_element()
+    }
+
+    #[inline(never)]
+    fn plugin_page_toggle(&self, node: &PageNode, cx: &mut Context<Self>) -> AnyElement {
+        let p = *self.palette();
+        let PageNode::Toggle { id, label, value } = node else {
+            unreachable!("plugin_page_toggle");
+        };
+        let toggle_id = id.clone();
+        let next = !*value;
+        h_flex()
+            .gap(px(p.space(8.)))
+            .items_center()
+            .child(
+                div()
+                    .text_size(px(p.font_size(11.5)))
+                    .text_color(c(p.text))
+                    .child(label.clone()),
+            )
+            .child(
+                Button::new(SharedString::from(format!("page-toggle-{id}")))
+                    .compact()
+                    .when(*value, |button| button.primary())
+                    .when(!*value, |button| button.secondary())
+                    .label(if *value { "켜짐" } else { "꺼짐" })
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        this.plugin_page_event(&toggle_id, "toggle", Some(Value::Bool(next)), cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
+    #[inline(never)]
+    fn plugin_page_choice(&self, node: &PageNode, cx: &mut Context<Self>) -> AnyElement {
+        let p = *self.palette();
+        let PageNode::Choice {
+            id,
+            label,
+            value,
+            options,
+        } = node
+        else {
+            unreachable!("plugin_page_choice");
+        };
+        let current_label = options
+            .iter()
+            .find(|option| option.value == *value)
+            .map(|option| option.label.clone())
+            .unwrap_or_else(|| value.clone());
+        let prev = choice_neighbor(options, value, false);
+        let next = choice_neighbor(options, value, true);
+        let prev_id = id.clone();
+        let next_id = id.clone();
+        v_flex()
+            .gap(px(p.space(3.)))
+            .child(
+                div()
+                    .text_size(px(p.font_size(9.5)))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c(p.muted))
+                    .child(label.clone()),
+            )
+            .child(
+                h_flex()
+                    .gap(px(p.space(4.)))
+                    .items_center()
+                    .child(
+                        Button::new(SharedString::from(format!("page-choice-{id}-prev")))
+                            .compact()
+                            .secondary()
+                            .label("◀")
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                if let Some(value) = prev.clone() {
+                                    this.plugin_page_event(
+                                        &prev_id,
+                                        "change",
+                                        Some(Value::String(value)),
+                                        cx,
+                                    );
+                                }
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(120.))
+                            .text_align(gpui_kit::TextAlign::Center)
+                            .font(palette_mono_font(&p))
+                            .text_size(px(p.font_size(11.)))
+                            .text_color(c(p.text))
+                            .child(current_label),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("page-choice-{id}-next")))
+                            .compact()
+                            .secondary()
+                            .label("▶")
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                if let Some(value) = next.clone() {
+                                    this.plugin_page_event(
+                                        &next_id,
+                                        "change",
+                                        Some(Value::String(value)),
+                                        cx,
+                                    );
+                                }
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    #[inline(never)]
+    fn plugin_page_input(&self, node: &PageNode, cx: &mut Context<Self>) -> AnyElement {
+        let p = *self.palette();
+        let PageNode::Input {
+            id,
+            label,
+            value,
+            placeholder,
+            color,
+            max_length,
+        } = node
+        else {
+            unreachable!("plugin_page_input");
+        };
+        let editing = self
+            .plugin_page_edit
+            .as_ref()
+            .is_some_and(|edit| edit.id == *id);
+        if editing {
+            h_flex()
+                .gap(px(p.space(6.)))
+                .items_center()
+                .flex_wrap()
+                .child(
+                    div()
+                        .text_size(px(p.font_size(9.5)))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c(p.muted))
+                        .child(label.clone()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(180.))
+                        .rounded(px(p.corner_radius(7.)))
+                        .bg(c(p.panel_alt))
+                        .child(Input::new(&self.plugin_page_input).cleanable(false)),
+                )
+                .child(
+                    Button::new(SharedString::from(format!("page-input-apply-{id}")))
+                        .compact()
+                        .primary()
+                        .label("적용")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                            this.plugin_page_commit_input(cx);
+                        })),
+                )
+                .child(
+                    Button::new(SharedString::from(format!("page-input-cancel-{id}")))
+                        .compact()
+                        .secondary()
+                        .label("취소")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                            this.plugin_page_cancel_edit(cx);
+                        })),
+                )
+                .into_any_element()
+        } else {
+            let swatch = color.then(|| {
+                let swatch_color = parse_css_color(value).unwrap_or(c(p.border));
+                div()
+                    .size(px(16.))
+                    .flex_none()
+                    .rounded(px(p.corner_radius(4.)))
+                    .bg(swatch_color)
+                    .border_1()
+                    .border_color(c(p.border_soft))
+                    .into_any_element()
+            });
+            let empty = value.is_empty();
+            let display = if empty {
+                placeholder
+                    .clone()
+                    .unwrap_or_else(|| "(값 없음)".to_string())
+            } else {
+                value.clone()
+            };
+            let click_id = id.clone();
+            let click_value = value.clone();
+            let max = *max_length;
+            v_flex()
+                .gap(px(p.space(3.)))
+                .child(
+                    div()
+                        .text_size(px(p.font_size(9.5)))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c(p.muted))
+                        .child(label.clone()),
+                )
+                .child(
+                    h_flex()
+                        .id(SharedString::from(format!("page-input-{id}")))
+                        .gap(px(p.space(7.)))
+                        .items_center()
+                        .px(px(p.space(8.)))
+                        .py(px(p.space(5.)))
+                        .rounded(px(p.corner_radius(7.)))
+                        .bg(c(p.panel_alt))
+                        .border_1()
+                        .border_color(c(p.border_soft))
+                        .cursor_pointer()
+                        .hover(|style| style.border_color(c(p.accent)))
+                        .when_some(swatch, |el, swatch| el.child(swatch))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .font(palette_mono_font(&p))
+                                .text_size(px(p.font_size(10.5)))
+                                .text_color(c(if empty { p.dim } else { p.text }))
+                                .child(display),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(p.font_size(9.)))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c(p.accent))
+                                .child("편집"),
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.plugin_page_begin_edit(&click_id, &click_value, max, window, cx);
+                        })),
+                )
+                .into_any_element()
+        }
+    }
+
+    #[inline(never)]
+    fn plugin_page_slider(&self, node: &PageNode, cx: &mut Context<Self>) -> AnyElement {
+        let p = *self.palette();
+        let PageNode::Slider {
+            id,
+            label,
+            value,
+            min,
+            max,
+            step,
+            unit,
+        } = node
+        else {
+            unreachable!("plugin_page_slider");
+        };
+        let prev = step_page_number(*value, *min, *max, *step, false);
+        let next = step_page_number(*value, *min, *max, *step, true);
+        let can_prev = (prev - *value).abs() > 1.0e-9;
+        let can_next = (next - *value).abs() > 1.0e-9;
+        let value_text = match unit {
+            Some(unit) => format!("{} {unit}", format_page_number(*value)),
+            None => format_page_number(*value),
+        };
+        let prev_id = id.clone();
+        let next_id = id.clone();
+        let prev_button = Button::new(SharedString::from(format!("page-slider-{id}-prev")))
+            .compact()
+            .secondary()
+            .label("◀")
+            .disabled(!can_prev)
+            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                this.plugin_page_event(&prev_id, "change", Some(serde_json::json!(prev)), cx);
+            }));
+        let next_button = Button::new(SharedString::from(format!("page-slider-{id}-next")))
+            .compact()
+            .secondary()
+            .label("▶")
+            .disabled(!can_next)
+            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                this.plugin_page_event(&next_id, "change", Some(serde_json::json!(next)), cx);
+            }));
+        v_flex()
+            .gap(px(p.space(3.)))
+            .child(
+                div()
+                    .text_size(px(p.font_size(9.5)))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c(p.muted))
+                    .child(label.clone()),
+            )
+            .child(
+                h_flex()
+                    .gap(px(p.space(4.)))
+                    .items_center()
+                    .child(prev_button)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(100.))
+                            .text_align(gpui_kit::TextAlign::Center)
+                            .font(palette_mono_font(&p))
+                            .text_size(px(p.font_size(11.)))
+                            .text_color(c(p.text))
+                            .child(value_text),
+                    )
+                    .child(next_button),
+            )
+            .into_any_element()
+    }
+
+    #[inline(never)]
+    fn plugin_page_section(&self, node: &PageNode, cx: &mut Context<Self>) -> AnyElement {
+        let p = *self.palette();
+        let PageNode::Section {
+            id,
+            title,
+            collapsed,
+            children,
+        } = node
+        else {
+            unreachable!("plugin_page_section");
+        };
+        let plugin_id = self
+            .plugin_page
+            .as_ref()
+            .map(|page| page.plugin_id.clone())
+            .unwrap_or_default();
+        let hint = *collapsed;
+        let is_collapsed =
+            self.plugin_page_sections
+                .is_collapsed(&plugin_id, id.as_deref(), title, hint);
+        let key = SectionCollapseState::key(&plugin_id, id.as_deref(), title);
+        let toggle_plugin = plugin_id.clone();
+        let toggle_id = id.clone();
+        let toggle_title = title.clone();
+        let header = h_flex()
+            .id(SharedString::from(format!("page-section-{key}")))
+            .w_full()
+            .gap(px(p.space(7.)))
+            .items_center()
+            .px(px(p.space(10.)))
+            .py(px(p.space(7.)))
+            .bg(c(p.panel_alt))
+            .cursor_pointer()
+            .hover(|style| style.bg(c(p.control)))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                this.plugin_page_sections.toggle(
+                    &toggle_plugin,
+                    toggle_id.as_deref(),
+                    &toggle_title,
+                    hint,
+                );
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(p.font_size(11.)))
+                    .text_color(c(p.accent))
+                    .child(if is_collapsed { "▸" } else { "▾" }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .truncate()
+                    .text_size(px(p.font_size(12.5)))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(c(p.text))
+                    .child(title.clone()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(p.font_size(9.5)))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c(p.muted))
+                    .child(if is_collapsed { "펼치기" } else { "접기" }),
+            );
+        let body_nodes: Vec<AnyElement> = if is_collapsed {
+            Vec::new()
+        } else {
+            children
+                .iter()
+                .map(|child| self.plugin_page_node(child, cx))
+                .collect()
+        };
+        v_flex()
+            .w_full()
+            .rounded(px(p.corner_radius(10.)))
+            .border_1()
+            .border_color(c(p.border_soft))
+            .overflow_hidden()
+            .child(header)
+            .when(!is_collapsed, |el| {
+                el.child(
+                    v_flex()
+                        .w_full()
+                        .gap(px(p.space(8.)))
+                        .border_t_1()
+                        .border_color(c(p.border_soft))
+                        .px(px(p.space(10.)))
+                        .pt(px(p.space(8.)))
+                        .pb(px(p.space(10.)))
+                        .children(body_nodes),
+                )
+            })
+            .into_any_element()
+    }
     fn folder_groups(&self) -> Vec<(String, String, Vec<Track>)> {
         let terms: Vec<String> = self
             .search_query

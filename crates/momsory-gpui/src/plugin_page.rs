@@ -34,6 +34,7 @@
 //! coalesced live inputs, at most one queued tick) with a [`PAGE_TIMEOUT`]
 //! budget; Boa's loop/recursion/stack limits bound the script.
 
+use std::collections::BTreeMap;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 use std::time::Duration;
@@ -336,6 +337,57 @@ pub enum PageNode {
         step: f64,
         unit: Option<String>,
     },
+    /// Horizontal rule separating groups of controls.
+    Divider,
+    /// Collapsible titled group. `collapsed` is only the initial hint: the
+    /// host keeps the user's expand/collapse choice in
+    /// [`SectionCollapseState`] and toggling never sends an event to the
+    /// plugin. `id` (optional) gives the section a stable key independent of
+    /// its title.
+    Section {
+        id: Option<String>,
+        title: String,
+        collapsed: bool,
+        children: Vec<PageNode>,
+    },
+}
+
+/// Host-side expand/collapse state for plugin page `section` nodes, keyed by
+/// `<plugin-id>::<section id or title>` (session-only; never persisted and
+/// never sent to the plugin).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SectionCollapseState {
+    overrides: BTreeMap<String, bool>,
+}
+
+impl SectionCollapseState {
+    /// State key for a section of `plugin_id`: the explicit `id` wins so a
+    /// plugin can rename its title without losing the user's choice;
+    /// otherwise the title is used.
+    pub fn key(plugin_id: &str, id: Option<&str>, title: &str) -> String {
+        match id {
+            Some(id) => format!("{plugin_id}::id:{id}"),
+            None => format!("{plugin_id}::title:{title}"),
+        }
+    }
+
+    /// Whether the section renders collapsed right now: an explicit user
+    /// choice overrides the plugin's `collapsed` hint.
+    pub fn is_collapsed(&self, plugin_id: &str, id: Option<&str>, title: &str, hint: bool) -> bool {
+        self.overrides
+            .get(&Self::key(plugin_id, id, title))
+            .copied()
+            .unwrap_or(hint)
+    }
+
+    /// Flips the section and returns the new collapsed state. Toggling only
+    /// records a host-local override; it does not touch the plugin tree.
+    pub fn toggle(&mut self, plugin_id: &str, id: Option<&str>, title: &str, hint: bool) -> bool {
+        let key = Self::key(plugin_id, id, title);
+        let next = !self.overrides.get(&key).copied().unwrap_or(hint);
+        self.overrides.insert(key, next);
+        next
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -662,6 +714,43 @@ fn parse_node(value: &Value, depth: usize, count: &mut usize) -> Result<PageNode
                 unit,
             })
         }
+        "divider" => Ok(PageNode::Divider),
+        "section" => {
+            let title = bounded_text(value, "title", MAX_PAGE_LABEL_CHARS, "section")?;
+            let id = match value.get("id") {
+                Some(Value::Null) | None => None,
+                Some(Value::String(text)) => {
+                    if !valid_page_id(text) {
+                        return Err("section: `id`는 영문/숫자/-/_ 1~64자여야 합니다".to_string());
+                    }
+                    Some(text.clone())
+                }
+                Some(_) => return Err("section: `id`는 문자열이어야 합니다".to_string()),
+            };
+            let collapsed = value
+                .get("collapsed")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let children = value
+                .get("children")
+                .and_then(Value::as_array)
+                .ok_or_else(|| "section: `children` 배열이 필요합니다".to_string())?;
+            if children.len() > MAX_PAGE_CHILDREN {
+                return Err(format!(
+                    "section: 자식이 너무 많습니다 (최대 {MAX_PAGE_CHILDREN})"
+                ));
+            }
+            let mut nodes = Vec::with_capacity(children.len());
+            for child in children {
+                nodes.push(parse_node(child, depth + 1, count)?);
+            }
+            Ok(PageNode::Section {
+                id,
+                title,
+                collapsed,
+                children: nodes,
+            })
+        }
         other => Err(format!("지원하지 않는 페이지 노드 type: `{other}`")),
     }
 }
@@ -716,6 +805,36 @@ pub fn choice_neighbor(options: &[PageOption], current: &str, forward: bool) -> 
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Every node below `root` (depth-first), descending through rows, columns
+    /// and sections so Theme Studio controls inside sections stay reachable.
+    fn page_children(root: &PageNode) -> Vec<&PageNode> {
+        fn walk<'a>(node: &'a PageNode, out: &mut Vec<&'a PageNode>) {
+            out.push(node);
+            match node {
+                PageNode::Row { children }
+                | PageNode::Column { children }
+                | PageNode::Section { children, .. } => {
+                    for child in children {
+                        walk(child, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        match root {
+            PageNode::Row { children }
+            | PageNode::Column { children }
+            | PageNode::Section { children, .. } => {
+                for child in children {
+                    walk(child, &mut out);
+                }
+            }
+            _ => {}
+        }
+        out
+    }
 
     #[test]
     fn page_tree_parses_all_node_types_and_rejects_out_of_range_trees() {
@@ -922,6 +1041,131 @@ mod tests {
     }
 
     #[test]
+    fn page_sections_and_dividers_parse_and_collapse_state_is_host_local() {
+        let tree = parse_page_tree(&json!({
+            "type": "page",
+            "children": [
+                { "type": "divider" },
+                {
+                    "type": "section",
+                    "id": "colors",
+                    "title": "색상",
+                    "collapsed": true,
+                    "children": [
+                        { "type": "divider" },
+                        { "type": "input", "id": "accent", "label": "강조", "value": "#39d353" }
+                    ]
+                },
+                {
+                    "type": "section",
+                    "title": "저장",
+                    "children": [{ "type": "button", "id": "save", "label": "테마 저장" }]
+                }
+            ]
+        }))
+        .expect("sections parse");
+        let PageNode::Column { children } = tree.root else {
+            panic!("root column");
+        };
+        assert_eq!(children.len(), 3);
+        assert!(matches!(children[0], PageNode::Divider));
+        let PageNode::Section {
+            id,
+            title,
+            collapsed,
+            children: section_children,
+        } = &children[1]
+        else {
+            panic!("first section");
+        };
+        assert_eq!(id.as_deref(), Some("colors"));
+        assert_eq!(title, "색상");
+        assert!(*collapsed);
+        assert!(matches!(section_children[0], PageNode::Divider));
+        assert!(matches!(
+            &section_children[1],
+            PageNode::Input { id, .. } if id == "accent"
+        ));
+        let PageNode::Section {
+            id,
+            collapsed,
+            children: section_children,
+            ..
+        } = &children[2]
+        else {
+            panic!("second section");
+        };
+        assert_eq!(*id, None);
+        assert!(!*collapsed, "sections default to expanded");
+        assert_eq!(section_children.len(), 1);
+
+        // Rejections: title, id, children array, child limit, nesting.
+        for bad in [
+            json!({ "type": "section", "children": [] }),
+            json!({ "type": "section", "title": "", "children": [] }),
+            json!({ "type": "section", "title": "x".repeat(MAX_PAGE_LABEL_CHARS + 1), "children": [] }),
+            json!({ "type": "section", "title": "T", "id": "Bad ID", "children": [] }),
+            json!({ "type": "section", "title": "T", "id": 5, "children": [] }),
+            json!({ "type": "section", "title": "T" }),
+            json!({ "type": "section", "title": "T", "children": "nope" }),
+        ] {
+            let error = parse_page_tree(&json!({ "type": "page", "children": [bad.clone()] }))
+                .expect_err(&bad.to_string());
+            assert!(error.contains("section"), "{bad}: {error}");
+        }
+        let many: Vec<Value> = (0..=MAX_PAGE_CHILDREN)
+            .map(|index| json!({ "type": "text", "text": format!("line {index}") }))
+            .collect();
+        assert!(
+            parse_page_tree(&json!({
+                "type": "page",
+                "children": [{ "type": "section", "title": "T", "children": many }]
+            }))
+            .is_err()
+        );
+        let mut deep = json!({ "type": "text", "text": "deep" });
+        for _ in 0..MAX_PAGE_DEPTH {
+            deep = json!({ "type": "section", "title": "S", "children": [deep] });
+        }
+        assert!(
+            parse_page_tree(&json!({ "type": "page", "children": [deep] })).is_err(),
+            "section nesting counts toward MAX_PAGE_DEPTH"
+        );
+
+        // Host-local collapse state: default hint, user override, stable keys.
+        let mut state = SectionCollapseState::default();
+        assert!(!state.is_collapsed("theme-studio", Some("colors"), "색상", false));
+        assert!(state.is_collapsed("theme-studio", Some("colors"), "색상", true));
+        assert!(
+            !state.toggle("theme-studio", Some("colors"), "색상", true),
+            "expands"
+        );
+        assert!(!state.is_collapsed("theme-studio", Some("colors"), "색상", true));
+        // Renaming the title keeps the explicit-id override.
+        assert!(!state.is_collapsed("theme-studio", Some("colors"), "색상 (새 이름)", true));
+        assert!(
+            state.toggle("theme-studio", Some("colors"), "색상", true),
+            "collapses again"
+        );
+        assert!(state.is_collapsed("theme-studio", Some("colors"), "색상", false));
+        // Sections without an id key by title, and plugins never share keys.
+        assert_ne!(
+            SectionCollapseState::key("theme-studio", None, "저장"),
+            SectionCollapseState::key("other-plugin", None, "저장")
+        );
+        assert_ne!(
+            SectionCollapseState::key("theme-studio", Some("colors"), "x"),
+            SectionCollapseState::key("theme-studio", None, "colors")
+        );
+        assert!(
+            state.toggle("theme-studio", None, "저장", false),
+            "collapses by title"
+        );
+        assert!(state.is_collapsed("theme-studio", None, "저장", false));
+        assert!(!state.is_collapsed("other-plugin", None, "저장", false));
+    }
+
+    #[test]
     fn choice_neighbor_wraps_and_handles_unknown_values() {
         let options = vec![
             PageOption {
@@ -1089,9 +1333,7 @@ onmessage = function (event) {
             .find(|message| message["type"] == "ui")
             .expect("ui message");
         let tree = parse_page_tree(&ui["tree"]).expect("theme studio tree");
-        let PageNode::Column { children } = tree.root else {
-            panic!("root column");
-        };
+        let children = page_children(&tree.root);
         let corners = children
             .iter()
             .find(|node| matches!(node, PageNode::Choice { id, .. } if id == "corners"))
@@ -1301,9 +1543,7 @@ onmessage = function (event) {
             .find(|message| message["type"] == "ui")
             .expect("ui message");
         let tree = parse_page_tree(&ui["tree"]).expect("preset tree");
-        let PageNode::Column { children } = tree.root else {
-            panic!("root column");
-        };
+        let children = page_children(&tree.root);
         let preset = children
             .iter()
             .find(|node| matches!(node, PageNode::Choice { id, .. } if id == "preset"))
@@ -1373,9 +1613,7 @@ onmessage = function (event) {
             .find(|message| message["type"] == "ui")
             .expect("preset ui");
         let tree = parse_page_tree(&ui["tree"]).expect("updated preset tree");
-        let PageNode::Column { children } = tree.root else {
-            panic!("root column");
-        };
+        let children = page_children(&tree.root);
         assert!(children.iter().any(|node| matches!(
             node,
             PageNode::Choice { id, value, .. } if id == "preset" && value == "dracula"
@@ -1436,9 +1674,7 @@ onmessage = function (event) {
             .find(|message| message["type"] == "ui")
             .expect("ui message");
         let tree = parse_page_tree(&ui["tree"]).expect("font preset tree");
-        let PageNode::Column { children } = tree.root else {
-            panic!("root column");
-        };
+        let children = page_children(&tree.root);
         let font_preset = children
             .iter()
             .find(|node| matches!(node, PageNode::Choice { id, .. } if id == "fontPreset"))
@@ -1479,9 +1715,7 @@ onmessage = function (event) {
             .find(|message| message["type"] == "ui")
             .expect("font ui");
         let tree = parse_page_tree(&ui["tree"]).expect("updated font tree");
-        let PageNode::Column { children } = tree.root else {
-            panic!("root column");
-        };
+        let children = page_children(&tree.root);
         assert!(children.iter().any(|node| matches!(
             node,
             PageNode::Choice { id, value, .. } if id == "fontPreset" && value == "georgia"
@@ -1536,7 +1770,9 @@ onmessage = function (event) {
                         label,
                         ..
                     } if button_id == id => Some(label.clone()),
-                    PageNode::Row { children } | PageNode::Column { children } => {
+                    PageNode::Row { children }
+                    | PageNode::Column { children }
+                    | PageNode::Section { children, .. } => {
                         children.iter().find_map(|child| find(child, id))
                     }
                     _ => None,
@@ -1760,9 +1996,7 @@ onmessage = function (event) {
             .find(|message| message["type"] == "ui")
             .expect("ui message");
         let tree = parse_page_tree(&ui["tree"]).expect("roles tree");
-        let PageNode::Column { children } = tree.root else {
-            panic!("root column");
-        };
+        let children = page_children(&tree.root);
         let slider = |id: &str| {
             children
                 .iter()
@@ -1884,9 +2118,7 @@ onmessage = function (event) {
             .find(|message| message["type"] == "ui")
             .expect("ui message");
         let tree = parse_page_tree(&ui["tree"]).expect("motion tree");
-        let PageNode::Column { children } = tree.root else {
-            panic!("root column");
-        };
+        let children = page_children(&tree.root);
         let motion = children
             .iter()
             .find(|node| matches!(node, PageNode::Choice { id, .. } if id == "motion"))
@@ -1947,7 +2179,9 @@ onmessage = function (event) {
             fn collect(node: &PageNode, out: &mut Vec<String>) {
                 match node {
                     PageNode::Text { text, .. } => out.push(text.clone()),
-                    PageNode::Row { children } | PageNode::Column { children } => {
+                    PageNode::Row { children }
+                    | PageNode::Column { children }
+                    | PageNode::Section { children, .. } => {
                         for child in children {
                             collect(child, out);
                         }
@@ -2111,9 +2345,7 @@ onmessage = function (event) {
             parse_page_tree(&ui["tree"]).expect("tags tree")
         }
         fn tags_input(tree: &PageTree) -> String {
-            let PageNode::Column { children } = &tree.root else {
-                panic!("root column");
-            };
+            let children = page_children(&tree.root);
             children
                 .iter()
                 .find_map(|node| match node {
@@ -2123,9 +2355,7 @@ onmessage = function (event) {
                 .expect("tags input")
         }
         fn save_id_preview(tree: &PageTree) -> String {
-            let PageNode::Column { children } = &tree.root else {
-                panic!("root column");
-            };
+            let children = page_children(&tree.root);
             children
                 .iter()
                 .find_map(|node| match node {
