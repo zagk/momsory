@@ -3329,6 +3329,44 @@ onmessage = function (event) {
             .expect("blank name");
         assert!(status(&messages).starts_with("● 저장되지 않은 변경 사항 있음"));
         assert_eq!(preview_line(&messages), "저장 id 미리보기: (이름 필요)");
+        // A blank name is flagged inline (the host theme schema requires
+        // `name`), so Try on and JSON copy are blocked with a clear notice
+        // instead of sending an unnamed theme the host would reject.
+        assert!(
+            page_texts(&messages)
+                .iter()
+                .any(|text| text == "⚠ 테마 이름을 입력하세요"),
+            "{:?}",
+            page_texts(&messages)
+        );
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "try-on", "action": "click"
+            }))
+            .expect("blank name try-on");
+        assert!(
+            messages
+                .iter()
+                .all(|message| message["type"] != "theme-preview")
+        );
+        assert!(
+            messages.iter().any(|message| message["type"] == "notice"
+                && message["text"] == "미리보기 불가: 테마 이름을 입력하세요"),
+            "{:?}",
+            messages
+        );
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "copy-json", "action": "click"
+            }))
+            .expect("blank name copy");
+        assert!(messages.iter().all(|message| message["type"] != "copy"));
+        assert!(
+            messages.iter().any(|message| message["type"] == "notice"
+                && message["text"] == "JSON 복사 불가: 테마 이름을 입력하세요"),
+            "{:?}",
+            messages
+        );
         let messages = worker
             .request(&json!({ "type": "event", "id": "undo", "action": "click" }))
             .expect("undo blank name");

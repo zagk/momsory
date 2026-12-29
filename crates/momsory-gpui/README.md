@@ -1819,7 +1819,13 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     multipliers — keeps only non-default `widgetScales`/changed role keys and
     omits `style` entirely when nothing is non-default; an invalid state blocks
     it with `JSON 복사 불가:
-    …`; no preview/persist/save and no undo entry), `JSON 붙여넣기` (click
+    …`; no preview/persist/save and no undo entry; `errorText()` also reports
+    `테마 이름을 입력하세요` when the name is blank — the host schema requires
+    `name`, so Try on / copy / preview-producing edits are blocked with
+    `미리보기 불가: 테마 이름을 입력하세요` / `JSON 복사 불가: 테마 이름을
+    입력하세요` instead of sending an unnamed theme the host would reject;
+    covered by `theme_studio_unsaved_status_detects_blank_name_and_invalid_color`
+    —), `JSON 붙여넣기` (click
     posts `{type:"clipboard-read", id:"paste-json"}`; the host's `clipboard`
     reply event calls `importClipboardTheme(value)`: empty text →
     `클립보드에 붙여넣을 JSON 텍스트가 없거나 너무 큽니다 (최대 64 KiB)`,

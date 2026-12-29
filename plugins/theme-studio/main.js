@@ -708,6 +708,10 @@ function validFont(value) {
 function errorText() {
   var bad = invalidColorKeys();
   var parts = [];
+  // The host's theme schema requires a non-empty name (`name` is required);
+  // flag it here so previews / Try on / JSON copy fail with a clear message
+  // instead of asking the host to validate an unnamed theme.
+  if (!state.name) parts.push("테마 이름을 입력하세요");
   if (bad.length > 0) parts.push("색상 형식 오류 (#rrggbb): " + bad.join(", "));
   var customIdIssue = customIdError(state.saveId);
   if (customIdIssue) parts.push(customIdIssue);
