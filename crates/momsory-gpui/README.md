@@ -1658,7 +1658,13 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     The `프리셋` section also shows the active skin snapshot from `init.skin`:
     `활성 스킨: <name> (<id>) — 색상 N개` plus a `활성 스킨 색상 가져오기`
     button (or `활성 스킨 없음 — 스킨을 선택하면 색상 팔레트를 가져올 수
-    있습니다` with no button when `init.skin` is `null`). `skinPaletteColors()`
+    있습니다` with no button when `init.skin` is `null`; `sanitizeSkinSnapshot`
+    trims id/name and treats a whitespace-only name as missing, falling back
+    to the trimmed id and then `스킨`, so the line and import notice never show
+    a blank name or stray padding — covered by case 5b in
+    `theme_studio_imports_active_skin_palette`: id `"  glass  "`, name `"   "`
+    shows `활성 스킨: glass (glass) — 색상 1개` and notice `스킨 팔레트 적용:
+    glass (dark)`). `skinPaletteColors()`
     maps the skin's arbitrary tokens onto the 14 theme slots: `chromePalette`
     values win for the chrome slots, otherwise token-name candidates are
     checked (bg ← bg/background/window/base/mode/paper, panel ← panel/surface/

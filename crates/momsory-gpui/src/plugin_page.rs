@@ -3795,6 +3795,31 @@ onmessage = function (event) {
         assert_eq!(preview["mode"], "dark");
         assert_eq!(notice_text(&messages), "스킨 팔레트 적용: Glass (dark)");
 
+        // 5b) Skin id/name are trimmed; a whitespace-only name falls back to
+        // the trimmed id so the active-skin line and notice never show a blank
+        // name or stray padding.
+        let blank_name_skin = json!({
+            "id": "  glass  ", "name": "   ",
+            "colors": { "paper": "#101010" }
+        });
+        let mut blank_worker = PageWorker::spawn(source).expect("spawn blank-name worker");
+        let messages = blank_worker
+            .request(&json!({
+                "type": "init", "theme": base, "storage": {}, "skin": blank_name_skin
+            }))
+            .expect("blank-name init");
+        assert!(
+            texts(&messages)
+                .iter()
+                .any(|text| text == "활성 스킨: glass (glass) — 색상 1개"),
+            "{:?}",
+            texts(&messages)
+        );
+        let messages = blank_worker
+            .request(&json!({ "type": "event", "id": "import-skin", "action": "click" }))
+            .expect("import blank-name skin");
+        assert_eq!(notice_text(&messages), "스킨 팔레트 적용: glass (dark)");
+
         // 6) No active skin: no import button, guidance text instead.
         let mut worker = PageWorker::spawn(source).expect("spawn skinless worker");
         let messages = worker

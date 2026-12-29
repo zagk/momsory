@@ -337,9 +337,14 @@ function sanitizeSkinSnapshot(value) {
       if (chromeHex) chrome[chromeKeys[k]] = chromeHex;
     }
   }
+  // Trim id/name and treat a whitespace-only name as missing (falls back to
+  // the id, then "스킨") so the "활성 스킨: …" line and import notice never
+  // show a blank name or stray padding.
+  var skinId = typeof value.id === "string" ? value.id.trim() : "";
+  var skinName = typeof value.name === "string" ? value.name.trim() : "";
   return {
-    id: typeof value.id === "string" ? value.id.slice(0, 64) : "",
-    name: typeof value.name === "string" && value.name ? value.name.slice(0, 80) : (typeof value.id === "string" ? value.id.slice(0, 80) : "스킨"),
+    id: skinId.slice(0, 64),
+    name: (skinName || skinId || "스킨").slice(0, 80),
     colors: colors,
     chromePalette: chrome
   };
