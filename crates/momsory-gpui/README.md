@@ -1628,6 +1628,54 @@ cover-heavy libraries.
 
 ## Marketplace design (Glint-style)
 
+### Theme Studio vs Skin Maker (scope boundary)
+
+momsory has two visual editors inherited from two lineages (the Tauri app's
+declarative player skins and Glint's whole-window themes). They are kept as
+separate layers so they do not compete for the same appearance settings:
+
+| Layer | Owned by | Edits | Published through |
+| --- | --- | --- | --- |
+| **App theme** | Theme Gallery core + **Theme Studio** plugin (Glint-style `tool` plugin with the `looks` capability) | Whole-window chrome: palette slots (`bg`, `panel`, `panelAlt`, `border`, `text`, `muted`, `dim`, `accent`, `accentAlt`, `control`, `onControl`, `coverBg`, `glow`), UI/mono font tokens & stacks, and future theme-level options (corners, density, window/background/motion style) in portable theme JSON | `momsory-themes` gallery / local `<themes>/*.json` |
+| **Player skin** | **Skin Maker** (built-in full-window editor) | Player-stage composition only: declarative `skin.json` elements (cover, title, sliders, buttons, spectrum/VU slots, containers), rects/anchors, resources, custom container templates, and the skin's own player-local theme tokens | user `<config>/skins/<id>/skin.json` |
+
+Rules that keep the boundary stable:
+
+1. **App chrome has one source of truth: the active app theme** (including
+   Mix Try-on and a `looks`-gated `theme-preview` from a plugin page). Tauri's
+   `skin.chrome` / `skin.chromePalette` fields are intentionally **not**
+   ported to GPUI; a player skin never restyles the sidebar, playlist,
+   dialogs, menus or window chrome. GPUI's player stage is drawn by the active
+   skin; everything around it uses the app theme palette.
+2. **Skin Maker edits only `skin.json`.** Its skin-local `theme.colors` /
+   `theme.fonts` tokens color elements inside the player stage. It does not
+   edit theme JSON, the Theme Gallery catalogue, or app-chrome colors, and it
+   does not gain `looks`-like permissions.
+3. **Theme Studio edits only theme JSON through `looks`.** The current
+   `tool` page protocol gives it no file or skin APIs: it receives the active
+   theme as `init.theme` and returns validated `theme-preview` /
+   `theme-save` messages (kebab theme id, `palette::validate_theme_file`,
+   canonical `theme_to_json`). It never reads or writes `skin.json`.
+4. **Placement and naming.** Theme Studio is reached as a Theme Gallery /
+   plugin page ("앱 테마 스튜디오" concept), not as a replacement for the
+   sidebar's `Skin Maker` ("플레이어 스킨 편집기" concept). Shared patterns
+   (live preview, Try-on, validate-then-save, fonts resolution) stay in core;
+   the plugins only produce data.
+5. **Where a new requested setting belongs.** If it changes composition
+   inside the player panel (widget positions, artwork, which bound element is
+   shown), it goes to Skin Maker / `skin.json`. If it changes the surrounding
+   UI or the whole window's look (chrome palette, chrome fonts, layout of
+   app-level panels, backdrop/motion), it is an app-theme option, authored by
+   Theme Studio / theme JSON. **One-way bridge (optional, future):** Theme
+   Studio may start a theme from the active skin's palette snapshot passed as
+   plain data; Skin Maker never edits or overrides the app theme.
+6. **Current status.** The goal of this section is to record the boundary
+   before a real Theme Studio plugin ships: GPUI already enforces rules 1–3
+   (app chrome and `palette()` follow the app theme / `plugin_theme_preview`;
+   `tool` pages have no skin APIs), `skin.chrome` is not read by the GPUI
+   renderer, and future theme-schema extensions should be placed on the
+   app-theme side only unless they are player-internal.
+
 ### Themes
 
 Themes are small, code-free JSON files (no scripts). They change the whole
