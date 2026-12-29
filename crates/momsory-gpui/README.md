@@ -1170,16 +1170,33 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     plugin→host messages (max 16 per call) are `{type:"ui", tree}` (declarative
     page tree rendered natively with GPUI — no DOM/Canvas), `theme-preview` /
     `theme-save` (gated by the `looks` capability), `storage-set` (gated by the
-    `storage` capability) and `notice`. Requests are **asynchronous**
+    `storage` capability), `tick` (`{type:"tick", intervalMs}`: `0` turns
+    ticking off, an integer `100–5000` opts in or reschedules; needs no
+    capability) and `notice`. Requests are **asynchronous**
     (`PageWorker::send` + `try_recv`, polled by the UI tick): the page shows
-    `처리 중… (N)` in the header (queued + in-flight count) and
-    `플러그인의 화면을 기다리는 중…` until the first UI, keeps at most one
+    `처리 중… (N)` in the header (queued + in-flight **user** request count;
+    ticks are excluded) and `플러그인의 화면을 기다리는 중…` until the first UI,
+    keeps at most one
     request in flight, queues up to 16 events FIFO (queued live `input` events
     for the same control coalesce to the latest text; the oldest event is
     dropped when full), and a 1200 ms timeout or a throwing script shows an
     error banner instead of crashing or freezing the window; closing/leaving
     the page drops the worker and discards late replies (`PageWorker::request`
-    remains as a blocking helper for tests/embedders).
+    remains as a blocking helper for tests/embedders). Host-driven ticks for
+    animated pages: when the active page opts in, the 33 ms UI tick runs
+    `queue_plugin_page_tick`, which enqueues `{type:"tick", now, elapsedMs,
+    deltaMs}` (Unix ms, ms since the page opened, ms since the previous tick
+    or since ticking was armed) once due. `parse_tick_interval` accepts only
+    `0` (off) or an integer 100–5000 (otherwise the page error `tick 간격은
+    0(끄기) 또는 100–5000(ms) 정수여야 합니다` is shown), and each valid tick
+    message rearms the schedule (`last_tick_at`, `next_tick_at`). At most one
+    tick waits in the queue, no tick is queued while a tick request is in
+    flight (a slow worker never accumulates ticks), ticks never displace or
+    drop queued user events (a tick is skipped while the 16-slot queue is
+    full), and failed workers receive no ticks. `PluginPageInflight { sent_at,
+    tick }` marks tick requests so `pending_plugin_page_requests` leaves them
+    out of `처리 중… (N)`. Closing/leaving the page drops the tick schedule with
+    the runtime and worker.
     Declarative nodes: `heading`, `text` (`muted`), `row`, `column`, `button`
     (`primary`), `choice` (`value` + 1–32 string/`{value,label}` options, ◀/▶
     wrapping through `choice_neighbor`), `toggle`, `input` (`value`, optional
@@ -1259,15 +1276,33 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     previous UI stayed visible and then applied its violet theme preview +
     `느린 Try on 완료: violet`; clicking `Try on` and immediately navigating to
     Player switched views right away, restored the saved theme and discarded
-    the late reply (no delayed preview or notice). Unit tests cover page tree
+    the late reply (no delayed preview or notice). A sixth fixture pass drove
+    host ticks with a user `tool` plugin `tick-demo`
+    (`<config>/plugins/tick-demo`, enabled alone via `actionPluginsEnabled`):
+    the sidebar gained `Tick Demo` and the page showed header `PLUGIN PAGE ·
+    Tick Demo · Tick Demo · tick-demo`, body `틱 수: 0 · 경과: 0ms · 마지막
+    delta: 0ms (정지됨)`, slider `500 ms` and buttons `틱 시작` / `틱 정지`
+    (still `틱 수: 0` after 1.3 s stopped); `틱 시작` produced `틱 수: 4 · 경과:
+    13519ms · 마지막 delta: 518ms (동작 중)` and 1.1 s later `틱 수: 7 · 경과:
+    15071ms · 마지막 delta: 517ms`, with no `처리 중…` header while ticks ran;
+    clicking the slider ▶ three times while running showed `800 ms` and ticks
+    at ~800 ms (`틱 수: 29 ... delta: 840ms`, 1.5 s later `틱 수: 31 ... delta:
+    834ms`); `틱 정지` froze the page at `틱 수: 41 · 경과: 38808ms · 마지막
+    delta: 828ms (정지됨)` (still 41 after 1.5 s); starting again, leaving to
+    Player and reopening Tick Demo showed a fresh worker with `틱 수: 0 · 경과:
+    0ms · 마지막 delta: 0ms (정지됨)` and `500 ms`, so the old page's tick
+    schedule was dropped. Unit tests cover page tree
     parsing/limits (including input/slider validation), choice wrapping,
     slider stepping/formatting, storage object/size/depth validation and
     corrupt-file fallback, worker init/event and async `send`/`try_recv`
-    round-trips, and failed scripts (reported on the first request, not at
-    spawn). Limits: requests run asynchronously on the worker thread and never
+    round-trips, failed scripts (reported on the first request, not at
+    spawn), `parse_tick_interval` bounds/errors, worker tick opt-in + tick
+    replies, and `pending_plugin_page_requests` excluding ticks. Limits:
+    requests run asynchronously on the worker thread and never
     block the UI (a timed-out 1200 ms request or a runaway script shows an
-    error banner); page scripts have no timers/fetch/file APIs (only the
-    `storage`-gated JSON store and `looks`-gated theme messages); input
+    error banner); page scripts have no JS timers/fetch/file APIs (only the
+    `storage`-gated JSON store, `looks`-gated theme messages and opt-in host
+    `tick` messages for animation/clock updates); input
     controls edit one field at a time (no blur commit; each live keystroke
     queues an `input` request, coalesced while one is in flight), and one
     `looks` capability covers both preview and save

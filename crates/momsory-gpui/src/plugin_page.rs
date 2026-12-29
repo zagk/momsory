@@ -5,8 +5,11 @@
 //! message protocol:
 //!
 //! * Host → plugin: `{ "type": "init", "theme": { … }, "place": { … } }` once
-//!   when the page opens, then `{ "type": "event", "id", "action", "value"? }`
-//!   for each clicked control.
+//!   when the page opens, `{ "type": "event", "id", "action", "value"? }` for
+//!   each control interaction, and — after the plugin opts in with a `tick`
+//!   message — `{ "type": "tick", "now", "elapsedMs", "deltaMs" }` on the
+//!   requested interval (`now` = Unix ms; elapsed since the page opened; delta
+//!   since the previous tick or since ticking was armed).
 //! * Plugin → host: `postMessage(message)` queues JSON messages; the host
 //!   drains at most [`MAX_OUTGOING_MESSAGES`] after each call. Supported
 //!   messages:
@@ -17,11 +20,17 @@
 //!     `looks`): validates a portable momsory theme JSON and shows it live;
 //!   - `{ "type": "theme-save", "id", "theme": { … } }` (capability `looks`):
 //!     validates and saves it as `<themes>/<id>.json`, reloads and keeps it;
+//!   - `{ "type": "storage-set", "data": { … } }` (capability `storage`):
+//!     persists a JSON object (≤ 64 KiB, depth ≤ 16) as the plugin's storage;
+//!   - `{ "type": "tick", "intervalMs": 0 | 100..=5000 }`: opts into (or
+//!     reschedules / turns off with `0`) host-driven tick messages; ticks need
+//!     no capability and carry only clock values — the page stays script-only
+//!     (no JS timers, fetch or file APIs);
 //!   - `{ "type": "notice", "text" }`: short status notice.
 //!
-//! Requests are synchronous with a [`PAGE_TIMEOUT`] budget so the host can
-//! render deterministically right after an event; Boa's loop/recursion/stack
-//! limits bound the script.
+//! Requests are run asynchronously by the UI (one in flight, queued events,
+//! coalesced live inputs, at most one queued tick) with a [`PAGE_TIMEOUT`]
+//! budget; Boa's loop/recursion/stack limits bound the script.
 
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
@@ -52,6 +61,33 @@ pub const MAX_PAGE_UNIT_CHARS: usize = 12;
 /// pretty-serialized size and nesting depth.
 pub const MAX_PLUGIN_STORAGE_BYTES: usize = 64 * 1024;
 pub const MAX_PLUGIN_STORAGE_DEPTH: usize = 16;
+/// Host-driven page tick bounds (milliseconds): `0` turns ticking off.
+pub const PAGE_TICK_MIN_MS: u64 = 100;
+pub const PAGE_TICK_MAX_MS: u64 = 5000;
+
+/// True for a host→plugin `{ "type": "tick", … }` message.
+pub fn is_tick_message(message: &Value) -> bool {
+    message.get("type").and_then(Value::as_str) == Some("tick")
+}
+
+/// Validates a plugin→host `{ "type": "tick", "intervalMs": … }` message:
+/// `Ok(None)` = ticking off (`0`), `Ok(Some(ms))` = 100–5000 ms interval.
+pub fn parse_tick_interval(message: &Value) -> Result<Option<u64>, String> {
+    let Some(ms) = message.get("intervalMs").and_then(Value::as_u64) else {
+        return Err(format!(
+            "tick 간격은 0(끄기) 또는 {PAGE_TICK_MIN_MS}–{PAGE_TICK_MAX_MS}(ms) 정수여야 합니다"
+        ));
+    };
+    if ms == 0 {
+        Ok(None)
+    } else if (PAGE_TICK_MIN_MS..=PAGE_TICK_MAX_MS).contains(&ms) {
+        Ok(Some(ms))
+    } else {
+        Err(format!(
+            "tick 간격은 0(끄기) 또는 {PAGE_TICK_MIN_MS}–{PAGE_TICK_MAX_MS}(ms) 정수여야 합니다"
+        ))
+    }
+}
 
 const PAGE_SHIM: &str = r#"
 var console = {
@@ -1135,5 +1171,89 @@ onmessage = function (event) {
             .find(|message| message["type"] == "storage-set")
             .expect("reload storage");
         assert_eq!(storage["data"]["draft"]["corners"], "round");
+    }
+
+    #[test]
+    fn tick_interval_validation_accepts_zero_and_bounded_integers() {
+        assert_eq!(
+            parse_tick_interval(&json!({ "type": "tick", "intervalMs": 0 })),
+            Ok(None)
+        );
+        assert_eq!(
+            parse_tick_interval(&json!({ "type": "tick", "intervalMs": PAGE_TICK_MIN_MS })),
+            Ok(Some(PAGE_TICK_MIN_MS))
+        );
+        assert_eq!(
+            parse_tick_interval(&json!({ "type": "tick", "intervalMs": PAGE_TICK_MAX_MS })),
+            Ok(Some(PAGE_TICK_MAX_MS))
+        );
+        for bad in [
+            json!({ "type": "tick" }),
+            json!({ "type": "tick", "intervalMs": null }),
+            json!({ "type": "tick", "intervalMs": 99 }),
+            json!({ "type": "tick", "intervalMs": 5001 }),
+            json!({ "type": "tick", "intervalMs": -100 }),
+            json!({ "type": "tick", "intervalMs": 250.5 }),
+            json!({ "type": "tick", "intervalMs": "500" }),
+        ] {
+            assert!(parse_tick_interval(&bad).is_err(), "{bad}");
+        }
+        assert!(is_tick_message(&json!({ "type": "tick" })));
+        assert!(!is_tick_message(&json!({ "type": "event" })));
+        assert!(!is_tick_message(&json!({ "type": "notice" })));
+    }
+
+    #[test]
+    fn page_worker_opts_into_ticks_and_answers_tick_messages() {
+        let source = r#"
+onmessage = function (event) {
+  var msg = event.data;
+  if (msg.type === "init") {
+    postMessage({ type: "tick", intervalMs: 200 });
+    postMessage({
+      type: "ui",
+      tree: { type: "page", children: [{ type: "heading", text: "ticks" }] }
+    });
+  } else if (msg.type === "tick") {
+    postMessage({
+      type: "ui",
+      tree: {
+        type: "page",
+        children: [{
+          type: "text",
+          text: "e:" + msg.elapsedMs + " d:" + msg.deltaMs + " n:" + (typeof msg.now)
+        }]
+      }
+    });
+  }
+};
+"#;
+        let mut worker = PageWorker::spawn(source).expect("spawn tick worker");
+        let init = worker
+            .request(&json!({ "type": "init" }))
+            .expect("init messages");
+        assert!(
+            init.iter()
+                .any(|message| { message["type"] == "tick" && message["intervalMs"] == 200 })
+        );
+        assert!(init.iter().any(|message| message["type"] == "ui"));
+        let messages = worker
+            .request(&json!({
+                "type": "tick", "now": 1_800_000_000_000u64, "elapsedMs": 200, "deltaMs": 200
+            }))
+            .expect("tick messages");
+        let ui = messages
+            .iter()
+            .find(|message| message["type"] == "ui")
+            .expect("tick ui");
+        let text = ui["tree"]["children"][0]["text"]
+            .as_str()
+            .expect("tick text");
+        assert!(text.contains("e:200 d:200 n:number"), "{text}");
+        // Event replies after opting in still come back normally.
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "off", "action": "click" }))
+            .expect("event reply");
+        assert!(messages.is_empty());
     }
 }

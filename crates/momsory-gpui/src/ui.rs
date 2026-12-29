@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::Value;
@@ -40,7 +40,8 @@ use crate::palette::{
 };
 use crate::plugin_page::{
     PAGE_TIMEOUT, PageNode, PageTree, PageWorker, choice_neighbor, format_page_number,
-    parse_page_tree, parse_plugin_storage, step_page_number, validate_plugin_storage,
+    is_tick_message, parse_page_tree, parse_plugin_storage, parse_tick_interval, step_page_number,
+    validate_plugin_storage,
 };
 use crate::remote_plugins::{self, RemotePluginEntry};
 use crate::remote_themes::{self, RemoteThemeEntry, RemoteThemePreview, ThemeIndex};
@@ -179,6 +180,34 @@ struct PluginPageRuntime {
     worker: PageWorker,
     tree: Option<PageTree>,
     error: Option<String>,
+    /// When the page opened (base for tick `elapsedMs`).
+    opened_at: Instant,
+    /// Opt-in tick interval requested by the plugin (`None` = no ticks).
+    tick_interval_ms: Option<u64>,
+    /// When the next tick message becomes due.
+    next_tick_at: Option<Instant>,
+    /// When the tick schedule was last armed or a tick was last enqueued.
+    last_tick_at: Instant,
+}
+
+/// The single in-flight host→plugin page request. Tick requests are tracked
+/// separately so background ticks never show the `처리 중…` pending counter.
+#[derive(Clone, Copy)]
+struct PluginPageInflight {
+    sent_at: Instant,
+    tick: bool,
+}
+
+/// Number of user-visible page requests waiting or in flight (ticks excluded).
+fn pending_plugin_page_requests(
+    queue: &VecDeque<Value>,
+    inflight: Option<PluginPageInflight>,
+) -> usize {
+    let queued = queue
+        .iter()
+        .filter(|message| !is_tick_message(message))
+        .count();
+    queued + usize::from(inflight.is_some_and(|request| !request.tick))
 }
 
 struct SkinEditorState {
@@ -780,7 +809,7 @@ pub struct MomsoryApp {
     /// Asynchronous page requests: queued host→plugin events and the time the
     /// single in-flight request was sent (polled by the UI tick).
     plugin_page_queue: VecDeque<Value>,
-    plugin_page_inflight: Option<Instant>,
+    plugin_page_inflight: Option<PluginPageInflight>,
     theme_confirm_delete: Option<String>,
     themes_dir: PathBuf,
     remote_gallery: RemoteGalleryState,
@@ -1752,6 +1781,9 @@ impl MomsoryApp {
             dirty = true;
         }
         if self.poll_plugin_page(cx) {
+            dirty = true;
+        }
+        if self.queue_plugin_page_tick(cx) {
             dirty = true;
         }
         let tick = self.core.tick();
@@ -12477,6 +12509,7 @@ impl MomsoryApp {
             "plugin": { "id": plugin.id, "name": plugin.name },
             "place": { "id": place.id, "label": place.label }
         });
+        let now = Instant::now();
         self.close_plugin_page(cx);
         self.plugin_page = Some(PluginPageRuntime {
             plugin_id: plugin.id.clone(),
@@ -12487,6 +12520,10 @@ impl MomsoryApp {
             worker,
             tree: None,
             error: None,
+            opened_at: now,
+            tick_interval_ms: None,
+            next_tick_at: None,
+            last_tick_at: now,
         });
         self.plugin_page_queue.push_back(init_message);
         self.view = MarketView::PluginPage;
@@ -12506,8 +12543,14 @@ impl MomsoryApp {
             self.plugin_page_queue.clear();
             return;
         };
+        let tick = is_tick_message(&message);
         match page.worker.send(&message) {
-            Ok(()) => self.plugin_page_inflight = Some(Instant::now()),
+            Ok(()) => {
+                self.plugin_page_inflight = Some(PluginPageInflight {
+                    sent_at: Instant::now(),
+                    tick,
+                });
+            }
             Err(error) => {
                 let text = format!("플러그인 페이지 오류: {error}");
                 page.error = Some(text.clone());
@@ -12549,7 +12592,7 @@ impl MomsoryApp {
             return true;
         }
         if let Some(sent) = self.plugin_page_inflight {
-            if sent.elapsed() >= PAGE_TIMEOUT {
+            if sent.sent_at.elapsed() >= PAGE_TIMEOUT {
                 let text = "플러그인 페이지 응답 시간 초과".to_string();
                 if let Some(page) = self.plugin_page.as_mut() {
                     page.worker.mark_failed(&text);
@@ -12563,6 +12606,66 @@ impl MomsoryApp {
             }
         }
         false
+    }
+
+    /// Enqueues one host→plugin `tick` message when the active page opted into
+    /// ticking and the next tick is due. Ticks are coalesced (at most one waits
+    /// in the queue, never queued behind another in-flight tick), never
+    /// displace queued user events, and are skipped when the worker has failed.
+    /// Returns true when a tick was queued.
+    fn queue_plugin_page_tick(&mut self, cx: &mut Context<Self>) -> bool {
+        let now = Instant::now();
+        let (interval_ms, elapsed_ms, delta_ms) = {
+            let Some(page) = self.plugin_page.as_ref() else {
+                return false;
+            };
+            if page.worker.is_failed()
+                || self
+                    .plugin_page_inflight
+                    .is_some_and(|request| request.tick)
+            {
+                return false;
+            }
+            let Some(interval_ms) = page.tick_interval_ms else {
+                return false;
+            };
+            let Some(next_tick_at) = page.next_tick_at else {
+                return false;
+            };
+            if now < next_tick_at {
+                return false;
+            }
+            (
+                interval_ms,
+                now.saturating_duration_since(page.opened_at).as_millis() as u64,
+                now.saturating_duration_since(page.last_tick_at).as_millis() as u64,
+            )
+        };
+        if self.plugin_page_queue.iter().any(is_tick_message) {
+            return false;
+        }
+        // User events keep priority: skip this tick when the queue is full
+        // (the UI tick calls this again ~30 times a second).
+        if self.plugin_page_queue.len() >= PLUGIN_PAGE_QUEUE_LIMIT {
+            return false;
+        }
+        let Some(page) = self.plugin_page.as_mut() else {
+            return false;
+        };
+        page.last_tick_at = now;
+        page.next_tick_at = Some(now + Duration::from_millis(interval_ms));
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_millis() as u64)
+            .unwrap_or(0);
+        self.plugin_page_queue.push_back(serde_json::json!({
+            "type": "tick",
+            "now": now_ms,
+            "elapsedMs": elapsed_ms,
+            "deltaMs": delta_ms,
+        }));
+        self.pump_plugin_page(cx);
+        true
     }
 
     /// Handles the messages a plugin page worker posted: declarative UI trees,
@@ -12706,6 +12809,25 @@ impl MomsoryApp {
                         Err(error) => errors.push(error),
                     }
                 }
+                "tick" => {
+                    let now = Instant::now();
+                    match parse_tick_interval(&message) {
+                        Ok(None) => {
+                            if let Some(page) = self.plugin_page.as_mut() {
+                                page.tick_interval_ms = None;
+                                page.next_tick_at = None;
+                            }
+                        }
+                        Ok(Some(interval_ms)) => {
+                            if let Some(page) = self.plugin_page.as_mut() {
+                                page.tick_interval_ms = Some(interval_ms);
+                                page.last_tick_at = now;
+                                page.next_tick_at = Some(now + Duration::from_millis(interval_ms));
+                            }
+                        }
+                        Err(error) => errors.push(error),
+                    }
+                }
                 "notice" => {
                     if let Some(text) = message.get("text").and_then(Value::as_str) {
                         let trimmed = text.trim();
@@ -12841,7 +12963,7 @@ impl MomsoryApp {
                 .child("열려 있는 플러그인 페이지가 없습니다.");
         };
         let pending_count =
-            self.plugin_page_queue.len() + usize::from(self.plugin_page_inflight.is_some());
+            pending_plugin_page_requests(&self.plugin_page_queue, self.plugin_page_inflight);
         let pending = pending_count > 0;
         let may_chips: Vec<AnyElement> = page
             .may
@@ -23984,9 +24106,9 @@ pub fn run(
 mod tests {
     use super::{
         AppearanceScope, AppearanceSettings, EQ_PRESETS, GlobalShortcut, MarketView,
-        PlaybackStatus, TRACK_COLOR_PRESETS, absolute_rect_for, appearance_color_key,
-        appearance_target, clamp_menu_position, clamped_sidebar_width, collect_element_ids,
-        color_token_usage_count, contains_animator, cover_finder_menu_label,
+        PlaybackStatus, PluginPageInflight, TRACK_COLOR_PRESETS, absolute_rect_for,
+        appearance_color_key, appearance_target, clamp_menu_position, clamped_sidebar_width,
+        collect_element_ids, color_token_usage_count, contains_animator, cover_finder_menu_label,
         create_default_element, custom_track_color_luminance, cycle_name, duplicate_element,
         editor_parent_size, element_ancestor_ids, element_color_slot_value, element_color_slots,
         element_type_name, eq_preset_for, explorer_select_arg, find_element, find_element_mut,
@@ -23995,12 +24117,12 @@ mod tests {
         layout_library_on_right, layout_player_full_width, layout_preset_label, move_element_in_z,
         next_color_token_name, non_player_sidebar_on_right, normalize_element_color,
         normalize_hex_input, palette_fallbacks, palette_mono_font, palette_ui_font,
-        parse_css_color, remove_element, rename_color_token_refs, rename_element,
-        rename_resource_refs, reorder_folder_order, reorder_path_order, replacement_asset_src,
-        resource_key_slug, resource_usage_count, scale_skin_preview, selected_root_ids,
-        set_element_color_slot, tray_tooltip_text, unique_element_id, unique_resource_key,
-        unique_skin_copy_id, unique_skin_copy_name, valid_element_id, valid_skin_asset_path,
-        valid_skin_color, visualizer_host_state, watch_sources,
+        parse_css_color, pending_plugin_page_requests, remove_element, rename_color_token_refs,
+        rename_element, rename_resource_refs, reorder_folder_order, reorder_path_order,
+        replacement_asset_src, resource_key_slug, resource_usage_count, scale_skin_preview,
+        selected_root_ids, set_element_color_slot, tray_tooltip_text, unique_element_id,
+        unique_resource_key, unique_skin_copy_id, unique_skin_copy_name, valid_element_id,
+        valid_skin_asset_path, valid_skin_color, visualizer_host_state, watch_sources,
     };
     use skin_core::{Element, Skin as SkinModel};
 
@@ -26587,5 +26709,28 @@ mod tests {
         // Labels match the web menu; unknown/custom shows 사용자 지정.
         assert_eq!(layout_preset_label("library-right"), "라이브러리 오른쪽");
         assert_eq!(layout_preset_label("custom"), "사용자 지정");
+    }
+
+    #[test]
+    fn pending_plugin_page_requests_ignores_tick_messages() {
+        let mut queue = std::collections::VecDeque::new();
+        let tick = PluginPageInflight {
+            sent_at: std::time::Instant::now(),
+            tick: true,
+        };
+        let event = PluginPageInflight {
+            sent_at: std::time::Instant::now(),
+            tick: false,
+        };
+        assert_eq!(pending_plugin_page_requests(&queue, None), 0);
+        queue.push_back(serde_json::json!({ "type": "tick", "elapsedMs": 0 }));
+        assert_eq!(pending_plugin_page_requests(&queue, None), 0);
+        assert_eq!(pending_plugin_page_requests(&queue, Some(tick)), 0);
+        queue.push_back(serde_json::json!({ "type": "event", "id": "save", "action": "click" }));
+        queue.push_back(serde_json::json!({ "type": "tick", "elapsedMs": 200 }));
+        // One queued event + one in-flight user request count; ticks never do.
+        assert_eq!(pending_plugin_page_requests(&queue, Some(tick)), 1);
+        assert_eq!(pending_plugin_page_requests(&queue, Some(event)), 2);
+        assert_eq!(pending_plugin_page_requests(&queue, None), 1);
     }
 }
