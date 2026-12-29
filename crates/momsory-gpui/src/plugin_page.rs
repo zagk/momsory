@@ -1,0 +1,660 @@
+//! Declarative plugin pages (`tool` plugins, Glint-style `places`).
+//!
+//! A tool plugin's JS entry runs in a Boa worker (same runtime limits as the
+//! visualizer host, no fetch/timers) and talks to the host with a small
+//! message protocol:
+//!
+//! * Host → plugin: `{ "type": "init", "theme": { … }, "place": { … } }` once
+//!   when the page opens, then `{ "type": "event", "id", "action", "value"? }`
+//!   for each clicked control.
+//! * Plugin → host: `postMessage(message)` queues JSON messages; the host
+//!   drains at most [`MAX_OUTGOING_MESSAGES`] after each call. Supported
+//!   messages:
+//!   - `{ "type": "ui", "tree": { "type": "page", "children": [ … ] } }`
+//!     replaces the rendered page (see [`parse_page_tree`] for the node types
+//!     and limits);
+//!   - `{ "type": "theme-preview", "id", "theme": { … } }` (capability
+//!     `looks`): validates a portable momsory theme JSON and shows it live;
+//!   - `{ "type": "theme-save", "id", "theme": { … } }` (capability `looks`):
+//!     validates and saves it as `<themes>/<id>.json`, reloads and keeps it;
+//!   - `{ "type": "notice", "text" }`: short status notice.
+//!
+//! Requests are synchronous with a [`PAGE_TIMEOUT`] budget so the host can
+//! render deterministically right after an event; Boa's loop/recursion/stack
+//! limits bound the script.
+
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+use std::time::Duration;
+
+use boa_engine::{Context, Source};
+use serde_json::Value;
+
+use crate::visualizer::{LOOP_ITERATION_LIMIT, RECURSION_LIMIT, STACK_SIZE_LIMIT};
+
+/// Script timeout per host request (init/event).
+pub const PAGE_TIMEOUT: Duration = Duration::from_millis(1200);
+/// Maximum messages parsed from one plugin call.
+pub const MAX_OUTGOING_MESSAGES: usize = 16;
+/// Declarative UI bounds.
+pub const MAX_PAGE_NODES: usize = 200;
+pub const MAX_PAGE_DEPTH: usize = 8;
+pub const MAX_PAGE_CHILDREN: usize = 24;
+pub const MAX_PAGE_OPTIONS: usize = 32;
+pub const MAX_PAGE_HEADING_CHARS: usize = 120;
+pub const MAX_PAGE_TEXT_CHARS: usize = 400;
+pub const MAX_PAGE_LABEL_CHARS: usize = 80;
+pub const MAX_PAGE_VALUE_CHARS: usize = 80;
+
+const PAGE_SHIM: &str = r#"
+var console = {
+  log: function () {},
+  info: function () {},
+  warn: function () {},
+  error: function () {},
+  debug: function () {}
+};
+var self = globalThis;
+var __hostOutbox = [];
+function postMessage(message) {
+  __hostOutbox.push(JSON.parse(JSON.stringify(message === undefined ? null : message)));
+}
+function __hostDeliver(json) {
+  __hostOutbox = [];
+  var event = { type: "message", data: JSON.parse(json) };
+  var handler = self.onmessage;
+  if (typeof handler === "function") handler.call(self, event);
+  return JSON.stringify(__hostOutbox);
+}
+"#;
+
+/// One JSON message returned by the plugin worker.
+pub type PageMessages = Vec<Value>;
+
+/// A running tool-plugin page worker thread. Dropping it lets the thread exit
+/// when its next channel receive fails.
+pub struct PageWorker {
+    tx: Option<Sender<Value>>,
+    reply_rx: Receiver<Result<PageMessages, String>>,
+    failed: Option<String>,
+}
+
+impl PageWorker {
+    /// Starts the worker and evaluates the shim + plugin script, waiting up to
+    /// [`PAGE_TIMEOUT`] for the script to define `onmessage(obj)`.
+    pub fn spawn(source: &str) -> Result<Self, String> {
+        let (tx, msg_rx) = mpsc::channel::<Value>();
+        let (reply_tx, reply_rx) = mpsc::channel::<Result<PageMessages, String>>();
+        let (init_tx, init_rx) = mpsc::channel::<Result<(), String>>();
+        let script = source.to_string();
+        thread::Builder::new()
+            .name("momsory-plugin-page".to_string())
+            .spawn(move || {
+                let mut context = Context::default();
+                {
+                    let limits = context.runtime_limits_mut();
+                    limits.set_loop_iteration_limit(LOOP_ITERATION_LIMIT);
+                    limits.set_recursion_limit(RECURSION_LIMIT);
+                    limits.set_stack_size_limit(STACK_SIZE_LIMIT);
+                }
+                let init = (|| -> Result<(), String> {
+                    context
+                        .eval(Source::from_bytes(PAGE_SHIM.as_bytes()))
+                        .map_err(|error| format!("page shim error: {error}"))?;
+                    context
+                        .eval(Source::from_bytes(script.as_bytes()))
+                        .map_err(|error| format!("plugin script error: {error}"))?;
+                    let kind = context
+                        .eval(Source::from_bytes(b"typeof onmessage"))
+                        .map_err(|error| format!("plugin script error: {error}"))?;
+                    let ok = kind
+                        .as_string()
+                        .map(|text| text.to_std_string_escaped() == "function")
+                        .unwrap_or(false);
+                    if !ok {
+                        return Err("plugin script must define onmessage(event)".to_string());
+                    }
+                    Ok(())
+                })();
+                let failed_init = init.is_err();
+                let _ = init_tx.send(init);
+                if failed_init {
+                    return;
+                }
+                while let Ok(message) = msg_rx.recv() {
+                    let result = (|| -> Result<PageMessages, String> {
+                        let json = serde_json::to_string(&message)
+                            .map_err(|error| format!("page message not JSON: {error}"))?;
+                        let literal = serde_json::to_string(&json)
+                            .map_err(|error| format!("page message encode error: {error}"))?;
+                        let value = context
+                            .eval(Source::from_bytes(
+                                format!("__hostDeliver({literal})").as_bytes(),
+                            ))
+                            .map_err(|error| format!("page handler failed: {error}"))?;
+                        let text = value
+                            .as_string()
+                            .map(|text| text.to_std_string_escaped())
+                            .ok_or_else(|| "page handler returned no messages".to_string())?;
+                        let parsed: Value = serde_json::from_str(&text)
+                            .map_err(|error| format!("page messages not JSON: {error}"))?;
+                        let Value::Array(mut messages) = parsed else {
+                            return Err("page messages must be an array".to_string());
+                        };
+                        messages.truncate(MAX_OUTGOING_MESSAGES);
+                        Ok(messages)
+                    })();
+                    if reply_tx.send(result).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map_err(|error| format!("페이지 워커를 시작하지 못했습니다: {error}"))?;
+        match init_rx.recv_timeout(PAGE_TIMEOUT) {
+            Ok(Ok(())) => Ok(Self {
+                tx: Some(tx),
+                reply_rx,
+                failed: None,
+            }),
+            Ok(Err(error)) => Err(error),
+            Err(_) => Err("플러그인 페이지 스크립트 초기화 시간 초과".to_string()),
+        }
+    }
+
+    pub fn is_failed(&self) -> bool {
+        self.failed.is_some()
+    }
+
+    /// Sends one host message and waits up to [`PAGE_TIMEOUT`] for the
+    /// messages the plugin posted while handling it.
+    pub fn request(&mut self, message: &Value) -> Result<PageMessages, String> {
+        if let Some(error) = self.failed.as_ref() {
+            return Err(error.clone());
+        }
+        let Some(tx) = self.tx.as_ref() else {
+            return Err("페이지 워커가 종료되었습니다".to_string());
+        };
+        if tx.send(message.clone()).is_err() {
+            let error = "페이지 워커가 종료되었습니다".to_string();
+            self.failed = Some(error.clone());
+            return Err(error);
+        }
+        match self.reply_rx.recv_timeout(PAGE_TIMEOUT) {
+            Ok(result) => {
+                if let Err(error) = &result {
+                    self.failed = Some(error.clone());
+                }
+                result
+            }
+            Err(_) => {
+                let error = "플러그인 페이지 응답 시간 초과".to_string();
+                self.failed = Some(error.clone());
+                Err(error)
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PageOption {
+    pub value: String,
+    pub label: String,
+}
+
+/// Validated declarative UI node (host renders these with native GPUI
+/// widgets; plugin scripts never touch GPUI directly).
+#[derive(Debug, Clone, PartialEq)]
+pub enum PageNode {
+    Heading {
+        text: String,
+    },
+    Text {
+        text: String,
+        muted: bool,
+    },
+    Row {
+        children: Vec<PageNode>,
+    },
+    Column {
+        children: Vec<PageNode>,
+    },
+    Button {
+        id: String,
+        label: String,
+        primary: bool,
+    },
+    Choice {
+        id: String,
+        label: String,
+        value: String,
+        options: Vec<PageOption>,
+    },
+    Toggle {
+        id: String,
+        label: String,
+        value: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PageTree {
+    pub title: Option<String>,
+    pub root: PageNode,
+}
+
+fn string_field(value: &Value, key: &str) -> Option<String> {
+    value.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+fn valid_page_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
+        })
+}
+
+fn bounded_text(value: &Value, key: &str, max_chars: usize, what: &str) -> Result<String, String> {
+    let text =
+        string_field(value, key).ok_or_else(|| format!("{what}: `{key}` 문자열이 필요합니다"))?;
+    if text.is_empty() || text.chars().count() > max_chars {
+        return Err(format!("{what}: `{key}`은 1~{max_chars}자여야 합니다"));
+    }
+    Ok(text)
+}
+
+/// Parses and validates a plugin page tree. Unknown node types and
+/// out-of-range sizes are rejected with a message the host shows in the page
+/// error banner.
+pub fn parse_page_tree(value: &Value) -> Result<PageTree, String> {
+    let Value::Object(root) = value else {
+        return Err("페이지 트리는 JSON 객체여야 합니다".to_string());
+    };
+    if root.get("type").and_then(Value::as_str) != Some("page") {
+        return Err("페이지 트리 root type은 `page`여야 합니다".to_string());
+    }
+    let title = match string_field(value, "title") {
+        Some(text) => {
+            if text.chars().count() > MAX_PAGE_LABEL_CHARS {
+                return Err(format!("페이지 제목은 최대 {MAX_PAGE_LABEL_CHARS}자입니다"));
+            }
+            Some(text)
+        }
+        None => None,
+    };
+    let children = value
+        .get("children")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "페이지에는 `children` 배열이 필요합니다".to_string())?;
+    let mut count = 0usize;
+    let mut nodes = Vec::with_capacity(children.len());
+    for child in children {
+        nodes.push(parse_node(child, 1, &mut count)?);
+    }
+    Ok(PageTree {
+        title,
+        root: PageNode::Column { children: nodes },
+    })
+}
+
+fn parse_node(value: &Value, depth: usize, count: &mut usize) -> Result<PageNode, String> {
+    if depth > MAX_PAGE_DEPTH {
+        return Err(format!(
+            "페이지 UI 중첩이 너무 깊습니다 (최대 {MAX_PAGE_DEPTH})"
+        ));
+    }
+    *count += 1;
+    if *count > MAX_PAGE_NODES {
+        return Err(format!(
+            "페이지 UI 노드가 너무 많습니다 (최대 {MAX_PAGE_NODES})"
+        ));
+    }
+    let kind = value
+        .get("type")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "페이지 노드에는 type이 필요합니다".to_string())?;
+    match kind {
+        "heading" => Ok(PageNode::Heading {
+            text: bounded_text(value, "text", MAX_PAGE_HEADING_CHARS, "heading")?,
+        }),
+        "text" => Ok(PageNode::Text {
+            text: bounded_text(value, "text", MAX_PAGE_TEXT_CHARS, "text")?,
+            muted: value.get("muted").and_then(Value::as_bool).unwrap_or(false),
+        }),
+        "row" | "column" => {
+            let children = value
+                .get("children")
+                .and_then(Value::as_array)
+                .ok_or_else(|| format!("{kind}: `children` 배열이 필요합니다"))?;
+            if children.len() > MAX_PAGE_CHILDREN {
+                return Err(format!(
+                    "{kind}: 자식이 너무 많습니다 (최대 {MAX_PAGE_CHILDREN})"
+                ));
+            }
+            let mut nodes = Vec::with_capacity(children.len());
+            for child in children {
+                nodes.push(parse_node(child, depth + 1, count)?);
+            }
+            if kind == "row" {
+                Ok(PageNode::Row { children: nodes })
+            } else {
+                Ok(PageNode::Column { children: nodes })
+            }
+        }
+        "button" => {
+            let id = string_field(value, "id").unwrap_or_default();
+            if !valid_page_id(&id) {
+                return Err("button: `id`는 소문자/숫자/-/_ 1~64자여야 합니다".to_string());
+            }
+            Ok(PageNode::Button {
+                id,
+                label: bounded_text(value, "label", MAX_PAGE_LABEL_CHARS, "button")?,
+                primary: value
+                    .get("primary")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            })
+        }
+        "choice" => {
+            let id = string_field(value, "id").unwrap_or_default();
+            if !valid_page_id(&id) {
+                return Err("choice: `id`는 소문자/숫자/-/_ 1~64자여야 합니다".to_string());
+            }
+            let label = bounded_text(value, "label", MAX_PAGE_LABEL_CHARS, "choice")?;
+            let current = string_field(value, "value").unwrap_or_default();
+            if current.chars().count() > MAX_PAGE_VALUE_CHARS {
+                return Err(format!(
+                    "choice: `value`는 최대 {MAX_PAGE_VALUE_CHARS}자입니다"
+                ));
+            }
+            let raw_options = value
+                .get("options")
+                .and_then(Value::as_array)
+                .ok_or_else(|| "choice: `options` 배열이 필요합니다".to_string())?;
+            if raw_options.is_empty() || raw_options.len() > MAX_PAGE_OPTIONS {
+                return Err(format!(
+                    "choice: options는 1~{MAX_PAGE_OPTIONS}개여야 합니다"
+                ));
+            }
+            let mut options = Vec::with_capacity(raw_options.len());
+            for option in raw_options {
+                let (value_text, label_text) = match option {
+                    Value::String(text) => (text.clone(), text.clone()),
+                    Value::Object(_) => {
+                        let value_text = string_field(option, "value").unwrap_or_default();
+                        let label_text =
+                            string_field(option, "label").unwrap_or_else(|| value_text.clone());
+                        (value_text, label_text)
+                    }
+                    _ => {
+                        return Err(
+                            "choice: 각 option은 문자열 또는 {value,label} 객체여야 합니다"
+                                .to_string(),
+                        );
+                    }
+                };
+                if value_text.is_empty()
+                    || value_text.chars().count() > MAX_PAGE_VALUE_CHARS
+                    || label_text.is_empty()
+                    || label_text.chars().count() > MAX_PAGE_VALUE_CHARS
+                {
+                    return Err(format!(
+                        "choice: option 값/라벨은 1~{MAX_PAGE_VALUE_CHARS}자여야 합니다"
+                    ));
+                }
+                options.push(PageOption {
+                    value: value_text,
+                    label: label_text,
+                });
+            }
+            Ok(PageNode::Choice {
+                id,
+                label,
+                value: current,
+                options,
+            })
+        }
+        "toggle" => {
+            let id = string_field(value, "id").unwrap_or_default();
+            if !valid_page_id(&id) {
+                return Err("toggle: `id`는 소문자/숫자/-/_ 1~64자여야 합니다".to_string());
+            }
+            let label = bounded_text(value, "label", MAX_PAGE_LABEL_CHARS, "toggle")?;
+            let on = value
+                .get("value")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| "toggle: `value` 불리언이 필요합니다".to_string())?;
+            Ok(PageNode::Toggle {
+                id,
+                label,
+                value: on,
+            })
+        }
+        other => Err(format!("지원하지 않는 페이지 노드 type: `{other}`")),
+    }
+}
+
+/// Next/previous option value for a `choice` control (wraps; unknown current
+/// selects the first option forward / last backward).
+pub fn choice_neighbor(options: &[PageOption], current: &str, forward: bool) -> Option<String> {
+    if options.is_empty() {
+        return None;
+    }
+    let len = options.len();
+    let next = match options.iter().position(|option| option.value == current) {
+        Some(index) => {
+            if forward {
+                (index + 1) % len
+            } else {
+                (index + len - 1) % len
+            }
+        }
+        None => {
+            if forward {
+                0
+            } else {
+                len - 1
+            }
+        }
+    };
+    Some(options[next].value.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn page_tree_parses_all_node_types_and_rejects_out_of_range_trees() {
+        let tree = parse_page_tree(&json!({
+            "type": "page",
+            "title": "Theme Studio",
+            "children": [
+                { "type": "heading", "text": "Theme Studio" },
+                { "type": "text", "text": "색을 고르세요", "muted": true },
+                {
+                    "type": "row",
+                    "children": [
+                        { "type": "button", "id": "try-on", "label": "Try on", "primary": true },
+                        { "type": "toggle", "id": "auto-save", "label": "자동 저장", "value": false }
+                    ]
+                },
+                {
+                    "type": "choice",
+                    "id": "preset",
+                    "label": "프리셋",
+                    "value": "dusk",
+                    "options": [
+                        "dusk",
+                        { "value": "paper", "label": "Paper" }
+                    ]
+                },
+                {
+                    "type": "column",
+                    "children": [
+                        { "type": "button", "id": "save", "label": "저장" }
+                    ]
+                }
+            ]
+        }))
+        .expect("valid page tree");
+        assert_eq!(tree.title.as_deref(), Some("Theme Studio"));
+        let PageNode::Column { children } = tree.root else {
+            panic!("root column");
+        };
+        assert_eq!(children.len(), 5);
+        assert!(matches!(&children[0], PageNode::Heading { text } if text == "Theme Studio"));
+        assert!(matches!(&children[1], PageNode::Text { muted: true, .. }));
+        let PageNode::Row { children: row } = &children[2] else {
+            panic!("row");
+        };
+        assert!(matches!(&row[0], PageNode::Button { id, primary: true, .. } if id == "try-on"));
+        assert!(matches!(&row[1], PageNode::Toggle { id, value: false, .. } if id == "auto-save"));
+        let PageNode::Choice { options, value, .. } = &children[3] else {
+            panic!("choice");
+        };
+        assert_eq!(value, "dusk");
+        assert_eq!(options.len(), 2);
+        assert_eq!(options[1].label, "Paper");
+        assert!(matches!(&children[4], PageNode::Column { children } if children.len() == 1));
+
+        // Rejections: wrong root, missing fields, unknown types, limits.
+        assert!(parse_page_tree(&json!([])).is_err());
+        assert!(parse_page_tree(&json!({ "type": "column", "children": [] })).is_err());
+        assert!(parse_page_tree(&json!({ "type": "page" })).is_err());
+        assert!(
+            parse_page_tree(&json!({
+                "type": "page",
+                "children": [{ "type": "unknown" }]
+            }))
+            .is_err()
+        );
+        assert!(
+            parse_page_tree(&json!({
+                "type": "page",
+                "children": [{ "type": "button", "id": "Bad ID", "label": "x" }]
+            }))
+            .is_err()
+        );
+        assert!(
+            parse_page_tree(&json!({
+                "type": "page",
+                "children": [{ "type": "toggle", "id": "x", "label": "x" }]
+            }))
+            .is_err()
+        );
+        assert!(
+            parse_page_tree(&json!({
+                "type": "page",
+                "children": [{ "type": "choice", "id": "x", "label": "x", "options": [] }]
+            }))
+            .is_err()
+        );
+        // > MAX_PAGE_NODES nodes.
+        let many: Vec<Value> = (0..=MAX_PAGE_NODES)
+            .map(|index| json!({ "type": "text", "text": format!("line {index}") }))
+            .collect();
+        assert!(parse_page_tree(&json!({ "type": "page", "children": many })).is_err());
+        // > MAX_PAGE_DEPTH nesting.
+        let mut deep = json!({ "type": "text", "text": "deep" });
+        for _ in 0..=MAX_PAGE_DEPTH {
+            deep = json!({ "type": "column", "children": [deep] });
+        }
+        assert!(parse_page_tree(&json!({ "type": "page", "children": [deep] })).is_err());
+        // Long text / too many row children.
+        assert!(
+            parse_page_tree(&json!({
+                "type": "page",
+                "children": [{ "type": "heading", "text": "x".repeat(MAX_PAGE_HEADING_CHARS + 1) }]
+            }))
+            .is_err()
+        );
+        let row_many: Vec<Value> = (0..=MAX_PAGE_CHILDREN)
+            .map(|index| json!({ "type": "button", "id": format!("b{index}"), "label": "b" }))
+            .collect();
+        assert!(
+            parse_page_tree(&json!({
+                "type": "page",
+                "children": [{ "type": "row", "children": row_many }]
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn choice_neighbor_wraps_and_handles_unknown_values() {
+        let options = vec![
+            PageOption {
+                value: "a".to_string(),
+                label: "A".to_string(),
+            },
+            PageOption {
+                value: "b".to_string(),
+                label: "B".to_string(),
+            },
+            PageOption {
+                value: "c".to_string(),
+                label: "C".to_string(),
+            },
+        ];
+        assert_eq!(choice_neighbor(&options, "a", true).as_deref(), Some("b"));
+        assert_eq!(choice_neighbor(&options, "c", true).as_deref(), Some("a"));
+        assert_eq!(choice_neighbor(&options, "a", false).as_deref(), Some("c"));
+        assert_eq!(choice_neighbor(&options, "b", false).as_deref(), Some("a"));
+        assert_eq!(
+            choice_neighbor(&options, "missing", true).as_deref(),
+            Some("a")
+        );
+        assert_eq!(
+            choice_neighbor(&options, "missing", false).as_deref(),
+            Some("c")
+        );
+        assert_eq!(choice_neighbor(&[], "a", true), None);
+    }
+
+    #[test]
+    fn page_worker_round_trips_events_and_respects_limits() {
+        let worker_source = r#"
+onmessage = function (event) {
+  var msg = event.data;
+  if (msg.type === "init") {
+    postMessage({
+      type: "ui",
+      tree: {
+        type: "page",
+        title: "Demo",
+        children: [
+          { type: "heading", text: "Hello " + (msg.theme.name || "?") },
+          { type: "button", id: "go", label: "Go" }
+        ]
+      }
+    });
+  } else if (msg.type === "event") {
+    postMessage({ type: "notice", text: msg.id + ":" + msg.action });
+  }
+};
+"#;
+        let mut worker = PageWorker::spawn(worker_source).expect("spawn page worker");
+        let messages = worker
+            .request(&json!({ "type": "init", "theme": { "name": "Midnight" } }))
+            .expect("init messages");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["type"], "ui");
+        let tree = parse_page_tree(&messages[0]["tree"]).expect("tree");
+        let PageNode::Column { children } = tree.root else {
+            panic!("root column");
+        };
+        assert!(matches!(&children[0], PageNode::Heading { text } if text == "Hello Midnight"));
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "go", "action": "click" }))
+            .expect("event messages");
+        assert_eq!(messages[0]["text"], "go:click");
+        // A script without onmessage fails to spawn.
+        assert!(PageWorker::spawn("var x = 1;").is_err());
+        // A throwing handler marks the worker failed.
+        let mut bad = PageWorker::spawn("onmessage = function () { throw new Error('boom'); };")
+            .expect("spawn");
+        assert!(bad.request(&json!({ "type": "init" })).is_err());
+        assert!(bad.is_failed());
+    }
+}

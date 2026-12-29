@@ -15,6 +15,7 @@ mod autostart;
 mod file_dialog;
 mod font_bundles;
 mod palette;
+mod plugin_page;
 mod remote_plugins;
 mod remote_themes;
 mod scan;

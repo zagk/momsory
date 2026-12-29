@@ -62,6 +62,29 @@ fn default_step() -> f32 {
 
 /// A user-adjustable float parameter, declared in plugin.json and pushed to
 /// the guest via `set_param(index, value)` (index = position in `params`).
+/// A sidebar page a `tool` plugin adds to the app (Glint ``places``):
+/// clicking it runs the plugin's JS entry and renders its declarative UI.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginPlace {
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+}
+
+/// A capability a plugin asks the user to allow, with a reason shown before
+/// enabling it (Glint ``may``). Currently the only host-enforced capability is
+/// ``looks`` (live theme preview + saving themes through the narrow theme API).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginMay {
+    pub capability: String,
+    pub why: String,
+}
+
+pub const PLUGIN_CAPABILITIES: [&str; 1] = ["looks"];
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PluginParamSpec {
@@ -112,6 +135,14 @@ pub struct PluginManifest {
     /// Right-click menu label for kind "action" (defaults to the plugin name).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub menu_label: Option<String>,
+    /// Sidebar pages for kind "tool" (1–8). Each page runs the plugin's JS
+    /// entry and renders a declarative UI in the app.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub places: Vec<PluginPlace>,
+    /// Capabilities the plugin asks for, each with a reason (``looks`` for
+    /// theme preview/save). Shown to the user; enforced by the host.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub may: Vec<PluginMay>,
     /// User-adjustable parameters (DSP only).
     #[serde(default)]
     pub params: Vec<PluginParamSpec>,
@@ -185,6 +216,56 @@ impl PluginManifest {
                     ));
                 }
             }
+            "tool" => {
+                if !is_safe_relative_file(&self.entry) {
+                    return Err(PluginError(
+                        "entry 경로는 플러그인 폴더 기준 상대 경로여야 합니다".to_string(),
+                    ));
+                }
+                if !self.params.is_empty() {
+                    return Err(PluginError(
+                        "파라미터는 DSP 플러그인에서만 사용할 수 있습니다".to_string(),
+                    ));
+                }
+                if self.places.is_empty() {
+                    return Err(PluginError(
+                        "tool 플러그인은 places를 최소 1개 선언해야 합니다".to_string(),
+                    ));
+                }
+                if self.places.len() > 8 {
+                    return Err(PluginError(
+                        "places는 최대 8개까지 선언할 수 있습니다".to_string(),
+                    ));
+                }
+                let mut seen_places: Vec<&str> = Vec::new();
+                for place in &self.places {
+                    if !is_kebab_id(&place.id) {
+                        return Err(PluginError(format!(
+                            "페이지 id '{}'가 올바르지 않습니다 (소문자/숫자/하이픈, 2~64자)",
+                            place.id
+                        )));
+                    }
+                    if seen_places.contains(&place.id.as_str()) {
+                        return Err(PluginError(format!("중복된 페이지 id: {}", place.id)));
+                    }
+                    seen_places.push(&place.id);
+                    let label = place.label.trim();
+                    if label.is_empty() || label.chars().count() > 40 {
+                        return Err(PluginError(format!(
+                            "페이지 '{}'의 label은 1~40자여야 합니다",
+                            place.id
+                        )));
+                    }
+                    if let Some(icon) = place.icon.as_deref() {
+                        if !is_kebab_id(icon) || icon.len() > 24 {
+                            return Err(PluginError(format!(
+                                "페이지 '{}'의 icon '{}'이(가) 올바르지 않습니다 (소문자/숫자/하이픈, 2~24자)",
+                                place.id, icon
+                            )));
+                        }
+                    }
+                }
+            }
             "vumeter" => {
                 if !self.params.is_empty() {
                     return Err(PluginError(
@@ -194,7 +275,36 @@ impl PluginManifest {
             }
             other => {
                 return Err(PluginError(format!(
-                    "지원하지 않는 플러그인 종류 '{other}' (지원: dsp, visualizer, action, vumeter)"
+                    "지원하지 않는 플러그인 종류 '{other}' (지원: dsp, visualizer, action, vumeter, tool)"
+                )));
+            }
+        }
+        if self.kind != "tool" && (!self.places.is_empty() || !self.may.is_empty()) {
+            return Err(PluginError(
+                "places와 may는 tool 플러그인에서만 선언할 수 있습니다".to_string(),
+            ));
+        }
+        if self.may.len() > 6 {
+            return Err(PluginError("may는 최대 6개까지 선언할 수 있습니다".to_string()));
+        }
+        let mut seen_caps: Vec<&str> = Vec::new();
+        for may in &self.may {
+            if !PLUGIN_CAPABILITIES.contains(&may.capability.as_str()) {
+                return Err(PluginError(format!(
+                    "지원하지 않는 권한 '{}' (지원: {})",
+                    may.capability,
+                    PLUGIN_CAPABILITIES.join(", ")
+                )));
+            }
+            if seen_caps.contains(&may.capability.as_str()) {
+                return Err(PluginError(format!("중복된 권한: {}", may.capability)));
+            }
+            seen_caps.push(&may.capability);
+            let why = may.why.trim();
+            if why.is_empty() || why.chars().count() > 200 {
+                return Err(PluginError(format!(
+                    "권한 '{}'의 why는 1~200자여야 합니다",
+                    may.capability
                 )));
             }
         }
@@ -682,6 +792,51 @@ mod tests {
             "\"menuLabel\": \"커버 찾기\", \"params\": [{\"id\": \"size\", \"name\": \"Size\", \"min\": 1, \"max\": 2, \"default\": 1}]",
         );
         assert!(PluginManifest::parse(&action_with_params).is_err());
+
+        // tool plugins: pages (`places`) + capabilities (`may`).
+        let tool = r#"{
+          "abiVersion": 1, "id": "theme-studio-demo", "name": "Theme Studio", "version": "1.0.0",
+          "kind": "tool", "entry": "main.js",
+          "places": [{ "id": "studio", "label": "Theme Studio", "icon": "palette" }],
+          "may": [{ "capability": "looks", "why": "테마 미리보기와 저장" }]
+        }"#;
+        let manifest = PluginManifest::parse(tool).expect("tool manifest");
+        assert_eq!(manifest.kind, "tool");
+        assert_eq!(manifest.places[0].id, "studio");
+        assert_eq!(manifest.may[0].capability, "looks");
+        // tool requires places, safe entry and no parameters.
+        assert!(PluginManifest::parse(&tool.replace(
+            "\"places\": [{ \"id\": \"studio\", \"label\": \"Theme Studio\", \"icon\": \"palette\" }],",
+            ""
+        ))
+        .is_err());
+        assert!(PluginManifest::parse(&tool.replace("main.js", "../main.js")).is_err());
+        assert!(PluginManifest::parse(&tool.replace(
+            "\"may\": [{ \"capability\": \"looks\", \"why\": \"테마 미리보기와 저장\" }]",
+            "\"may\": [], \"params\": [{\"id\": \"gain\", \"name\": \"Gain\", \"min\": 0, \"max\": 1, \"default\": 0.5}]"
+        ))
+        .is_err());
+        // places ids/labels/icons and may capabilities are validated.
+        assert!(PluginManifest::parse(&tool.replace("\"studio\"", "\"Bad Place\"")).is_err());
+        assert!(PluginManifest::parse(&tool.replace("Theme Studio\", \"icon", "   \", \"icon")).is_err());
+        assert!(PluginManifest::parse(&tool.replace("\"palette\"", "\"Bad Icon\"")).is_err());
+        assert!(PluginManifest::parse(&tool.replace("\"looks\"", "\"filesystem\"")).is_err());
+        assert!(PluginManifest::parse(&tool.replace("\"테마 미리보기와 저장\"", "\"  \"")).is_err());
+        let dup_place = r#"{
+          "abiVersion": 1, "id": "theme-studio-demo", "name": "Theme Studio", "version": "1.0.1",
+          "kind": "tool", "entry": "main.js",
+          "places": [
+            { "id": "studio", "label": "A" },
+            { "id": "studio", "label": "B" }
+          ]
+        }"#;
+        assert!(PluginManifest::parse(dup_place).is_err());
+        // Other kinds cannot declare places/may.
+        let action_with_may = action.replace(
+            "\"menuLabel\": \"커버 찾기\"",
+            "\"menuLabel\": \"커버 찾기\", \"may\": [{ \"capability\": \"looks\", \"why\": \"x\" }]",
+        );
+        assert!(PluginManifest::parse(&action_with_may).is_err());
     }
 
     #[test]

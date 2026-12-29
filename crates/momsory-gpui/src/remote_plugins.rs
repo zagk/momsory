@@ -126,7 +126,7 @@ pub const MAX_PLUGIN_PACKAGE_BYTES: usize = 16 * 1024 * 1024;
 /// Folder name (next to `plugins/`) holding the cached plugin index.
 pub const CACHE_DIR_NAME: &str = "plugin-gallery";
 /// Plugin kinds the prototype can host.
-pub const PLUGIN_KINDS: [&str; 4] = ["dsp", "visualizer", "action", "vumeter"];
+pub const PLUGIN_KINDS: [&str; 5] = ["dsp", "visualizer", "action", "vumeter", "tool"];
 /// Maximum number of `revokedKeys` entries accepted in one index.
 pub const MAX_REVOKED_KEYS: usize = 64;
 /// Maximum number of `delegations` records accepted in one index.
@@ -412,7 +412,7 @@ pub fn parse_index(raw: &str) -> Result<PluginIndex, String> {
         entry.kind = entry.kind.trim().to_ascii_lowercase();
         if !PLUGIN_KINDS.contains(&entry.kind.as_str()) {
             return Err(format!(
-                "플러그인 '{}'의 kind가 지원되지 않습니다: '{}' (dsp/visualizer/action/vumeter)",
+                "플러그인 '{}'의 kind가 지원되지 않습니다: '{}' (dsp/visualizer/action/vumeter/tool)",
                 entry.id, entry.kind
             ));
         }

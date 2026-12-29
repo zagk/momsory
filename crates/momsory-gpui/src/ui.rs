@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::time::{Duration, Instant};
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use serde_json::Value;
 
 use app_core::{
     AppCore, AppearanceScope, AppearanceSettings, LAYOUT_VERSION, LayoutConfig, LayoutDirection,
@@ -37,6 +38,7 @@ use crate::palette::{
     apply_to_gpui_kit, color as c, import_theme_json, is_builtin_theme, load_themes,
     mix_palettes_custom, mix_slot_get, relative_luminance, resolve_palette_fonts, theme_to_json,
 };
+use crate::plugin_page::{PageNode, PageTree, PageWorker, choice_neighbor, parse_page_tree};
 use crate::remote_plugins::{self, RemotePluginEntry};
 use crate::remote_themes::{self, RemoteThemeEntry, RemoteThemePreview, ThemeIndex};
 use crate::scan::{ScanEvent, ScanHandle};
@@ -148,6 +150,21 @@ enum MarketView {
     Themes,
     Plugins,
     Editor,
+    /// A `tool` plugin's declarative page (sidebar `places`).
+    PluginPage,
+}
+
+/// Running declarative page of an enabled `tool` plugin.
+struct PluginPageRuntime {
+    plugin_id: String,
+    place_id: String,
+    plugin_name: String,
+    place_label: String,
+    /// Capabilities declared in `plugin.json` `may` (enforced per message).
+    may: Vec<app_core::PluginMay>,
+    worker: PageWorker,
+    tree: Option<PageTree>,
+    error: Option<String>,
 }
 
 struct SkinEditorState {
@@ -736,6 +753,10 @@ pub struct MomsoryApp {
     theme_mix_slot: usize,
     theme_mix_color_input: Entity<InputState>,
     theme_mix_preview: Option<Palette>,
+    /// Active `tool` plugin page (`MarketView::PluginPage`) and live theme
+    /// preview it requested through the `looks` capability.
+    plugin_page: Option<PluginPageRuntime>,
+    plugin_theme_preview: Option<Palette>,
     theme_confirm_delete: Option<String>,
     themes_dir: PathBuf,
     remote_gallery: RemoteGalleryState,
@@ -1419,6 +1440,8 @@ impl MomsoryApp {
             theme_mix_slot: 0,
             theme_mix_color_input,
             theme_mix_preview: None,
+            plugin_page: None,
+            plugin_theme_preview: None,
             theme_confirm_delete: None,
             themes_dir,
             state_path,
@@ -1480,6 +1503,9 @@ impl MomsoryApp {
     }
 
     pub fn palette(&self) -> &Palette {
+        if let Some(preview) = self.plugin_theme_preview.as_ref() {
+            return preview;
+        }
         if let Some(mixed) = self.theme_mix_preview.as_ref() {
             return mixed;
         }
@@ -1673,6 +1699,14 @@ impl MomsoryApp {
         let drag_state = (self.file_drag_active, self.file_drag_target);
         if drag_state != self.file_drag_shown {
             self.file_drag_shown = drag_state;
+            dirty = true;
+        }
+        // Leaving a plugin page drops its worker and any live `looks` theme
+        // preview (restoring the kept/mixed palette).
+        if self.view != MarketView::PluginPage
+            && (self.plugin_page.is_some() || self.plugin_theme_preview.is_some())
+        {
+            self.close_plugin_page(cx);
             dirty = true;
         }
         let tick = self.core.tick();
@@ -12216,10 +12250,644 @@ impl MomsoryApp {
                     id,
                     if enabled { "사용" } else { "사용 안 함" }
                 ));
+                if !enabled
+                    && self
+                        .plugin_page
+                        .as_ref()
+                        .is_some_and(|page| page.plugin_id == id)
+                {
+                    self.close_plugin_page(cx);
+                    self.view = MarketView::Plugins;
+                }
             }
             Err(error) => self.notice = Some(error),
         }
         cx.notify();
+    }
+
+    /// Sidebar entries for the pages (`places`) of enabled `tool` plugins.
+    fn plugin_page_nav_items(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let p = *self.palette();
+        let active = if self.view == MarketView::PluginPage {
+            self.plugin_page
+                .as_ref()
+                .map(|page| (page.plugin_id.clone(), page.place_id.clone()))
+        } else {
+            None
+        };
+        let mut items: Vec<AnyElement> = Vec::new();
+        for plugin in self
+            .state
+            .plugins
+            .iter()
+            .filter(|plugin| plugin.enabled && plugin.kind == "tool")
+        {
+            for place in &plugin.places {
+                let is_active = active.as_ref().is_some_and(|(plugin_id, place_id)| {
+                    plugin_id == &plugin.id && place_id == &place.id
+                });
+                let nav_plugin = plugin.id.clone();
+                let nav_place = place.id.clone();
+                items.push(
+                    h_flex()
+                        .id(SharedString::from(format!(
+                            "nav-plugin-{}-{}",
+                            plugin.id, place.id
+                        )))
+                        .px(px(10.))
+                        .py(px(8.))
+                        .gap(px(8.))
+                        .items_center()
+                        .rounded(px(8.))
+                        .cursor_pointer()
+                        .when(is_active, |el| el.bg(c(p.panel_alt)))
+                        .when(!is_active, |el| el.hover(|style| style.bg(c(p.panel_alt))))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            this.open_plugin_page(&nav_plugin, &nav_place, cx);
+                        }))
+                        .child(
+                            Icon::new(plugin_place_icon(place.icon.as_deref()))
+                                .size(px(15.))
+                                .text_color(if is_active { c(p.accent) } else { c(p.muted) }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(if is_active { c(p.text) } else { c(p.muted) })
+                                .child(place.label.clone()),
+                        )
+                        .when(is_active, |el| {
+                            el.child(div().size(px(6.)).rounded_full().bg(c(p.accent)))
+                        })
+                        .into_any_element(),
+                );
+            }
+        }
+        items
+    }
+
+    /// Clears the active plugin page and any live theme it previewed,
+    /// restoring the kept theme palette.
+    fn close_plugin_page(&mut self, cx: &mut Context<Self>) {
+        self.plugin_page = None;
+        if self.plugin_theme_preview.take().is_some() {
+            let active = self
+                .theme_mix_preview
+                .or_else(|| self.themes.get(self.theme_idx).copied())
+                .or_else(|| self.themes.first().copied());
+            if let Some(palette) = active {
+                apply_to_gpui_kit(cx, &palette);
+            }
+        }
+    }
+
+    /// Opens a `tool` plugin page: starts its JS worker, sends the initial
+    /// theme/place state and renders the declarative UI it answers with.
+    fn open_plugin_page(&mut self, plugin_id: &str, place_id: &str, cx: &mut Context<Self>) {
+        let Some(plugin) = self
+            .state
+            .plugins
+            .iter()
+            .find(|plugin| {
+                plugin.id == plugin_id
+                    && plugin.enabled
+                    && plugin.kind == "tool"
+                    && plugin.places.iter().any(|place| place.id == place_id)
+            })
+            .cloned()
+        else {
+            self.notice = Some(format!(
+                "플러그인 페이지를 찾을 수 없습니다: {plugin_id}/{place_id}"
+            ));
+            cx.notify();
+            return;
+        };
+        let Some(place) = plugin
+            .places
+            .iter()
+            .find(|place| place.id == place_id)
+            .cloned()
+        else {
+            return;
+        };
+        let script = match self.core.plugin_script(plugin_id) {
+            Ok(script) => script,
+            Err(error) => {
+                self.notice = Some(format!("플러그인 페이지 스크립트 오류: {error}"));
+                cx.notify();
+                return;
+            }
+        };
+        let mut worker = match PageWorker::spawn(&script) {
+            Ok(worker) => worker,
+            Err(error) => {
+                self.notice = Some(format!(
+                    "플러그인 페이지 실행 실패: {} — {error}",
+                    plugin.name
+                ));
+                cx.notify();
+                return;
+            }
+        };
+        let theme =
+            serde_json::from_str::<Value>(&theme_to_json(self.palette())).unwrap_or(Value::Null);
+        let init_message = serde_json::json!({
+            "type": "init",
+            "theme": theme,
+            "plugin": { "id": plugin.id, "name": plugin.name },
+            "place": { "id": place.id, "label": place.label }
+        });
+        let response = worker.request(&init_message);
+        self.close_plugin_page(cx);
+        match response {
+            Ok(messages) => {
+                self.plugin_page = Some(PluginPageRuntime {
+                    plugin_id: plugin.id.clone(),
+                    place_id: place.id.clone(),
+                    plugin_name: plugin.name.clone(),
+                    place_label: place.label.clone(),
+                    may: plugin.may.clone(),
+                    worker,
+                    tree: None,
+                    error: None,
+                });
+                self.handle_plugin_page_messages(messages, cx);
+                self.view = MarketView::PluginPage;
+            }
+            Err(error) => {
+                self.notice = Some(format!("플러그인 페이지 오류: {} — {error}", plugin.name));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Handles the messages a plugin page worker posted: declarative UI trees,
+    /// `looks`-gated theme previews/saves and short notices. Every failure is
+    /// shown in the page's error banner (and as a notice) without crashing.
+    fn handle_plugin_page_messages(&mut self, messages: Vec<Value>, cx: &mut Context<Self>) {
+        let Some((plugin_id, may)) = self
+            .plugin_page
+            .as_ref()
+            .map(|page| (page.plugin_id.clone(), page.may.clone()))
+        else {
+            return;
+        };
+        let _ = plugin_id;
+        let looks = may
+            .iter()
+            .any(|capability| capability.capability == "looks");
+        let mut errors: Vec<String> = Vec::new();
+        for message in messages.into_iter().take(16) {
+            let kind = message.get("type").and_then(Value::as_str).unwrap_or("");
+            match kind {
+                "ui" => {
+                    let parsed = message
+                        .get("tree")
+                        .ok_or_else(|| "ui 메시지에 tree가 없습니다".to_string())
+                        .and_then(parse_page_tree);
+                    match parsed {
+                        Ok(tree) => {
+                            if let Some(page) = self.plugin_page.as_mut() {
+                                page.tree = Some(tree);
+                            }
+                        }
+                        Err(error) => errors.push(format!("페이지 UI 오류: {error}")),
+                    }
+                }
+                "theme-preview" | "theme-save" => {
+                    if !looks {
+                        errors.push(
+                            "권한 없음: looks (plugin.json의 may에 선언되지 않았습니다)"
+                                .to_string(),
+                        );
+                        continue;
+                    }
+                    let id = message.get("id").and_then(Value::as_str).unwrap_or("");
+                    if !crate::palette::is_kebab_id(id) {
+                        errors.push(format!("테마 id가 올바르지 않습니다: '{id}'"));
+                        continue;
+                    }
+                    let Some(theme) = message.get("theme").filter(|value| value.is_object()) else {
+                        errors.push("테마 메시지에 theme 객체가 없습니다".to_string());
+                        continue;
+                    };
+                    let source = theme.to_string();
+                    match crate::palette::validate_theme_file(&source, id) {
+                        Ok(palette) => {
+                            let palette = resolve_palette_fonts(&palette, |family| {
+                                font_family_available(cx, family)
+                            });
+                            if kind == "theme-preview" {
+                                self.plugin_theme_preview = Some(palette);
+                                apply_to_gpui_kit(cx, &palette);
+                            } else {
+                                let json = theme_to_json(&palette);
+                                let path = self.themes_dir.join(format!("{id}.json"));
+                                let result = fs::create_dir_all(&self.themes_dir)
+                                    .map_err(|error| error.to_string())
+                                    .and_then(|_| {
+                                        fs::write(&path, json).map_err(|error| error.to_string())
+                                    });
+                                match result {
+                                    Ok(()) => {
+                                        self.plugin_theme_preview = None;
+                                        self.theme_mix_preview = None;
+                                        self.reload_themes_keeping(Some(id), cx);
+                                        if let Some(index) =
+                                            self.themes.iter().position(|item| item.id == id)
+                                        {
+                                            self.saved_theme_idx = index;
+                                            self.saved_theme_id = id.to_string();
+                                            self.theme_idx = index;
+                                            self.notice = Some(match self.persist_theme_state() {
+                                                Ok(()) => format!(
+                                                    "플러그인 테마 저장: {} ({}) → {}",
+                                                    palette.name,
+                                                    id,
+                                                    path.display()
+                                                ),
+                                                Err(error) => format!(
+                                                    "테마 파일은 저장했지만 상태 저장 실패: {error}"
+                                                ),
+                                            });
+                                        } else {
+                                            errors.push(format!(
+                                                "저장한 테마를 목록에서 찾지 못했습니다: {id}"
+                                            ));
+                                        }
+                                    }
+                                    Err(error) => errors.push(format!("테마 저장 실패: {error}")),
+                                }
+                            }
+                        }
+                        Err(error) => errors.push(format!("테마 검증 실패: {error}")),
+                    }
+                }
+                "notice" => {
+                    if let Some(text) = message.get("text").and_then(Value::as_str) {
+                        let trimmed = text.trim();
+                        if !trimmed.is_empty() && trimmed.chars().count() <= 200 {
+                            self.notice = Some(trimmed.to_string());
+                        }
+                    }
+                }
+                other => {
+                    if !other.is_empty() {
+                        errors.push(format!("알 수 없는 페이지 메시지: {other}"));
+                    }
+                }
+            }
+        }
+        if !errors.is_empty() {
+            let joined = errors.join(" / ");
+            if let Some(page) = self.plugin_page.as_mut() {
+                page.error = Some(joined.clone());
+            }
+            self.notice = Some(joined);
+        }
+        cx.notify();
+    }
+
+    /// Sends one control interaction to the active plugin page worker and
+    /// applies the messages it answers with.
+    fn plugin_page_event(
+        &mut self,
+        id: &str,
+        action: &str,
+        value: Option<Value>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(page) = self.plugin_page.as_mut() else {
+            return;
+        };
+        if page.worker.is_failed() {
+            if page.error.is_none() {
+                page.error = Some("플러그인 페이지 워커가 중지되었습니다".to_string());
+            }
+            cx.notify();
+            return;
+        }
+        let mut event = serde_json::json!({ "type": "event", "id": id, "action": action });
+        if let Some(value) = value {
+            event["value"] = value;
+        }
+        let response = page.worker.request(&event);
+        match response {
+            Ok(messages) => {
+                if let Some(page) = self.plugin_page.as_mut() {
+                    page.error = None;
+                }
+                self.handle_plugin_page_messages(messages, cx);
+            }
+            Err(error) => {
+                let message = format!("플러그인 페이지 오류: {error}");
+                if let Some(page) = self.plugin_page.as_mut() {
+                    page.error = Some(message.clone());
+                }
+                self.notice = Some(message);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Renders the active plugin page: header (plugin/place + declared
+    /// capabilities), optional error banner and the scrollable declarative UI.
+    fn render_plugin_page(&self, cx: &mut Context<Self>) -> impl IntoElement + 'static {
+        let p = *self.palette();
+        let Some(page) = self.plugin_page.as_ref() else {
+            return v_flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .text_size(px(12.))
+                .text_color(c(p.muted))
+                .child("열려 있는 플러그인 페이지가 없습니다.");
+        };
+        let may_chips: Vec<AnyElement> = page
+            .may
+            .iter()
+            .map(|capability| {
+                div()
+                    .px(px(7.))
+                    .py(px(2.))
+                    .rounded(px(6.))
+                    .bg(c(p.panel_alt))
+                    .border_1()
+                    .border_color(c(p.border_soft))
+                    .text_size(px(9.5))
+                    .text_color(c(p.accent))
+                    .child(format!("{} · {}", capability.capability, capability.why))
+                    .into_any_element()
+            })
+            .collect();
+        let body: AnyElement = if let Some(error) = page.error.as_ref() {
+            div()
+                .text_size(px(11.5))
+                .text_color(c(p.accent_alt))
+                .child(error.clone())
+                .into_any_element()
+        } else if let Some(tree) = page.tree.as_ref() {
+            let nodes: Vec<AnyElement> = match &tree.root {
+                PageNode::Column { children } => children
+                    .iter()
+                    .map(|node| self.plugin_page_node(node, cx))
+                    .collect(),
+                other => vec![self.plugin_page_node(other, cx)],
+            };
+            v_flex()
+                .gap(px(9.))
+                .w_full()
+                .children(nodes)
+                .into_any_element()
+        } else {
+            div()
+                .text_size(px(11.5))
+                .text_color(c(p.muted))
+                .child("플러그인의 화면을 기다리는 중…")
+                .into_any_element()
+        };
+        v_flex()
+            .flex_1()
+            .min_w(px(0.))
+            .min_h(px(0.))
+            .p(px(14.))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .rounded(px(14.))
+                    .bg(c(p.panel))
+                    .border_1()
+                    .border_color(c(p.border))
+                    .child(
+                        v_flex()
+                            .flex_none()
+                            .gap(px(4.))
+                            .px(px(16.))
+                            .py(px(12.))
+                            .border_b_1()
+                            .border_color(c(p.border_soft))
+                            .child(
+                                h_flex()
+                                    .gap(px(8.))
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .text_size(px(9.5))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(c(p.accent))
+                                            .child("PLUGIN PAGE"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(13.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(c(p.text))
+                                            .child(page.place_label.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .font(palette_mono_font(&p))
+                                            .text_size(px(9.5))
+                                            .text_color(c(p.dim))
+                                            .child(format!(
+                                                "{} · {}",
+                                                page.plugin_name, page.plugin_id
+                                            )),
+                                    ),
+                            )
+                            .when(!may_chips.is_empty(), |el| {
+                                el.child(
+                                    h_flex()
+                                        .gap(px(5.))
+                                        .flex_wrap()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .text_size(px(9.5))
+                                                .text_color(c(p.muted))
+                                                .child("권한:"),
+                                        )
+                                        .children(may_chips),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("plugin-page-scroll")
+                            .flex_1()
+                            .min_h(px(0.))
+                            .overflow_y_scroll()
+                            .p(px(16.))
+                            .child(body),
+                    ),
+            )
+    }
+
+    fn plugin_page_node(&self, node: &PageNode, cx: &mut Context<Self>) -> AnyElement {
+        let p = *self.palette();
+        match node {
+            PageNode::Heading { text } => div()
+                .text_size(px(15.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(c(p.text))
+                .child(text.clone())
+                .into_any_element(),
+            PageNode::Text { text, muted } => div()
+                .text_size(px(11.5))
+                .text_color(c(if *muted { p.muted } else { p.text }))
+                .child(text.clone())
+                .into_any_element(),
+            PageNode::Row { children } => {
+                let nodes: Vec<AnyElement> = children
+                    .iter()
+                    .map(|child| self.plugin_page_node(child, cx))
+                    .collect();
+                h_flex()
+                    .gap(px(6.))
+                    .items_center()
+                    .flex_wrap()
+                    .children(nodes)
+                    .into_any_element()
+            }
+            PageNode::Column { children } => {
+                let nodes: Vec<AnyElement> = children
+                    .iter()
+                    .map(|child| self.plugin_page_node(child, cx))
+                    .collect();
+                v_flex()
+                    .gap(px(8.))
+                    .w_full()
+                    .children(nodes)
+                    .into_any_element()
+            }
+            PageNode::Button { id, label, primary } => {
+                let click_id = id.clone();
+                let mut button = Button::new(SharedString::from(format!("page-btn-{id}")))
+                    .compact()
+                    .label(label.clone());
+                button = if *primary {
+                    button.primary()
+                } else {
+                    button.secondary()
+                };
+                button
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        this.plugin_page_event(&click_id, "click", None, cx);
+                    }))
+                    .into_any_element()
+            }
+            PageNode::Toggle { id, label, value } => {
+                let toggle_id = id.clone();
+                let next = !*value;
+                h_flex()
+                    .gap(px(8.))
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(c(p.text))
+                            .child(label.clone()),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("page-toggle-{id}")))
+                            .compact()
+                            .when(*value, |button| button.primary())
+                            .when(!*value, |button| button.secondary())
+                            .label(if *value { "켜짐" } else { "꺼짐" })
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                this.plugin_page_event(
+                                    &toggle_id,
+                                    "toggle",
+                                    Some(Value::Bool(next)),
+                                    cx,
+                                );
+                            })),
+                    )
+                    .into_any_element()
+            }
+            PageNode::Choice {
+                id,
+                label,
+                value,
+                options,
+            } => {
+                let current_label = options
+                    .iter()
+                    .find(|option| option.value == *value)
+                    .map(|option| option.label.clone())
+                    .unwrap_or_else(|| value.clone());
+                let prev = choice_neighbor(options, value, false);
+                let next = choice_neighbor(options, value, true);
+                let prev_id = id.clone();
+                let next_id = id.clone();
+                v_flex()
+                    .gap(px(3.))
+                    .child(
+                        div()
+                            .text_size(px(9.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(p.muted))
+                            .child(label.clone()),
+                    )
+                    .child(
+                        h_flex()
+                            .gap(px(4.))
+                            .items_center()
+                            .child(
+                                Button::new(SharedString::from(format!("page-choice-{id}-prev")))
+                                    .compact()
+                                    .secondary()
+                                    .label("◀")
+                                    .on_click(cx.listener(
+                                        move |this, _: &ClickEvent, _window, cx| {
+                                            if let Some(value) = prev.clone() {
+                                                this.plugin_page_event(
+                                                    &prev_id,
+                                                    "change",
+                                                    Some(Value::String(value)),
+                                                    cx,
+                                                );
+                                            }
+                                        },
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(120.))
+                                    .text_align(gpui_kit::TextAlign::Center)
+                                    .font(palette_mono_font(&p))
+                                    .text_size(px(11.))
+                                    .text_color(c(p.text))
+                                    .child(current_label),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!("page-choice-{id}-next")))
+                                    .compact()
+                                    .secondary()
+                                    .label("▶")
+                                    .on_click(cx.listener(
+                                        move |this, _: &ClickEvent, _window, cx| {
+                                            if let Some(value) = next.clone() {
+                                                this.plugin_page_event(
+                                                    &next_id,
+                                                    "change",
+                                                    Some(Value::String(value)),
+                                                    cx,
+                                                );
+                                            }
+                                        },
+                                    )),
+                            ),
+                    )
+                    .into_any_element()
+            }
+        }
     }
 
     fn folder_groups(&self) -> Vec<(String, String, Vec<Track>)> {
@@ -12380,6 +13048,7 @@ impl Render for MomsoryApp {
             MarketView::Themes => self.render_themes(cx).into_any_element(),
             MarketView::Plugins => self.render_plugins(cx).into_any_element(),
             MarketView::Editor => self.render_editor(window, cx).into_any_element(),
+            MarketView::PluginPage => self.render_plugin_page(cx).into_any_element(),
         };
         // The Player view renders its own layout tree (library / player /
         // playlist in any preset arrangement); the Theme Gallery and Plugin
@@ -12979,6 +13648,7 @@ impl MomsoryApp {
                         "Plugin Market",
                         cx,
                     ))
+                    .children(self.plugin_page_nav_items(cx))
                     .child(self.nav_item(
                         MarketView::Editor,
                         IconName::Paintbrush,
@@ -19027,6 +19697,7 @@ impl MomsoryApp {
                 Some("action"),
             ))
             .child(chip("VU", gallery.kind == Some("vumeter"), Some("vumeter")))
+            .child(chip("TOOL", gallery.kind == Some("tool"), Some("tool")))
             .child(
                 div()
                     .id("remote-plugins-sort")
@@ -19443,12 +20114,14 @@ impl MomsoryApp {
             "visualizer" => "VIS",
             "action" => "ACTION",
             "vumeter" => "VU",
+            "tool" => "TOOL",
             _ => "PLUGIN",
         };
         let kind_color = match plugin.kind.as_str() {
             "dsp" => p.accent,
             "visualizer" => p.accent_alt,
             "action" => p.text,
+            "tool" => p.accent,
             _ => p.muted,
         };
         let enabled = plugin.enabled;
@@ -19461,6 +20134,17 @@ impl MomsoryApp {
         } else {
             format!(" · 파라미터 {}개", plugin.params.len())
         };
+        let places_text = if plugin.places.is_empty() {
+            String::new()
+        } else {
+            format!(" · 페이지 {}개", plugin.places.len())
+        };
+        let may_text = plugin
+            .may
+            .iter()
+            .map(|item| format!("{} — {}", item.capability, item.why))
+            .collect::<Vec<_>>()
+            .join(" · ");
         let description = plugin
             .description
             .clone()
@@ -19625,12 +20309,20 @@ impl MomsoryApp {
                                     .text_color(c(p.muted))
                                     .child(description),
                             )
+                            .when(!may_text.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .text_size(px(10.))
+                                        .text_color(c(p.accent))
+                                        .child(format!("요청 권한: {may_text}")),
+                                )
+                            })
                             .child(
                                 div()
                                     .font(palette_mono_font(&p))
                                     .text_size(px(9.5))
                                     .text_color(c(p.dim))
-                                    .child(format!("{}{} · {}", author, params, plugin.id)),
+                                    .child(format!("{}{} · {}{}", author, params, plugin.id, places_text)),
                             ),
                     )
                     .child(
@@ -20419,7 +21111,29 @@ fn plugin_kind_badge(kind: &str) -> &'static str {
         "visualizer" => "VIS · JS",
         "action" => "ACTION",
         "vumeter" => "VU",
+        "tool" => "TOOL · JS",
         _ => "PLUGIN",
+    }
+}
+
+/// Maps a plugin place's optional `icon` name (lowercase/hyphen) to a bundled
+/// icon; unknown/omitted names use the puzzle piece.
+fn plugin_place_icon(icon: Option<&str>) -> IconName {
+    match icon.unwrap_or("puzzle") {
+        "palette" => IconName::Palette,
+        "settings" => IconName::Settings,
+        "wrench" => IconName::Wrench,
+        "sliders" | "sliders-horizontal" => IconName::SlidersHorizontal,
+        "sparkles" => IconName::Sparkles,
+        "brush" => IconName::Brush,
+        "paintbrush" => IconName::Paintbrush,
+        "layers" => IconName::Layers,
+        "folder" => IconName::Folder,
+        "music" => IconName::Music,
+        "sun" => IconName::Sun,
+        "moon" => IconName::Moon,
+        "droplet" => IconName::Droplet,
+        _ => IconName::Puzzle,
     }
 }
 
@@ -25095,6 +25809,8 @@ mod tests {
                     kind: kind.to_string(),
                     action: action.map(str::to_string),
                     menu_label: menu.map(str::to_string),
+                    places: Vec::new(),
+                    may: Vec::new(),
                     built_in: true,
                     enabled,
                     params: Vec::new(),

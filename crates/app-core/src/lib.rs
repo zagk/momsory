@@ -30,7 +30,7 @@ pub use layout::{
 mod recycle;
 mod search;
 mod plugins;
-pub use plugins::{builtin_plugin_ids, PluginInfo, PluginManifest};
+pub use plugins::{builtin_plugin_ids, PluginInfo, PluginManifest, PluginMay, PluginPlace};
 pub mod cover_finder;
 pub use cover_finder::{CoverQuery, CoverResult, DownloadedCover};
 mod vumeter;
@@ -1109,7 +1109,9 @@ impl AppCore {
             .collect();
         let action_ids: HashSet<&str> = discovered
             .iter()
-            .filter(|plugin| plugin.manifest.kind == "action")
+            .filter(|plugin| {
+                plugin.manifest.kind == "action" || plugin.manifest.kind == "tool"
+            })
             .map(|plugin| plugin.manifest.id.as_str())
             .collect();
         core.settings
@@ -1269,7 +1271,7 @@ impl AppCore {
                         self.settings.active_visualizer.as_deref()
                             == Some(plugin.manifest.id.as_str())
                     }
-                    "action" => self
+                    "action" | "tool" => self
                         .settings
                         .action_plugins_enabled
                         .iter()
@@ -1280,6 +1282,20 @@ impl AppCore {
                 plugins::plugin_info(&plugin, enabled, stored)
             })
             .collect()
+    }
+
+    /// JS entry source of an installed `tool` plugin (used to run its
+    /// declarative pages). Hidden/built-in tools are not supported yet.
+    pub fn plugin_script(&self, id: &str) -> Result<String, String> {
+        let discovered = plugins::discover_plugins(self.plugins_dir().as_deref());
+        let plugin = discovered
+            .iter()
+            .find(|plugin| plugin.manifest.id == id)
+            .ok_or_else(|| format!("플러그인을 찾을 수 없습니다: {id}"))?;
+        if plugin.manifest.kind != "tool" {
+            return Err(format!("tool 플러그인이 아닙니다: {id}"));
+        }
+        plugin.js_source()
     }
 
     /// Installs a downloaded user plugin package (`relative path -> bytes`)
@@ -1375,7 +1391,7 @@ impl AppCore {
             self.save_settings();
             return Ok(());
         }
-        if plugin.manifest.kind == "action" {
+        if plugin.manifest.kind == "action" || plugin.manifest.kind == "tool" {
             if enabled {
                 if !self
                     .settings

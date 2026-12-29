@@ -831,7 +831,7 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `원격 새로고침`
     fetches the index asynchronously with WinHTTP (256 KiB cap), validates it
     (version 1, plugin kebab ids, no built-in id collisions, no duplicates,
-    version token, kind in `dsp`/`visualizer`/`action`/`vumeter`, permission
+    version token, kind in `dsp`/`visualizer`/`action`/`vumeter`/`tool`, permission
     tokens `[a-z0-9-]{2,24}` max 8, 64-hex `sha256`, optional `signature` that
     must be base64 of a parseable minisign `.sig` text), and caches it at
     `<config>/plugin-gallery/index.json` keyed by URL (shown immediately on
@@ -848,7 +848,7 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `REMOTE_PAGE_SIZE = 9`): a row under the header holds the `원격 플러그인
     검색…` box (every whitespace-separated term must appear case-insensitively
     in id, name, author, kind, about or permissions — AND), kind chips
-    `전체 / DSP / VIS / ACTION / VU` (combined with the query) and the count
+    `전체 / DSP / VIS / ACTION / VU / TOOL` (combined with the query) and the count
     (`N / M개 표시 · 전체 T개` while filtering, `T개 중 N개 표시` or `T개`
     otherwise); only one page of 9 cards is rendered with a
     `더 보기 (N개 남음)` button adding the next page, the page resets whenever
@@ -1140,6 +1140,62 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     AEG angles), smoothing defaults/clamps, clockwise needle rotation + 512 px
     cap, stub-bundle loading/needle animation/stopped fallback and
     corrupt-layer errors
+  - **Plugin pages (`tool` plugins + `looks` capability)** (Glint-style
+    `places` / `may`, `src/plugin_page.rs`): a plugin manifest may now use
+    `"kind": "tool"` with a safe relative JS `entry` (default `visualizer.js`),
+    `places: [{ id, label, icon? }]` (1–8 sidebar pages; kebab ids, unique,
+    labels 1–40 chars, optional kebab icon name) and
+    `may: [{ capability, why }]` (up to 6; currently only `looks`, with a
+    1–200 char reason). Only `tool` may declare `places`/`may`, `params` are
+    still DSP-only, unknown capabilities/duplicates are rejected, and a tool
+    without places or with an unsafe entry fails manifest validation. Tool
+    plugins are enabled/disabled through the existing action-tool list
+    (`actionPluginsEnabled`, pruned on load for `action` **and** `tool`),
+    appear in the Plugin Market with a `TOOL` badge, `페이지 N개` and a
+    `요청 권한: looks — why` line, and the remote index accepts the `tool`
+    kind (with a `TOOL` filter chip). `AppCore::plugin_script` returns the
+    installed tool's JS source. Enabled tool places appear as sidebar nav rows
+    (icon mapped from `icon` with a puzzle fallback); clicking one starts a
+    Boa worker thread (`momsory-plugin-page`) with the visualizer runtime
+    limits, a no-op `console`, `self = globalThis`, required
+    `onmessage(event)` and `postMessage(message)` (JSON clone via
+    stringify/parse), and sends `{type:"init", theme, plugin, place}` where
+    `theme` is the current palette as portable theme JSON. Host→plugin events
+    are `{type:"event", id, action, value?}`; plugin→host messages (max 16 per
+    call) are `{type:"ui", tree}` (declarative page tree rendered natively with
+    GPUI — no DOM/Canvas), `theme-preview` / `theme-save` (gated by the
+    `looks` capability), and `notice`; requests have a 1200 ms budget and a
+    throwing/timed-out script shows an error banner instead of crashing.
+    Declarative nodes: `heading`, `text` (`muted`), `row`, `column`, `button`
+    (`primary`), `choice` (`value` + 1–32 string/`{value,label}` options, ◀/▶
+    wrapping through `choice_neighbor`) and `toggle`; limits are 200 nodes,
+    depth 8, 24 children per row/column, 120/400/80/80 char text limits and
+    `[a-z0-9_-]{1,64}` control ids, with unknown types/oversized trees rejected
+    by `parse_page_tree`. With `looks`, the host validates `theme-preview`
+    themes with `palette::validate_theme_file` for a kebab id, resolves fonts,
+    applies the palette live as `plugin_theme_preview` (taking precedence in
+    `palette()` and applied to gpui-kit), and `theme-save` writes canonical
+    `theme_to_json` to `<themes>/<id>.json`, reloads/keeps it as active and
+    persists `activeTheme` (notice `플러그인 테마 저장: name (id) → path`).
+    Leaving the page, disabling the plugin or another view tick drops the
+    worker and clears the preview back to the kept/mixed theme. GUI verified
+    with fixture `theme-studio-demo` (enabled in settings): sidebar showed
+    `Theme Studio`, the page header showed `PLUGIN PAGE · Theme Studio ·
+    Theme Studio (fixture) · theme-studio-demo` and the `looks · 테마
+    미리보기와 저장` chip; toggling `자동 미리보기` → `켜짐` and the accent
+    choice Violet → Amber applied the amber theme live across the whole window
+    (`미리보기 요청 1회`); `저장 후 유지` wrote `themes/studio-amber.json`
+    (canonical `momsory: theme`, accent `#ffb347`, bg `#1b1305`, Segoe UI /
+    Consolas) with the save notice and kept the amber theme after leaving the
+    page; the Plugin Market card showed `TOOL`, `요청 권한: looks — 테마
+    미리보기와 저장`, `페이지 1개`, `사용 중` (`1 / 5 사용 중`); a later Try on
+    of Violet previewed purple and clicking Player restored the saved amber
+    theme, proving previews are discarded on leave. Unit tests cover page tree
+    parsing/limits, choice wrapping, worker init/event round-trip and failed
+    scripts. Limits: host calls are synchronous (a bad script can block the UI
+    up to the 1200 ms timeout), page scripts have no timers/fetch/file APIs or
+    persistent storage yet, and one `looks` capability covers both preview and
+    save
   - **Skin Maker**: the sidebar `Skin Maker` row opens a full-window editor
     (library sidebar hidden) that starts from the active skin (built-in /
     Modern skins open as an editable copy, user skins open in place so saving
@@ -1781,7 +1837,8 @@ permissions and screenshots before install.
 ```
 
 - Kinds: `dsp` (WASM), `visualizer` (sandboxed JS or WASM), `action`
-  (declarative menu action), `vumeter` (AIMP-compatible skin zip).
+  (declarative menu action), `vumeter` (AIMP-compatible skin zip), `tool`
+  (sandboxed JS declarative sidebar pages via `places`, capabilities via `may`).
 - **Plugin Market** in-app: browse `momsory-plugins` index, view permissions,
   install / update / disable / uninstall. Updates are verified against hashes
   (and optionally signatures) before extraction into the user plugin folder.

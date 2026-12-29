@@ -17,6 +17,7 @@ use plugin_host::{
     PluginHost, PluginInstance, BUILTIN_EXAMPLE_MANIFEST, BUILTIN_EXAMPLE_WASM,
 };
 pub use plugin_host::PluginManifest;
+pub use plugin_host::{PluginMay, PluginPlace};
 use serde::Serialize;
 
 pub const BUILTIN_VISUALIZER_MANIFEST: &str =
@@ -56,6 +57,10 @@ pub struct PluginInfo {
     pub action: Option<String>,
     /// Right-click menu label for kind "action".
     pub menu_label: Option<String>,
+    /// Sidebar pages for kind "tool" (empty for other kinds).
+    pub places: Vec<PluginPlace>,
+    /// Declared capabilities with reasons, e.g. `looks` for theme preview/save.
+    pub may: Vec<PluginMay>,
     pub built_in: bool,
     /// DSP: present in the audio chain. Visualizer: active visualizer. Action: enabled tool.
     pub enabled: bool,
@@ -162,7 +167,7 @@ pub fn discover_plugins(plugins_dir: Option<&Path>) -> Vec<DiscoveredPlugin> {
                         }
                         Source::WasmFile(wasm_path)
                     }
-                    "visualizer" => {
+                    "visualizer" | "tool" => {
                         let entry_path = path.join(&manifest.entry);
                         if !entry_path.is_file() {
                             continue;
@@ -423,6 +428,8 @@ pub fn plugin_info(
         kind: plugin.manifest.kind.clone(),
         action: plugin.manifest.action.clone(),
         menu_label: plugin.manifest.menu_label.clone(),
+        places: plugin.manifest.places.clone(),
+        may: plugin.manifest.may.clone(),
         built_in: plugin.built_in,
         enabled,
         params,
