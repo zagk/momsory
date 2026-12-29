@@ -38,7 +38,10 @@ use crate::palette::{
     apply_to_gpui_kit, color as c, import_theme_json, is_builtin_theme, load_themes,
     mix_palettes_custom, mix_slot_get, relative_luminance, resolve_palette_fonts, theme_to_json,
 };
-use crate::plugin_page::{PageNode, PageTree, PageWorker, choice_neighbor, parse_page_tree};
+use crate::plugin_page::{
+    PageNode, PageTree, PageWorker, choice_neighbor, format_page_number, parse_page_tree,
+    step_page_number,
+};
 use crate::remote_plugins::{self, RemotePluginEntry};
 use crate::remote_themes::{self, RemoteThemeEntry, RemoteThemePreview, ThemeIndex};
 use crate::scan::{ScanEvent, ScanHandle};
@@ -152,6 +155,14 @@ enum MarketView {
     Editor,
     /// A `tool` plugin's declarative page (sidebar `places`).
     PluginPage,
+}
+
+/// Inline text/color edit of one `input` node on the active plugin page (the
+/// shared `plugin_page_input` InputState edits this node until Enter/`적용`).
+#[derive(Clone)]
+struct PluginPageEdit {
+    id: String,
+    max_length: Option<usize>,
 }
 
 /// Running declarative page of an enabled `tool` plugin.
@@ -757,6 +768,9 @@ pub struct MomsoryApp {
     /// preview it requested through the `looks` capability.
     plugin_page: Option<PluginPageRuntime>,
     plugin_theme_preview: Option<Palette>,
+    /// Shared inline editor for the active plugin page's `input` controls.
+    plugin_page_input: Entity<InputState>,
+    plugin_page_edit: Option<PluginPageEdit>,
     theme_confirm_delete: Option<String>,
     themes_dir: PathBuf,
     remote_gallery: RemoteGalleryState,
@@ -973,6 +987,17 @@ impl MomsoryApp {
             cx.new(|cx| InputState::new(window, cx).placeholder("작성자 (선택)"));
         let editor_description_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("설명 (선택)"));
+        let plugin_page_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("값 입력 후 Enter 또는 적용"));
+        subscriptions.push(cx.subscribe_in(
+            &plugin_page_input,
+            window,
+            |this: &mut Self, _input, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.plugin_page_commit_input(cx);
+                }
+            },
+        ));
         let editor_text_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("표시할 텍스트"));
         let editor_fallback_input =
@@ -1442,6 +1467,8 @@ impl MomsoryApp {
             theme_mix_preview: None,
             plugin_page: None,
             plugin_theme_preview: None,
+            plugin_page_input,
+            plugin_page_edit: None,
             theme_confirm_delete: None,
             themes_dir,
             state_path,
@@ -2022,6 +2049,7 @@ impl MomsoryApp {
             &self.editor_id_input,
             &self.editor_author_input,
             &self.editor_description_input,
+            &self.plugin_page_input,
             &self.editor_text_input,
             &self.editor_fallback_input,
             &self.editor_element_id_input,
@@ -12334,6 +12362,7 @@ impl MomsoryApp {
     /// restoring the kept theme palette.
     fn close_plugin_page(&mut self, cx: &mut Context<Self>) {
         self.plugin_page = None;
+        self.plugin_page_edit = None;
         if self.plugin_theme_preview.take().is_some() {
             let active = self
                 .theme_mix_preview
@@ -12591,6 +12620,47 @@ impl MomsoryApp {
                 self.notice = Some(message);
                 cx.notify();
             }
+        }
+    }
+
+    /// Starts inline editing of an `input` node: stores the target node id,
+    /// fills the shared input with its current value and focuses it.
+    fn plugin_page_begin_edit(
+        &mut self,
+        id: &str,
+        value: &str,
+        max_length: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.plugin_page_edit = Some(PluginPageEdit {
+            id: id.to_string(),
+            max_length,
+        });
+        self.plugin_page_input
+            .update(cx, |input, cx| input.set_value(value, window, cx));
+        let handle = self.plugin_page_input.read(cx).focus_handle(cx);
+        handle.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Commits the inline `input` edit (Enter or `적용`): sends a `change`
+    /// event with the trimmed string (truncated to the node's `maxLength`).
+    fn plugin_page_commit_input(&mut self, cx: &mut Context<Self>) {
+        let Some(edit) = self.plugin_page_edit.take() else {
+            return;
+        };
+        let raw = self.plugin_page_input.read(cx).value().trim().to_string();
+        let value = match edit.max_length {
+            Some(max) => raw.chars().take(max).collect::<String>(),
+            None => raw,
+        };
+        self.plugin_page_event(&edit.id, "change", Some(Value::String(value)), cx);
+    }
+
+    fn plugin_page_cancel_edit(&mut self, cx: &mut Context<Self>) {
+        if self.plugin_page_edit.take().is_some() {
+            cx.notify();
         }
     }
 
@@ -12884,6 +12954,207 @@ impl MomsoryApp {
                                         },
                                     )),
                             ),
+                    )
+                    .into_any_element()
+            }
+            PageNode::Input {
+                id,
+                label,
+                value,
+                placeholder,
+                color,
+                max_length,
+            } => {
+                let editing = self
+                    .plugin_page_edit
+                    .as_ref()
+                    .is_some_and(|edit| edit.id == *id);
+                if editing {
+                    h_flex()
+                        .gap(px(6.))
+                        .items_center()
+                        .flex_wrap()
+                        .child(
+                            div()
+                                .text_size(px(9.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c(p.muted))
+                                .child(label.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(180.))
+                                .rounded(px(7.))
+                                .bg(c(p.panel_alt))
+                                .child(Input::new(&self.plugin_page_input).cleanable(false)),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("page-input-apply-{id}")))
+                                .compact()
+                                .primary()
+                                .label("적용")
+                                .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                    this.plugin_page_commit_input(cx);
+                                })),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("page-input-cancel-{id}")))
+                                .compact()
+                                .secondary()
+                                .label("취소")
+                                .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                    this.plugin_page_cancel_edit(cx);
+                                })),
+                        )
+                        .into_any_element()
+                } else {
+                    let swatch = color.then(|| {
+                        let swatch_color = parse_css_color(value).unwrap_or(c(p.border));
+                        div()
+                            .size(px(16.))
+                            .flex_none()
+                            .rounded(px(4.))
+                            .bg(swatch_color)
+                            .border_1()
+                            .border_color(c(p.border_soft))
+                            .into_any_element()
+                    });
+                    let empty = value.is_empty();
+                    let display = if empty {
+                        placeholder
+                            .clone()
+                            .unwrap_or_else(|| "(값 없음)".to_string())
+                    } else {
+                        value.clone()
+                    };
+                    let click_id = id.clone();
+                    let click_value = value.clone();
+                    let max = *max_length;
+                    v_flex()
+                        .gap(px(3.))
+                        .child(
+                            div()
+                                .text_size(px(9.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c(p.muted))
+                                .child(label.clone()),
+                        )
+                        .child(
+                            h_flex()
+                                .id(SharedString::from(format!("page-input-{id}")))
+                                .gap(px(7.))
+                                .items_center()
+                                .px(px(8.))
+                                .py(px(5.))
+                                .rounded(px(7.))
+                                .bg(c(p.panel_alt))
+                                .border_1()
+                                .border_color(c(p.border_soft))
+                                .cursor_pointer()
+                                .hover(|style| style.border_color(c(p.accent)))
+                                .when_some(swatch, |el, swatch| el.child(swatch))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .truncate()
+                                        .font(palette_mono_font(&p))
+                                        .text_size(px(10.5))
+                                        .text_color(c(if empty { p.dim } else { p.text }))
+                                        .child(display),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(px(9.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(c(p.accent))
+                                        .child("편집"),
+                                )
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    this.plugin_page_begin_edit(
+                                        &click_id,
+                                        &click_value,
+                                        max,
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                        )
+                        .into_any_element()
+                }
+            }
+            PageNode::Slider {
+                id,
+                label,
+                value,
+                min,
+                max,
+                step,
+                unit,
+            } => {
+                let prev = step_page_number(*value, *min, *max, *step, false);
+                let next = step_page_number(*value, *min, *max, *step, true);
+                let can_prev = (prev - *value).abs() > 1.0e-9;
+                let can_next = (next - *value).abs() > 1.0e-9;
+                let value_text = match unit {
+                    Some(unit) => format!("{} {unit}", format_page_number(*value)),
+                    None => format_page_number(*value),
+                };
+                let prev_id = id.clone();
+                let next_id = id.clone();
+                let prev_button = Button::new(SharedString::from(format!("page-slider-{id}-prev")))
+                    .compact()
+                    .secondary()
+                    .label("◀")
+                    .disabled(!can_prev)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        this.plugin_page_event(
+                            &prev_id,
+                            "change",
+                            Some(serde_json::json!(prev)),
+                            cx,
+                        );
+                    }));
+                let next_button = Button::new(SharedString::from(format!("page-slider-{id}-next")))
+                    .compact()
+                    .secondary()
+                    .label("▶")
+                    .disabled(!can_next)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        this.plugin_page_event(
+                            &next_id,
+                            "change",
+                            Some(serde_json::json!(next)),
+                            cx,
+                        );
+                    }));
+                v_flex()
+                    .gap(px(3.))
+                    .child(
+                        div()
+                            .text_size(px(9.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(p.muted))
+                            .child(label.clone()),
+                    )
+                    .child(
+                        h_flex()
+                            .gap(px(4.))
+                            .items_center()
+                            .child(prev_button)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(100.))
+                                    .text_align(gpui_kit::TextAlign::Center)
+                                    .font(palette_mono_font(&p))
+                                    .text_size(px(11.))
+                                    .text_color(c(p.text))
+                                    .child(value_text),
+                            )
+                            .child(next_button),
                     )
                     .into_any_element()
             }

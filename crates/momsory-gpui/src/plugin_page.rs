@@ -45,6 +45,9 @@ pub const MAX_PAGE_HEADING_CHARS: usize = 120;
 pub const MAX_PAGE_TEXT_CHARS: usize = 400;
 pub const MAX_PAGE_LABEL_CHARS: usize = 80;
 pub const MAX_PAGE_VALUE_CHARS: usize = 80;
+pub const MAX_PAGE_INPUT_VALUE_CHARS: usize = 200;
+pub const MAX_PAGE_PLACEHOLDER_CHARS: usize = 80;
+pub const MAX_PAGE_UNIT_CHARS: usize = 12;
 
 const PAGE_SHIM: &str = r#"
 var console = {
@@ -234,6 +237,28 @@ pub enum PageNode {
         label: String,
         value: bool,
     },
+    /// Editable text field (host keeps one active inline editor at a time;
+    /// Enter or `적용` sends a `change` event with the new string). With
+    /// `color: true` the host shows a swatch next to the value.
+    Input {
+        id: String,
+        label: String,
+        value: String,
+        placeholder: Option<String>,
+        color: bool,
+        max_length: Option<usize>,
+    },
+    /// Numeric stepper (◀/▶ by `step`, clamped to `min..=max`; sends a numeric
+    /// `change` event).
+    Slider {
+        id: String,
+        label: String,
+        value: f64,
+        min: f64,
+        max: f64,
+        step: f64,
+        unit: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -248,9 +273,9 @@ fn string_field(value: &Value, key: &str) -> Option<String> {
 
 fn valid_page_id(id: &str) -> bool {
     (1..=64).contains(&id.len())
-        && id.bytes().all(|byte| {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
-        })
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
 fn bounded_text(value: &Value, key: &str, max_chars: usize, what: &str) -> Result<String, String> {
@@ -343,7 +368,7 @@ fn parse_node(value: &Value, depth: usize, count: &mut usize) -> Result<PageNode
         "button" => {
             let id = string_field(value, "id").unwrap_or_default();
             if !valid_page_id(&id) {
-                return Err("button: `id`는 소문자/숫자/-/_ 1~64자여야 합니다".to_string());
+                return Err("button: `id`는 영문/숫자/-/_ 1~64자여야 합니다".to_string());
             }
             Ok(PageNode::Button {
                 id,
@@ -357,7 +382,7 @@ fn parse_node(value: &Value, depth: usize, count: &mut usize) -> Result<PageNode
         "choice" => {
             let id = string_field(value, "id").unwrap_or_default();
             if !valid_page_id(&id) {
-                return Err("choice: `id`는 소문자/숫자/-/_ 1~64자여야 합니다".to_string());
+                return Err("choice: `id`는 영문/숫자/-/_ 1~64자여야 합니다".to_string());
             }
             let label = bounded_text(value, "label", MAX_PAGE_LABEL_CHARS, "choice")?;
             let current = string_field(value, "value").unwrap_or_default();
@@ -416,7 +441,7 @@ fn parse_node(value: &Value, depth: usize, count: &mut usize) -> Result<PageNode
         "toggle" => {
             let id = string_field(value, "id").unwrap_or_default();
             if !valid_page_id(&id) {
-                return Err("toggle: `id`는 소문자/숫자/-/_ 1~64자여야 합니다".to_string());
+                return Err("toggle: `id`는 영문/숫자/-/_ 1~64자여야 합니다".to_string());
             }
             let label = bounded_text(value, "label", MAX_PAGE_LABEL_CHARS, "toggle")?;
             let on = value
@@ -429,7 +454,119 @@ fn parse_node(value: &Value, depth: usize, count: &mut usize) -> Result<PageNode
                 value: on,
             })
         }
+        "input" => {
+            let id = string_field(value, "id").unwrap_or_default();
+            if !valid_page_id(&id) {
+                return Err("input: `id`는 영문/숫자/-/_ 1~64자여야 합니다".to_string());
+            }
+            let label = bounded_text(value, "label", MAX_PAGE_LABEL_CHARS, "input")?;
+            let current = string_field(value, "value").unwrap_or_default();
+            if current.chars().count() > MAX_PAGE_INPUT_VALUE_CHARS {
+                return Err(format!(
+                    "input: `value`는 최대 {MAX_PAGE_INPUT_VALUE_CHARS}자입니다"
+                ));
+            }
+            let placeholder = match string_field(value, "placeholder") {
+                Some(text) => {
+                    if text.chars().count() > MAX_PAGE_PLACEHOLDER_CHARS {
+                        return Err(format!(
+                            "input: `placeholder`는 최대 {MAX_PAGE_PLACEHOLDER_CHARS}자입니다"
+                        ));
+                    }
+                    Some(text)
+                }
+                None => None,
+            };
+            let max_length = match value.get("maxLength") {
+                Some(Value::Number(number)) => {
+                    let length = number.as_u64().unwrap_or(0) as usize;
+                    if !(1..=MAX_PAGE_INPUT_VALUE_CHARS).contains(&length) {
+                        return Err(format!(
+                            "input: `maxLength`는 1~{MAX_PAGE_INPUT_VALUE_CHARS} 범위여야 합니다"
+                        ));
+                    }
+                    Some(length)
+                }
+                Some(_) => return Err("input: `maxLength`는 숫자여야 합니다".to_string()),
+                None => None,
+            };
+            Ok(PageNode::Input {
+                id,
+                label,
+                value: current,
+                placeholder,
+                color: value.get("color").and_then(Value::as_bool).unwrap_or(false),
+                max_length,
+            })
+        }
+        "slider" => {
+            let id = string_field(value, "id").unwrap_or_default();
+            if !valid_page_id(&id) {
+                return Err("slider: `id`는 영문/숫자/-/_ 1~64자여야 합니다".to_string());
+            }
+            let label = bounded_text(value, "label", MAX_PAGE_LABEL_CHARS, "slider")?;
+            let number = |key: &str| -> Result<f64, String> {
+                value
+                    .get(key)
+                    .and_then(Value::as_f64)
+                    .filter(|number| number.is_finite() && number.abs() <= 1.0e9)
+                    .ok_or_else(|| format!("slider: `{key}` 유한한 숫자가 필요합니다"))
+            };
+            let min = number("min")?;
+            let max = number("max")?;
+            let step = number("step")?;
+            let current = number("value")?;
+            if min >= max {
+                return Err("slider: `min`은 `max`보다 작아야 합니다".to_string());
+            }
+            if step <= 0.0 {
+                return Err("slider: `step`은 0보다 커야 합니다".to_string());
+            }
+            if current < min || current > max {
+                return Err("slider: `value`는 min..max 범위여야 합니다".to_string());
+            }
+            let unit = match string_field(value, "unit") {
+                Some(text) => {
+                    if text.is_empty() || text.chars().count() > MAX_PAGE_UNIT_CHARS {
+                        return Err(format!(
+                            "slider: `unit`은 1~{MAX_PAGE_UNIT_CHARS}자여야 합니다"
+                        ));
+                    }
+                    Some(text)
+                }
+                None => None,
+            };
+            Ok(PageNode::Slider {
+                id,
+                label,
+                value: current,
+                min,
+                max,
+                step,
+                unit,
+            })
+        }
         other => Err(format!("지원하지 않는 페이지 노드 type: `{other}`")),
+    }
+}
+
+/// Next slider value after one `step` (clamped to `min..=max`, float noise
+/// rounded to 6 decimals).
+pub fn step_page_number(value: f64, min: f64, max: f64, step: f64, forward: bool) -> f64 {
+    let raw = if forward { value + step } else { value - step };
+    (raw.clamp(min, max) * 1.0e6).round() / 1.0e6
+}
+
+/// Compact display for a slider value (`10`, `0.5`, `0.05`).
+pub fn format_page_number(value: f64) -> String {
+    let rounded = (value * 1.0e6).round() / 1.0e6;
+    let rounded = if rounded == 0.0 { 0.0 } else { rounded };
+    if (rounded - rounded.round()).abs() < 1.0e-9 {
+        format!("{rounded:.0}")
+    } else {
+        let text = format!("{rounded:.6}");
+        let text = text.trim_end_matches('0').trim_end_matches('.');
+        text.to_string()
     }
 }
 
@@ -494,6 +631,25 @@ mod tests {
                     "children": [
                         { "type": "button", "id": "save", "label": "저장" }
                     ]
+                },
+                {
+                    "type": "input",
+                    "id": "accent-hex",
+                    "label": "강조 색 (#rrggbb)",
+                    "value": "#b388ff",
+                    "placeholder": "#rrggbb",
+                    "color": true,
+                    "maxLength": 7
+                },
+                {
+                    "type": "slider",
+                    "id": "opacity",
+                    "label": "패널 불투명도",
+                    "value": 90,
+                    "min": 20,
+                    "max": 100,
+                    "step": 5,
+                    "unit": "%"
                 }
             ]
         }))
@@ -502,7 +658,7 @@ mod tests {
         let PageNode::Column { children } = tree.root else {
             panic!("root column");
         };
-        assert_eq!(children.len(), 5);
+        assert_eq!(children.len(), 7);
         assert!(matches!(&children[0], PageNode::Heading { text } if text == "Theme Studio"));
         assert!(matches!(&children[1], PageNode::Text { muted: true, .. }));
         let PageNode::Row { children: row } = &children[2] else {
@@ -517,6 +673,34 @@ mod tests {
         assert_eq!(options.len(), 2);
         assert_eq!(options[1].label, "Paper");
         assert!(matches!(&children[4], PageNode::Column { children } if children.len() == 1));
+        assert!(matches!(
+            &children[5],
+            PageNode::Input {
+                id,
+                value,
+                color: true,
+                max_length: Some(7),
+                placeholder: Some(placeholder),
+                ..
+            } if id == "accent-hex" && value == "#b388ff" && placeholder == "#rrggbb"
+        ));
+        assert!(matches!(
+            &children[6],
+            PageNode::Slider {
+                id,
+                value,
+                min,
+                max,
+                step,
+                unit: Some(unit),
+                ..
+            } if id == "opacity"
+                && (*value - 90.0).abs() < 1e-9
+                && (*min - 20.0).abs() < 1e-9
+                && (*max - 100.0).abs() < 1e-9
+                && (*step - 5.0).abs() < 1e-9
+                && unit == "%"
+        ));
 
         // Rejections: wrong root, missing fields, unknown types, limits.
         assert!(parse_page_tree(&json!([])).is_err());
@@ -579,6 +763,46 @@ mod tests {
             }))
             .is_err()
         );
+        // Input and slider validation.
+        assert!(
+            parse_page_tree(&json!({
+                "type": "page",
+                "children": [{ "type": "input", "id": "Bad ID", "label": "x", "value": "" }]
+            }))
+            .is_err()
+        );
+        assert!(parse_page_tree(&json!({
+            "type": "page",
+            "children": [{ "type": "input", "id": "hex", "label": "x", "value": "", "maxLength": 0 }]
+        }))
+        .is_err());
+        assert!(parse_page_tree(&json!({
+            "type": "page",
+            "children": [{ "type": "input", "id": "hex", "label": "x", "value": "", "maxLength": "7" }]
+        }))
+        .is_err());
+        assert!(parse_page_tree(&json!({
+            "type": "page",
+            "children": [{ "type": "input", "id": "hex", "label": "x", "value": "v".repeat(MAX_PAGE_INPUT_VALUE_CHARS + 1) }]
+        }))
+        .is_err());
+        assert!(parse_page_tree(&json!({
+            "type": "page",
+            "children": [{ "type": "input", "id": "hex", "label": "x", "value": "", "placeholder": "p".repeat(MAX_PAGE_PLACEHOLDER_CHARS + 1) }]
+        }))
+        .is_err());
+        for bad_slider in [
+            json!({ "type": "slider", "id": "s", "label": "S", "value": 5, "min": 5, "max": 5, "step": 1 }),
+            json!({ "type": "slider", "id": "s", "label": "S", "value": 5, "min": 10, "max": 0, "step": 1 }),
+            json!({ "type": "slider", "id": "s", "label": "S", "value": 5, "min": 0, "max": 10, "step": 0 }),
+            json!({ "type": "slider", "id": "s", "label": "S", "value": 11, "min": 0, "max": 10, "step": 1 }),
+            json!({ "type": "slider", "id": "s", "label": "S", "value": 5, "min": 0, "max": 10, "step": -1 }),
+            json!({ "type": "slider", "id": "s", "label": "S", "value": 5, "min": 0, "max": 10 }),
+            json!({ "type": "slider", "id": "s", "label": "S", "value": 5, "min": 0, "max": 10, "step": 1, "unit": "" }),
+            json!({ "type": "slider", "id": "s", "label": "S", "value": 5, "min": 0, "max": 10, "step": 1, "unit": "u".repeat(MAX_PAGE_UNIT_CHARS + 1) }),
+        ] {
+            assert!(parse_page_tree(&json!({ "type": "page", "children": [bad_slider] })).is_err());
+        }
     }
 
     #[test]
@@ -610,6 +834,16 @@ mod tests {
             Some("c")
         );
         assert_eq!(choice_neighbor(&[], "a", true), None);
+        // Numeric slider stepping clamps and rounds float noise.
+        assert_eq!(step_page_number(90.0, 20.0, 100.0, 5.0, true), 95.0);
+        assert_eq!(step_page_number(100.0, 20.0, 100.0, 5.0, true), 100.0);
+        assert_eq!(step_page_number(20.0, 20.0, 100.0, 5.0, false), 20.0);
+        assert_eq!(step_page_number(0.1, 0.0, 1.0, 0.05, true), 0.15);
+        assert_eq!(step_page_number(1.0, 0.0, 1.0, 0.3, true), 1.0);
+        assert_eq!(format_page_number(100.0), "100");
+        assert_eq!(format_page_number(0.5), "0.5");
+        assert_eq!(format_page_number(0.15000000000000002), "0.15");
+        assert_eq!(format_page_number(-0.0), "0");
     }
 
     #[test]

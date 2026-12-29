@@ -1168,10 +1168,20 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     throwing/timed-out script shows an error banner instead of crashing.
     Declarative nodes: `heading`, `text` (`muted`), `row`, `column`, `button`
     (`primary`), `choice` (`value` + 1–32 string/`{value,label}` options, ◀/▶
-    wrapping through `choice_neighbor`) and `toggle`; limits are 200 nodes,
-    depth 8, 24 children per row/column, 120/400/80/80 char text limits and
-    `[a-z0-9_-]{1,64}` control ids, with unknown types/oversized trees rejected
-    by `parse_page_tree`. With `looks`, the host validates `theme-preview`
+    wrapping through `choice_neighbor`), `toggle`, `input` (`value`, optional
+    `placeholder` 1–80 chars, `color` swatch flag, `maxLength` 1–200) and
+    `slider` (finite numeric `value` in `min..max`, `step > 0`, optional `unit`
+    1–12 chars; ◀/▶ step through `step_page_number` with float-noise rounding,
+    buttons disabled at the bounds, display via `format_page_number`). `input`
+    controls show a clickable value row (plus a swatch parsed from the color
+    value when `color: true`); clicking opens one shared inline editor
+    (`plugin_page_input`, focused automatically) with `적용`/`취소`, where
+    Enter or `적용` sends the trimmed string truncated to `maxLength` as a
+    `change` event and `취소` discards it; sliders send numeric `change` events.
+    Limits are 200 nodes, depth 8, 24 children per row/column, 32 options,
+    120/400/80/80/200/80/12 char text bounds and `[A-Za-z0-9_-]{1,64}` control
+    ids, with unknown types/oversized or out-of-range nodes rejected by
+    `parse_page_tree`. With `looks`, the host validates `theme-preview`
     themes with `palette::validate_theme_file` for a kebab id, resolves fonts,
     applies the palette live as `plugin_theme_preview` (taking precedence in
     `palette()` and applied to gpui-kit), and `theme-save` writes canonical
@@ -1190,12 +1200,23 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     page; the Plugin Market card showed `TOOL`, `요청 권한: looks — 테마
     미리보기와 저장`, `페이지 1개`, `사용 중` (`1 / 5 사용 중`); a later Try on
     of Violet previewed purple and clicking Player restored the saved amber
-    theme, proving previews are discarded on leave. Unit tests cover page tree
-    parsing/limits, choice wrapping, worker init/event round-trip and failed
+    theme, proving previews are discarded on leave. A second fixture pass with
+    `input` + `slider` nodes (also camelCase control id `accentHex`): the page
+    showed the `강조 색 HEX (#rrggbb)` row with a `#b388ff` swatch/value and the
+    `패널 불투명도 (%)` slider at `90 %`; clicking the input opened the inline
+    editor pre-filled with `#b388ff` + `적용`/`취소`, replacing it with
+    `#ff3366` and pressing Enter sent `change` and re-rendered the swatch/value
+    as `#ff3366` (`hex=#ff3366` in the status text); two ▶ clicks stepped the
+    slider `90 % → 95 % → 100 %`, disabled ▶ at the max and updated
+    `opacity=100`; `Try on` previewed the pink `#ff3366` accent live across the
+    window with notice `Try on: Studio violet 100 · #ff3366` and
+    `미리보기 요청 1회`. Unit tests cover page tree
+    parsing/limits (including input/slider validation), choice wrapping,
+    slider stepping/formatting, worker init/event round-trip and failed
     scripts. Limits: host calls are synchronous (a bad script can block the UI
     up to the 1200 ms timeout), page scripts have no timers/fetch/file APIs or
-    persistent storage yet, and one `looks` capability covers both preview and
-    save
+    persistent storage yet, input controls edit one field at a time (no blur
+    commit), and one `looks` capability covers both preview and save
   - **Skin Maker**: the sidebar `Skin Maker` row opens a full-window editor
     (library sidebar hidden) that starts from the active skin (built-in /
     Modern skins open as an editable copy, user skins open in place so saving
