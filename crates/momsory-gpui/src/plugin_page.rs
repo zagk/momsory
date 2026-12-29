@@ -2158,6 +2158,112 @@ onmessage = function (event) {
     }
 
     #[test]
+    fn theme_studio_font_stacks_accept_korean_family_names() {
+        fn ui_tree(messages: &[Value]) -> PageTree {
+            let ui = messages
+                .iter()
+                .rev()
+                .find(|message| message["type"] == "ui")
+                .expect("ui message");
+            parse_page_tree(&ui["tree"]).expect("korean font tree")
+        }
+        fn input_value(messages: &[Value], id: &str) -> String {
+            let tree = ui_tree(messages);
+            page_children(&tree.root)
+                .into_iter()
+                .find_map(|node| match node {
+                    PageNode::Input {
+                        id: input_id,
+                        value,
+                        ..
+                    } if input_id == id => Some(value.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing input {id}"))
+        }
+        fn texts(messages: &[Value]) -> Vec<String> {
+            let tree = ui_tree(messages);
+            page_children(&tree.root)
+                .into_iter()
+                .filter_map(|node| match node {
+                    PageNode::Text { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        }
+        fn preview_of(messages: &[Value]) -> Option<Value> {
+            messages
+                .iter()
+                .find(|message| message["type"] == "theme-preview")
+                .map(|message| message["theme"].clone())
+        }
+        let source = include_str!("../../../plugins/theme-studio/main.js");
+        let theme = json!({
+            "momsory": "theme", "version": 1, "name": "Korean Fonts", "author": "momsory", "mode": "dark",
+            "fonts": { "ui": ["맑은 고딕", "Segoe UI"], "mono": ["나눔고딕", "Consolas"] },
+            "colors": { "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" }
+        });
+        let mut worker = PageWorker::spawn(source).expect("spawn korean font worker");
+        let messages = worker
+            .request(&json!({ "type": "init", "theme": theme, "storage": {} }))
+            .expect("korean font init");
+        assert_eq!(input_value(&messages, "uiFont"), "맑은 고딕, Segoe UI");
+        assert_eq!(input_value(&messages, "monoFont"), "나눔고딕, Consolas");
+        assert!(
+            !texts(&messages).iter().any(|text| text.starts_with("⚠ ")),
+            "{:?}",
+            texts(&messages)
+        );
+        // Try on sends the Korean stacks through as arrays (the host's
+        // palette.rs accepts Unicode alphanumeric family names).
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "try-on", "action": "click" }))
+            .expect("korean try-on");
+        let preview = preview_of(&messages).expect("korean preview");
+        assert_eq!(preview["fonts"]["ui"], json!(["맑은 고딕", "Segoe UI"]));
+        assert_eq!(preview["fonts"]["mono"], json!(["나눔고딕", "Consolas"]));
+
+        // Editing stacks with Korean / accented family names keeps working.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "uiFont", "action": "change", "value": "맑은 고딕, Segoe UI, 바탕"
+            }))
+            .expect("korean ui stack");
+        let preview = preview_of(&messages).expect("korean ui preview");
+        assert_eq!(
+            preview["fonts"]["ui"],
+            json!(["맑은 고딕", "Segoe UI", "바탕"])
+        );
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "monoFont", "action": "change", "value": "Consolas, Ébrima"
+            }))
+            .expect("accented mono stack");
+        let preview = preview_of(&messages).expect("accented mono preview");
+        assert_eq!(preview["fonts"]["mono"], json!(["Consolas", "Ébrima"]));
+        assert!(
+            !texts(&messages).iter().any(|text| text.starts_with("⚠ ")),
+            "{:?}",
+            texts(&messages)
+        );
+
+        // Emoji/symbols are still rejected (not alphanumeric in the host
+        // either) and block the preview with the inline stack error.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "monoFont", "action": "change", "value": "Consolas 😀"
+            }))
+            .expect("emoji mono stack");
+        assert!(preview_of(&messages).is_none());
+        assert!(
+            texts(&messages).iter().any(|text| text.starts_with("⚠ ")
+                && text.contains("고정폭 글꼴 스택이 올바르지 않습니다")),
+            "{:?}",
+            texts(&messages)
+        );
+    }
+
+    #[test]
     fn theme_studio_copy_json_copies_current_draft_without_changing_history() {
         fn page_texts(messages: &[Value]) -> Vec<String> {
             let ui = messages

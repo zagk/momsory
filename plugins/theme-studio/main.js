@@ -638,10 +638,32 @@ function invalidColorKeys() {
   return bad;
 }
 
+// Mirrors palette.rs validate_font_family (Rust char::is_alphanumeric): ASCII
+// plus cased Unicode letters and common caseless scripts (Hangul, Kana, CJK),
+// so Korean font names like "맑은 고딕" are accepted.
+function isFontLetter(ch) {
+  if (/[A-Za-z0-9]/.test(ch)) return true;
+  if (ch.toUpperCase() !== ch.toLowerCase()) return true;
+  var code = ch.charCodeAt(0);
+  return (code >= 0xAC00 && code <= 0xD7A3) ||
+    (code >= 0x1100 && code <= 0x11FF) ||
+    (code >= 0x3130 && code <= 0x318F) ||
+    (code >= 0x3040 && code <= 0x30FF) ||
+    (code >= 0x3400 && code <= 0x4DBF) ||
+    (code >= 0x4E00 && code <= 0x9FFF);
+}
+
 function validFont(value) {
   if (!value) return true;
-  return value.length <= 48 && /^[A-Za-z0-9 _.\-]+$/.test(value) &&
-    !/^[.\-]/.test(value) && !/[.\-]$/.test(value);
+  if (value.length > 48) return false;
+  if (/^[.\-]/.test(value) || /[.\-]$/.test(value)) return false;
+  for (var i = 0; i < value.length; i++) {
+    var ch = value.charAt(i);
+    if (!isFontLetter(ch) && ch !== " " && ch !== "-" && ch !== "_" && ch !== ".") {
+      return false;
+    }
+  }
+  return true;
 }
 
 function errorText() {

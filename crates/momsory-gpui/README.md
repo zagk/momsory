@@ -1466,7 +1466,12 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     the inline error, reopening a fresh page with the array-font preview
     theme, and the `기본 글꼴 (비움)` preset clearing both stacks; a GUI launch
     smoke (no captures) opened Theme Studio on the built binary with the
-    process alive and no stderr errors.
+    process alive and no stderr errors. Unit test
+    `theme_studio_font_stacks_accept_korean_family_names` covers Korean /
+    Unicode family names (`맑은 고딕, Segoe UI`, `나눔고딕, Consolas` from
+    `init.theme`, editing to `맑은 고딕, Segoe UI, 바탕`, `Consolas, Ébrima`)
+    previewing as arrays with no inline error, while an emoji (`Consolas 😀`)
+    is still rejected with the 고정폭 stack error and no preview.
     Unit tests `plugin_copy_message_validates_text_bounds` (missing/non-string
     or empty `text`, exact 64 KiB accepted, 64 KiB + 1 byte and multi-byte
     UTF-8 overflow rejected) and
@@ -1630,7 +1635,9 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `설명 배율 (caption)` over 0.8–1.3 × in 0.05 steps, and UI / monospace
     font fields that accept one family or a comma-separated fallback stack
     (normalized to `A, B`, duplicates dropped, up to 4 families of 1–48 chars
-    from `A-Za-z0-9 _.-`; exported as a string for one family and a JSON array
+    made of Unicode letters/digits — ASCII, cased Unicode letters, Hangul,
+    Kana and CJK, mirroring `char::is_alphanumeric` in `palette.rs` — plus
+    space, `-`, `_`, `.`; exported as a string for one family and a JSON array
     for 2–4 like theme JSON `fonts.ui`/`fonts.mono`, with the hint `글꼴은
     쉼표로 구분해 최대 4개까지 대체 글꼴 스택으로 지정할 수 있습니다 …` under
     the fields); invalid stacks (5+ families, bad characters) or missing
