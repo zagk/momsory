@@ -45,11 +45,20 @@
 //!         { "file": "themes/aurora/Inter-Regular.ttf", "sha256": "<optional 64-char hex>" }
 //!       ]
 //!     }
-//!   ]
+//!   ],
+//!   "revoked": ["withdrawn-theme-id"]
 //! }
 //! ```
+//!
+//! `revoked` (optional, ≤ 256 kebab ids, no duplicates/built-in ids) lists
+//! themes withdrawn by the gallery. The UI hides their remote cards and warns
+//! when a revoked theme is still installed locally; installed copies are never
+//! deleted automatically. Successful installs are recorded in
+//! `<config>/theme-gallery/installed.json` (`{ "<id>": { version, sha256 } }`)
+//! so the gallery can offer `업데이트` when the index publishes a newer version
+//! or a changed file hash.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -83,6 +92,10 @@ pub struct ThemeIndex {
     pub name: String,
     pub updated: String,
     pub themes: Vec<RemoteThemeEntry>,
+    /// Theme ids withdrawn from the gallery by the index maintainer. Installed
+    /// copies stay on disk (and remain applyable) but the gallery warns about
+    /// them and hides their remote cards.
+    pub revoked: Vec<String>,
 }
 
 impl Default for ThemeIndex {
@@ -92,9 +105,13 @@ impl Default for ThemeIndex {
             name: String::new(),
             updated: String::new(),
             themes: Vec::new(),
+            revoked: Vec::new(),
         }
     }
 }
+
+/// Maximum number of `revoked` theme ids accepted in one index.
+pub const MAX_REVOKED_THEMES: usize = 256;
 
 /// One theme listed in a remote index.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
@@ -149,6 +166,109 @@ pub struct IndexFetch {
     pub from_cache: bool,
     /// Fetch error that caused the cache fallback.
     pub warning: Option<String>,
+}
+
+/// Which remote themes were installed from the gallery, and at which version
+/// and SHA-256. Stored in `<config>/theme-gallery/installed.json`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct InstalledThemeMeta {
+    pub version: String,
+    pub sha256: String,
+}
+
+/// How a remote theme entry relates to the locally installed copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThemeInstallState {
+    NotInstalled,
+    /// Installed at the same version and (when known) the same file hash.
+    Installed,
+    /// Installed, but the index offers a newer version or a different hash at
+    /// the same version.
+    UpdateAvailable,
+}
+
+pub(crate) fn installed_meta_path(themes_dir: &Path) -> PathBuf {
+    cache_dir(themes_dir).join("installed.json")
+}
+
+/// Loads `<config>/theme-gallery/installed.json`; missing or corrupt files
+/// read as an empty map (install metadata is advisory only).
+pub fn load_installed(themes_dir: &Path) -> BTreeMap<String, InstalledThemeMeta> {
+    let Ok(bytes) = fs::read(installed_meta_path(themes_dir)) else {
+        return BTreeMap::new();
+    };
+    if bytes.len() > 256 * 1024 {
+        return BTreeMap::new();
+    }
+    serde_json::from_slice(&bytes).unwrap_or_default()
+}
+
+/// Writes the installed-theme metadata map atomically (temp file + rename in
+/// the same cache folder).
+pub fn save_installed(
+    themes_dir: &Path,
+    map: &BTreeMap<String, InstalledThemeMeta>,
+) -> Result<(), String> {
+    let dir = cache_dir(themes_dir);
+    fs::create_dir_all(&dir)
+        .map_err(|error| format!("설치 기록 폴더를 만들지 못했습니다: {error}"))?;
+    let bytes = serde_json::to_vec_pretty(map)
+        .map_err(|error| format!("설치 기록 직렬화 실패: {error}"))?;
+    let path = installed_meta_path(themes_dir);
+    let temp = dir.join(format!(".installed-{}.tmp", std::process::id()));
+    fs::write(&temp, bytes).map_err(|error| format!("설치 기록 쓰기 실패: {error}"))?;
+    fs::rename(&temp, &path).map_err(|error| {
+        let _ = fs::remove_file(&temp);
+        format!("설치 기록 저장 실패: {error}")
+    })
+}
+
+/// Records a successful install of `id` at `version` with `sha256`, returning
+/// the reloaded metadata map.
+pub fn record_installed(
+    themes_dir: &Path,
+    id: &str,
+    version: &str,
+    sha256: &str,
+) -> Result<BTreeMap<String, InstalledThemeMeta>, String> {
+    let mut map = load_installed(themes_dir);
+    map.insert(
+        id.to_string(),
+        InstalledThemeMeta {
+            version: version.trim().to_string(),
+            sha256: sha256.trim().to_ascii_lowercase(),
+        },
+    );
+    save_installed(themes_dir, &map)?;
+    Ok(map)
+}
+
+/// Decides what the gallery should offer for `entry` given its local install
+/// metadata (`None` = not installed locally; callers pass `None` when the
+/// local theme file no longer exists).
+pub fn theme_install_state(
+    entry: &RemoteThemeEntry,
+    installed: Option<&InstalledThemeMeta>,
+) -> ThemeInstallState {
+    let Some(meta) = installed else {
+        return ThemeInstallState::NotInstalled;
+    };
+    let version_order = if entry.version.is_empty() || meta.version.is_empty() {
+        std::cmp::Ordering::Equal
+    } else {
+        crate::updater::compare_versions(&entry.version, &meta.version)
+    };
+    let hash_changed = !entry.sha256.is_empty()
+        && !meta.sha256.is_empty()
+        && !entry.sha256.eq_ignore_ascii_case(&meta.sha256);
+    if version_order == std::cmp::Ordering::Greater
+        || (version_order == std::cmp::Ordering::Equal && hash_changed)
+    {
+        ThemeInstallState::UpdateAvailable
+    } else {
+        ThemeInstallState::Installed
+    }
 }
 
 /// Result of a successful theme install.
@@ -292,6 +412,31 @@ pub fn parse_index(raw: &str) -> Result<ThemeIndex, String> {
         entries.push(entry);
     }
     index.themes = entries;
+    if index.revoked.len() > MAX_REVOKED_THEMES {
+        return Err(format!(
+            "원격 인덱스의 revoked 항목이 너무 많습니다 ({}개 > 최대 {MAX_REVOKED_THEMES}개)",
+            index.revoked.len()
+        ));
+    }
+    let mut revoked = Vec::new();
+    let mut revoked_seen = BTreeSet::new();
+    for raw in std::mem::take(&mut index.revoked) {
+        let id = raw.trim().to_ascii_lowercase();
+        if !valid_theme_id(&id) {
+            return Err(format!(
+                "원격 인덱스 revoked에 잘못된 테마 id가 있습니다: '{id}' (소문자·숫자·-, 2~64자)"
+            ));
+        }
+        if is_builtin_theme(&id) {
+            return Err(format!(
+                "원격 인덱스 revoked에 내장 테마 id가 있습니다: {id}"
+            ));
+        }
+        if revoked_seen.insert(id.clone()) {
+            revoked.push(id);
+        }
+    }
+    index.revoked = revoked;
     Ok(index)
 }
 
@@ -1070,9 +1215,11 @@ fn winhttp_get(
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_INDEX_BYTES, cache_dir, download_theme, fetch_index, install_theme_bytes,
-        install_theme_bytes_with_fonts, load_cached_index, parse_index, resolve_index_url,
-        resolve_theme_url, save_cached_index, sha256_hex, valid_theme_id,
+        InstalledThemeMeta, MAX_INDEX_BYTES, MAX_REVOKED_THEMES, RemoteThemeEntry,
+        ThemeInstallState, cache_dir, download_theme, fetch_index, install_theme_bytes,
+        install_theme_bytes_with_fonts, installed_meta_path, load_cached_index, load_installed,
+        parse_index, record_installed, resolve_index_url, resolve_theme_url, save_cached_index,
+        sha256_hex, theme_install_state, valid_theme_id,
     };
     use crate::palette::{is_builtin_theme, load_themes};
     use std::fs;
@@ -1850,5 +1997,125 @@ mod tests {
             "cancelled download installs nothing"
         );
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn index_revoked_ids_validate_and_dedupe() {
+        let parsed = parse_index(
+            r#"{
+                "version": 1,
+                "themes": [{ "id": "aurora-dusk", "name": "Aurora Dusk", "file": "aurora-dusk.json" }],
+                "revoked": [" Withdrawn-Theme ", "withdrawn-theme", "old-theme"]
+            }"#,
+        )
+        .expect("revoked index");
+        assert_eq!(parsed.revoked, ["withdrawn-theme", "old-theme"]);
+        assert_eq!(parsed.themes.len(), 1);
+        // Missing `revoked` stays empty (older indexes remain valid).
+        let plain = parse_index(r#"{"themes":[]}"#).expect("plain index");
+        assert!(plain.revoked.is_empty());
+        for (bad, needle) in [
+            (r#"{"revoked":["Bad_ID"]}"#, "id"),
+            (r#"{"revoked":["midnight-studio"]}"#, "내장"),
+            (r#"{"revoked":"aurora-dusk"}"#, "JSON"),
+        ] {
+            let error = parse_index(bad).expect_err(bad);
+            assert!(error.contains(needle), "{bad}: {error}");
+        }
+        let too_many: Vec<String> = (0..=MAX_REVOKED_THEMES)
+            .map(|index| format!("\"theme-{index:03}\""))
+            .collect();
+        let error = parse_index(&format!(r#"{{"revoked":[{}]}}"#, too_many.join(",")))
+            .expect_err("too many revoked");
+        assert!(error.contains("revoked"), "{error}");
+        assert!(error.contains("너무 많습니다"), "{error}");
+    }
+
+    #[test]
+    fn installed_meta_roundtrip_and_update_state() {
+        let root = std::env::temp_dir().join(format!(
+            "momsory-theme-installed-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let themes_dir = root.join("themes");
+        assert!(load_installed(&themes_dir).is_empty());
+
+        let sha_v1 = "a".repeat(64);
+        let map =
+            record_installed(&themes_dir, "aurora-dusk", "1.0.0", &sha_v1).expect("record install");
+        assert_eq!(map["aurora-dusk"].version, "1.0.0");
+        assert_eq!(map["aurora-dusk"].sha256, sha_v1);
+        assert!(installed_meta_path(&themes_dir).is_file());
+        // A second record merges into the same map and persists both.
+        let sha_v2 = "b".repeat(64);
+        let map = record_installed(&themes_dir, "night-owl", " 2.0.0 ", &sha_v2.to_uppercase())
+            .expect("record second");
+        assert_eq!(map.len(), 2);
+        assert_eq!(map["night-owl"].version, "2.0.0");
+        assert_eq!(map["night-owl"].sha256, sha_v2);
+        let loaded = load_installed(&themes_dir);
+        assert_eq!(loaded, map);
+
+        // Corrupt metadata is ignored (advisory only).
+        fs::write(installed_meta_path(&themes_dir), b"{ not json").unwrap();
+        assert!(load_installed(&themes_dir).is_empty());
+
+        let entry = RemoteThemeEntry {
+            id: "aurora-dusk".to_string(),
+            version: "1.2.0".to_string(),
+            sha256: sha_v2.clone(),
+            ..RemoteThemeEntry::default()
+        };
+        let installed = InstalledThemeMeta {
+            version: "1.0.0".to_string(),
+            sha256: sha_v1.clone(),
+        };
+        assert_eq!(
+            theme_install_state(&entry, None),
+            ThemeInstallState::NotInstalled
+        );
+        // Newer index version (numeric-aware 1.2.0 > 1.0.0) → update.
+        assert_eq!(
+            theme_install_state(&entry, Some(&installed)),
+            ThemeInstallState::UpdateAvailable
+        );
+        // Local version is newer than the index → no update offered.
+        let newer_local = InstalledThemeMeta {
+            version: "1.10.0".to_string(),
+            sha256: installed.sha256.clone(),
+        };
+        assert_eq!(
+            theme_install_state(&entry, Some(&newer_local)),
+            ThemeInstallState::Installed
+        );
+        // Same version, same hash → installed.
+        let same = InstalledThemeMeta {
+            version: "1.2.0".to_string(),
+            sha256: sha_v2.clone(),
+        };
+        assert_eq!(
+            theme_install_state(&entry, Some(&same)),
+            ThemeInstallState::Installed
+        );
+        // Same version, different file hash → update.
+        let changed_sha = InstalledThemeMeta {
+            version: "1.2.0".to_string(),
+            sha256: sha_v1.clone(),
+        };
+        assert_eq!(
+            theme_install_state(&entry, Some(&changed_sha)),
+            ThemeInstallState::UpdateAvailable
+        );
+        // Index without a hash cannot detect same-version changes.
+        let no_hash = RemoteThemeEntry {
+            sha256: String::new(),
+            ..entry.clone()
+        };
+        assert_eq!(
+            theme_install_state(&no_hash, Some(&same)),
+            ThemeInstallState::Installed
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 }

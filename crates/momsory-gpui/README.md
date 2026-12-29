@@ -2345,7 +2345,37 @@ Minimal user theme (`<config dir>/themes/sunrise-clay.json` — works as-is):
   it off / delete then work like any user theme). Index schema:
   `{"version":1,"name","updated","themes":[{"id","name","author","about"
   (or `description`),"tags","mode","version","file","sha256","preview":
-  {"bg","panel","text","accent","accentAlt"}}]}` (`preview` optional).
+  {"bg","panel","text","accent","accentAlt"}}],"revoked":["theme-id"]}`
+  (`preview` and `revoked` optional). **Update / revocation flow**: successful
+  installs are recorded in `<config>/theme-gallery/installed.json`
+  (`{ "<id>": { "version", "sha256" } }`, merged per id; missing or corrupt
+  files read as `{}` — metadata is advisory). Each remote card compares the
+  index entry with that record using numeric-aware version comparison, and a
+  changed hash at the same version also counts as an update: instead of
+  `설치됨` / `다시 받기` it then shows an `업데이트 가능` badge and an
+  `업데이트` primary button, and reinstalling updates the record. `revoked`
+  (≤ 256 kebab ids, deduplicated, no built-in ids) hides those entries from
+  the remote cards and the active count; if a revoked theme is still installed
+  locally, the section keeps the local copy but shows `⚠ 철회된 테마: <id> —
+  로컬 사본이 남아 있습니다. 테마 카드에서 삭제하는 것을 권장합니다.`.
+  GUI-verified end-to-end with a local Node HTTP server at
+  `http://127.0.0.1:8765/index.json`: v1.0.0 index → `원격 새로고침` showed
+  `Flow Fixture Gallery · 1개 테마` and the `Aurora Dusk` card (#39d353
+  preview) → `받기` wrote `themes/aurora-dusk.json` v1 and
+  `installed.json` `{ "aurora-dusk": { "version": "1.0.0", "sha256":
+  "a7214cce…" } }`, showed the `설치됨` badge, `다시 받기` button and the
+  `Try on 중: Aurora Dusk` strip; switching the server to v2.0.0 (#58a6ff,
+  new sha256) and refreshing showed the `업데이트 가능` badge, `v2.0.0`,
+  blue preview and `업데이트` button → clicking it wrote the v2 theme
+  (#58a6ff) and `installed.json` version `2.0.0`, sha `4db2181d…`, badge back
+  to `설치됨`; serving `"revoked": ["aurora-dusk"]` and refreshing hid the
+  remote card (0개), kept the local theme file and metadata untouched, and
+  showed `⚠ 철회된 테마: aurora-dusk — 로컬 사본이 남아 있습니다. 테마
+  카드에서 삭제하는 것을 권장합니다.`. Unit tests cover `revoked`
+  normalization/dedupe/limits/invalid ids, installed metadata round-trip and
+  corrupt-file fallback, and update-state comparison (newer index version,
+  newer local version, same version+hash, same version+changed hash, missing
+  hash).
   Verified end-to-end against a local Node HTTP server with artificial
   latency (loading/installing states, preview cards, install, hash failure,
   restart with cached offline index). **Search / filter / paging** was

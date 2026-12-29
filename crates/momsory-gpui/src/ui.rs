@@ -319,6 +319,11 @@ const REMOTE_PAGE_SIZE: usize = 9;
 struct RemoteGalleryState {
     index_url: String,
     entries: Vec<RemoteThemeEntry>,
+    /// Theme ids withdrawn by the loaded index (`revoked`).
+    revoked: Vec<String>,
+    /// Local install metadata (`theme-gallery/installed.json`) for update
+    /// detection; only entries whose local theme still exists are used.
+    installed: BTreeMap<String, remote_themes::InstalledThemeMeta>,
     /// Search text: every whitespace-separated term must appear (case
     /// insensitive) in the entry's id, name, author, tags or about.
     query: String,
@@ -933,6 +938,8 @@ impl MomsoryApp {
             let mut gallery = RemoteGalleryState {
                 index_url: index_url.clone(),
                 entries: Vec::new(),
+                revoked: Vec::new(),
+                installed: remote_themes::load_installed(&themes_dir),
                 query: String::new(),
                 mode: None,
                 sort: RemoteSort::Default,
@@ -950,6 +957,7 @@ impl MomsoryApp {
             {
                 let count = index.themes.len();
                 gallery.entries = index.themes;
+                gallery.revoked = index.revoked;
                 gallery.loaded = true;
                 gallery.from_cache = true;
                 gallery.status = Some(format!("오프라인 캐시 · {count}개 테마"));
@@ -3704,10 +3712,13 @@ impl MomsoryApp {
                 let ThemeIndex {
                     name,
                     themes: entries,
+                    revoked,
                     ..
                 } = index;
                 let count = entries.len();
                 self.remote_gallery.entries = entries;
+                self.remote_gallery.revoked = revoked;
+                self.remote_gallery.installed = remote_themes::load_installed(&self.themes_dir);
                 self.remote_gallery.loaded = true;
                 self.remote_gallery.from_cache = from_cache;
                 self.remote_gallery.error = None;
@@ -3795,6 +3806,24 @@ impl MomsoryApp {
             Ok(installed) => {
                 self.remote_gallery.error = None;
                 self.theme_mix_preview = None;
+                let version = self
+                    .remote_gallery
+                    .entries
+                    .iter()
+                    .find(|entry| entry.id == installed.id)
+                    .map(|entry| entry.version.clone())
+                    .unwrap_or_default();
+                match remote_themes::record_installed(
+                    &self.themes_dir,
+                    &installed.id,
+                    &version,
+                    &installed.sha256,
+                ) {
+                    Ok(map) => self.remote_gallery.installed = map,
+                    Err(error) => {
+                        self.remote_gallery.error = Some(format!("설치 기록 저장 실패: {error}"));
+                    }
+                }
                 self.reload_themes_keeping(Some(&installed.id), cx);
                 if let Some(index) = self.themes.iter().position(|item| item.id == installed.id) {
                     self.theme_idx = index;
@@ -19514,12 +19543,24 @@ impl MomsoryApp {
     fn remote_themes_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = *self.palette();
         let gallery = &self.remote_gallery;
-        let total = gallery.entries.len();
-        let filtered = sort_remote_themes(
+        let total = gallery
+            .entries
+            .iter()
+            .filter(|entry| !gallery.revoked.contains(&entry.id))
+            .count();
+        let filtered: Vec<usize> = sort_remote_themes(
             &gallery.entries,
             filter_remote_themes(&gallery.entries, &gallery.query, gallery.mode),
             gallery.sort,
-        );
+        )
+        .into_iter()
+        .filter(|&index| {
+            gallery
+                .entries
+                .get(index)
+                .is_some_and(|entry| !gallery.revoked.contains(&entry.id))
+        })
+        .collect();
         let shown = gallery.visible.min(filtered.len());
         let remaining = filtered.len().saturating_sub(shown);
         let filtering = !gallery.query.trim().is_empty() || gallery.mode.is_some();
@@ -19529,13 +19570,24 @@ impl MomsoryApp {
             .filter(|theme| !is_builtin_theme(theme.id))
             .map(|theme| theme.id.to_string())
             .collect();
+        let revoked_installed: Vec<String> = gallery
+            .revoked
+            .iter()
+            .filter(|id| installed_ids.iter().any(|installed| installed == *id))
+            .cloned()
+            .collect();
         let cards: Vec<AnyElement> = filtered
             .iter()
             .take(gallery.visible)
             .map(|&index| {
                 let entry = &gallery.entries[index];
-                let installed = installed_ids.iter().any(|id| id == &entry.id);
-                self.remote_theme_card(index, entry, installed, cx)
+                let installed_meta = if installed_ids.iter().any(|id| id == &entry.id) {
+                    gallery.installed.get(&entry.id)
+                } else {
+                    None
+                };
+                let state = remote_themes::theme_install_state(entry, installed_meta);
+                self.remote_theme_card(index, entry, state, cx)
             })
             .collect();
         let body: AnyElement = if !cards.is_empty() {
@@ -19793,6 +19845,17 @@ impl MomsoryApp {
                     }),
             )
             .child(status_line)
+            .when(!revoked_installed.is_empty(), |el| {
+                el.child(
+                    div()
+                        .text_size(px(p.font_size(10.5)))
+                        .text_color(c(p.accent_alt))
+                        .child(format!(
+                            "⚠ 철회된 테마: {} — 로컬 사본이 남아 있습니다. 테마 카드에서 삭제하는 것을 권장합니다.",
+                            revoked_installed.join(", ")
+                        )),
+                )
+            })
             .child(filter_row)
             .child(body)
             .into_any_element()
@@ -19802,10 +19865,16 @@ impl MomsoryApp {
         &self,
         index: usize,
         entry: &RemoteThemeEntry,
-        installed: bool,
+        state: remote_themes::ThemeInstallState,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = *self.palette();
+        let installed = matches!(
+            state,
+            remote_themes::ThemeInstallState::Installed
+                | remote_themes::ThemeInstallState::UpdateAvailable
+        );
+        let update = state == remote_themes::ThemeInstallState::UpdateAvailable;
         let id_click = entry.id.clone();
         let installing = self.remote_gallery.installing.as_deref() == Some(entry.id.as_str());
         let preview = entry
@@ -19872,11 +19941,11 @@ impl MomsoryApp {
                                 .px(px(p.space(6.)))
                                 .py(px(p.space(1.)))
                                 .rounded(px(p.corner_radius(999.)))
-                                .bg(c(p.accent))
+                                .bg(if update { c(p.accent_alt) } else { c(p.accent) })
                                 .text_size(px(p.font_size(8.5)))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(c(p.bg))
-                                .child("설치됨"),
+                                .child(if update { "업데이트 가능" } else { "설치됨" }),
                         )
                     }),
             )
@@ -19927,16 +19996,20 @@ impl MomsoryApp {
                                 )))
                                 .compact()
                                 .loading(installing)
-                                .when(installed, |button| button.secondary())
-                                .when(!installed, |button| button.primary())
+                                .when(installed && !update, |button| button.secondary())
+                                .when(!installed || update, |button| button.primary())
                                 .label(if installing {
                                     "받는 중…"
+                                } else if update {
+                                    "업데이트"
                                 } else if installed {
                                     "다시 받기"
                                 } else {
                                     "받기"
                                 })
-                                .tooltip(if installed {
+                                .tooltip(if update {
+                                    "새 버전을 받아 덮어쓰고 Try on 합니다"
+                                } else if installed {
                                     "테마 파일을 다시 받아 덮어쓰고 Try on 합니다"
                                 } else {
                                     "테마 파일을 받아 검증한 뒤 사용자 테마로 설치하고 Try on 합니다"
