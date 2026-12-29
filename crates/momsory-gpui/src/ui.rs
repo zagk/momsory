@@ -19,9 +19,10 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::Value;
 
 use app_core::{
-    AppCore, AppearanceScope, AppearanceSettings, LAYOUT_VERSION, LayoutConfig, LayoutDirection,
-    LayoutNode, LayoutSize, LibraryView, PanelId, PlaybackStatus, PlayerState, PlaylistView,
-    PluginInfo, RepeatMode, ReplayGainMode, SortKey, Track, read_cover_thumb_bytes,
+    AppCore, AppearanceScope, AppearanceSettings, DEFAULT_TITLE_COLOR, DEFAULT_TRACK_COLOR,
+    LAYOUT_VERSION, LayoutConfig, LayoutDirection, LayoutNode, LayoutSize, LibraryView, PanelId,
+    PlaybackStatus, PlayerState, PlaylistView, PluginInfo, RepeatMode, ReplayGainMode, SortKey,
+    Track, read_cover_thumb_bytes,
 };
 use gpui_kit::assets::{AllAssets, IconName};
 use gpui_kit::component::button::*;
@@ -14305,7 +14306,7 @@ impl MomsoryApp {
             .appearance
             .for_scope(AppearanceScope::Library)
             .clone();
-        let track_color = parse_css_color(&look.track_color).unwrap_or(c(p.text));
+        let track_color = appearance_track_color(&p, &look.track_color);
         let track_size = look.track_size;
         let path = track.path.clone();
         let drag_path = track.path.clone();
@@ -14621,7 +14622,7 @@ impl MomsoryApp {
             .appearance
             .for_scope(AppearanceScope::Library)
             .clone();
-        let title_color = parse_css_color(&look.title_color).unwrap_or(c(p.text));
+        let title_color = appearance_title_color(&p, &look.title_color);
         let title_size = look.title_size;
         let drop_bg = c(p.accent).opacity(0.16);
         let mut rows: Vec<AnyElement> = Vec::new();
@@ -14754,7 +14755,7 @@ impl MomsoryApp {
             .appearance
             .for_scope(AppearanceScope::Library)
             .clone();
-        let title_color = parse_css_color(&look.title_color).unwrap_or(c(p.text));
+        let title_color = appearance_title_color(&p, &look.title_color);
         let title_size = look.title_size;
         let sub_size = (look.track_size - 3.0).max(8.0);
         let tile = (124.0 * (look.thumbnail_scale / 100.0).clamp(0.6, 1.6)).round();
@@ -14915,7 +14916,7 @@ impl MomsoryApp {
             .appearance
             .for_scope(AppearanceScope::Library)
             .clone();
-        let title_color = parse_css_color(&look.title_color).unwrap_or(c(p.text));
+        let title_color = appearance_title_color(&p, &look.title_color);
         let title_size = look.title_size;
         let sub_size = (look.track_size - 2.0).max(8.0);
         let tile = (124.0 * (look.thumbnail_scale / 100.0).clamp(0.6, 1.6)).round();
@@ -15110,8 +15111,8 @@ impl MomsoryApp {
             .appearance
             .for_scope(AppearanceScope::Library)
             .clone();
-        let title_color = parse_css_color(&look.title_color).unwrap_or(c(p.text));
-        let track_color = parse_css_color(&look.track_color).unwrap_or(c(p.text));
+        let title_color = appearance_title_color(&p, &look.title_color);
+        let track_color = appearance_track_color(&p, &look.track_color);
         let title_size = look.title_size;
         let track_size = look.track_size;
         let card_height = (70.0 * (look.thumbnail_scale / 100.0))
@@ -18117,7 +18118,7 @@ impl MomsoryApp {
             .appearance
             .for_scope(AppearanceScope::Playlist)
             .clone();
-        let title_color = parse_css_color(&look.title_color).unwrap_or(c(p.text));
+        let title_color = appearance_title_color(&p, &look.title_color);
         let title_size = look.title_size;
         let drop_bg = c(p.accent).opacity(0.16);
         let mut rows: Vec<AnyElement> = Vec::new();
@@ -18265,7 +18266,7 @@ impl MomsoryApp {
             .appearance
             .for_scope(AppearanceScope::Playlist)
             .clone();
-        let track_color = parse_css_color(&look.track_color).unwrap_or(c(p.text));
+        let track_color = appearance_track_color(&p, &look.track_color);
         let track_size = look.track_size;
         let drop_bg = c(p.accent).opacity(0.16);
         let title = track.title.clone();
@@ -18422,7 +18423,7 @@ impl MomsoryApp {
             .appearance
             .for_scope(AppearanceScope::Playlist)
             .clone();
-        let title_color = parse_css_color(&look.title_color).unwrap_or(c(p.text));
+        let title_color = appearance_title_color(&p, &look.title_color);
         let title_size = look.title_size;
         let drop_bg = c(p.accent).opacity(0.16);
         let cover = items.iter().find_map(|(_, track)| track.cover_path.clone());
@@ -18628,7 +18629,7 @@ impl MomsoryApp {
             .appearance
             .for_scope(AppearanceScope::Playlist)
             .clone();
-        let track_color = parse_css_color(&look.track_color).unwrap_or(c(p.text));
+        let track_color = appearance_track_color(&p, &look.track_color);
         let track_size = look.track_size;
         let drop_bg = c(p.accent).opacity(0.16);
         let title = track.title.clone();
@@ -18851,7 +18852,7 @@ impl MomsoryApp {
             .appearance
             .for_scope(AppearanceScope::Playlist)
             .clone();
-        let title_color = parse_css_color(&look.title_color).unwrap_or(c(p.text));
+        let title_color = appearance_title_color(&p, &look.title_color);
         let title_size = look.title_size;
         let track_size = look.track_size;
         let card_height = (70.0 * (look.thumbnail_scale / 100.0))
@@ -19041,7 +19042,7 @@ impl MomsoryApp {
             .appearance
             .for_scope(AppearanceScope::Playlist)
             .clone();
-        let track_color = parse_css_color(&look.track_color).unwrap_or(c(p.text));
+        let track_color = appearance_track_color(&p, &look.track_color);
         let track_size = look.track_size;
         let drop_bg = c(p.accent).opacity(0.16);
         let title = track.title.clone();
@@ -21069,6 +21070,32 @@ fn remote_theme_preview(preview: &RemoteThemePreview, p: &Palette) -> AnyElement
                 ),
         )
         .into_any_element()
+}
+
+/// Effective list-title ink for an Appearance scope: the configured color,
+/// except that the dark-theme default is replaced by the palette text when the
+/// active theme has a light panel (so light themes stay readable out of the
+/// box); any explicitly chosen color is kept verbatim.
+fn appearance_title_color(p: &Palette, configured: &str) -> Hsla {
+    if configured.trim().eq_ignore_ascii_case(DEFAULT_TITLE_COLOR)
+        && relative_luminance(p.panel) >= 0.45
+    {
+        c(p.text)
+    } else {
+        parse_css_color(configured).unwrap_or(c(p.text))
+    }
+}
+
+/// Effective list-track ink for an Appearance scope (same light-theme
+/// fallback as [`appearance_title_color`] for the dark default).
+fn appearance_track_color(p: &Palette, configured: &str) -> Hsla {
+    if configured.trim().eq_ignore_ascii_case(DEFAULT_TRACK_COLOR)
+        && relative_luminance(p.panel) >= 0.45
+    {
+        c(p.text)
+    } else {
+        parse_css_color(configured).unwrap_or(c(p.text))
+    }
 }
 
 /// Window/root backdrop for the theme: solid `bg`, or a 135° gradient from
@@ -24141,11 +24168,12 @@ mod tests {
     use super::{
         AppearanceScope, AppearanceSettings, EQ_PRESETS, GlobalShortcut, MarketView,
         PlaybackStatus, PluginPageInflight, TRACK_COLOR_PRESETS, absolute_rect_for,
-        appearance_color_key, appearance_target, clamp_menu_position, clamped_sidebar_width,
-        collect_element_ids, color_token_usage_count, contains_animator, cover_finder_menu_label,
-        create_default_element, custom_track_color_luminance, cycle_name, duplicate_element,
-        editor_parent_size, element_ancestor_ids, element_color_slot_value, element_color_slots,
-        element_type_name, eq_preset_for, explorer_select_arg, find_element, find_element_mut,
+        appearance_color_key, appearance_target, appearance_title_color, appearance_track_color,
+        clamp_menu_position, clamped_sidebar_width, collect_element_ids, color_token_usage_count,
+        contains_animator, cover_finder_menu_label, create_default_element,
+        custom_track_color_luminance, cycle_name, duplicate_element, editor_parent_size,
+        element_ancestor_ids, element_color_slot_value, element_color_slots, element_type_name,
+        eq_preset_for, explorer_select_arg, find_element, find_element_mut,
         flatten_editor_elements, format_appearance_size, format_control_tooltip, format_gain,
         format_param_value, global_shortcut_for, group_reorder_swaps, layout_for_preset,
         layout_library_on_right, layout_player_full_width, layout_preset_label, move_element_in_z,
@@ -26766,5 +26794,54 @@ mod tests {
         assert_eq!(pending_plugin_page_requests(&queue, Some(tick)), 1);
         assert_eq!(pending_plugin_page_requests(&queue, Some(event)), 2);
         assert_eq!(pending_plugin_page_requests(&queue, None), 1);
+    }
+
+    #[test]
+    fn appearance_defaults_adapt_to_light_themes_but_custom_colors_stay() {
+        let library = crate::palette::load_themes(None);
+        let dark = library
+            .themes
+            .iter()
+            .find(|theme| theme.id == "midnight-studio")
+            .expect("midnight-studio");
+        let light = library
+            .themes
+            .iter()
+            .find(|theme| theme.id == "odyssey-paper")
+            .expect("odyssey-paper");
+        assert!(crate::palette::relative_luminance(dark.panel) < 0.45);
+        assert!(crate::palette::relative_luminance(light.panel) >= 0.45);
+
+        // Dark themes keep the configured default appearance colors.
+        assert_eq!(
+            appearance_title_color(dark, app_core::DEFAULT_TITLE_COLOR),
+            parse_css_color(app_core::DEFAULT_TITLE_COLOR).expect("default title")
+        );
+        assert_eq!(
+            appearance_track_color(dark, app_core::DEFAULT_TRACK_COLOR),
+            parse_css_color(app_core::DEFAULT_TRACK_COLOR).expect("default track")
+        );
+        // Light themes swap the untouched dark defaults for palette text.
+        assert_eq!(
+            appearance_title_color(light, app_core::DEFAULT_TITLE_COLOR),
+            crate::palette::color(light.text)
+        );
+        assert_eq!(
+            appearance_track_color(light, app_core::DEFAULT_TRACK_COLOR),
+            crate::palette::color(light.text)
+        );
+        assert_eq!(
+            appearance_track_color(light, " #C6D2E0 "),
+            crate::palette::color(light.text),
+            "default match is trimmed and case-insensitive"
+        );
+        // Custom (non-default) colors stay verbatim on any theme.
+        let custom = parse_css_color("#123456").expect("custom");
+        assert_eq!(appearance_title_color(light, "#123456"), custom);
+        assert_eq!(appearance_track_color(light, "#123456"), custom);
+        assert_eq!(
+            appearance_track_color(light, "not-a-color"),
+            crate::palette::color(light.text)
+        );
     }
 }

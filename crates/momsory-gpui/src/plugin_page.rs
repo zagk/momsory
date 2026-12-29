@@ -1240,6 +1240,149 @@ onmessage = function (event) {
     }
 
     #[test]
+    fn theme_studio_presets_apply_palette_modes_and_keep_content() {
+        let mut worker = PageWorker::spawn(include_str!("../../../plugins/theme-studio/main.js"))
+            .expect("spawn theme studio worker");
+        let theme = json!({
+            "momsory": "theme",
+            "version": 1,
+            "name": "Preset Test",
+            "author": "momsory",
+            "about": "keep me",
+            "mode": "dark",
+            "fonts": { "ui": "Georgia", "mono": "Consolas" },
+            "style": {
+                "corners": "soft",
+                "stripes": true,
+                "textScale": 1.1,
+                "backdrop": "gradient"
+            },
+            "colors": {
+                "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44"
+            }
+        });
+        let messages = worker
+            .request(&json!({ "type": "init", "theme": theme, "storage": {} }))
+            .expect("init messages");
+        let ui = messages
+            .iter()
+            .find(|message| message["type"] == "ui")
+            .expect("ui message");
+        let tree = parse_page_tree(&ui["tree"]).expect("preset tree");
+        let PageNode::Column { children } = tree.root else {
+            panic!("root column");
+        };
+        let preset = children
+            .iter()
+            .find(|node| matches!(node, PageNode::Choice { id, .. } if id == "preset"))
+            .expect("preset choice");
+        let PageNode::Choice { value, options, .. } = preset else {
+            unreachable!()
+        };
+        assert_eq!(value, "nord");
+        assert_eq!(options.len(), 9);
+        assert_eq!(options[1].value, "dracula");
+        assert_eq!(options[8].value, "catppuccin-latte");
+
+        // Applying Dracula replaces all 14 colors and previews/persists the
+        // draft while keeping name, fonts, style and metadata untouched.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "preset", "action": "change", "value": "dracula"
+            }))
+            .expect("dracula preset");
+        let preview = messages
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("dracula preview");
+        let colors = preview["theme"]["colors"]
+            .as_object()
+            .expect("dracula colors");
+        assert_eq!(colors.len(), 14);
+        assert_eq!(colors["bg"], "#282a36");
+        assert_eq!(colors["panel"], "#343746");
+        assert_eq!(colors["text"], "#f8f8f2");
+        assert_eq!(colors["accent"], "#bd93f9");
+        assert_eq!(colors["accentAlt"], "#ff79c6");
+        assert_ne!(colors["panelAlt"], colors["panel"]);
+        assert_ne!(colors["muted"], colors["text"]);
+        for (key, color) in colors {
+            let hex = color.as_str().unwrap_or_default();
+            assert!(
+                hex.len() == 7
+                    && hex.starts_with('#')
+                    && hex[1..]
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+                "{key} = {hex}"
+            );
+        }
+        assert_eq!(preview["theme"]["mode"], "dark");
+        assert_eq!(preview["theme"]["name"], "Preset Test");
+        assert_eq!(preview["theme"]["about"], "keep me");
+        assert_eq!(preview["theme"]["fonts"]["ui"], "Georgia");
+        assert_eq!(preview["theme"]["fonts"]["mono"], "Consolas");
+        assert_eq!(preview["theme"]["style"]["corners"], "soft");
+        assert_eq!(preview["theme"]["style"]["stripes"], true);
+        assert_eq!(preview["theme"]["style"]["textScale"], 1.1);
+        assert_eq!(preview["theme"]["style"]["backdrop"], "gradient");
+        let notice = messages
+            .iter()
+            .find(|message| message["type"] == "notice")
+            .expect("preset notice");
+        assert_eq!(notice["text"], "프리셋 적용: Dracula");
+        let storage = messages
+            .iter()
+            .find(|message| message["type"] == "storage-set")
+            .expect("preset storage");
+        assert_eq!(storage["data"]["draft"]["colors"]["bg"], "#282a36");
+        let ui = messages
+            .iter()
+            .find(|message| message["type"] == "ui")
+            .expect("preset ui");
+        let tree = parse_page_tree(&ui["tree"]).expect("updated preset tree");
+        let PageNode::Column { children } = tree.root else {
+            panic!("root column");
+        };
+        assert!(children.iter().any(|node| matches!(
+            node,
+            PageNode::Choice { id, value, .. } if id == "preset" && value == "dracula"
+        )));
+
+        // The light preset switches mode and colors; saving exports them with
+        // the preserved fonts/style.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "preset", "action": "change", "value": "catppuccin-latte"
+            }))
+            .expect("latte preset");
+        let preview = messages
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("latte preview");
+        assert_eq!(preview["theme"]["mode"], "light");
+        assert_eq!(preview["theme"]["colors"]["bg"], "#eff1f5");
+        assert_eq!(preview["theme"]["colors"]["panel"], "#e6e9ef");
+        assert_eq!(preview["theme"]["colors"]["text"], "#4c4f69");
+        assert_eq!(preview["theme"]["colors"]["accent"], "#8839ef");
+        assert_eq!(preview["theme"]["colors"]["accentAlt"], "#ea76cb");
+        assert_eq!(preview["theme"]["fonts"]["ui"], "Georgia");
+        assert_eq!(preview["theme"]["style"]["backdrop"], "gradient");
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "save", "action": "click" }))
+            .expect("save latte");
+        let save = messages
+            .iter()
+            .find(|message| message["type"] == "theme-save")
+            .expect("latte save");
+        assert_eq!(save["id"], "preset-test");
+        assert_eq!(save["theme"]["mode"], "light");
+        assert_eq!(save["theme"]["colors"]["bg"], "#eff1f5");
+        assert_eq!(save["theme"]["fonts"]["mono"], "Consolas");
+        assert_eq!(save["theme"]["style"]["corners"], "soft");
+    }
+
+    #[test]
     fn tick_interval_validation_accepts_zero_and_bounded_integers() {
         assert_eq!(
             parse_tick_interval(&json!({ "type": "tick", "intervalMs": 0 })),

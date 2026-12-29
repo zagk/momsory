@@ -1326,7 +1326,12 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `actionPluginsEnabled: ["theme-studio"]`): declares one place
     (`studio`, `Theme Studio`, `palette`) and capabilities `looks` +
     `storage`. Its page edits the whole app theme with the declarative
-    controls: `테마 정보` (name, author, about, mode dark/light/system, corner
+    controls: `색상 프리셋` (a preset choice over Nord, Dracula, Catppuccin
+    Mocha, Gruvbox Dark, Tokyo Night, Solarized Dark, One Dark, Rosé Pine and
+    light Catppuccin Latte; selecting one immediately replaces all 14 colors
+    and `mode` while keeping name/author/about/fonts/style, deriving the
+    secondary tokens with `mixHex` like `palette.rs` and showing `프리셋 적용:
+    <name>`), `테마 정보` (name, author, about, mode dark/light/system, corner
     style `기본`/`각짐 (square)`/`부드러움 (soft)`/`둥글게 (round)`, list
     stripes toggle, backdrop style `단색 (solid)`/`그라데이션 (gradient)`,
     typography scale slider `글자 배율 (textScale)` over 0.85–1.2 × in 0.05
@@ -1417,15 +1422,38 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `backdrop:"gradient"`, re-previewed the gradient and showed `현재 테마를
     다시 불러왔습니다` (summary `미리보기 2회 · 색상 14개 · 모서리 default ·
     배경 gradient · 마지막 저장 id: aurora-studio`).
+    Color presets were GUI-verified in a fifth fixture (2 folders / 4 tracks,
+    clean theme/storage dirs, built-in `midnight-studio` active): the page
+    showed `색상 프리셋` / `프리셋` at `Nord`; one ▶ selected `Dracula` and
+    recolored the whole window live (draft `mode:"dark"`, `bg:#282a36`,
+    `panel:#343746`, `panelAlt:#424552`, `text:#f8f8f2`, `accent:#bd93f9`,
+    `accentAlt:#ff79c6`, `muted:#b1b3b4`, 14 colors, notice `프리셋 적용:
+    Dracula`); seven more ▶ clicks reached `Catppuccin Latte` and switched
+    the whole window to light (draft `mode:"light"`, `bg:#eff1f5`,
+    `panel:#e6e9ef`, `panelAlt:#dbdee6`, `text:#4c4f69`, `accent:#8839ef`,
+    `accentAlt:#ea76cb`, `muted:#838699`, notice `프리셋 적용: Catppuccin
+    Latte`); renaming to `Latte Studio` and `테마 저장` wrote
+    `themes/latte-studio.json` (`name:"Latte Studio"`, `mode:"light"`, those
+    14 colors, no `style` because all style options were default), persisted
+    `lastSavedId:"latte-studio"` and `activeTheme:"latte-studio"`. After the
+    light-theme appearance fallback below was built, restarting with this
+    saved theme showed the light chrome across the sidebar, queue panel and
+    navigation with readable dark list text (the player stage itself keeps its
+    own skin colors; see the scope boundary).
     Unit tests verify the built-in manifest parses as a `tool` with the
-    `studio` place and both capabilities, and
+    `studio` place and both capabilities;
     `theme_studio_page_edits_style_and_avoids_builtin_theme_ids` drives the
     real `plugins/theme-studio/main.js` in a `PageWorker` (init from a styled
     theme with `textScale:1.05` / `backdrop:"gradient"` → slider 1.05 and
     gradient choice, corner change → preview/storage, stripes toggle,
     textScale change to 1.15, backdrop change to `solid`, save id
     `midnight-studio-custom`, reload restoring the last saved snapshot
-    including `textScale:1.15` and `backdrop:"solid"`)
+    including `textScale:1.15` and `backdrop:"solid"`), and
+    `theme_studio_presets_apply_palette_modes_and_keep_content` checks the
+    9-option preset choice (`nord` … `catppuccin-latte`), Dracula's 14
+    colors/mode with preserved name/about/fonts/style, the notice/storage/UI
+    updates, light Catppuccin Latte's mode switch and a save carrying the
+    light colors with the preserved fonts/style
   - **Skin Maker**: the sidebar `Skin Maker` row opens a full-window editor
     (library sidebar hidden) that starts from the active skin (built-in /
     Modern skins open as an editable copy, user skins open in place so saving
@@ -2007,6 +2035,21 @@ array), and the theme parser accepts the round-tripped JSON.
   Gallery's preview cards, player previews and remote theme cards use the
   parsed palette (their own card radius, text and backdrop follow the
   selected/current theme palette).
+
+**Light-theme appearance defaults.** `AppearanceSettings` ships dark-panel
+defaults for list text (`DEFAULT_TITLE_COLOR` `#e3eaf2` and `DEFAULT_TRACK_COLOR`
+`#c6d2e0`), which are unreadable on a light sidebar. `ui.rs` routes every list
+title/track ink through `appearance_title_color(&p, configured)` /
+`appearance_track_color(&p, configured)`: custom colors are kept verbatim, but
+when the configured value equals the respective dark default (trimmed,
+case-insensitive) and `relative_luminance(p.panel) >= 0.45`, the palette's
+`text` color is used instead. Built-in light themes (e.g. `odyssey-paper`) and
+the light `Catppuccin Latte` preset therefore keep library/playlist rows
+readable without touching Appearance; verified in GUI after a restart on the
+saved `latte-studio` theme and unit-tested with `midnight-studio` (dark, keeps
+the configured defaults) vs `odyssey-paper` (light, swaps only the untouched
+defaults to palette text, custom colors and invalid values handled as
+described).
 
 Built-ins live in `crates/momsory-gpui/themes/*.json`; user themes go in
 `<config dir>/themes/<id>.json` (the file name is the theme id). The full

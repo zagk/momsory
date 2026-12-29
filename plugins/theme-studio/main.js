@@ -26,10 +26,86 @@ var DEFAULT_COLORS = {
   coverBg: "#16202b", glow: "#ffa42b"
 };
 
+// Known color presets (dark + one light). Only the core colors are stored;
+// the remaining 14-slot tokens are derived the same way palette.rs does.
+var COLOR_PRESETS = [
+  { id: "nord", name: "Nord", mode: "dark", bg: "#2e3440", panel: "#3b4252", text: "#eceff4", accent: "#88c0d0", accentAlt: "#81a1c1" },
+  { id: "dracula", name: "Dracula", mode: "dark", bg: "#282a36", panel: "#343746", text: "#f8f8f2", accent: "#bd93f9", accentAlt: "#ff79c6" },
+  { id: "catppuccin-mocha", name: "Catppuccin Mocha", mode: "dark", bg: "#1e1e2e", panel: "#181825", text: "#cdd6f4", accent: "#cba6f7", accentAlt: "#f5c2e7" },
+  { id: "gruvbox-dark", name: "Gruvbox Dark", mode: "dark", bg: "#282828", panel: "#3c3836", text: "#ebdbb2", accent: "#fabd2f", accentAlt: "#fe8019" },
+  { id: "tokyo-night", name: "Tokyo Night", mode: "dark", bg: "#1a1b26", panel: "#24283b", text: "#c0caf5", accent: "#7aa2f7", accentAlt: "#bb9af7" },
+  { id: "solarized-dark", name: "Solarized Dark", mode: "dark", bg: "#002b36", panel: "#073642", text: "#eee8d5", accent: "#b58900", accentAlt: "#cb4b16" },
+  { id: "one-dark", name: "One Dark", mode: "dark", bg: "#282c34", panel: "#2c313a", text: "#abb2bf", accent: "#61afef", accentAlt: "#c678dd" },
+  { id: "rose-pine", name: "Rosé Pine", mode: "dark", bg: "#191724", panel: "#1f1d2e", text: "#e0def4", accent: "#c4a7e7", accentAlt: "#ebbcba" },
+  { id: "catppuccin-latte", name: "Catppuccin Latte", mode: "light", bg: "#eff1f5", panel: "#e6e9ef", text: "#4c4f69", accent: "#8839ef", accentAlt: "#ea76cb" }
+];
+var PRESET_OPTIONS = [];
+for (var presetOptionIndex = 0; presetOptionIndex < COLOR_PRESETS.length; presetOptionIndex++) {
+  PRESET_OPTIONS.push({ value: COLOR_PRESETS[presetOptionIndex].id, label: COLOR_PRESETS[presetOptionIndex].name });
+}
+
 var state = null;
 var initial = null;
 var lastSavedId = "";
 var previews = 0;
+var presetIndex = 0;
+
+function hexToRgb(value) {
+  if (!isHexColor(value)) return null;
+  var hex = value.trim().slice(1);
+  return [
+    parseInt(hex.slice(0, 2), 16),
+    parseInt(hex.slice(2, 4), 16),
+    parseInt(hex.slice(4, 6), 16)
+  ];
+}
+
+function byteHex(value) {
+  var n = Math.max(0, Math.min(255, Math.round(value)));
+  var text = n.toString(16);
+  return text.length < 2 ? "0" + text : text;
+}
+
+function mixHex(a, b, amount) {
+  var ca = hexToRgb(a);
+  var cb = hexToRgb(b);
+  if (!ca || !cb) return a;
+  return "#" + byteHex(ca[0] + (cb[0] - ca[0]) * amount) +
+    byteHex(ca[1] + (cb[1] - ca[1]) * amount) +
+    byteHex(ca[2] + (cb[2] - ca[2]) * amount);
+}
+
+function presetColors(preset) {
+  var panelAlt = mixHex(preset.panel, preset.text, 0.07);
+  var border = mixHex(preset.panel, preset.text, 0.16);
+  var borderSoft = mixHex(preset.panel, preset.text, 0.09);
+  var accentAlt = isHexColor(preset.accentAlt) ? preset.accentAlt : mixHex(preset.accent, preset.panel, 0.10);
+  return {
+    bg: preset.bg,
+    panel: preset.panel,
+    panelAlt: panelAlt,
+    border: border,
+    borderSoft: borderSoft,
+    text: preset.text,
+    muted: mixHex(preset.text, preset.panel, 0.36),
+    dim: mixHex(preset.text, preset.panel, 0.56),
+    accent: preset.accent,
+    accentAlt: accentAlt,
+    control: panelAlt,
+    onControl: preset.text,
+    coverBg: mixHex(preset.panel, preset.bg, 0.5),
+    glow: preset.accent
+  };
+}
+
+function applyPreset(preset) {
+  var colors = presetColors(preset);
+  for (var i = 0; i < COLOR_FIELDS.length; i++) {
+    var key = COLOR_FIELDS[i][0];
+    state.colors[key] = colors[key].toLowerCase();
+  }
+  state.mode = preset.mode;
+}
 
 function isValidHex(value) {
   return typeof value === "string" && /^#[0-9a-fA-F]{6}$/.test(value.trim());
@@ -188,6 +264,9 @@ function tree() {
   if (error) {
     children.push({ type: "text", text: "⚠ " + error });
   }
+  children.push({ type: "heading", text: "색상 프리셋" });
+  children.push({ type: "text", text: "프리셋을 선택하면 14가지 색과 모드가 즉시 적용됩니다. 이름·폰트·스타일은 유지됩니다.", muted: true });
+  children.push({ type: "choice", id: "preset", label: "프리셋", value: COLOR_PRESETS[presetIndex].id, options: PRESET_OPTIONS });
   children.push({ type: "heading", text: "테마 정보" });
   children.push({ type: "input", id: "name", label: "이름", value: state.name, placeholder: "테마 이름 (최대 40자)", maxLength: 40 });
   children.push({ type: "row", children: [
@@ -298,6 +377,27 @@ onmessage = function (event) {
     return;
   }
   if (msg.type !== "event") return;
+  if (msg.id === "preset" && msg.action === "change") {
+    var chosen = null;
+    for (var p = 0; p < COLOR_PRESETS.length; p++) {
+      if (COLOR_PRESETS[p].id === String(msg.value)) {
+        chosen = COLOR_PRESETS[p];
+        presetIndex = p;
+        break;
+      }
+    }
+    if (chosen) {
+      applyPreset(chosen);
+      persist();
+      var presetPreview = postPreview("");
+      postMessage({
+        type: "notice",
+        text: "프리셋 적용: " + chosen.name + (presetPreview ? "" : " — " + errorText())
+      });
+      postUi();
+    }
+    return;
+  }
   if (msg.id === "stripes" && msg.action === "toggle") {
     state.stripes = !!msg.value;
     persist();
