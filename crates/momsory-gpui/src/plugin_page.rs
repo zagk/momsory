@@ -1738,6 +1738,130 @@ onmessage = function (event) {
     }
 
     #[test]
+    fn theme_studio_role_sliders_preview_store_save_and_undo() {
+        let mut worker = PageWorker::spawn(include_str!("../../../plugins/theme-studio/main.js"))
+            .expect("spawn theme studio worker");
+        let theme = json!({
+            "momsory": "theme",
+            "version": 1,
+            "name": "Roles Test",
+            "author": "momsory",
+            "mode": "dark",
+            "style": { "typeRoles": { "heading": 1.1, "body": 1.0, "caption": 0.9 } },
+            "colors": {
+                "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44"
+            }
+        });
+        let messages = worker
+            .request(&json!({ "type": "init", "theme": theme, "storage": {} }))
+            .expect("init messages");
+        let ui = messages
+            .iter()
+            .find(|message| message["type"] == "ui")
+            .expect("ui message");
+        let tree = parse_page_tree(&ui["tree"]).expect("roles tree");
+        let PageNode::Column { children } = tree.root else {
+            panic!("root column");
+        };
+        let slider = |id: &str| {
+            children
+                .iter()
+                .find_map(|node| match node {
+                    PageNode::Slider {
+                        id: slider_id,
+                        value,
+                        min,
+                        max,
+                        step,
+                        ..
+                    } if slider_id == id => Some((*value, *min, *max, *step)),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing slider {id}"))
+        };
+        assert_eq!(slider("roleHeading"), (1.1, 0.8, 1.3, 0.05));
+        assert_eq!(slider("roleBody"), (1.0, 0.8, 1.3, 0.05));
+        assert_eq!(slider("roleCaption"), (0.9, 0.8, 1.3, 0.05));
+
+        // Heading slider: preview + draft + one history entry.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "roleHeading", "action": "change", "value": 1.2
+            }))
+            .expect("roleHeading change");
+        let preview = messages
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("roleHeading preview");
+        assert_eq!(preview["theme"]["style"]["typeRoles"]["heading"], 1.2);
+        assert_eq!(preview["theme"]["style"]["typeRoles"]["body"], 1.0);
+        assert_eq!(preview["theme"]["style"]["typeRoles"]["caption"], 0.9);
+        let storage = messages
+            .iter()
+            .find(|message| message["type"] == "storage-set")
+            .expect("roleHeading storage");
+        assert_eq!(storage["data"]["draft"]["roleHeading"], 1.2);
+        assert_eq!(storage["data"]["draft"]["roleCaption"], 0.9);
+
+        // Caption slider 0.9 -> 0.85, then body slider 1.0 -> 1.05.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "roleCaption", "action": "change", "value": 0.85
+            }))
+            .expect("roleCaption change");
+        let preview = messages
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("roleCaption preview");
+        assert_eq!(preview["theme"]["style"]["typeRoles"]["caption"], 0.85);
+        assert_eq!(preview["theme"]["style"]["typeRoles"]["heading"], 1.2);
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "roleBody", "action": "change", "value": 1.05
+            }))
+            .expect("roleBody change");
+        let preview = messages
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("roleBody preview");
+        assert_eq!(preview["theme"]["style"]["typeRoles"]["body"], 1.05);
+        let storage = messages
+            .iter()
+            .find(|message| message["type"] == "storage-set")
+            .expect("roleBody storage");
+        assert_eq!(storage["data"]["draft"]["roleBody"], 1.05);
+
+        // Saving exports all three role multipliers.
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "save", "action": "click" }))
+            .expect("save click");
+        let save = messages
+            .iter()
+            .find(|message| message["type"] == "theme-save")
+            .expect("roles save");
+        assert_eq!(save["theme"]["style"]["typeRoles"]["heading"], 1.2);
+        assert_eq!(save["theme"]["style"]["typeRoles"]["body"], 1.05);
+        assert_eq!(save["theme"]["style"]["typeRoles"]["caption"], 0.85);
+
+        // Undo restores the state before the body change (body 1.0).
+        let undo = worker
+            .request(&json!({ "type": "event", "id": "undo", "action": "click" }))
+            .expect("undo click");
+        let preview = undo
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("undo preview");
+        assert_eq!(preview["theme"]["style"]["typeRoles"]["heading"], 1.2);
+        assert_eq!(preview["theme"]["style"]["typeRoles"]["body"], 1.0);
+        assert_eq!(preview["theme"]["style"]["typeRoles"]["caption"], 0.85);
+        let storage = undo
+            .iter()
+            .find(|message| message["type"] == "storage-set")
+            .expect("undo storage");
+        assert_eq!(storage["data"]["draft"]["roleBody"], 1.0);
+    }
+
+    #[test]
     fn tick_interval_validation_accepts_zero_and_bounded_integers() {
         assert_eq!(
             parse_tick_interval(&json!({ "type": "tick", "intervalMs": 0 })),

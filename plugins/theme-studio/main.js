@@ -166,6 +166,11 @@ function isHexColor(value) {
   return typeof value === "string" && /^#[0-9a-fA-F]{6}$/.test(value.trim());
 }
 
+function sanitizeRoleScale(value) {
+  var n = typeof value === "number" && isFinite(value) ? value : 1;
+  return Math.round(Math.max(0.8, Math.min(1.3, n)) * 100) / 100;
+}
+
 function sanitizeState(source) {
   var src = source && typeof source === "object" ? source : {};
   var colors = {};
@@ -191,6 +196,9 @@ function sanitizeState(source) {
     backdrop: backdrop,
     stripes: src.stripes === true,
     textScale: textScale,
+    roleHeading: sanitizeRoleScale(src.roleHeading),
+    roleBody: sanitizeRoleScale(src.roleBody),
+    roleCaption: sanitizeRoleScale(src.roleCaption),
     uiFont: clampText(src.uiFont, 48),
     monoFont: clampText(src.monoFont, 48),
     colors: colors
@@ -201,6 +209,7 @@ function stateFromTheme(theme) {
   var src = theme && typeof theme === "object" ? theme : {};
   var fonts = src.fonts && typeof src.fonts === "object" ? src.fonts : {};
   var style = src.style && typeof src.style === "object" ? src.style : {};
+  var roles = style.typeRoles && typeof style.typeRoles === "object" ? style.typeRoles : {};
   var fontName = function (value) {
     if (Array.isArray(value)) return typeof value[0] === "string" ? value[0] : "";
     return typeof value === "string" ? value : "";
@@ -215,6 +224,9 @@ function stateFromTheme(theme) {
     backdrop: style.backdrop,
     stripes: style.stripes === true,
     textScale: style.textScale,
+    roleHeading: roles.heading,
+    roleBody: roles.body,
+    roleCaption: roles.caption,
     uiFont: fontName(fonts.ui),
     monoFont: fontName(fonts.mono),
     colors: src.colors
@@ -264,7 +276,18 @@ function themeFrom() {
   if (state.uiFont) fonts.ui = state.uiFont;
   if (state.monoFont) fonts.mono = state.monoFont;
   if (fonts.ui || fonts.mono) theme.fonts = fonts;
-  theme.style = { corners: state.corners, density: state.density, backdrop: state.backdrop, stripes: state.stripes, textScale: state.textScale };
+  theme.style = {
+    corners: state.corners,
+    density: state.density,
+    backdrop: state.backdrop,
+    stripes: state.stripes,
+    textScale: state.textScale,
+    typeRoles: {
+      heading: state.roleHeading,
+      body: state.roleBody,
+      caption: state.roleCaption
+    }
+  };
   return theme;
 }
 
@@ -307,7 +330,7 @@ function postPreview(note) {
 function tree() {
   var children = [
     { type: "heading", text: "Theme Studio" },
-    { type: "text", text: "앱 테마의 14가지 색·폰트·모드·모서리·배경·줄무늬·배치 밀도·글자 배율을 편집하고 라이브로 미리 본 뒤 저장합니다. 입력 중에는 자동 미리보기, Enter/적용 시 저장 초안에 반영됩니다.", muted: true }
+    { type: "text", text: "앱 테마의 14가지 색·폰트·모드·모서리·배경·줄무늬·배치 밀도·글자 배율·역할별 배율을 편집하고 라이브로 미리 본 뒤 저장합니다. 입력 중에는 자동 미리보기, Enter/적용 시 저장 초안에 반영됩니다.", muted: true }
   ];
   var error = errorText();
   if (error) {
@@ -348,6 +371,9 @@ function tree() {
     { value: "gradient", label: "그라데이션 (gradient)" }
   ]});
   children.push({ type: "slider", id: "textScale", label: "글자 배율 (textScale)", value: state.textScale, min: 0.85, max: 1.2, step: 0.05, unit: "×" });
+  children.push({ type: "slider", id: "roleHeading", label: "제목 배율 (heading)", value: state.roleHeading, min: 0.8, max: 1.3, step: 0.05, unit: "×" });
+  children.push({ type: "slider", id: "roleBody", label: "본문 배율 (body)", value: state.roleBody, min: 0.8, max: 1.3, step: 0.05, unit: "×" });
+  children.push({ type: "slider", id: "roleCaption", label: "설명 배율 (caption)", value: state.roleCaption, min: 0.8, max: 1.3, step: 0.05, unit: "×" });
   children.push({ type: "row", children: [
     { type: "input", id: "uiFont", label: "UI 글꼴", value: state.uiFont, placeholder: "비우면 기본 글꼴", maxLength: 48 },
     { type: "input", id: "monoFont", label: "고정폭 글꼴", value: state.monoFont, placeholder: "비우면 기본 글꼴", maxLength: 48 }
@@ -375,6 +401,10 @@ function tree() {
     (state.density === "compact" ? " · 밀도 compact" : "") +
     (state.backdrop === "gradient" ? " · 배경 gradient" : "");
   if (Math.abs(state.textScale - 1) > 0.001) summary += " · 글자 " + state.textScale + "×";
+  if (Math.abs(state.roleHeading - 1) > 0.001 || Math.abs(state.roleBody - 1) > 0.001 ||
+    Math.abs(state.roleCaption - 1) > 0.001) {
+    summary += " · 역할 제목 " + state.roleHeading + "× · 본문 " + state.roleBody + "× · 설명 " + state.roleCaption + "×";
+  }
   if (lastSavedId) summary += " · 마지막 저장 id: " + lastSavedId;
   children.push({ type: "text", text: summary, muted: true });
   return { type: "page", title: "Theme Studio", children: children };
@@ -406,6 +436,15 @@ function onInput(id, value) {
     var scale = Number(value);
     if (isFinite(scale)) {
       state.textScale = Math.round(Math.max(0.85, Math.min(1.2, scale)) * 100) / 100;
+      postPreview("");
+    }
+  } else if (id === "roleHeading" || id === "roleBody" || id === "roleCaption") {
+    var roleValue = Number(value);
+    if (isFinite(roleValue)) {
+      var roleScale = Math.round(Math.max(0.8, Math.min(1.3, roleValue)) * 100) / 100;
+      if (id === "roleHeading") state.roleHeading = roleScale;
+      else if (id === "roleBody") state.roleBody = roleScale;
+      else state.roleCaption = roleScale;
       postPreview("");
     }
   } else if (id === "name") {

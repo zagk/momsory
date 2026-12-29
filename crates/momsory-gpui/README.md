@@ -1358,12 +1358,15 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     stripes toggle, density choice `보통 (default)`/`촘촘히 (compact)`,
     backdrop style `단색 (solid)`/`그라데이션 (gradient)`,
     typography scale slider `글자 배율 (textScale)` over 0.85–1.2 × in 0.05
-    steps, UI and monospace font names; invalid font names or missing
+    steps and role sliders `제목 배율 (heading)` / `본문 배율 (body)` /
+    `설명 배율 (caption)` over 0.8–1.3 × in 0.05 steps, UI and monospace font
+    names; invalid font names or missing
     name/author block preview/save with an inline `⚠` message and notice),
     `색상` with all 14 theme colors (each an `input color:true` swatch/hex
     row), `Try on`, `테마 저장`, `현재 테마 불러오기`, plus a summary line
     (`미리보기 N회 · 색상 14개 · 모서리 <corners> [· 줄무늬] [· 밀도 compact]
-    [· 배경 gradient] [· 글자 <scale>×] [· 마지막 저장 id: …]`). It
+    [· 배경 gradient] [· 글자 <scale>×] [· 역할 제목 <h>× · 본문 <b>× · 설명
+    <c>×] [· 마지막 저장 id: …]`). It
     starts from `init.theme` (current palette exported as theme JSON, including
     `style` when non-default) unless a saved draft exists in `init.storage`;
     every edit persists the draft via `storage-set`
@@ -1500,6 +1503,21 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     Player and Theme Gallery rendered tighter with no clipped content, and a
     restart with that theme kept the compact sidebar, player, queue and
     Theme Gallery layout.
+    Per-role typography multipliers were GUI-verified in a ninth fixture (2
+    folders / 4 tracks, clean theme/storage dirs): after scrolling,
+    `제목 배율 (heading)`, `본문 배율 (body)` and `설명 배율 (caption)` all
+    showed `1 ×`; four ▶ clicks on `제목 배율` took it to `1.2 ×` (undo button
+    `실행 취소 (4)`), visibly enlarging page headings such as `테마 정보` and
+    `색상`, and four ◀ clicks on `설명 배율` took it to `0.8 ×` (◀ disabled),
+    shrinking labels/captions and the footer while body text kept its size;
+    the buttons/sliders stayed readable and unclipped (`최종 요약: 미리보기
+    8회 · 색상 14개 · 모서리 default · 역할 제목 1.2× · 본문 1× · 설명
+    0.8×`); `테마 저장` (name `Midnight Studio`) wrote
+    `themes/midnight-studio-custom.json` with
+    `"style":{"corners":"default","typeRoles":{"heading":1.2,"caption":0.8}}`
+    (body omitted at default 1.0) and 14 colors, persisted draft
+    `roleHeading:1.2`, `roleBody:1`, `roleCaption:0.8`, `lastSavedId` and
+    `activeTheme: "midnight-studio-custom"`.
     Unit tests verify the built-in manifest parses as a `tool` with the
     `studio` place and both capabilities;
     `theme_studio_page_edits_style_and_avoids_builtin_theme_ids` drives the
@@ -1523,7 +1541,12 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `input` → `cancel` restoring preview/draft without a history entry,
     input+change + stripes toggle + textScale change as three entries, undo
     ×3 / redo ×3 restoring state/preview/draft with button labels and notices,
-    empty-stack notices, and a new edit clearing the redo stack
+    empty-stack notices, and a new edit clearing the redo stack; and
+    `theme_studio_role_sliders_preview_store_save_and_undo` checks the three
+    role sliders' initial values/ranges (0.8–1.3 step 0.05), heading/caption/
+    body changes updating `theme-preview` and draft `roleHeading`/`roleBody`/
+    `roleCaption`, `typeRoles` export on save, and undo restoring the previous
+    body value
   - **Skin Maker**: the sidebar `Skin Maker` row opens a full-window editor
     (library sidebar hidden) that starts from the active skin (built-in /
     Modern skins open as an editable copy, user skins open in place so saving
@@ -1913,7 +1936,9 @@ cover-heavy libraries.
   process-wide (fonts of a deleted theme stay registered until restart), and
   remote `preview` colors do not show fonts.
   Typography scale (`style.textScale`) mixing is implemented through the Mix &
-  Match `sizes` (`크기`) part; per-role font-size tokens are not implemented.
+  Match `sizes` (`크기`) part; per-role multipliers (`style.typeRoles`
+  heading/body/caption) are implemented as base-size-band scales but are not
+  blended separately in Mix (they follow Base).
 - Remote plugin market extras: **published** at
   `https://zagk.github.io/momsory-plugins/index.json` (repo
   `zagk/momsory-plugins`: `coral-rings` and `sunset-bars` visualizer ZIPs with
@@ -1965,7 +1990,7 @@ separate layers so they do not compete for the same appearance settings:
 
 | Layer | Owned by | Edits | Published through |
 | --- | --- | --- | --- |
-| **App theme** | Theme Gallery core + **Theme Studio** plugin (Glint-style `tool` plugin with the `looks` capability) | Whole-window chrome: palette slots (`bg`, `panel`, `panelAlt`, `border`, `text`, `muted`, `dim`, `accent`, `accentAlt`, `control`, `onControl`, `coverBg`, `glow`), UI/mono font tokens & stacks, and theme-level style options (`style.corners`, `style.stripes`, `style.density`, `style.textScale`, `style.backdrop`; future window/motion style) in portable theme JSON | `momsory-themes` gallery / local `<themes>/*.json` |
+| **App theme** | Theme Gallery core + **Theme Studio** plugin (Glint-style `tool` plugin with the `looks` capability) | Whole-window chrome: palette slots (`bg`, `panel`, `panelAlt`, `border`, `text`, `muted`, `dim`, `accent`, `accentAlt`, `control`, `onControl`, `coverBg`, `glow`), UI/mono font tokens & stacks, and theme-level style options (`style.corners`, `style.stripes`, `style.density`, `style.textScale`, `style.typeRoles`, `style.backdrop`; future window/motion style) in portable theme JSON | `momsory-themes` gallery / local `<themes>/*.json` |
 | **Player skin** | **Skin Maker** (built-in full-window editor) | Player-stage composition only: declarative `skin.json` elements (cover, title, sliders, buttons, spectrum/VU slots, containers), rects/anchors, resources, custom container templates, and the skin's own player-local theme tokens | user `<config>/skins/<id>/skin.json` |
 
 Rules that keep the boundary stable:
@@ -2056,7 +2081,7 @@ array), and the theme parser accepts the round-tripped JSON.
 **Theme style** is an optional `style` object in the same theme file:
 
 ```json
-"style": { "corners": "square", "stripes": true, "density": "compact", "textScale": 1.1, "backdrop": "gradient" }
+"style": { "corners": "square", "stripes": true, "density": "compact", "textScale": 1.1, "typeRoles": { "heading": 1.15, "caption": 0.9 }, "backdrop": "gradient" }
 ```
 
 - `style.corners` (default `"default"`): `default` = 1.0× base corner radii,
@@ -2092,6 +2117,23 @@ array), and the theme parser accepts the round-tripped JSON.
   numerically with the ratio or pins it to Base/Accent (see Mix parts). At the
   1.2× maximum some single-line captions truncate with their normal ellipsis
   and the scrollable library list shows fewer rows, by design.
+- `style.typeRoles` (optional object; `heading` / `body` / `caption`, each
+  0.8–1.3, default 1.0): per-role typography multipliers composed with
+  `textScale` in `Palette::font_size(base) = base × textScale × role`. Roles
+  are assigned deterministically by the base size band of each call site:
+  `base >= 13.5` is a heading (e.g. 29 px gallery title, 22 px player title,
+  18–15 px page/section headings), `base <= 10.5` is a caption (8–10.5 px
+  chips, meta, helper labels) and 11–13 px is body text; dynamic user
+  appearance sizes (library/playlist track, title and sub sizes) use the same
+  band rule at runtime. This covers all 316 `.text_size(px(p.font_size(...)))`
+  call sites (plus `tp.font_size` in theme/mix preview cards) without touching
+  individual widgets. Unknown role keys, non-numbers and values outside
+  0.8–1.3 are rejected
+  (`style.typeRoles.<role> must be a number from 0.8 to 1.3 (got …)`); export
+  writes only non-default roles (rounded to two decimals) inside `typeRoles`
+  and emits the `style` object whenever any role is non-default; Mix keeps the
+  Base theme's role multipliers (only the global `textScale` is blended by the
+  `sizes` Mix part).
 - `style.backdrop` (default `"solid"`): `"gradient"` paints the window root
   with GPUI's 135° `linear_gradient` from `bg` to `backdrop_end`, where
   `backdrop_end = mix(bg, accent, 0.20)` (20% accent tint of `bg`; stored in
@@ -2105,15 +2147,17 @@ array), and the theme parser accepts the round-tripped JSON.
   writes `"backdrop":"gradient"` only when gradient (alongside `corners`), and
   `mix_palettes` keeps the Base theme's backdrop and end color.
 - Invalid corner names, non-boolean `stripes`, unknown `density` names,
-  out-of-range `textScale`, unknown
-  `backdrop` names and unknown fields inside
+  out-of-range `textScale` / `typeRoles` values (or unknown role keys),
+  unknown `backdrop` names and unknown fields inside
   `style` are rejected by the parser; `style` is omitted
   from the canonical export when all its options are default, and
-  `mix_palettes_custom` keeps the Base theme's corners, stripes, density and
-  backdrop (the typography scale has its own `sizes` Mix part).
+  `mix_palettes_custom` keeps the Base theme's corners, stripes, density,
+  role multipliers and backdrop (the global typography scale has its own
+  `sizes` Mix part).
 - Theme Studio's `모서리` choice, `목록 줄무늬 (stripes)` toggle, `배치 밀도
-  (density)` choice, `배경 스타일 (backdrop)` choice and `글자 배율
-  (textScale)` slider edit this object with live preview, and the Theme
+  (density)` choice, `배경 스타일 (backdrop)` choice, `글자 배율 (textScale)`
+  slider and role sliders (`제목 배율 (heading)` / `본문 배율 (body)` /
+  `설명 배율 (caption)`) edit this object with live preview, and the Theme
   Gallery's preview cards, player previews and remote theme cards use the
   parsed palette (their own card radius, spacing, text and backdrop follow the
   selected/current theme palette).
@@ -2191,8 +2235,10 @@ Minimal user theme (`<config dir>/themes/sunrise-clay.json` — works as-is):
   panel), per-part sources (배경·표면 / 텍스트 / 포인트 / 폰트 / 크기) and
   per-slot color overrides applied last (14 keys, hex input), saved as a user
   theme JSON. `크기` (`sizes`) blends the theme-wide `style.textScale`
-  numerically with the ratio or pins it to Base/Accent; per-role font-size
-  tokens (separate heading/body/caption scales) are still planned.
+  numerically with the ratio or pins it to Base/Accent; per-role multipliers
+  (`style.typeRoles` heading/body/caption sizes) are edited in Theme Studio
+  and remain Base-sourced in Mix; finer per-widget font sizes are still
+  planned.
 - **Import / Export** — *done as clipboard JSON*: `JSON` copies a card's
   portable theme JSON, `JSON 가져오기` validates pasted JSON (Momsory theme,
   VS Code color theme or Windows Terminal scheme — external ones are converted
@@ -2317,10 +2363,11 @@ permissions and screenshots before install.
 
 ## Next milestones
 
-1. Per-role font-size tokens/mixing (beyond the theme-wide `style.textScale`
-   `sizes` Mix part) and variable-font axis selection for bundled theme fonts
-   (font stacks + TTF/OTF/WOFF2/WOFF bundles are implemented; variable fonts
-   register at their default instance).
+1. Variable-font axis selection for bundled theme fonts (font stacks +
+   TTF/OTF/WOFF2/WOFF bundles, the theme-wide `style.textScale` and per-role
+   `style.typeRoles` heading/body/caption multipliers are implemented;
+   variable fonts register at their default instance) and finer per-widget
+   font-size control beyond the three role bands.
 2. Keep the published `momsory-themes` and `momsory-plugins` indexes updated
    (new themes/plugins are added by PR; signing key for publisher `zagk` stays
    offline, root key delegates it in the index).

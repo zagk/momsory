@@ -56,6 +56,9 @@ pub struct Palette {
     pub density: f32,
     /// Typography multiplier from `style.textScale` (0.85–1.2, default 1.0).
     pub text_scale: f32,
+    /// Per-role typography multipliers from `style.typeRoles`
+    /// (`heading` / `body` / `caption`, each 0.8–1.3, default 1.0).
+    pub type_roles: TypeRoles,
     /// Window backdrop style from `style.backdrop` (`solid` or `gradient`).
     pub backdrop: Backdrop,
     /// Bottom-right gradient end color when `backdrop` is `Gradient` (equals
@@ -77,15 +80,60 @@ pub const MIN_TEXT_SCALE: f32 = 0.85;
 pub const MAX_TEXT_SCALE: f32 = 1.2;
 pub const DEFAULT_TEXT_SCALE: f32 = 1.0;
 
+/// Base-size thresholds used to assign a `.text_size(...)` call site to one
+/// of the `style.typeRoles` multipliers: `base >= 13.5` is a heading,
+/// `base <= 10.5` is a caption, anything in between is body text.
+pub const ROLE_HEADING_MIN_BASE: f32 = 13.5;
+pub const ROLE_CAPTION_MAX_BASE: f32 = 10.5;
+/// Bounds for each `style.typeRoles` multiplier.
+pub const MIN_ROLE_SCALE: f32 = 0.8;
+pub const MAX_ROLE_SCALE: f32 = 1.3;
+
+/// Per-role typography multipliers from `style.typeRoles` (all default 1.0).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TypeRoles {
+    pub heading: f32,
+    pub body: f32,
+    pub caption: f32,
+}
+
+impl Default for TypeRoles {
+    fn default() -> Self {
+        Self {
+            heading: 1.0,
+            body: 1.0,
+            caption: 1.0,
+        }
+    }
+}
+
+impl TypeRoles {
+    /// True when every role multiplier is the default 1.0.
+    pub fn is_default(&self) -> bool {
+        (self.heading - 1.0).abs() <= 0.0005
+            && (self.body - 1.0).abs() <= 0.0005
+            && (self.caption - 1.0).abs() <= 0.0005
+    }
+}
+
 impl Palette {
     /// Scales a base corner radius by the theme's `style.corners` factor.
     pub fn corner_radius(&self, base: f32) -> f32 {
         (base * self.corner_scale).clamp(0.0, 4000.0)
     }
 
-    /// Scales a base font size by the theme's `style.textScale` factor.
+    /// Scales a base font size by `style.textScale` and the matching
+    /// `style.typeRoles` multiplier (heading >= 13.5 base, caption <= 10.5
+    /// base, body in between).
     pub fn font_size(&self, base: f32) -> f32 {
-        (base * self.text_scale).clamp(1.0, 400.0)
+        let role = if base >= ROLE_HEADING_MIN_BASE {
+            self.type_roles.heading
+        } else if base <= ROLE_CAPTION_MAX_BASE {
+            self.type_roles.caption
+        } else {
+            self.type_roles.body
+        };
+        (base * self.text_scale * role).clamp(1.0, 400.0)
     }
 
     /// Scales a base padding/gap by the theme's `style.density` factor
@@ -142,7 +190,8 @@ struct ThemeFile {
 /// Optional theme-level style choices: `corners` (`default`/`square`/`soft`/
 /// `round`), `stripes` (alternating list-row backgrounds), `density`
 /// (`default`/`compact`), `textScale` (typography multiplier 0.85–1.2,
-/// default 1.0) and `backdrop` (`solid`/`gradient`).
+/// default 1.0), `typeRoles` (`heading`/`body`/`caption` multipliers
+/// 0.8–1.3, default 1.0) and `backdrop` (`solid`/`gradient`).
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ThemeStyleFile {
@@ -154,8 +203,22 @@ struct ThemeStyleFile {
     density: Option<String>,
     #[serde(default, rename = "textScale")]
     text_scale: Option<f64>,
+    #[serde(default, rename = "typeRoles")]
+    type_roles: Option<ThemeTypeRolesFile>,
     #[serde(default)]
     backdrop: Option<String>,
+}
+
+/// Optional per-role typography multipliers under `style.typeRoles`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThemeTypeRolesFile {
+    #[serde(default)]
+    heading: Option<f64>,
+    #[serde(default)]
+    body: Option<f64>,
+    #[serde(default)]
+    caption: Option<f64>,
 }
 
 /// Optional font tokens: `{ "ui": "Inter", "mono": "JetBrains Mono" }`, or a
@@ -400,6 +463,28 @@ fn parse_theme(source: &str, id_hint: &str) -> Result<Palette, String> {
             value as f32
         }
     };
+    let role_scale = |value: Option<f64>, name: &str| -> Result<f32, String> {
+        let Some(value) = value else {
+            return Ok(1.0);
+        };
+        // f64 tolerance like textScale so the inclusive 0.8 / 1.3 bounds pass.
+        let min = MIN_ROLE_SCALE as f64 - 1.0e-6;
+        let max = MAX_ROLE_SCALE as f64 + 1.0e-6;
+        if !value.is_finite() || !(min..=max).contains(&value) {
+            return Err(format!(
+                "`style.typeRoles.{name}` must be a number from {MIN_ROLE_SCALE} to {MAX_ROLE_SCALE} (got {value})"
+            ));
+        }
+        Ok(value as f32)
+    };
+    let type_roles = match file.style.type_roles.as_ref() {
+        Some(roles) => TypeRoles {
+            heading: role_scale(roles.heading, "heading")?,
+            body: role_scale(roles.body, "body")?,
+            caption: role_scale(roles.caption, "caption")?,
+        },
+        None => TypeRoles::default(),
+    };
 
     let colors = &file.colors;
     let required = |value: &Option<String>, name: &str| -> Result<u32, String> {
@@ -480,6 +565,7 @@ fn parse_theme(source: &str, id_hint: &str) -> Result<Palette, String> {
         stripes,
         density,
         text_scale,
+        type_roles,
         backdrop,
         backdrop_end,
     })
@@ -1202,6 +1288,7 @@ pub fn mix_palettes_custom(
         density: base.density,
         text_scale: (base.text_scale + (accent.text_scale - base.text_scale) * tf)
             .clamp(MIN_TEXT_SCALE, MAX_TEXT_SCALE),
+        type_roles: base.type_roles,
         backdrop: base.backdrop,
         backdrop_end: base.backdrop_end,
     };
@@ -1247,6 +1334,7 @@ pub fn theme_to_json(palette: &Palette) -> String {
         || (palette.corner_scale - 1.0).abs() > 0.01
         || (palette.density - 1.0).abs() > 0.01
         || (palette.text_scale - 1.0).abs() > 0.005
+        || !palette.type_roles.is_default()
         || palette.backdrop == Backdrop::Gradient
     {
         let mut style = serde_json::Map::new();
@@ -1275,6 +1363,20 @@ pub fn theme_to_json(palette: &Palette) -> String {
         if (palette.text_scale - 1.0).abs() > 0.005 {
             let scale = ((palette.text_scale as f64) * 100.0).round() / 100.0;
             style.insert("textScale".to_string(), serde_json::json!(scale));
+        }
+        if !palette.type_roles.is_default() {
+            let mut roles = serde_json::Map::new();
+            for (name, value) in [
+                ("heading", palette.type_roles.heading),
+                ("body", palette.type_roles.body),
+                ("caption", palette.type_roles.caption),
+            ] {
+                if (value - 1.0).abs() > 0.0005 {
+                    let rounded = ((value as f64) * 100.0).round() / 100.0;
+                    roles.insert(name.to_string(), serde_json::json!(rounded));
+                }
+            }
+            style.insert("typeRoles".to_string(), serde_json::Value::Object(roles));
         }
         if palette.backdrop == Backdrop::Gradient {
             style.insert(
@@ -2880,5 +2982,84 @@ mod tests {
         assert!((compact_base.density - 0.85).abs() < 1.0e-6);
         let plain_base = mix_palettes(&plain, &theme, 0.5);
         assert_eq!(plain_base.density, 1.0);
+    }
+
+    #[test]
+    fn theme_style_type_roles_scale_by_base_band_export_and_mix() {
+        let source = r##"{
+            "momsory": "theme", "version": 1, "name": "Roles Test", "mode": "dark",
+            "colors": { "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" },
+            "style": { "typeRoles": { "heading": 1.2, "body": 1.05, "caption": 0.9 } }
+        }"##;
+        let theme = parse_theme(source, "roles-test").expect("roles theme");
+        assert!(!theme.type_roles.is_default());
+        assert!((theme.type_roles.heading - 1.2).abs() < 1.0e-6);
+        assert!((theme.type_roles.body - 1.05).abs() < 1.0e-6);
+        assert!((theme.type_roles.caption - 0.9).abs() < 1.0e-6);
+        // Heading band starts at 13.5, caption band ends at 10.5.
+        assert!((theme.font_size(29.0) - 34.8).abs() < 1.0e-3);
+        assert!((theme.font_size(13.5) - 16.2).abs() < 1.0e-3);
+        assert!((theme.font_size(13.0) - 13.65).abs() < 1.0e-3);
+        assert!((theme.font_size(11.0) - 11.55).abs() < 1.0e-3);
+        assert!((theme.font_size(10.5) - 9.45).abs() < 1.0e-3);
+        assert!((theme.font_size(9.5) - 8.55).abs() < 1.0e-3);
+        assert_eq!(theme.font_size(0.5), 1.0);
+        let exported = theme_to_json(&theme);
+        let json: serde_json::Value = serde_json::from_str(&exported).expect("roles json");
+        assert_eq!(json["style"]["typeRoles"]["heading"].as_f64(), Some(1.2));
+        assert_eq!(json["style"]["typeRoles"]["body"].as_f64(), Some(1.05));
+        assert_eq!(json["style"]["typeRoles"]["caption"].as_f64(), Some(0.9));
+        let reimported = parse_theme(&exported, "roles-test").expect("reimport roles");
+        assert!((reimported.font_size(29.0) - 34.8).abs() < 1.0e-3);
+
+        // Role multipliers compose with the global textScale; omitted roles
+        // are 1.0 and are absent from the canonical `typeRoles` object.
+        let composed_source = r##"{
+            "momsory": "theme", "version": 1, "name": "Composed", "mode": "dark",
+            "colors": { "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" },
+            "style": { "textScale": 1.1, "typeRoles": { "heading": 1.2 } }
+        }"##;
+        let composed = parse_theme(composed_source, "composed-roles").expect("composed roles");
+        assert_eq!(composed.type_roles.body, 1.0);
+        assert_eq!(composed.type_roles.caption, 1.0);
+        assert!((composed.font_size(20.0) - 26.4).abs() < 1.0e-3);
+        assert!((composed.font_size(12.0) - 13.2).abs() < 1.0e-3);
+        assert!((composed.font_size(9.0) - 9.9).abs() < 1.0e-3);
+        let composed_json: serde_json::Value =
+            serde_json::from_str(&theme_to_json(&composed)).expect("composed json");
+        let roles = composed_json["style"]["typeRoles"]
+            .as_object()
+            .expect("typeRoles object");
+        assert_eq!(roles.len(), 1);
+        assert_eq!(roles["heading"].as_f64(), Some(1.2));
+
+        // Default roles leave the canonical export without `style`.
+        let plain_source = r##"{
+            "momsory": "theme", "version": 1, "name": "Plain Roles", "mode": "dark",
+            "colors": { "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" }
+        }"##;
+        let plain = parse_theme(plain_source, "plain-roles").expect("plain roles");
+        assert_eq!(plain.type_roles, TypeRoles::default());
+        assert_eq!(plain.font_size(10.0), 10.0);
+        let plain_json: serde_json::Value =
+            serde_json::from_str(&theme_to_json(&plain)).expect("plain json");
+        assert!(plain_json.get("style").is_none());
+
+        // Unknown role keys, out-of-range values and non-numbers are rejected.
+        for bad in [
+            source.replace("\"heading\": 1.2", "\"title\": 1.2"),
+            source.replace("1.2", "0.79"),
+            source.replace("1.2", "1.31"),
+            source.replace("1.2", "\"1.2\""),
+            source.replace("1.2", "true"),
+        ] {
+            assert!(parse_theme(&bad, "bad-roles").is_err(), "{bad}");
+        }
+
+        // Mixing keeps the Base theme's role multipliers.
+        let roles_base = mix_palettes(&theme, &plain, 0.5);
+        assert_eq!(roles_base.type_roles, theme.type_roles);
+        let plain_base = mix_palettes(&plain, &theme, 0.5);
+        assert_eq!(plain_base.type_roles, TypeRoles::default());
     }
 }
