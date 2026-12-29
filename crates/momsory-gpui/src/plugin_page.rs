@@ -364,6 +364,10 @@ pub struct SectionCollapseState {
     overrides: BTreeMap<String, bool>,
 }
 
+/// Largest number of persisted section overrides accepted from
+/// `gpui-state.json` (oldest-free sorted map is truncated deterministically).
+pub const MAX_SECTION_OVERRIDES: usize = 512;
+
 impl SectionCollapseState {
     /// State key for a section of `plugin_id`: the explicit `id` wins so a
     /// plugin can rename its title without losing the user's choice;
@@ -373,6 +377,25 @@ impl SectionCollapseState {
             Some(id) => format!("{plugin_id}::id:{id}"),
             None => format!("{plugin_id}::title:{title}"),
         }
+    }
+
+    /// Rebuilds section overrides loaded from `gpui-state.json`
+    /// (`pluginPageSections`). Empty or absurdly long keys are ignored and at
+    /// most [`MAX_SECTION_OVERRIDES`] entries are kept, so a hand-edited or
+    /// corrupt state file can never grow the map without bound.
+    pub fn from_overrides(overrides: BTreeMap<String, bool>) -> Self {
+        Self {
+            overrides: overrides
+                .into_iter()
+                .filter(|(key, _)| !key.is_empty() && key.chars().count() <= 160)
+                .take(MAX_SECTION_OVERRIDES)
+                .collect(),
+        }
+    }
+
+    /// All explicit overrides for persistence in `gpui-state.json`.
+    pub fn overrides(&self) -> &BTreeMap<String, bool> {
+        &self.overrides
     }
 
     /// Whether the section renders collapsed right now: an explicit user
@@ -1167,6 +1190,30 @@ mod tests {
         );
         assert!(state.is_collapsed("theme-studio", None, "저장", false));
         assert!(!state.is_collapsed("other-plugin", None, "저장", false));
+        // Persistence round-trip: overrides() feeds gpui-state.json and
+        // from_overrides() restores it; empty/overlong keys are dropped and
+        // the map is capped at MAX_SECTION_OVERRIDES.
+        let saved = state.overrides().clone();
+        let restored = SectionCollapseState::from_overrides(saved.clone());
+        assert_eq!(restored.overrides(), &saved);
+        // The final colors override is collapsed (`true`) and survives both a
+        // hint of `false` and a renamed title with an explicit id.
+        assert!(restored.is_collapsed("theme-studio", Some("colors"), "색상", false));
+        assert!(restored.is_collapsed("theme-studio", Some("colors"), "색상 (새 이름)", false));
+        let mut messy = std::collections::BTreeMap::new();
+        messy.insert(String::new(), true);
+        messy.insert("x".repeat(161), true);
+        messy.insert("theme-studio::id:style".to_string(), false);
+        let cleaned = SectionCollapseState::from_overrides(messy);
+        assert_eq!(cleaned.overrides().len(), 1);
+        assert!(!cleaned.is_collapsed("theme-studio", Some("style"), "스타일", true));
+        let many: std::collections::BTreeMap<String, bool> = (0..MAX_SECTION_OVERRIDES + 10)
+            .map(|index| (format!("plugin::id:{index:04}"), index % 2 == 0))
+            .collect();
+        assert_eq!(
+            SectionCollapseState::from_overrides(many).overrides().len(),
+            MAX_SECTION_OVERRIDES
+        );
     }
 
     #[test]

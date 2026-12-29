@@ -126,6 +126,10 @@ struct PrototypeState {
     library_grid_tracks: bool,
     /// Last windowed geometry + maximized flag, restored on launch.
     window: Option<SavedWindowBounds>,
+    /// Explicit expand/collapse choices for plugin page `section` nodes, keyed
+    /// by `<plugin-id>::id:<id>` / `::title:<title>` (host-local overrides of
+    /// the plugin's `collapsed` hints; toggling persists them here).
+    plugin_page_sections: BTreeMap<String, bool>,
 }
 
 /// Window geometry persisted to `gpui-state.json` (`window: { x, y, width,
@@ -1536,7 +1540,7 @@ impl MomsoryApp {
             plugin_page_syncing_input: false,
             plugin_page_queue: VecDeque::new(),
             plugin_page_inflight: None,
-            plugin_page_sections: SectionCollapseState::default(),
+            plugin_page_sections: SectionCollapseState::from_overrides(saved.plugin_page_sections),
             theme_confirm_delete: None,
             themes_dir,
             state_path,
@@ -3103,6 +3107,7 @@ impl MomsoryApp {
             active_theme: self.saved_theme_id.clone(),
             library_grid_tracks: self.library_grid_tracks,
             window: self.window_bounds_saved,
+            plugin_page_sections: self.plugin_page_sections.overrides().clone(),
         };
         let json = serde_json::to_string_pretty(&state).map_err(|error| error.to_string())?;
         fs::write(&self.state_path, json).map_err(|error| error.to_string())
@@ -13639,6 +13644,11 @@ impl MomsoryApp {
                     &toggle_title,
                     hint,
                 );
+                // Persist the host-local override in gpui-state.json so
+                // collapsed/expanded plugin sections survive restarts.
+                if let Err(error) = this.persist_theme_state() {
+                    eprintln!("[plugin-page] 섹션 상태 저장 실패: {error}");
+                }
                 cx.notify();
             }))
             .child(
@@ -26478,24 +26488,34 @@ mod tests {
     #[test]
     fn prototype_state_grid_mode_defaults_off_and_round_trips() {
         use super::PrototypeState;
-        // Older gpui-state.json files without `libraryGridTracks` stay folder tiles.
+        // Older gpui-state.json files without `libraryGridTracks` or
+        // `pluginPageSections` stay folder tiles and use plugin defaults.
         let old: PrototypeState =
             serde_json::from_str(r#"{"activeTheme":"matcha-grove"}"#).expect("old state");
         assert_eq!(old.active_theme, "matcha-grove");
         assert!(!old.library_grid_tracks);
+        assert!(old.plugin_page_sections.is_empty());
         assert!(!PrototypeState::default().library_grid_tracks);
-        // Saving writes camelCase `libraryGridTracks` next to `activeTheme`.
+        // Saving writes camelCase `libraryGridTracks` and `pluginPageSections`
+        // next to `activeTheme`.
+        let mut sections = std::collections::BTreeMap::new();
+        sections.insert("theme-studio::id:style".to_string(), false);
+        sections.insert("theme-studio::id:colors".to_string(), true);
         let state = PrototypeState {
             active_theme: "midnight-studio".to_string(),
             library_grid_tracks: true,
             window: None,
+            plugin_page_sections: sections,
         };
         let json = serde_json::to_value(&state).expect("serialize");
         assert_eq!(json["activeTheme"], "midnight-studio");
         assert_eq!(json["libraryGridTracks"], true);
+        assert_eq!(json["pluginPageSections"]["theme-studio::id:style"], false);
+        assert_eq!(json["pluginPageSections"]["theme-studio::id:colors"], true);
         let back: PrototypeState = serde_json::from_str(&json.to_string()).expect("round trip");
         assert_eq!(back.active_theme, "midnight-studio");
         assert!(back.library_grid_tracks);
+        assert_eq!(back.plugin_page_sections, state.plugin_page_sections);
     }
 
     #[test]

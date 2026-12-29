@@ -1278,14 +1278,27 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `접기`/`펼치기` hint, hover background) and the expanded body is indented
     under a top border; collapsed sections do not build their children's
     elements at all. **Collapse state is host-local and never sent to the
-    plugin**: `SectionCollapseState` keeps a session-only override map keyed
-    by `<plugin-id>::id:<id>` or `<plugin-id>::title:<title>` (an explicit
-    `id` keeps the user's choice when the title changes; plugins never share
-    keys), `is_collapsed` lets a user override win over the plugin's
-    `collapsed` hint, and `toggle` flips and records it before `cx.notify()`
-    — the plugin receives no event, so re-rendered trees from its own events
-    and reopening the page in the same session keep the user's sections open
-    or closed. `input`
+    plugin**: `SectionCollapseState` keeps an override map keyed by
+    `<plugin-id>::id:<id>` or `<plugin-id>::title:<title>` (an explicit `id`
+    keeps the user's choice when the title changes; plugins never share keys),
+    `is_collapsed` lets a user override win over the plugin's `collapsed` hint,
+    and `toggle` flips and records it before `cx.notify()`. Overrides are
+    persisted under `pluginPageSections` in `<config>/gpui-state.json`
+    (camelCase next to `activeTheme` / `libraryGridTracks`): every toggle
+    writes via `persist_theme_state`, and startup restores them through
+    `SectionCollapseState::from_overrides` (empty keys and keys over 160 chars
+    are dropped, at most `MAX_SECTION_OVERRIDES = 512` entries kept, older
+    state files without the field start empty), so sections stay open or
+    closed across plugin re-renders, page re-entry and app restarts. The
+    plugin receives no event for toggles. GUI-verified without captures
+    (2-track fixture, `Theme Studio`): expanding `스타일` from the default
+    collapsed hint wrote `"pluginPageSections":{"theme-studio::id:style":
+    false}`; after restarting the app and reopening Theme Studio, one click on
+    the same header collapsed it again and updated the entry to `true`,
+    proving the saved `false` override had been restored. Unit tests cover the
+    `from_overrides`/`overrides` round-trip, invalid/overlong key filtering,
+    the 512-entry cap, and `PrototypeState` camelCase serialization with old
+    files defaulting to `{}`. `input`
     controls show a clickable value row (plus a swatch parsed from the color
     value when `color: true`); clicking opens one shared inline editor
     (`plugin_page_input`, focused automatically) with `적용`/`취소`, where
