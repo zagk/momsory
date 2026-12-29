@@ -1478,13 +1478,33 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     [· 배경 gradient] [· 모션 reduced] [· 글자 <scale>×] [· 역할 제목 <h>× ·
     본문 <b>× · 설명 <c>×] [· 위젯 <changed widgets: 사이드바 1.15× ·
     재생목록 1.1× · 플레이어 1.05× · 페이지 1.05×>] [· 마지막 저장 id: …]`).
+    Below the summary the page shows an unsaved-changes line derived on every
+    render (`isDirty()`): `변경 사항 없음 (현재 테마와 같음)` (muted) when the
+    state equals the saved/active snapshot (`savedSnapshot` from `initial` at
+    init, refreshed after `테마 저장`; `dirtySnapshot` normalizes the default
+    `about` fallback so saving with a blank description stays clean), or the
+    non-muted `● 저장되지 않은 변경 사항 있음` after any edit / preset /
+    slider / reload difference; undo back to the saved state or `현재 테마
+    불러오기` returns it to clean, and reopening the page with a stored draft
+    that differs from the active theme opens dirty. GUI-verified with a
+    2-track `Theme Studio` fixture (two captured frames): the initial
+    `미리보기 · 저장` section showed `변경 사항 없음 (현재 테마와 같음)`;
+    applying the Nord preset (draft bg `#2e3440`, `프리셋 적용: Nord`, `실행
+    취소 (1)`) switched the line to `● 저장되지 않은 변경 사항 있음`, and
+    `테마 저장` wrote `themes/midnight-studio-custom.json` (`activeTheme:
+    midnight-studio-custom`). Unit test
+    `theme_studio_unsaved_status_tracks_edits_save_reload_and_draft` covers
+    init/clean, edit/dirty, undo/clean, save with blank about/clean,
+    reload/clean, undo after a later preset/clean, and reopening with a
+    differing draft (dirty) then reload (clean).
     The page groups its controls into five collapsible `section` cards:
     `프리셋` (id `presets`, expanded), `기본 정보` (`info`, expanded), `스타일`
     (`style`, collapsed by default, with dividers between the layout choices
     and the typography sliders, between the role sliders and the widget
     sliders, and before the font inputs), `색상` (`colors`, collapsed)
-    and `미리보기 · 저장` (`actions`, expanded with the action row and summary
-    line), so the initial view fits the presets, basic info and action buttons
+    and `미리보기 · 저장` (`actions`, expanded with the action row, summary
+    line and unsaved-changes line), so the initial view fits the presets,
+    basic info and action buttons
     with far less scrolling. GUI-verified with a 2-track fixture and
     `actionPluginsEnabled: ["theme-studio"]`: the first view showed `프리셋`
     and `기본 정보` expanded, `스타일`/`색상` collapsed with `펼치기`, and

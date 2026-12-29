@@ -1905,6 +1905,130 @@ onmessage = function (event) {
     }
 
     #[test]
+    fn theme_studio_unsaved_status_tracks_edits_save_reload_and_draft() {
+        fn status(messages: &[Value]) -> (String, bool) {
+            let ui = messages
+                .iter()
+                .rev()
+                .find(|message| message["type"] == "ui")
+                .expect("ui message");
+            let tree = parse_page_tree(&ui["tree"]).expect("status tree");
+            page_children(&tree.root)
+                .into_iter()
+                .find_map(|node| match node {
+                    PageNode::Text { text, muted }
+                        if text.contains("저장되지 않은") || text.contains("변경 사항 없음") =>
+                    {
+                        Some((text.clone(), *muted))
+                    }
+                    _ => None,
+                })
+                .expect("dirty status line")
+        }
+        let clean = ("변경 사항 없음 (현재 테마와 같음)".to_string(), true);
+        let dirty = ("● 저장되지 않은 변경 사항 있음".to_string(), false);
+        let source = include_str!("../../../plugins/theme-studio/main.js");
+        // No `about`: saving fills the default description, yet the status
+        // must stay clean (dirtySnapshot normalizes the empty-about fallback).
+        let base = json!({
+            "momsory": "theme", "version": 1, "name": "Dirty Test", "author": "momsory", "mode": "dark",
+            "colors": { "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" }
+        });
+        let mut worker = PageWorker::spawn(source).expect("spawn status worker");
+        let messages = worker
+            .request(&json!({ "type": "init", "theme": base, "storage": {} }))
+            .expect("status init");
+        assert_eq!(status(&messages), clean);
+
+        // An unsaved edit turns the line into the non-muted warning; undo
+        // returns to the saved snapshot and the clean muted line.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "stripes", "action": "toggle", "value": true
+            }))
+            .expect("stripes toggle");
+        assert_eq!(status(&messages), dirty);
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "undo", "action": "click" }))
+            .expect("undo stripes");
+        assert_eq!(status(&messages), clean);
+
+        // Saving makes the state clean even though `about` was blank in the
+        // state and filled by themeFrom; reloading stays clean.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "stripes", "action": "toggle", "value": true
+            }))
+            .expect("stripes toggle 2");
+        assert_eq!(status(&messages), dirty);
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "save", "action": "click" }))
+            .expect("save click");
+        let save = messages
+            .iter()
+            .find(|message| message["type"] == "theme-save")
+            .expect("theme-save message");
+        assert_eq!(save["theme"]["about"], "Theme Studio에서 만든 테마");
+        assert_eq!(save["theme"]["style"]["stripes"], true);
+        assert_eq!(status(&messages), clean);
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "reload", "action": "click" }))
+            .expect("reload click");
+        assert_eq!(status(&messages), clean);
+        assert!(
+            messages
+                .iter()
+                .any(|message| message["type"] == "theme-preview")
+        );
+
+        // After saving, another edit is dirty; undo back to the saved state is
+        // clean again.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "preset", "action": "change", "value": "dracula"
+            }))
+            .expect("dracula after save");
+        assert_eq!(status(&messages), dirty);
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "undo", "action": "click" }))
+            .expect("undo dracula");
+        assert_eq!(status(&messages), clean);
+        let undo_preview = messages
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("undo preview");
+        assert_eq!(undo_preview["theme"]["colors"]["bg"], "#101820");
+
+        // Reopening with a stored draft that differs from the active theme
+        // opens dirty; 현재 테마 불러오기 discards it and returns to clean.
+        let draft = messages
+            .iter()
+            .rev()
+            .find(|message| message["type"] == "storage-set")
+            .expect("draft storage")["data"]["draft"]
+            .clone();
+        let mut draft_draft = draft;
+        draft_draft["stripes"] = json!(true);
+        draft_draft["widgetSidebar"] = json!(1.15);
+        let mut reopened = PageWorker::spawn(source).expect("spawn reopened worker");
+        let messages = reopened
+            .request(&json!({
+                "type": "init",
+                "theme": {
+                    "momsory": "theme", "version": 1, "name": "Dirty Test", "author": "momsory", "mode": "dark",
+                    "colors": { "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" }
+                },
+                "storage": { "draft": draft_draft, "lastSavedId": "" }
+            }))
+            .expect("reopen with draft");
+        assert_eq!(status(&messages), dirty);
+        let messages = reopened
+            .request(&json!({ "type": "event", "id": "reload", "action": "click" }))
+            .expect("reload draft");
+        assert_eq!(status(&messages), clean);
+    }
+
+    #[test]
     fn theme_studio_undo_redo_and_cancel_restore_live_edits() {
         fn button_label(messages: &[Value], id: &str) -> Option<String> {
             fn find(node: &PageNode, id: &str) -> Option<String> {

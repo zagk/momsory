@@ -84,6 +84,8 @@ var state = null;
 var initial = null;
 var lastSavedId = "";
 var previews = 0;
+// Snapshot of the saved/active theme state (`initial`) used by `isDirty()`.
+var savedSnapshot = "";
 var undoStack = [];
 var redoStack = [];
 var liveBase = null;
@@ -91,6 +93,19 @@ var MAX_HISTORY = 30;
 
 function stateSnapshot() {
   return JSON.stringify(state);
+}
+
+// Serializes a state for the unsaved-changes indicator. The `about` fallback
+// themeFrom fills for empty descriptions is applied here too, so saving a
+// theme with a blank about field still compares clean until the next edit.
+function dirtySnapshot(value) {
+  var copy = sanitizeState(value);
+  if (!copy.about) copy.about = "Theme Studio에서 만든 테마";
+  return JSON.stringify(copy);
+}
+
+function isDirty() {
+  return savedSnapshot !== "" && dirtySnapshot(state) !== savedSnapshot;
 }
 
 function pushUndoText(text) {
@@ -596,6 +611,7 @@ function tree() {
   if (Math.abs(state.widgetPages - 1) > 0.001) widgetSummary.push("페이지 " + state.widgetPages + "×");
   if (widgetSummary.length > 0) summary += " · 위젯 " + widgetSummary.join(" · ");
   if (lastSavedId) summary += " · 마지막 저장 id: " + lastSavedId;
+  var dirty = isDirty();
   children.push(section("actions", "미리보기 · 저장", false, [
     { type: "row", children: [
       { type: "button", id: "try-on", label: "Try on", primary: true },
@@ -603,7 +619,8 @@ function tree() {
       { type: "button", id: "reload", label: "현재 테마 불러오기" },
       { type: "button", id: "fix-contrast", label: "대비 보정" }
     ]},
-    { type: "text", text: summary, muted: true }
+    { type: "text", text: summary, muted: true },
+    { type: "text", text: dirty ? "● 저장되지 않은 변경 사항 있음" : "변경 사항 없음 (현재 테마와 같음)", muted: !dirty }
   ]));
   return { type: "page", title: "Theme Studio", children: children };
 }
@@ -682,6 +699,7 @@ onmessage = function (event) {
       state = sanitizeState(initial);
     }
     previews = 0;
+    savedSnapshot = dirtySnapshot(initial);
     undoStack = [];
     redoStack = [];
     liveBase = null;
@@ -838,6 +856,7 @@ onmessage = function (event) {
     }
     lastSavedId = slugFor(state.name);
     initial = stateFromTheme(themeFrom());
+    savedSnapshot = dirtySnapshot(initial);
     persist();
     postMessage({ type: "theme-save", id: lastSavedId, theme: themeFrom() });
     postUi();
