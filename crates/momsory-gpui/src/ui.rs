@@ -12907,6 +12907,20 @@ impl MomsoryApp {
                                                 "저장한 테마를 목록에서 찾지 못했습니다: {id}"
                                             ));
                                         }
+                                        // The saved file replaces any remote-gallery
+                                        // package that was installed under this id, so
+                                        // its install record no longer describes the
+                                        // local theme: forget it so the gallery offers
+                                        // the remote copy again.
+                                        let forgotten =
+                                            remote_themes::forget_installed(&self.themes_dir, id);
+                                        match forgotten {
+                                            Ok(map) => self.remote_gallery.installed = map,
+                                            Err(error) => {
+                                                self.remote_gallery.error =
+                                                    Some(format!("설치 기록 정리 실패: {error}"));
+                                            }
+                                        }
                                     }
                                     Err(error) => errors.push(format!("테마 저장 실패: {error}")),
                                 }

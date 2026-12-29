@@ -1350,7 +1350,10 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     applies the palette live as `plugin_theme_preview` (taking precedence in
     `palette()` and applied to gpui-kit), and `theme-save` writes canonical
     `theme_to_json` to `<themes>/<id>.json`, reloads/keeps it as active and
-    persists `activeTheme` (notice `플러그인 테마 저장: name (id) → path`).
+    persists `activeTheme` (notice `플러그인 테마 저장: name (id) → path`);
+    the saved id's remote-gallery install record is forgotten via
+    `remote_themes::forget_installed`, so the gallery no longer treats the
+    plugin-saved file as the installed remote package.
     With `storage`, `storage-set` must carry a JSON object (validated by
     `validate_plugin_storage`: at most 64 KiB pretty-serialized and nesting
     depth 16) and is written to `<config>/plugin-storage/<plugin-id>.json`;
@@ -2840,7 +2843,10 @@ Minimal user theme (`<config dir>/themes/sunrise-clay.json` — works as-is):
   `업데이트` primary button, and reinstalling updates the record. Deleting a
   user theme (`delete_theme`) forgets its record via `forget_installed` (a
   missing record leaves the file untouched), so `installed.json` does not keep
-  stale ids. `revoked`
+  stale ids. Saving a theme from a plugin page (`theme-save`, e.g. Theme
+  Studio overwriting `<id>.json`) also forgets that id's record so the remote
+  card offers the original remote copy again instead of reporting the locally
+  saved theme as the installed package. `revoked`
   (≤ 256 kebab ids, deduplicated, no built-in ids) hides those entries from
   the remote cards and the active count; if a revoked theme is still installed
   locally, the section keeps the local copy but shows `⚠ 철회된 테마: <id> —
@@ -2860,8 +2866,9 @@ Minimal user theme (`<config dir>/themes/sunrise-clay.json` — works as-is):
   showed `⚠ 철회된 테마: aurora-dusk — 로컬 사본이 남아 있습니다. 테마
   카드에서 삭제하는 것을 권장합니다.`. Unit tests cover `revoked`
   normalization/dedupe/limits/invalid ids, installed metadata round-trip,
-  forget semantics (entry removed; missing id leaves the file bytes unchanged)
-  and corrupt-file fallback, and update-state comparison (newer index version,
+  forget semantics (entry removed; missing id leaves the file bytes unchanged;
+  a forgotten id evaluates to `NotInstalled` while the other recorded id keeps
+  `Installed`) and corrupt-file fallback, and update-state comparison (newer index version,
   newer local version, same version+hash, same version+changed hash, missing
   hash).
   Verified end-to-end against a local Node HTTP server with artificial

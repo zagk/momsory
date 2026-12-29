@@ -2080,6 +2080,26 @@ mod tests {
         let map = forget_installed(&themes_dir, "missing-theme").expect("forget missing");
         assert_eq!(map.len(), 1);
         assert_eq!(fs::read(installed_meta_path(&themes_dir)).unwrap(), before);
+        // A forgotten id compares as not installed (the gallery offers the
+        // remote copy again), while the still-recorded id keeps its state.
+        let forgotten = RemoteThemeEntry {
+            id: "aurora-dusk".to_string(),
+            version: "1.0.0".to_string(),
+            sha256: sha_v1.clone(),
+            ..RemoteThemeEntry::default()
+        };
+        assert_eq!(
+            theme_install_state(&forgotten, map.get("aurora-dusk")),
+            ThemeInstallState::NotInstalled
+        );
+        assert_eq!(
+            theme_install_state(&forgotten, map.get("night-owl")),
+            ThemeInstallState::Installed
+        );
+        assert_eq!(
+            theme_install_state(&forgotten, None),
+            ThemeInstallState::NotInstalled
+        );
 
         // Corrupt metadata is ignored (advisory only).
         fs::write(installed_meta_path(&themes_dir), b"{ not json").unwrap();
