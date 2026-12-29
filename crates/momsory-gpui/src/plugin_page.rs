@@ -435,8 +435,16 @@ impl SectionCollapseState {
     pub fn toggle(&mut self, plugin_id: &str, id: Option<&str>, title: &str, hint: bool) -> bool {
         let key = Self::key(plugin_id, id, title);
         let next = !self.overrides.get(&key).copied().unwrap_or(hint);
-        self.overrides.insert(key, next);
-        next
+        // Keep the live map within the persisted cap: once
+        // MAX_SECTION_OVERRIDES distinct sections are recorded, a new section
+        // keeps its hint (existing overrides still toggle) instead of growing
+        // past what `from_overrides` would keep after a reload.
+        if self.overrides.len() < MAX_SECTION_OVERRIDES || self.overrides.contains_key(&key) {
+            self.overrides.insert(key, next);
+            next
+        } else {
+            hint
+        }
     }
 
     /// Drops every override belonging to `plugin_id` (called when a user
@@ -1317,6 +1325,22 @@ mod tests {
             SectionCollapseState::from_overrides(many).overrides().len(),
             MAX_SECTION_OVERRIDES
         );
+        // Runtime toggles keep the same cap: a new section at 512 overrides
+        // falls back to its hint (no growth), while existing keys still flip.
+        let full_map: std::collections::BTreeMap<String, bool> = (0..MAX_SECTION_OVERRIDES)
+            .map(|index| (format!("plugin::id:{index:04}"), index % 2 == 0))
+            .collect();
+        let mut full = SectionCollapseState::from_overrides(full_map);
+        assert_eq!(full.overrides().len(), MAX_SECTION_OVERRIDES);
+        assert!(!full.toggle("plugin", Some("new-section"), "새 섹션", false));
+        assert_eq!(full.overrides().len(), MAX_SECTION_OVERRIDES);
+        assert!(!full.is_collapsed("plugin", Some("new-section"), "새 섹션", false));
+        assert!(full.toggle("plugin", Some("new-section"), "새 섹션", true));
+        assert!(full.is_collapsed("plugin", Some("new-section"), "새 섹션", true));
+        // Existing key "0000" was `true` (index 0 is even): it still flips.
+        assert!(!full.toggle("plugin", Some("0000"), "x", false));
+        assert_eq!(full.overrides().len(), MAX_SECTION_OVERRIDES);
+        assert_eq!(full.overrides().get("plugin::id:0000"), Some(&false));
         // Deleting a plugin drops only its own overrides; the "<id>::" prefix
         // keeps similar ids apart (removing "other" leaves "other-plugin").
         let mut cleanup = SectionCollapseState::default();

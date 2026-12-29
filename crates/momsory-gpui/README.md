@@ -1381,7 +1381,10 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     proving the saved `false` override had been restored. Unit tests cover the
     `from_overrides`/`overrides` round-trip, invalid/overlong key filtering,
     the 512-entry cap, and `PrototypeState` camelCase serialization with old
-    files defaulting to `{}`. Deleting a user plugin (`remove_user_plugin`)
+    files defaulting to `{}`. `toggle` enforces the same 512 cap at runtime:
+    once 512 distinct sections are recorded a new section stays at its
+    `collapsed` hint (no map growth past what a reload would keep) while
+    existing overrides still flip. Deleting a user plugin (`remove_user_plugin`)
     calls `SectionCollapseState::remove_plugin(id)` and persists the pruned map
     when entries were dropped, so removed plugins do not leave stale section
     keys in `gpui-state.json` (the `<id>::` prefix keeps similar ids apart:
