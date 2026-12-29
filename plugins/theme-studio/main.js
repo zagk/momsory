@@ -809,11 +809,20 @@ onmessage = function (event) {
     }
     previews = 0;
     savedSnapshot = dirtySnapshot(initial);
+    var hasSavedDraft = !!(saved.draft && typeof saved.draft === "object");
+    var restoreDraftPreview = hasSavedDraft && dirtySnapshot(state) !== savedSnapshot;
     skinSnapshot = sanitizeSkinSnapshot(msg.skin);
     undoStack = [];
     redoStack = [];
     liveBase = null;
     postUi();
+    if (restoreDraftPreview) {
+      // Reopening with an unsaved draft that differs from the active theme
+      // previews the draft immediately so the window matches the controls
+      // (and the dirty indicator). Leaving without saving still discards this
+      // preview like any other Try on.
+      postMessage({ type: "theme-preview", id: "theme-studio-preview", theme: themeFrom() });
+    }
     return;
   }
   if (msg.type !== "event") return;

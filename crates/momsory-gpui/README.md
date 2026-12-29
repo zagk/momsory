@@ -1539,6 +1539,24 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     init/clean, edit/dirty, undo/clean, save with blank about/clean,
     reload/clean, undo after a later preset/clean, and reopening with a
     differing draft (dirty) then reload (clean).
+    Opening the page with a saved draft that differs from the active theme
+    also restores the draft preview: after `postUi()` the init handler sends a
+    `theme-preview` (id `theme-studio-preview`) carrying `themeFrom()` without
+    incrementing `previews` (the summary stays `미리보기 0회`), so the window
+    immediately matches the controls and the dirty line; a draft equal to the
+    active theme (or no draft) sends no preview, and leaving the page without
+    saving still drops the preview and restores the active theme. Unit test
+    `theme_studio_reopening_with_different_draft_restores_preview` covers a
+    Dracula + Georgia + widget-scale draft reopened on the base theme (UI tree
+    first, then `theme-studio-preview` with draft colors/fonts/style,
+    `미리보기 0회`, dirty), `현재 테마 불러오기` re-previewing the base theme
+    (`미리보기 1회`, clean) and a no-op draft equal to the active theme opening
+    clean with no preview. GUI-verified with a 2-track fixture (one captured
+    frame): applying Nord then Dracula (`실행 취소 (2)`, draft bg `#282a36`,
+    accent `#bd93f9`), leaving to Player (orange Midnight Studio restored:
+    `activeTheme: midnight-studio`) and reopening Theme Studio immediately
+    rendered the purple Dracula draft chrome from the restored preview while
+    the draft stayed unsaved (`activeTheme` unchanged).
     The page groups its controls into five collapsible `section` cards:
     `프리셋` (id `presets`, expanded), `기본 정보` (`info`, expanded), `스타일`
     (`style`, collapsed by default, with dividers between the layout choices

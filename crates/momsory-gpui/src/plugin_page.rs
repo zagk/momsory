@@ -2295,6 +2295,159 @@ onmessage = function (event) {
     }
 
     #[test]
+    fn theme_studio_reopening_with_different_draft_restores_preview() {
+        fn page_texts(messages: &[Value]) -> Vec<String> {
+            let ui = messages
+                .iter()
+                .rev()
+                .find(|message| message["type"] == "ui")
+                .expect("ui message");
+            let tree = parse_page_tree(&ui["tree"]).expect("reopen tree");
+            page_children(&tree.root)
+                .into_iter()
+                .filter_map(|node| match node {
+                    PageNode::Text { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        }
+        let source = include_str!("../../../plugins/theme-studio/main.js");
+        let base = json!({
+            "momsory": "theme", "version": 1, "name": "Preview Reopen", "author": "momsory", "mode": "dark",
+            "colors": { "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" }
+        });
+
+        // First session: build an unsaved draft (Dracula + Georgia + widget
+        // scale) and capture the persisted draft from storage-set.
+        let mut first = PageWorker::spawn(source).expect("spawn first session");
+        first
+            .request(&json!({ "type": "init", "theme": base, "storage": {} }))
+            .expect("first init");
+        first
+            .request(&json!({
+                "type": "event", "id": "preset", "action": "change", "value": "dracula"
+            }))
+            .expect("first dracula");
+        first
+            .request(&json!({
+                "type": "event", "id": "fontPreset", "action": "change", "value": "georgia"
+            }))
+            .expect("first georgia");
+        let messages = first
+            .request(&json!({
+                "type": "event", "id": "widgetSidebar", "action": "change", "value": 1.1
+            }))
+            .expect("first widget scale");
+        let draft = messages
+            .iter()
+            .rev()
+            .find(|message| message["type"] == "storage-set")
+            .expect("draft storage")["data"]["draft"]
+            .clone();
+        assert_eq!(draft["colors"]["bg"], "#282a36");
+        assert_eq!(draft["uiFont"], "Georgia");
+        assert_eq!(draft["widgetSidebar"], 1.1);
+
+        // Reopening on the base active theme sends the UI tree first and then a
+        // draft theme-preview (so the window matches the controls/dirty line)
+        // without counting as a user preview action.
+        let mut reopened = PageWorker::spawn(source).expect("spawn reopened session");
+        let messages = reopened
+            .request(&json!({
+                "type": "init", "theme": base,
+                "storage": { "draft": draft, "lastSavedId": "" }
+            }))
+            .expect("reopen with draft");
+        let ui_index = messages
+            .iter()
+            .position(|message| message["type"] == "ui")
+            .expect("ui message");
+        let preview_index = messages
+            .iter()
+            .position(|message| message["type"] == "theme-preview")
+            .expect("restored draft preview");
+        assert!(ui_index < preview_index);
+        let preview = &messages[preview_index];
+        assert_eq!(preview["id"], "theme-studio-preview");
+        assert_eq!(preview["theme"]["colors"]["bg"], "#282a36");
+        assert_eq!(preview["theme"]["colors"]["accent"], "#bd93f9");
+        assert_eq!(preview["theme"]["fonts"]["ui"], "Georgia");
+        assert_eq!(preview["theme"]["fonts"]["mono"], "Consolas");
+        assert_eq!(preview["theme"]["style"]["widgetScales"]["sidebar"], 1.1);
+        let texts = page_texts(&messages);
+        assert!(
+            texts
+                .iter()
+                .any(|text| text.starts_with("미리보기 0회 · 색상 14개")),
+            "{texts:?}"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|text| text == "● 저장되지 않은 변경 사항 있음"),
+            "{texts:?}"
+        );
+
+        // 현재 테마 불러오기 previews the base active theme again and clears
+        // the dirty state.
+        let messages = reopened
+            .request(&json!({ "type": "event", "id": "reload", "action": "click" }))
+            .expect("reload after reopen");
+        let preview = messages
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("reload preview");
+        assert_eq!(preview["theme"]["colors"]["bg"], "#101820");
+        assert_eq!(preview["theme"]["colors"]["accent"], "#ffaa44");
+        let texts = page_texts(&messages);
+        assert!(
+            texts
+                .iter()
+                .any(|text| text.starts_with("미리보기 1회 · 색상 14개")),
+            "{texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text.contains("변경 사항 없음")),
+            "{texts:?}"
+        );
+
+        // A stored draft equal to the active theme (e.g. persisted after a
+        // no-op edit) needs no restore preview and opens clean.
+        let mut same = PageWorker::spawn(source).expect("spawn same-draft worker");
+        same.request(&json!({ "type": "init", "theme": base, "storage": {} }))
+            .expect("same init");
+        let messages = same
+            .request(&json!({
+                "type": "event", "id": "widgetSidebar", "action": "change", "value": 1.0
+            }))
+            .expect("same draft persist");
+        let same_draft = messages
+            .iter()
+            .rev()
+            .find(|message| message["type"] == "storage-set")
+            .expect("same draft storage")["data"]["draft"]
+            .clone();
+        let mut reopened_same = PageWorker::spawn(source).expect("spawn same reopen");
+        let messages = reopened_same
+            .request(&json!({
+                "type": "init", "theme": base,
+                "storage": { "draft": same_draft, "lastSavedId": "" }
+            }))
+            .expect("reopen same draft");
+        assert!(
+            !messages
+                .iter()
+                .any(|message| message["type"] == "theme-preview"),
+            "a draft equal to the active theme must not preview"
+        );
+        let texts = page_texts(&messages);
+        assert!(
+            texts.iter().any(|text| text.contains("변경 사항 없음")),
+            "{texts:?}"
+        );
+    }
+
+    #[test]
     fn theme_studio_undo_redo_and_cancel_restore_live_edits() {
         fn button_label(messages: &[Value], id: &str) -> Option<String> {
             fn find(node: &PageNode, id: &str) -> Option<String> {
