@@ -718,7 +718,10 @@ function validFont(value) {
   return true;
 }
 
-function errorText() {
+// Errors in the theme content itself (name, colors, fonts): all of these
+// travel in the exported theme JSON, so they block previews / Try on and
+// `JSON 복사`.
+function themeErrorText() {
   var bad = invalidColorKeys();
   var parts = [];
   // The host's theme schema requires a non-empty name (`name` is required);
@@ -726,14 +729,25 @@ function errorText() {
   // instead of asking the host to validate an unnamed theme.
   if (!state.name) parts.push("테마 이름을 입력하세요");
   if (bad.length > 0) parts.push("색상 형식 오류 (#rrggbb): " + bad.join(", "));
-  var customIdIssue = customIdError(state.saveId);
-  if (customIdIssue) parts.push(customIdIssue);
   if (!validFontStack(state.uiFont)) {
     parts.push("UI 글꼴 스택이 올바르지 않습니다 (쉼표로 구분, 각 1~48자, 최대 4개)");
   }
   if (!validFontStack(state.monoFont)) {
     parts.push("고정폭 글꼴 스택이 올바르지 않습니다 (쉼표로 구분, 각 1~48자, 최대 4개)");
   }
+  return parts.join(" · ");
+}
+
+// All editor errors: theme content plus the optional manual save id. The save
+// id only names the target file (previews use the fixed "theme-studio-preview"
+// id and copied JSON has no id), so a saveId issue blocks saving only — the
+// error banner and the save handler show this full text.
+function errorText() {
+  var parts = [];
+  var contentIssue = themeErrorText();
+  if (contentIssue) parts.push(contentIssue);
+  var customIdIssue = customIdError(state.saveId);
+  if (customIdIssue) parts.push(customIdIssue);
   return parts.join(" · ");
 }
 
@@ -858,7 +872,7 @@ function postUi() {
 }
 
 function postPreview(note) {
-  if (errorText()) return false;
+  if (themeErrorText()) return false;
   previews += 1;
   postMessage({ type: "theme-preview", id: "theme-studio-preview", theme: themeFrom() });
   if (note) postMessage({ type: "notice", text: note });
@@ -948,7 +962,7 @@ function importClipboardTheme(raw) {
   var pastedPreview = postPreview("");
   postMessage({
     type: "notice",
-    text: pastedPreview ? "JSON 붙여넣기: " + state.name : "JSON 붙여넣기 실패: " + errorText()
+    text: pastedPreview ? "JSON 붙여넣기: " + state.name : "JSON 붙여넣기 실패: " + themeErrorText()
   });
   postUi();
 }
@@ -1256,7 +1270,7 @@ onmessage = function (event) {
       var presetPreview = postPreview("");
       postMessage({
         type: "notice",
-        text: "프리셋 적용: " + chosen.name + (presetPreview ? "" : " — " + errorText())
+        text: "프리셋 적용: " + chosen.name + (presetPreview ? "" : " — " + themeErrorText())
       });
       postUi();
     }
@@ -1278,7 +1292,7 @@ onmessage = function (event) {
       var fontPreview = postPreview("");
       postMessage({
         type: "notice",
-        text: "글꼴 프리셋 적용: " + chosenFont.name + (fontPreview ? "" : " — " + errorText())
+        text: "글꼴 프리셋 적용: " + chosenFont.name + (fontPreview ? "" : " — " + themeErrorText())
       });
       postUi();
     }
@@ -1307,7 +1321,7 @@ onmessage = function (event) {
   }
   if (msg.id === "try-on" && msg.action === "click") {
     if (!postPreview("Theme Studio 미리보기: " + state.name)) {
-      postMessage({ type: "notice", text: "미리보기 불가: " + errorText() });
+      postMessage({ type: "notice", text: "미리보기 불가: " + themeErrorText() });
     }
     postUi();
   } else if (msg.id === "import-skin" && msg.action === "click") {
@@ -1330,11 +1344,11 @@ onmessage = function (event) {
     var skinPreview = postPreview("");
     postMessage({
       type: "notice",
-      text: "스킨 팔레트 적용: " + skinSnapshot.name + " (" + skinPalette.mode + ")" + (skinPreview ? "" : " — " + errorText())
+      text: "스킨 팔레트 적용: " + skinSnapshot.name + " (" + skinPalette.mode + ")" + (skinPreview ? "" : " — " + themeErrorText())
     });
     postUi();
   } else if (msg.id === "copy-json" && msg.action === "click") {
-    var copyIssue = errorText();
+    var copyIssue = themeErrorText();
     if (copyIssue) {
       postMessage({ type: "notice", text: "JSON 복사 불가: " + copyIssue });
       postUi();
@@ -1364,7 +1378,7 @@ onmessage = function (event) {
     postMessage({
       type: "notice",
       text: "대비 보정: " + fixedColors.length + "개 색상 조정 (" + fixedColors.join(", ") + ")" +
-        (fixedPreview ? "" : " — " + errorText())
+        (fixedPreview ? "" : " — " + themeErrorText())
     });
     postUi();
   } else if (msg.id === "save" && msg.action === "click") {
@@ -1399,8 +1413,8 @@ onmessage = function (event) {
     beginAction();
     state = sanitizeState(initial);
     persist();
-    if (errorText()) {
-      postMessage({ type: "notice", text: "현재 테마를 불러왔지만 미리보기는 갱신되지 않았습니다: " + errorText() });
+    if (themeErrorText()) {
+      postMessage({ type: "notice", text: "현재 테마를 불러왔지만 미리보기는 갱신되지 않았습니다: " + themeErrorText() });
     } else {
       postPreview("");
       postMessage({ type: "notice", text: "현재 테마를 다시 불러왔습니다" });

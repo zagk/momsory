@@ -5364,6 +5364,40 @@ onmessage = function (event) {
             let notice = notice_text(&blocked);
             assert!(notice.starts_with("저장 불가: "), "{bad}: {notice}");
             assert!(notice.contains(needle), "{bad}: {notice}");
+
+            // The saveId only names the target file: Try on (fixed preview
+            // id) and JSON 복사 (no id in the JSON) still work while the
+            // banner keeps flagging the invalid save id.
+            let previewed = worker
+                .request(&json!({ "type": "event", "id": "try-on", "action": "click" }))
+                .expect("try on with bad save id");
+            assert!(
+                previewed
+                    .iter()
+                    .any(|message| message["type"] == "theme-preview"),
+                "{bad}: a saveId-only error must not block Try on"
+            );
+            assert!(
+                previewed.iter().any(|message| message["type"] == "notice"
+                    && message["text"]
+                        .as_str()
+                        .is_some_and(|text| text.starts_with("Theme Studio 미리보기:"))),
+                "{bad}: {:?}",
+                previewed
+            );
+            let copied = worker
+                .request(&json!({ "type": "event", "id": "copy-json", "action": "click" }))
+                .expect("copy with bad save id");
+            assert!(
+                copied.iter().any(|message| message["type"] == "copy"),
+                "{bad}: a saveId-only error must not block JSON copy"
+            );
+            assert!(
+                page_texts(&copied)
+                    .iter()
+                    .any(|text| text.starts_with("⚠ ") && text.contains(needle)),
+                "{bad}: banner still shows the save id error"
+            );
         }
 
         // Unsupported characters are stripped live; clearing the field goes
@@ -6171,8 +6205,18 @@ onmessage = function (event) {
             .request(&json!({
                 "type": "event", "id": "color-accent", "action": "change", "value": "#22aa88"
             }))
-            .expect("blocked preview");
-        assert!(preview_of(&messages).is_none());
+            .expect("preview with manual bundle id");
+        // A saveId-only error no longer blocks previews: the color edit still
+        // previews (Try on uses the fixed preview id), while the banner keeps
+        // flagging the bundle id and saving stays blocked.
+        assert_eq!(
+            preview_of(&messages).expect("preview still works")["colors"]["accent"],
+            "#22aa88"
+        );
+        assert_eq!(
+            error_banner(&messages).as_deref(),
+            Some("⚠ 저장 id로 번들 테마 폴더 id를 사용할 수 없습니다")
+        );
         let messages = worker
             .request(&json!({ "type": "event", "id": "save", "action": "click" }))
             .expect("manual bundle save");

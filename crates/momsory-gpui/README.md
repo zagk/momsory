@@ -1858,13 +1858,20 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     multipliers — keeps only non-default `widgetScales`/changed role keys and
     omits `style` entirely when nothing is non-default; an invalid state blocks
     it with `JSON 복사 불가:
-    …`; no preview/persist/save and no undo entry; `errorText()` also reports
-    `테마 이름을 입력하세요` when the name is blank — the host schema requires
-    `name`, so Try on / copy / preview-producing edits are blocked with
-    `미리보기 불가: 테마 이름을 입력하세요` / `JSON 복사 불가: 테마 이름을
-    입력하세요` instead of sending an unnamed theme the host would reject;
-    covered by `theme_studio_unsaved_status_detects_blank_name_and_invalid_color`
-    —), `JSON 붙여넣기` (click
+    …`; no preview/persist/save and no undo entry). Validation is split:
+    `themeErrorText()` covers the theme content itself (blank name →
+    `테마 이름을 입력하세요`, invalid colors, invalid font stacks — all part of
+    the exported theme JSON) and blocks previews/Try on/`JSON 복사` with
+    `미리보기 불가: …` / `JSON 복사 불가: …`; `errorText()` adds the manual
+    `saveId` error on top and drives the `⚠` banner and saving. A saveId-only
+    error therefore blocks `테마 저장` only — Try on (fixed
+    `theme-studio-preview` id) and JSON 복사 (no id in the JSON) still work
+    while the banner keeps flagging the save id (`theme_studio_unsaved_status_
+    detects_blank_name_and_invalid_color` covers the blank-name blocks;
+    `theme_studio_custom_save_id_overrides_slug_and_validates` and
+    `theme_studio_bundle_folder_ids_cannot_be_save_targets` cover Try on /
+    copy succeeding with invalid or bundle-conflicting manual ids while save
+    stays blocked), `JSON 붙여넣기` (click
     posts `{type:"clipboard-read", id:"paste-json"}`; the host's `clipboard`
     reply event calls `importClipboardTheme(value)`: empty text →
     `클립보드에 붙여넣을 JSON 텍스트가 없거나 너무 큽니다 (최대 64 KiB)`,
