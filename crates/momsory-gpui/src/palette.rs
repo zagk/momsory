@@ -1281,14 +1281,24 @@ pub fn mix_palettes_custom(
         accent: blend_color(base.accent, accent.accent, ta),
         accent_alt: blend_color(base.accent_alt, accent.accent_alt, ta),
         glow: blend_color(base.glow, accent.glow, ta),
-        // Corners, stripes and backdrop follow the Base theme; the typography
-        // scale has its own `sizes` part (numeric Blend or Base/Accent pick).
+        // Corners, stripes, density and backdrop follow the Base theme; the
+        // typography scale and per-role multipliers use the `sizes` Mix part
+        // (numeric Blend with the ratio, or Base/Accent picks).
         corner_scale: base.corner_scale,
         stripes: base.stripes,
         density: base.density,
         text_scale: (base.text_scale + (accent.text_scale - base.text_scale) * tf)
             .clamp(MIN_TEXT_SCALE, MAX_TEXT_SCALE),
-        type_roles: base.type_roles,
+        type_roles: TypeRoles {
+            heading: (base.type_roles.heading
+                + (accent.type_roles.heading - base.type_roles.heading) * tf)
+                .clamp(MIN_ROLE_SCALE, MAX_ROLE_SCALE),
+            body: (base.type_roles.body + (accent.type_roles.body - base.type_roles.body) * tf)
+                .clamp(MIN_ROLE_SCALE, MAX_ROLE_SCALE),
+            caption: (base.type_roles.caption
+                + (accent.type_roles.caption - base.type_roles.caption) * tf)
+                .clamp(MIN_ROLE_SCALE, MAX_ROLE_SCALE),
+        },
         backdrop: base.backdrop,
         backdrop_end: base.backdrop_end,
     };
@@ -3056,10 +3066,59 @@ mod tests {
             assert!(parse_theme(&bad, "bad-roles").is_err(), "{bad}");
         }
 
-        // Mixing keeps the Base theme's role multipliers.
-        let roles_base = mix_palettes(&theme, &plain, 0.5);
-        assert_eq!(roles_base.type_roles, theme.type_roles);
-        let plain_base = mix_palettes(&plain, &theme, 0.5);
-        assert_eq!(plain_base.type_roles, TypeRoles::default());
+        // The `sizes` Mix part blends per-role multipliers numerically with
+        // the ratio, and Base/Accent pins pick that theme's roles verbatim.
+        let accent_source = r##"{
+            "momsory": "theme", "version": 1, "name": "Accent Roles", "mode": "dark",
+            "colors": { "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" },
+            "style": { "typeRoles": { "heading": 0.9, "body": 1.2, "caption": 0.8 } }
+        }"##;
+        let accent = parse_theme(accent_source, "accent-roles").expect("accent roles");
+        let blended = mix_palettes(&theme, &accent, 0.5);
+        assert!((blended.type_roles.heading - 1.05).abs() < 1.0e-5);
+        assert!((blended.type_roles.body - 1.125).abs() < 1.0e-5);
+        assert!((blended.type_roles.caption - 0.85).abs() < 1.0e-5);
+        // 20 px heading: 20 * 1.0 textScale * 1.05 heading = 21.
+        assert!((blended.font_size(20.0) - 21.0).abs() < 1.0e-3);
+        let blended_json: serde_json::Value =
+            serde_json::from_str(&theme_to_json(&blended)).expect("blended roles json");
+        assert_eq!(
+            blended_json["style"]["typeRoles"]["heading"].as_f64(),
+            Some(1.05)
+        );
+        assert_eq!(
+            blended_json["style"]["typeRoles"]["body"].as_f64(),
+            Some(1.13)
+        );
+        assert_eq!(
+            blended_json["style"]["typeRoles"]["caption"].as_f64(),
+            Some(0.85)
+        );
+
+        let pinned_base = mix_palettes_with_parts(
+            &theme,
+            &accent,
+            0.5,
+            MixParts {
+                sizes: MixPartMode::Base,
+                ..MixParts::default()
+            },
+        );
+        assert_eq!(pinned_base.type_roles, theme.type_roles);
+        let pinned_accent = mix_palettes_with_parts(
+            &theme,
+            &accent,
+            0.5,
+            MixParts {
+                sizes: MixPartMode::Accent,
+                ..MixParts::default()
+            },
+        );
+        assert_eq!(pinned_accent.type_roles, accent.type_roles);
+        // Mixing with a plain (default-role) theme blends toward 1.0 too.
+        let plain_blended = mix_palettes(&plain, &theme, 0.5);
+        assert!((plain_blended.type_roles.heading - 1.1).abs() < 1.0e-5);
+        assert!((plain_blended.type_roles.body - 1.025).abs() < 1.0e-5);
+        assert!((plain_blended.type_roles.caption - 0.95).abs() < 1.0e-5);
     }
 }

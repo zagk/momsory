@@ -1936,9 +1936,8 @@ cover-heavy libraries.
   process-wide (fonts of a deleted theme stay registered until restart), and
   remote `preview` colors do not show fonts.
   Typography scale (`style.textScale`) mixing is implemented through the Mix &
-  Match `sizes` (`크기`) part; per-role multipliers (`style.typeRoles`
-  heading/body/caption) are implemented as base-size-band scales but are not
-  blended separately in Mix (they follow Base).
+  Match `sizes` (`크기`) part (which also blends or pins the `style.typeRoles`
+  heading/body/caption multipliers).
 - Remote plugin market extras: **published** at
   `https://zagk.github.io/momsory-plugins/index.json` (repo
   `zagk/momsory-plugins`: `coral-rings` and `sunset-bars` visualizer ZIPs with
@@ -2131,9 +2130,9 @@ array), and the theme parser accepts the round-tripped JSON.
   0.8–1.3 are rejected
   (`style.typeRoles.<role> must be a number from 0.8 to 1.3 (got …)`); export
   writes only non-default roles (rounded to two decimals) inside `typeRoles`
-  and emits the `style` object whenever any role is non-default; Mix keeps the
-  Base theme's role multipliers (only the global `textScale` is blended by the
-  `sizes` Mix part).
+  and emits the `style` object whenever any role is non-default; the Mix &
+  Match `sizes` (`크기`) part blends these multipliers numerically with the
+  ratio or pins them to Base/Accent, alongside the global `textScale`.
 - `style.backdrop` (default `"solid"`): `"gradient"` paints the window root
   with GPUI's 135° `linear_gradient` from `bg` to `backdrop_end`, where
   `backdrop_end = mix(bg, accent, 0.20)` (20% accent tint of `bg`; stored in
@@ -2151,9 +2150,9 @@ array), and the theme parser accepts the round-tripped JSON.
   unknown `backdrop` names and unknown fields inside
   `style` are rejected by the parser; `style` is omitted
   from the canonical export when all its options are default, and
-  `mix_palettes_custom` keeps the Base theme's corners, stripes, density,
-  role multipliers and backdrop (the global typography scale has its own
-  `sizes` Mix part).
+  `mix_palettes_custom` keeps the Base theme's corners, stripes, density and
+  backdrop (typography scale and per-role multipliers follow the `sizes` Mix
+  part).
 - Theme Studio's `모서리` choice, `목록 줄무늬 (stripes)` toggle, `배치 밀도
   (density)` choice, `배경 스타일 (backdrop)` choice, `글자 배율 (textScale)`
   slider and role sliders (`제목 배율 (heading)` / `본문 배율 (body)` /
@@ -2234,11 +2233,10 @@ Minimal user theme (`<config dir>/themes/sunrise-clay.json` — works as-is):
   slots*: Base × Accent blend at 10–90% with contrast repair (Mix & Match
   panel), per-part sources (배경·표면 / 텍스트 / 포인트 / 폰트 / 크기) and
   per-slot color overrides applied last (14 keys, hex input), saved as a user
-  theme JSON. `크기` (`sizes`) blends the theme-wide `style.textScale`
-  numerically with the ratio or pins it to Base/Accent; per-role multipliers
-  (`style.typeRoles` heading/body/caption sizes) are edited in Theme Studio
-  and remain Base-sourced in Mix; finer per-widget font sizes are still
-  planned.
+  theme JSON. `크기` (`sizes`) blends the theme-wide `style.textScale` and the
+  per-role multipliers (`style.typeRoles` heading/body/caption) numerically
+  with the ratio or pins them to Base/Accent; finer per-widget font sizes are
+  still planned.
 - **Import / Export** — *done as clipboard JSON*: `JSON` copies a card's
   portable theme JSON, `JSON 가져오기` validates pasted JSON (Momsory theme,
   VS Code color theme or Windows Terminal scheme — external ones are converted
