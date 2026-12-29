@@ -4549,6 +4549,14 @@ impl MomsoryApp {
                         eprintln!("[plugin-page] 섹션 상태 저장 실패: {error}");
                     }
                 }
+                // Drop the plugin's stored page data so uninstalling leaves no
+                // `<config>/plugin-storage/<id>.json` behind (a later reinstall
+                // starts with empty storage instead of stale settings).
+                if let Err(error) =
+                    crate::plugin_page::remove_plugin_storage(&self.plugin_storage_dir(), id)
+                {
+                    eprintln!("[plugin-page] 저장 데이터 삭제 실패: {error}");
+                }
                 self.notice = Some(format!("사용자 플러그인 삭제됨: {id}"));
                 eprintln!("[plugins] 삭제: {id}");
             }

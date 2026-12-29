@@ -53,6 +53,7 @@
 //! budget; Boa's loop/recursion/stack limits bound the script.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 use std::time::Duration;
@@ -537,6 +538,23 @@ pub fn parse_plugin_storage(bytes: &[u8]) -> Value {
         .ok()
         .filter(Value::is_object)
         .unwrap_or_else(|| serde_json::json!({}))
+}
+
+/// Removes the stored page data file for `plugin_id` from `storage_dir`
+/// (`<config>/plugin-storage/<id>.json`) when it exists; returns `Ok(true)`
+/// when a file was removed and `Ok(false)` when there was nothing to remove
+/// (or the id is not a valid kebab plugin id, so the path cannot escape the
+/// storage folder). Called when a user plugin is uninstalled.
+pub fn remove_plugin_storage(storage_dir: &Path, plugin_id: &str) -> Result<bool, String> {
+    if !crate::palette::is_kebab_id(plugin_id) {
+        return Ok(false);
+    }
+    let path = storage_dir.join(format!("{plugin_id}.json"));
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 /// Parses and validates a plugin page tree. Unknown node types and
@@ -1420,6 +1438,64 @@ mod tests {
             parse_plugin_storage(b"{\"accent\":\"amber\"}"),
             serde_json::json!({ "accent": "amber" })
         );
+    }
+
+    #[test]
+    fn removing_plugin_storage_deletes_only_that_plugins_file() {
+        let root = std::env::temp_dir().join(format!(
+            "momsory-plugin-storage-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let storage_dir = root.join("plugin-storage");
+        std::fs::create_dir_all(&storage_dir).unwrap();
+        std::fs::write(storage_dir.join("theme-studio.json"), b"{}").unwrap();
+        std::fs::write(storage_dir.join("other-tool.json"), b"{\"a\":1}").unwrap();
+        std::fs::write(storage_dir.join("outside.json"), b"{}").unwrap();
+
+        // Removing one id deletes only its file, leaving the others alone.
+        assert_eq!(
+            remove_plugin_storage(&storage_dir, "theme-studio"),
+            Ok(true)
+        );
+        assert!(!storage_dir.join("theme-studio.json").exists());
+        assert!(storage_dir.join("other-tool.json").is_file());
+        // A missing file (second uninstall/delete) is not an error.
+        assert_eq!(
+            remove_plugin_storage(&storage_dir, "theme-studio"),
+            Ok(false)
+        );
+        assert_eq!(
+            remove_plugin_storage(&storage_dir, "never-stored"),
+            Ok(false)
+        );
+
+        // Invalid ids never touch the filesystem (no path traversal, no
+        // removal of similarly named files).
+        for bad in [
+            "../outside",
+            "..\\outside",
+            "outside.json",
+            "Bad_ID",
+            "",
+            "a",
+            "-x",
+        ] {
+            assert_eq!(
+                remove_plugin_storage(&storage_dir, bad),
+                Ok(false),
+                "invalid id {bad:?}"
+            );
+        }
+        assert!(storage_dir.join("outside.json").is_file());
+        assert!(storage_dir.join("other-tool.json").is_file());
+
+        // A missing storage directory is also a no-op.
+        assert_eq!(
+            remove_plugin_storage(&root.join("missing-dir"), "theme-studio"),
+            Ok(false)
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

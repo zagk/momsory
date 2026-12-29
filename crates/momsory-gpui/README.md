@@ -831,7 +831,9 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     controls. User (non-built-in) cards in the local catalog also have a
     two-step `삭제` / `삭제 확인` button that removes the plugin folder and its
     state via `AppCore::remove_user_plugin` (leaving the view disarms the
-    pending confirmation the same way as theme delete; verified with a manually
+    pending confirmation the same way as theme delete; the id's plugin page
+    storage file, section overrides and gallery install record are removed
+    too; verified with a manually
     installed `local-test` visualizer: armed label, second click deleted the
     folder). Visualizer toggles set the active visualizer and start the
     **native visualizer plugin host** (below). The former mock
@@ -1365,7 +1367,14 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     loading a corrupt or non-object file falls back to `{}` via
     `parse_plugin_storage`, the plugin's id is kebab-validated so the path
     cannot escape the folder, and storage messages without the capability are
-    rejected with a permission error.
+    rejected with a permission error. Uninstalling a user plugin
+    (`remove_user_plugin`) deletes its `<config>/plugin-storage/<id>.json` via
+    `remove_plugin_storage` (invalid ids and missing files are
+    no-ops, so the path cannot escape the storage folder), so stale settings do
+    not leak into a later reinstall; unit test
+    `removing_plugin_storage_deletes_only_that_plugins_file` covers deleting
+    one id while leaving other files, repeat/missing ids, invalid/traversal
+    ids and a missing storage directory.
     Leaving the page, disabling the plugin or another view tick drops the
     worker and clears the preview back to the kept/mixed theme. GUI verified
     with fixture `theme-studio-demo` (enabled in settings): sidebar showed
