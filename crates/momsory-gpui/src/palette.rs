@@ -1981,8 +1981,14 @@ pub fn import_theme_json(source: &str, user_dir: &Path) -> Result<Palette, Strin
     if !is_kebab_id(&base) {
         base = "imported-theme".to_string();
     }
-    let exists =
-        |id: &str| -> bool { is_builtin_theme(id) || user_dir.join(format!("{id}.json")).exists() };
+    // Bundle folders (`<id>/theme.json`) also reserve their id: `<id>.json`
+    // wins over the folder when loading, so importing a same-named theme must
+    // pick a fresh id instead of shadowing the bundle.
+    let exists = |id: &str| -> bool {
+        is_builtin_theme(id)
+            || user_dir.join(format!("{id}.json")).exists()
+            || user_dir.join(id).join("theme.json").is_file()
+    };
     let mut candidate = base.clone();
     let mut suffix = 2usize;
     while exists(&candidate) || !is_kebab_id(&candidate) {
@@ -2157,6 +2163,27 @@ mod tests {
         assert_eq!(imported.id, "imported-theme");
         assert!(imported.panel_alt != imported.panel);
         assert!(import_theme_json("{ not json", &dir).is_err());
+        // An existing bundle folder `<id>/theme.json` also reserves its id:
+        // importing a theme with the same slug picks `<id>-2` instead of
+        // writing a `<id>.json` that would shadow (and hide) the bundle folder.
+        let bundle_dir = dir.join("sunrise");
+        fs::create_dir_all(bundle_dir.join("fonts")).unwrap();
+        fs::write(
+            bundle_dir.join("theme.json"),
+            r##"{ "momsory": "theme", "version": 1, "name": "Sunrise", "colors": { "bg": "#101010", "panel": "#1a1a1a", "text": "#f5f5f5", "accent": "#ff8800" } }"##,
+        )
+        .unwrap();
+        let sunrise_json = r##"{ "momsory": "theme", "version": 1, "name": "Sunrise", "colors": { "bg": "#202020", "panel": "#2a2a2a", "text": "#f5f5f5", "accent": "#00aaff" } }"##;
+        let imported = import_theme_json(sunrise_json, &dir).expect("import next to bundle");
+        assert_eq!(imported.id, "sunrise-2");
+        assert!(!dir.join("sunrise.json").exists());
+        assert!(dir.join("sunrise-2.json").is_file());
+        // Both the bundle folder theme and the imported copy load distinctly.
+        let library = load_themes(Some(&dir));
+        assert!(library.warnings.is_empty(), "{:?}", library.warnings);
+        let ids: Vec<&str> = library.themes.iter().map(|theme| theme.id).collect();
+        assert!(ids.contains(&"sunrise"), "{ids:?}");
+        assert!(ids.contains(&"sunrise-2"), "{ids:?}");
         let _ = fs::remove_dir_all(&dir);
     }
     #[test]

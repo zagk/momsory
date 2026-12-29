@@ -793,7 +793,11 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
       import created `file-imported-theme.json` and started Try on);
       **JSON 가져오기** in the header validates the clipboard JSON (schema,
       kebab file id from the name with `-2`, `-3`… dedupe, or
-      `imported-theme` fallback for non-ASCII names),
+      `imported-theme` fallback for non-ASCII names; an existing bundle folder
+      `<id>/theme.json` also reserves its id — since `<id>.json` wins over the
+      folder when loading, importing a same-named theme picks `<id>-2` instead
+      of shadowing and hiding the bundle, covered by
+      `mix_and_export_import_helpers_roundtrip`),
       writes it to `<config dir>/themes/<id>.json` and starts a Try on;
       invalid JSON shows the parse error and creates nothing. External palettes
       are accepted too and converted into Momsory theme JSON before saving:
