@@ -1562,10 +1562,13 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     panelAlt ← panel-alt, coverBg ← cover-bg/mode/screen/paper-light/panel);
     missing slots fall back to deterministic `mixHex` ratios (mode = light when
     the background luminance ≥ 0.45), `#rgb` expands to `#rrggbb`, non-hex
-    values are ignored, and a skin with no recognizable core color returns
-    null (`활성 스킨에서 팔레트 색상을 찾지 못했습니다`, no preview/storage/undo
-    entry; without a skin the button is hidden and `활성 스킨이 없습니다` is
-    reported if somehow clicked). Applying pushes one undo entry, sets all 14
+    values are ignored, and a skin with neither a recognizable core color nor a
+    non-empty `chromePalette` returns null (`활성 스킨에서 팔레트 색상을 찾지
+    못했습니다`, no preview/storage/undo entry); a skin whose theme tokens are
+    only `rgba()` etc. still imports when it carries `chromePalette` (chrome
+    slots come from the palette; `bg`/`borderSoft`/`coverBg` are derived);
+    without a skin the button is hidden and `활성 스킨이 없습니다` is reported
+    if somehow clicked. Applying pushes one undo entry, sets all 14
     colors + mode, persists the draft, live-previews and notifies `스킨 팔레트
     적용: <name> (dark|light)`; the derived preset choice then shows `사용자
     지정` and the unsaved-changes line switches to dirty. Unit test
@@ -1573,7 +1576,9 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     (direct tokens + derived panelAlt, notice `… Modern (dark)`, draft, dirty
     status, undo back to the base theme), an Odyssey-like light skin
     (paper/ink/brand-orange → light mode, coverBg from `screen`), a skin with
-    `chromePalette` precedence (chrome slots win, dim/coverBg mixed), an
+    `chromePalette` precedence (chrome slots win, dim/coverBg mixed), a
+    `chromePalette`-only skin whose theme token is `rgba(...)` (chrome slots
+    imported, derived `bg` and dark mode, notice `Glass (dark)`), an
     unrecognized-token skin (notice, no preview/storage, no undo entry) and no
     skin (button hidden, guidance text). GUI-verified with a 2-track fixture
     and the default `Modern` skin (one captured frame): the `프리셋` section

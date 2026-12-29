@@ -355,8 +355,10 @@ function skinPaletteColors() {
     var hex = normalizeSkinHex(raw[keys[i]]);
     if (hex) source[keys[i].toLowerCase()] = hex;
   }
-  if (Object.keys(source).length === 0) return null;
   var chrome = skinSnapshot.chromePalette || {};
+  // A skin whose theme tokens are non-hex (e.g. rgba()) can still import when
+  // it carries an explicit chromePalette; bg/borderSoft/coverBg are derived.
+  if (Object.keys(source).length === 0 && Object.keys(chrome).length === 0) return null;
   var pick = function (names) {
     for (var n = 0; n < names.length; n++) {
       if (Object.prototype.hasOwnProperty.call(source, names[n])) return source[names[n]];

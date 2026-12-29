@@ -3364,7 +3364,51 @@ onmessage = function (event) {
             .expect("undo after failed import");
         assert_eq!(notice_text(&undone), "실행 취소할 변경이 없습니다");
 
-        // 5) No active skin: no import button, guidance text instead.
+        // 5) A skin with only non-hex theme tokens (e.g. rgba()) but an explicit
+        // chromePalette can still import; bg/borderSoft/coverBg are derived.
+        let chrome_only_skin = json!({
+            "id": "glass", "name": "Glass",
+            "colors": { "paper": "rgba(255, 255, 255, 0.8)" },
+            "chromePalette": {
+                "panel": "#101010", "panelAlt": "#181818", "text": "#f0f0f0",
+                "muted": "#a0a0a0", "border": "#303030", "control": "#202020",
+                "onControl": "#ffffff", "accent": "#112233", "accentAlt": "#445566"
+            }
+        });
+        let mut chrome_only = PageWorker::spawn(source).expect("spawn chrome-only worker");
+        chrome_only
+            .request(&json!({
+                "type": "init", "theme": base, "storage": {}, "skin": chrome_only_skin
+            }))
+            .expect("chrome-only init");
+        let messages = chrome_only
+            .request(&json!({ "type": "event", "id": "import-skin", "action": "click" }))
+            .expect("import chrome-only");
+        let preview = theme_preview(&messages);
+        for (key, expected) in [
+            ("panel", "#101010"),
+            ("panelAlt", "#181818"),
+            ("text", "#f0f0f0"),
+            ("muted", "#a0a0a0"),
+            ("border", "#303030"),
+            ("control", "#202020"),
+            ("onControl", "#ffffff"),
+            ("accent", "#112233"),
+            ("accentAlt", "#445566"),
+            ("glow", "#112233"),
+        ] {
+            assert_eq!(preview["colors"][key], expected, "chrome-only {key}");
+        }
+        let derived_bg = preview["colors"]["bg"].as_str().expect("derived bg");
+        assert!(
+            derived_bg.starts_with('#') && derived_bg.len() == 7,
+            "{derived_bg}"
+        );
+        assert_ne!(derived_bg, "#101010");
+        assert_eq!(preview["mode"], "dark");
+        assert_eq!(notice_text(&messages), "스킨 팔레트 적용: Glass (dark)");
+
+        // 6) No active skin: no import button, guidance text instead.
         let mut worker = PageWorker::spawn(source).expect("spawn skinless worker");
         let messages = worker
             .request(&json!({ "type": "init", "theme": base, "storage": {} }))
