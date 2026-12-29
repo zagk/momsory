@@ -281,9 +281,16 @@ function currentPresetId() {
   return CUSTOM_PRESET_LABEL;
 }
 
+function sameFontStack(value, presetName) {
+  var names = fontFamilyList(value);
+  if (!presetName) return names.length === 0;
+  return names.length === 1 && names[0] === presetName;
+}
+
 function currentFontPresetId() {
   for (var i = 0; i < FONT_PRESETS.length; i++) {
-    if (state.uiFont === FONT_PRESETS[i].ui && state.monoFont === FONT_PRESETS[i].mono) {
+    if (sameFontStack(state.uiFont, FONT_PRESETS[i].ui) &&
+      sameFontStack(state.monoFont, FONT_PRESETS[i].mono)) {
       return FONT_PRESETS[i].id;
     }
   }
@@ -431,6 +438,37 @@ function sanitizeRoleScale(value) {
   return Math.round(Math.max(0.8, Math.min(1.3, n)) * 100) / 100;
 }
 
+// Font inputs hold one family or a comma-separated fallback stack (up to 4
+// families, exported as a JSON array like theme JSON `fonts.ui`/`fonts.mono`).
+function clampFontText(value) {
+  var text = typeof value === "string" ? value.trim() : "";
+  return text.length > 200 ? text.slice(0, 200).trim() : text;
+}
+
+function fontFamilyList(value) {
+  var text = typeof value === "string" ? value : "";
+  var parts = text.split(",");
+  var names = [];
+  for (var i = 0; i < parts.length; i++) {
+    var name = parts[i].trim();
+    if (name && names.indexOf(name) === -1) names.push(name);
+  }
+  return names;
+}
+
+function normalizeFontText(value) {
+  return fontFamilyList(clampFontText(value)).join(", ");
+}
+
+function validFontStack(value) {
+  var names = fontFamilyList(value);
+  if (names.length > 4) return false;
+  for (var i = 0; i < names.length; i++) {
+    if (!validFont(names[i])) return false;
+  }
+  return true;
+}
+
 function sanitizeState(source) {
   var src = source && typeof source === "object" ? source : {};
   var colors = {};
@@ -466,8 +504,8 @@ function sanitizeState(source) {
     widgetPlaylist: sanitizeRoleScale(src.widgetPlaylist),
     widgetPlayer: sanitizeRoleScale(src.widgetPlayer),
     widgetPages: sanitizeRoleScale(src.widgetPages),
-    uiFont: clampText(src.uiFont, 48),
-    monoFont: clampText(src.monoFont, 48),
+    uiFont: normalizeFontText(src.uiFont),
+    monoFont: normalizeFontText(src.monoFont),
     colors: colors
   };
 }
@@ -479,7 +517,11 @@ function stateFromTheme(theme) {
   var roles = style.typeRoles && typeof style.typeRoles === "object" ? style.typeRoles : {};
   var widgets = style.widgetScales && typeof style.widgetScales === "object" ? style.widgetScales : {};
   var fontName = function (value) {
-    if (Array.isArray(value)) return typeof value[0] === "string" ? value[0] : "";
+    if (Array.isArray(value)) {
+      return normalizeFontText(value.filter(function (item) {
+        return typeof item === "string";
+      }).join(", "));
+    }
     return typeof value === "string" ? value : "";
   };
   return sanitizeState({
@@ -526,8 +568,12 @@ function errorText() {
   var bad = invalidColorKeys();
   var parts = [];
   if (bad.length > 0) parts.push("색상 형식 오류 (#rrggbb): " + bad.join(", "));
-  if (!validFont(state.uiFont)) parts.push("UI 글꼴 이름이 올바르지 않습니다");
-  if (!validFont(state.monoFont)) parts.push("고정폭 글꼴 이름이 올바르지 않습니다");
+  if (!validFontStack(state.uiFont)) {
+    parts.push("UI 글꼴 스택이 올바르지 않습니다 (쉼표로 구분, 각 1~48자, 최대 4개)");
+  }
+  if (!validFontStack(state.monoFont)) {
+    parts.push("고정폭 글꼴 스택이 올바르지 않습니다 (쉼표로 구분, 각 1~48자, 최대 4개)");
+  }
   return parts.join(" · ");
 }
 
@@ -547,8 +593,12 @@ function themeFrom() {
     theme.colors[key] = state.colors[key].toLowerCase();
   }
   var fonts = {};
-  if (state.uiFont) fonts.ui = state.uiFont;
-  if (state.monoFont) fonts.mono = state.monoFont;
+  var uiNames = fontFamilyList(state.uiFont);
+  var monoNames = fontFamilyList(state.monoFont);
+  if (uiNames.length === 1) fonts.ui = uiNames[0];
+  else if (uiNames.length > 1) fonts.ui = uiNames;
+  if (monoNames.length === 1) fonts.mono = monoNames[0];
+  else if (monoNames.length > 1) fonts.mono = monoNames;
   if (fonts.ui || fonts.mono) theme.fonts = fonts;
   theme.style = {
     corners: state.corners,
@@ -683,9 +733,10 @@ function tree() {
     { type: "slider", id: "widgetPages", label: "페이지 글자 배율 (pages)", value: state.widgetPages, min: 0.8, max: 1.3, step: 0.05, unit: "×" },
     { type: "divider" },
     { type: "row", children: [
-      { type: "input", id: "uiFont", label: "UI 글꼴", value: state.uiFont, placeholder: "비우면 기본 글꼴", maxLength: 48 },
-      { type: "input", id: "monoFont", label: "고정폭 글꼴", value: state.monoFont, placeholder: "비우면 기본 글꼴", maxLength: 48 }
-    ]}
+      { type: "input", id: "uiFont", label: "UI 글꼴 (쉼표로 대체 글꼴)", value: state.uiFont, placeholder: "예: Inter, Segoe UI, Malgun Gothic", maxLength: 200 },
+      { type: "input", id: "monoFont", label: "고정폭 글꼴 (쉼표로 대체 글꼴)", value: state.monoFont, placeholder: "예: JetBrains Mono, Consolas", maxLength: 200 }
+    ]},
+    { type: "text", text: "글꼴은 쉼표로 구분해 최대 4개까지 대체 글꼴 스택으로 지정할 수 있습니다 (각 1~48자, 첫 번째 설치된 글꼴 사용). 비우면 기본 글꼴입니다.", muted: true }
   ]));
   var colorChildren = [];
   var contrastIssuesList = contrastIssues();
@@ -788,11 +839,11 @@ function onInput(id, value) {
   } else if (id === "tags") {
     state.tags = parseTags(value);
   } else if (id === "uiFont") {
-    state.uiFont = clampText(value, 48);
-    if (validFont(state.uiFont)) postPreview("");
+    state.uiFont = normalizeFontText(value);
+    if (validFontStack(state.uiFont)) postPreview("");
   } else if (id === "monoFont") {
-    state.monoFont = clampText(value, 48);
-    if (validFont(state.monoFont)) postPreview("");
+    state.monoFont = normalizeFontText(value);
+    if (validFontStack(state.monoFont)) postPreview("");
   }
 }
 

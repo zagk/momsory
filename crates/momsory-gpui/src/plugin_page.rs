@@ -1768,6 +1768,238 @@ onmessage = function (event) {
     }
 
     #[test]
+    fn theme_studio_font_stacks_preview_validate_save_and_reopen() {
+        fn ui_tree(messages: &[Value]) -> PageTree {
+            let ui = messages
+                .iter()
+                .rev()
+                .find(|message| message["type"] == "ui")
+                .expect("ui message");
+            parse_page_tree(&ui["tree"]).expect("stack tree")
+        }
+        fn input(messages: &[Value], id: &str) -> (String, Option<usize>) {
+            let tree = ui_tree(messages);
+            page_children(&tree.root)
+                .into_iter()
+                .find_map(|node| match node {
+                    PageNode::Input {
+                        id: input_id,
+                        value,
+                        max_length,
+                        ..
+                    } if input_id == id => Some((value.clone(), *max_length)),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing input {id}"))
+        }
+        fn texts(messages: &[Value]) -> Vec<String> {
+            let tree = ui_tree(messages);
+            page_children(&tree.root)
+                .into_iter()
+                .filter_map(|node| match node {
+                    PageNode::Text { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        }
+        fn font_preset(messages: &[Value]) -> String {
+            let tree = ui_tree(messages);
+            page_children(&tree.root)
+                .into_iter()
+                .find_map(|node| match node {
+                    PageNode::Choice { id, value, .. } if id == "fontPreset" => Some(value.clone()),
+                    _ => None,
+                })
+                .expect("fontPreset choice")
+        }
+        fn preview_of(messages: &[Value]) -> Option<Value> {
+            messages
+                .iter()
+                .find(|message| message["type"] == "theme-preview")
+                .map(|message| message["theme"].clone())
+        }
+        let source = include_str!("../../../plugins/theme-studio/main.js");
+        let theme = json!({
+            "momsory": "theme", "version": 1, "name": "Stack Test", "author": "momsory", "mode": "dark",
+            "fonts": {
+                "ui": ["Inter", "Segoe UI", "Malgun Gothic"],
+                "mono": ["JetBrains Mono", "Consolas", "Courier New", "Arial"]
+            },
+            "colors": { "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" }
+        });
+        let mut worker = PageWorker::spawn(source).expect("spawn stack worker");
+        let messages = worker
+            .request(&json!({ "type": "init", "theme": theme, "storage": {} }))
+            .expect("stack init");
+        assert_eq!(
+            input(&messages, "uiFont"),
+            ("Inter, Segoe UI, Malgun Gothic".to_string(), Some(200))
+        );
+        assert_eq!(
+            input(&messages, "monoFont"),
+            (
+                "JetBrains Mono, Consolas, Courier New, Arial".to_string(),
+                Some(200)
+            )
+        );
+        assert_eq!(font_preset(&messages), "사용자 지정");
+        assert!(
+            texts(&messages)
+                .iter()
+                .any(|text| text.starts_with("글꼴은 쉼표로 구분해 최대 4개까지")),
+            "{:?}",
+            texts(&messages)
+        );
+
+        // Committed text is normalized (trim, dedupe, single comma+space) and
+        // exported as a JSON array stack; the mono stack is untouched.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "uiFont", "action": "change",
+                "value": "  Inter ,Segoe UI,Inter,  Malgun Gothic  "
+            }))
+            .expect("uiFont stack change");
+        let preview = preview_of(&messages).expect("stack preview");
+        assert_eq!(
+            preview["fonts"]["ui"],
+            json!(["Inter", "Segoe UI", "Malgun Gothic"])
+        );
+        assert_eq!(
+            preview["fonts"]["mono"],
+            json!(["JetBrains Mono", "Consolas", "Courier New", "Arial"])
+        );
+        let storage = messages
+            .iter()
+            .find(|message| message["type"] == "storage-set")
+            .expect("stack storage");
+        assert_eq!(
+            storage["data"]["draft"]["uiFont"],
+            "Inter, Segoe UI, Malgun Gothic"
+        );
+        assert_eq!(
+            storage["data"]["draft"]["monoFont"],
+            "JetBrains Mono, Consolas, Courier New, Arial"
+        );
+        assert_eq!(font_preset(&messages), "사용자 지정");
+
+        // Saving exports both stacks as arrays in theme-save.
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "save", "action": "click" }))
+            .expect("stack save");
+        let save = messages
+            .iter()
+            .find(|message| message["type"] == "theme-save")
+            .expect("stack theme-save");
+        assert_eq!(
+            save["theme"]["fonts"]["ui"],
+            json!(["Inter", "Segoe UI", "Malgun Gothic"])
+        );
+        assert_eq!(
+            save["theme"]["fonts"]["mono"],
+            json!(["JetBrains Mono", "Consolas", "Courier New", "Arial"])
+        );
+
+        // Single families stay strings and match the Georgia + Consolas preset.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "uiFont", "action": "change", "value": "Georgia"
+            }))
+            .expect("uiFont Georgia");
+        let preview = preview_of(&messages).expect("Georgia preview");
+        assert_eq!(preview["fonts"]["ui"], "Georgia");
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "monoFont", "action": "change", "value": "Consolas"
+            }))
+            .expect("monoFont Consolas");
+        let preview = preview_of(&messages).expect("Consolas preview");
+        assert_eq!(preview["fonts"]["mono"], "Consolas");
+        assert_eq!(font_preset(&messages), "georgia");
+
+        // Invalid stacks block preview with an inline error: more than 4
+        // families and characters outside the allowed set.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "uiFont", "action": "change", "value": "A, B, C, D, E"
+            }))
+            .expect("five families");
+        assert!(preview_of(&messages).is_none());
+        assert!(
+            texts(&messages)
+                .iter()
+                .any(|text| text.starts_with("⚠ ")
+                    && text.contains("UI 글꼴 스택이 올바르지 않습니다")),
+            "{:?}",
+            texts(&messages)
+        );
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "uiFont", "action": "change", "value": "Inter; Segoe"
+            }))
+            .expect("bad char stack");
+        assert!(preview_of(&messages).is_none());
+        assert!(
+            texts(&messages)
+                .iter()
+                .any(|text| text.contains("UI 글꼴 스택이 올바르지 않습니다")),
+            "{:?}",
+            texts(&messages)
+        );
+
+        // Build a valid full-stack preview and reopen a fresh page with it
+        // (the host keeps the exported theme JSON with array fonts).
+        worker
+            .request(&json!({
+                "type": "event", "id": "uiFont", "action": "change", "value": "Inter, Segoe UI, Malgun Gothic"
+            }))
+            .expect("restore ui stack");
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "monoFont", "action": "change",
+                "value": "JetBrains Mono, Consolas, Courier New, Arial"
+            }))
+            .expect("restore mono stack");
+        let stack_theme = preview_of(&messages).expect("full stack preview");
+        assert_eq!(
+            stack_theme["fonts"]["ui"],
+            json!(["Inter", "Segoe UI", "Malgun Gothic"])
+        );
+        assert_eq!(
+            stack_theme["fonts"]["mono"],
+            json!(["JetBrains Mono", "Consolas", "Courier New", "Arial"])
+        );
+        let mut reopened = PageWorker::spawn(source).expect("spawn reopened stack worker");
+        let messages = reopened
+            .request(&json!({ "type": "init", "theme": stack_theme, "storage": {} }))
+            .expect("reopen stack init");
+        assert_eq!(
+            input(&messages, "uiFont"),
+            ("Inter, Segoe UI, Malgun Gothic".to_string(), Some(200))
+        );
+        assert_eq!(
+            input(&messages, "monoFont"),
+            (
+                "JetBrains Mono, Consolas, Courier New, Arial".to_string(),
+                Some(200)
+            )
+        );
+        assert_eq!(font_preset(&messages), "사용자 지정");
+
+        // Clearing via the 기본 글꼴 preset empties both stack inputs and
+        // omits fonts from the preview again.
+        let messages = reopened
+            .request(&json!({
+                "type": "event", "id": "fontPreset", "action": "change", "value": "default"
+            }))
+            .expect("default font preset");
+        let preview = preview_of(&messages).expect("default preview");
+        assert!(preview.get("fonts").is_none(), "{preview}");
+        assert_eq!(input(&messages, "uiFont").0, "");
+        assert_eq!(input(&messages, "monoFont").0, "");
+        assert_eq!(font_preset(&messages), "default");
+    }
+
+    #[test]
     fn theme_studio_preset_choices_follow_current_colors_and_fonts() {
         fn choice(messages: &[Value], id: &str) -> (String, Vec<PageOption>) {
             let ui = messages

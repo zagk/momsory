@@ -1426,6 +1426,15 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     one sets the UI/mono names immediately with notice `글꼴 프리셋 적용:
     <name>`; the first clears both so `fonts` is omitted from preview/save and
     missing installed families fall through the normal font resolution).
+    Unit test `theme_studio_font_stacks_preview_validate_save_and_reopen`
+    covers array font stacks from `init.theme` (3-family UI, 4-family mono),
+    duplicate/space normalization on commit, array export in preview and
+    `theme-save`, single-family strings matching the `Georgia + Consolas`
+    preset, invalid 5-family and bad-character stacks blocking preview with
+    the inline error, reopening a fresh page with the array-font preview
+    theme, and the `기본 글꼴 (비움)` preset clearing both stacks; a GUI launch
+    smoke (no captures) opened Theme Studio on the built binary with the
+    process alive and no stderr errors.
     The `프리셋` section also shows the active skin snapshot from `init.skin`:
     `활성 스킨: <name> (<id>) — 색상 N개` plus a `활성 스킨 색상 가져오기`
     button (or `활성 스킨 없음 — 스킨을 선택하면 색상 팔레트를 가져올 수
@@ -1503,8 +1512,13 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `전체 (full)`/`줄이기 (reduced)`,
     typography scale slider `글자 배율 (textScale)` over 0.85–1.2 × in 0.05
     steps and role sliders `제목 배율 (heading)` / `본문 배율 (body)` /
-    `설명 배율 (caption)` over 0.8–1.3 × in 0.05 steps, UI and monospace font
-    names; invalid font names or missing
+    `설명 배율 (caption)` over 0.8–1.3 × in 0.05 steps, and UI / monospace
+    font fields that accept one family or a comma-separated fallback stack
+    (normalized to `A, B`, duplicates dropped, up to 4 families of 1–48 chars
+    from `A-Za-z0-9 _.-`; exported as a string for one family and a JSON array
+    for 2–4 like theme JSON `fonts.ui`/`fonts.mono`, with the hint `글꼴은
+    쉼표로 구분해 최대 4개까지 대체 글꼴 스택으로 지정할 수 있습니다 …` under
+    the fields); invalid stacks (5+ families, bad characters) or missing
     name/author block preview/save with an inline `⚠` message and notice),
     `색상` with a WCAG contrast report line (`대비 검사: 통과 (7개 조합)` or
     `⚠ 낮은 대비: label ratio/min · …` for text/panel ≥4.5, text/bg ≥4.5,
