@@ -4,7 +4,8 @@
 //! visualizer host, no fetch/timers) and talks to the host with a small
 //! message protocol:
 //!
-//! * Host → plugin: `{ "type": "init", "theme": { … }, "storage": { … },
+//! * Host → plugin: `{ "type": "init", "theme": { … }, "themeId": "<active
+//!   theme id>", "storage": { … },
 //!   "plugin": { "id", "name" }, "place": { "id", "label" }, "skin": { "id",
 //!   "name", "colors": { token: "#rrggbb" }, "chromePalette": { … } | null }
 //!   | null, "userThemes": ["<user theme id>", …] }` once when the page opens
@@ -5226,6 +5227,239 @@ onmessage = function (event) {
             notice_text(&messages),
             "저장 불가: 저장 id로 내장 테마 id를 사용할 수 없습니다"
         );
+    }
+
+    #[test]
+    fn theme_studio_active_theme_id_restores_manual_save_id_across_reopen() {
+        fn ui_tree(messages: &[Value]) -> PageTree {
+            let ui = messages
+                .iter()
+                .rev()
+                .find(|message| message["type"] == "ui")
+                .expect("ui message");
+            parse_page_tree(&ui["tree"]).expect("active id tree")
+        }
+        fn page_texts(messages: &[Value]) -> Vec<String> {
+            let tree = ui_tree(messages);
+            page_children(&tree.root)
+                .into_iter()
+                .filter_map(|node| match node {
+                    PageNode::Text { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        }
+        fn input_value(messages: &[Value], id: &str) -> String {
+            let tree = ui_tree(messages);
+            page_children(&tree.root)
+                .into_iter()
+                .find_map(|node| match node {
+                    PageNode::Input {
+                        id: input_id,
+                        value,
+                        ..
+                    } if input_id == id => Some(value.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing input {id}"))
+        }
+        fn preview_line(messages: &[Value]) -> String {
+            page_texts(messages)
+                .into_iter()
+                .find(|text| text.starts_with("저장 id 미리보기:"))
+                .expect("save id preview")
+        }
+        fn save_label(messages: &[Value]) -> String {
+            let tree = ui_tree(messages);
+            page_children(&tree.root)
+                .into_iter()
+                .find_map(|node| match node {
+                    PageNode::Button { id, label, .. } if id == "save" => Some(label.clone()),
+                    _ => None,
+                })
+                .expect("save button")
+        }
+        fn status(messages: &[Value]) -> String {
+            page_texts(messages)
+                .into_iter()
+                .find(|text| text.contains("저장되지 않은") || text.contains("변경 사항 없음"))
+                .expect("dirty status")
+        }
+        fn preview_of(messages: &[Value]) -> Option<Value> {
+            messages
+                .iter()
+                .find(|message| message["type"] == "theme-preview")
+                .map(|message| message["theme"].clone())
+        }
+        fn storage_of(messages: &[Value]) -> Value {
+            messages
+                .iter()
+                .rev()
+                .find(|message| message["type"] == "storage-set")
+                .expect("storage-set")
+                .get("data")
+                .cloned()
+                .expect("storage data")
+        }
+        let source = include_str!("../../../plugins/theme-studio/main.js");
+        let theme = json!({
+            "momsory": "theme", "version": 1, "name": "Midnight Studio", "author": "momsory", "mode": "dark",
+            "colors": { "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" }
+        });
+
+        // 1) Built-in active theme id: no manual id, the derived "<id>-custom"
+        // slug stays in the preview and the state is clean.
+        let mut first = PageWorker::spawn(source).expect("spawn first worker");
+        let messages = first
+            .request(&json!({
+                "type": "init", "theme": theme, "themeId": "midnight-studio", "storage": {}
+            }))
+            .expect("builtin init");
+        assert_eq!(input_value(&messages, "saveId"), "");
+        assert_eq!(
+            preview_line(&messages),
+            "저장 id 미리보기: midnight-studio-custom"
+        );
+        assert!(status(&messages).starts_with("변경 사항 없음"));
+
+        // Save under a manual id.
+        let messages = first
+            .request(&json!({
+                "type": "event", "id": "saveId", "action": "change", "value": "my-theme"
+            }))
+            .expect("manual id");
+        assert!(status(&messages).starts_with("● 저장되지 않은 변경 사항 있음"));
+        let messages = first
+            .request(&json!({ "type": "event", "id": "save", "action": "click" }))
+            .expect("manual save");
+        let save = messages
+            .iter()
+            .find(|message| message["type"] == "theme-save")
+            .expect("theme-save");
+        assert_eq!(save["id"], "my-theme");
+        let saved_theme = save["theme"].clone();
+        let saved_storage = storage_of(&messages);
+        assert!(status(&messages).starts_with("변경 사항 없음"));
+
+        // 2) Fresh worker = reopening Theme Studio on that saved theme (the
+        // host now sends themeId = the active theme's id). The stored draft
+        // equals the active theme, so the page opens clean with the manual id
+        // still prefilled as the save target (no draft-restore preview, no
+        // mistaken "unsaved changes"), and saving again overwrites the same id.
+        let mut reopened = PageWorker::spawn(source).expect("spawn reopened worker");
+        let messages = reopened
+            .request(&json!({
+                "type": "init", "theme": saved_theme, "themeId": "my-theme",
+                "storage": saved_storage, "userThemes": ["my-theme"]
+            }))
+            .expect("reopen init");
+        assert_eq!(input_value(&messages, "saveId"), "my-theme");
+        assert_eq!(
+            preview_line(&messages),
+            "저장 id 미리보기: my-theme (기존 테마 덮어쓰기)"
+        );
+        assert_eq!(save_label(&messages), "덮어쓰기 저장");
+        assert!(
+            status(&messages).starts_with("변경 사항 없음"),
+            "{}",
+            status(&messages)
+        );
+        assert!(
+            preview_of(&messages).is_none(),
+            "clean reopen must not restore a draft preview"
+        );
+        let messages = reopened
+            .request(&json!({ "type": "event", "id": "save", "action": "click" }))
+            .expect("resave");
+        let save = messages
+            .iter()
+            .find(|message| message["type"] == "theme-save")
+            .expect("resave theme-save");
+        assert_eq!(save["id"], "my-theme");
+
+        // 3) Fresh init with empty storage: the active theme's manual id is
+        // prefilled and comes back after editing + 현재 테마 불러오기.
+        let mut fresh = PageWorker::spawn(source).expect("spawn fresh worker");
+        let messages = fresh
+            .request(&json!({
+                "type": "init", "theme": theme, "themeId": "my-theme",
+                "storage": {}, "userThemes": ["my-theme"]
+            }))
+            .expect("fresh init");
+        assert_eq!(input_value(&messages, "saveId"), "my-theme");
+        assert_eq!(
+            preview_line(&messages),
+            "저장 id 미리보기: my-theme (기존 테마 덮어쓰기)"
+        );
+        assert!(status(&messages).starts_with("변경 사항 없음"));
+        let messages = fresh
+            .request(&json!({
+                "type": "event", "id": "name", "action": "change", "value": "Renamed"
+            }))
+            .expect("rename");
+        assert!(status(&messages).starts_with("● 저장되지 않은 변경 사항 있음"));
+        let messages = fresh
+            .request(&json!({ "type": "event", "id": "reload", "action": "click" }))
+            .expect("reload");
+        assert_eq!(input_value(&messages, "saveId"), "my-theme");
+        assert!(status(&messages).starts_with("변경 사항 없음"));
+
+        // 4) A name-derived active theme id (slugFor(name)) keeps saveId
+        // empty and clean.
+        let mut derived = PageWorker::spawn(source).expect("spawn derived worker");
+        let messages = derived
+            .request(&json!({
+                "type": "init", "theme": theme, "themeId": "midnight-studio-custom",
+                "storage": {}
+            }))
+            .expect("derived init");
+        assert_eq!(input_value(&messages, "saveId"), "");
+        assert_eq!(
+            preview_line(&messages),
+            "저장 id 미리보기: midnight-studio-custom"
+        );
+        assert!(status(&messages).starts_with("변경 사항 없음"));
+
+        // 5) Saved with manual "my-theme", then the saveId field cleared
+        // without saving: the draft (saveId "") differs from the active
+        // theme's manual id → dirty with a restored draft preview.
+        let mut clear_storage = saved_storage.clone();
+        clear_storage["draft"]["saveId"] = json!("");
+        let mut cleared = PageWorker::spawn(source).expect("spawn cleared worker");
+        let messages = cleared
+            .request(&json!({
+                "type": "init", "theme": saved_theme, "themeId": "my-theme",
+                "storage": clear_storage
+            }))
+            .expect("cleared init");
+        assert_eq!(input_value(&messages, "saveId"), "");
+        assert!(
+            status(&messages).starts_with("● 저장되지 않은 변경 사항 있음"),
+            "{}",
+            status(&messages)
+        );
+        assert!(preview_of(&messages).is_some());
+
+        // 6) Missing or invalid themeId keeps the legacy behavior: no manual
+        // id is inferred and the state opens clean.
+        for extra in [
+            json!({}),
+            json!({ "themeId": "Bad_ID" }),
+            json!({ "themeId": 5 }),
+        ] {
+            let mut legacy = PageWorker::spawn(source).expect("spawn legacy worker");
+            let mut init = json!({ "type": "init", "theme": theme, "storage": {} });
+            if let Some(object) = init.as_object_mut() {
+                if let Some(extra) = extra.as_object() {
+                    for (key, value) in extra {
+                        object.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+            let messages = legacy.request(&init).expect("legacy init");
+            assert_eq!(input_value(&messages, "saveId"), "", "{extra}");
+            assert!(status(&messages).starts_with("변경 사항 없음"), "{extra}");
+        }
     }
 
     #[test]

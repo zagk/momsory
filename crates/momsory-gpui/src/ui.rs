@@ -12625,8 +12625,21 @@ impl MomsoryApp {
                 return;
             }
         };
-        let theme =
-            serde_json::from_str::<Value>(&theme_to_json(self.palette())).unwrap_or(Value::Null);
+        // A live preview from another plugin page is discarded below
+        // (`close_plugin_page`), so the new page opens on the kept theme (or
+        // the current Mix Try on) rather than the previous page's unsaved
+        // preview. `themeId` lets a page (Theme Studio) restore the active
+        // theme's manual save id.
+        let active_theme = self
+            .theme_mix_preview
+            .or_else(|| self.themes.get(self.theme_idx).copied())
+            .or_else(|| self.themes.first().copied());
+        let theme = active_theme
+            .map(|palette| {
+                serde_json::from_str::<Value>(&theme_to_json(&palette)).unwrap_or(Value::Null)
+            })
+            .unwrap_or(Value::Null);
+        let theme_id = active_theme.map(|palette| palette.id).unwrap_or("");
         let storage_allowed = plugin
             .may
             .iter()
@@ -12663,6 +12676,7 @@ impl MomsoryApp {
         let init_message = serde_json::json!({
             "type": "init",
             "theme": theme,
+            "themeId": theme_id,
             "storage": storage,
             "plugin": { "id": plugin.id, "name": plugin.name },
             "place": { "id": place.id, "label": place.label },

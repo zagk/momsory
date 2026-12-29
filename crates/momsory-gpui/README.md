@@ -1231,9 +1231,12 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     slow script never blocks opening the page) with the visualizer runtime
     limits, a no-op `console`, `self = globalThis`, required
     `onmessage(event)` and `postMessage(message)` (JSON clone via
-    stringify/parse), and sends `{type:"init", theme, storage, plugin, place,
-    skin, userThemes}` where `theme` is the current palette as portable theme
-    JSON, `storage` is the plugin's stored JSON object (`{}` unless the plugin
+    stringify/parse), and sends `{type:"init", theme, themeId, storage, plugin,
+    place, skin, userThemes}` where `theme` is the kept theme (or the current
+    Mix Try on) as portable theme JSON — a live preview from a previously open
+    plugin page is discarded, not handed to the new page — `themeId` is that
+    active theme's id (so pages can restore a manual save id; `""` when no
+    theme is loaded), `storage` is the plugin's stored JSON object (`{}` unless the plugin
     was granted `storage`), `skin` is a read-only plain-data snapshot of the
     active player skin (`{id, name, colors: {"<token>": "#rrggbb"},
     chromePalette: {panel, panelAlt, text, muted, border, control, onControl,
@@ -1566,6 +1569,19 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     real built-in `Midnight-Studio` still shows
     `⚠ 저장 id로 내장 테마 id를 사용할 수 없습니다` and blocks save with
     `저장 불가: …`. Unit test
+    `theme_studio_active_theme_id_restores_manual_save_id_across_reopen` covers
+    `init.themeId`: built-in `midnight-studio` leaves `saveId` empty with the
+    derived `midnight-studio-custom` slug and clean status; after saving with
+    manual `my-theme`, a fresh worker initialized with the saved theme,
+    `themeId: "my-theme"`, the stored draft and `userThemes: ["my-theme"]`
+    opens clean with `my-theme` prefilled, overwrite preview/label and no
+    draft-restore preview, and saves again under `my-theme`; a fresh init with
+    empty storage prefills `my-theme`, shows dirty after a rename and reloads
+    back to clean with `my-theme`; name-derived `themeId:
+    "midnight-studio-custom"` keeps `saveId` empty; clearing the manual id
+    after a manual save (draft saveId `""`) is dirty on reopen with the draft
+    preview restored; missing/invalid `themeId` (`Bad_ID`, non-string) keeps
+    the legacy empty `saveId` and clean state. Unit test
     `theme_studio_custom_save_id_overrides_slug_and_validates` covers the empty
     `saveId` input (`maxLength 64`), `" My Theme "` normalizing to `my-theme`
     with overwrite preview/label from `userThemes`, `theme-save` using
@@ -1664,7 +1680,14 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     own-property lookups, so `constructor` is an ordinary user id) and blocks `테마 저장`
     with `저장 불가: …` (a manual id lets non-ASCII-named themes use a readable
     id; saving keeps it in the saved snapshot so `현재 테마 불러오기` restores
-    it); when the effective id is in `init.userThemes`
+    it; on init, `activeThemeSaveId(init.themeId, initial)` seeds that saved
+    snapshot with the active theme's manual id — `init.themeId` is kept when
+    it differs from `slugFor(initial.name)` and is not a built-in/invalid id,
+    `""` for built-ins and name-derived ids — so reopening or reloading a theme
+    saved under a manual id keeps that id as the save target instead of
+    creating a duplicate file under the name slug, and reopening right after a
+    save opens clean (`변경 사항 없음`, no draft-restore preview); clearing the
+    field afterwards differs from the manual id and is dirty); when the effective id is in `init.userThemes`
     the line appends ` (기존 테마 덮어쓰기)` and the action button label
     switches from `테마 저장` to `덮어쓰기 저장`; saving a new id adds it to the
     in-session map so a second save shows the overwrite label —, author, about,

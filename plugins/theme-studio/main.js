@@ -524,6 +524,21 @@ function saveIdForState() {
   return state.name ? slugFor(state.name) : "";
 }
 
+// Editor save id of the active theme from init.themeId: empty when the theme
+// was saved under its name-derived slug (slugFor(name) === themeId), is one of
+// the five built-ins (slugFor maps them to "<id>-custom"), or the id is
+// missing/invalid. Otherwise the manual save id is restored so reopening or
+// reloading keeps the real save target instead of creating a second file
+// under the name slug (and a theme saved under a manual id does not reopen
+// dirty just because saveId is remembered in the draft).
+function activeThemeSaveId(themeId, activeState) {
+  if (typeof themeId !== "string" || !themeId) return "";
+  if (normalizeCustomId(themeId) !== themeId) return "";
+  if (customIdError(themeId)) return "";
+  if (activeState && activeState.name && slugFor(activeState.name) === themeId) return "";
+  return themeId;
+}
+
 function sanitizeState(source) {
   var src = source && typeof source === "object" ? source : {};
   var colors = {};
@@ -1095,6 +1110,7 @@ onmessage = function (event) {
   if (msg.type === "init") {
     var saved = msg.storage && typeof msg.storage === "object" ? msg.storage : {};
     initial = stateFromTheme(msg.theme);
+    initial.saveId = activeThemeSaveId(msg.themeId, initial);
     if (saved.draft && typeof saved.draft === "object") {
       state = sanitizeState(saved.draft);
       lastSavedId = typeof saved.lastSavedId === "string" ? saved.lastSavedId : "";
