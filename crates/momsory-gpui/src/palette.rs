@@ -517,7 +517,13 @@ fn parse_theme(source: &str, id_hint: &str) -> Result<Palette, String> {
         return Err("at most 5 `tags` are allowed".to_string());
     }
     for tag in &file.tags {
-        if tag.is_empty() || tag.chars().count() > 16 || tag.starts_with("http") {
+        // The link check is case-insensitive like Theme Studio's lowercased
+        // tag filter, so "HTTP…" / "Http…" tags cannot slip through the host
+        // and then silently vanish in the editor.
+        if tag.is_empty()
+            || tag.chars().count() > 16
+            || tag.to_ascii_lowercase().starts_with("http")
+        {
             return Err(format!("invalid tag '{tag}' (1-16 characters, no links)"));
         }
     }
@@ -2131,6 +2137,25 @@ mod tests {
         assert!(error.contains("colors.panel"), "{error}");
         let missing = r##"{ "momsory": "nope", "version": 1, "name": "Bad" }"##;
         assert!(parse_theme(missing, "bad-theme").is_err());
+
+        // Tags: at most 5, 1-16 chars, no link-looking "http…" tags (the
+        // check is case-insensitive, matching Theme Studio's lowercased tags).
+        let with_tags = |tags: &str| {
+            format!(
+                r##"{{ "momsory": "theme", "version": 1, "name": "Tags", "tags": {tags}, "colors": {{ "bg": "#000000", "panel": "#111111", "text": "#ffffff", "accent": "#ffaa00" }} }}"##
+            )
+        };
+        let ok = parse_theme(&with_tags(r#"["Dark","a","b","c","d"]"#), "tag-theme")
+            .expect("5 valid tags");
+        assert_eq!(ok.tags, ["Dark", "a", "b", "c", "d"]);
+        assert!(parse_theme(&with_tags(r#"["a","b","c","d","e","f"]"#), "tag-theme").is_err());
+        assert!(parse_theme(&with_tags(r#"["12345678901234567"]"#), "tag-theme").is_err());
+        assert!(parse_theme(&with_tags(r#"[""]"#), "tag-theme").is_err());
+        for link_tag in ["http://x", "https-ish", "HTTP://X", "HttpTool", "HTTPS"] {
+            let error = parse_theme(&with_tags(&format!("[\"{link_tag}\"]")), "tag-theme")
+                .expect_err("link-looking tag");
+            assert!(error.contains("no links"), "{link_tag}: {error}");
+        }
     }
     #[test]
     fn bom_prefixed_theme_files_and_imports_are_accepted() {

@@ -1797,8 +1797,10 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `태그 (쉼표 구분)` input (placeholder `예: dark, modern, amber (최대 5개)`)
     for up to 5 tags split on commas/newlines, trimmed, lowercased, deduplicated,
     capped at 16 chars each, with `http`-prefixed (link-looking) tags dropped —
-    mirroring `palette.rs` `parse_theme` (≤ 5 tags, 1–16 chars, no `http…`
-    prefix) so the editor's output always passes the host's theme validation
+    mirroring `palette.rs` `parse_theme` (≤ 5 tags, 1–16 chars, no
+    case-insensitive `http…` prefix: `HTTP://X`, `HttpTool`, `HTTPS` are
+    rejected by the host as well; covered in
+    `invalid_theme_reports_actionable_error`) so the editor's output always passes the host's theme validation
     (previously up to 12 tags / 24 chars and http tags were allowed, which the
     host rejected on preview/save; covered in
     `theme_studio_tags_and_save_id_preview` including
