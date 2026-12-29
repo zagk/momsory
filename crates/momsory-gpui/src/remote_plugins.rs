@@ -55,6 +55,7 @@
 //!   "name": "Momsory Plugins",
 //!   "updated": "2026-12-27",
 //!   "revokedKeys": ["<optional 16-hex key id or base64 .pub>"],
+//!   "revoked": ["<optional withdrawn plugin id>"],
 //!   "delegations": [
 //!     {
 //!       "publisher": "acme",
@@ -79,6 +80,16 @@
 //!   ]
 //! }
 //! ```
+//!
+//! `revoked` (optional, ≤ 256 kebab ids, deduplicated, no built-in ids)
+//! lists plugin ids withdrawn by the index maintainer: the Plugin Market hides
+//! their remote cards and active count and refuses to start a new install;
+//! an installed local copy stays usable and is flagged `철회됨` (with a
+//! warning banner) until the user removes it. Successful installs are
+//! recorded in `<config>/plugin-gallery/installed.json` as
+//! `{ "<id>": { "version", "sha256" } }` (the actual ZIP digest); a newer
+//! index version **or** a changed ZIP hash at the same version marks the card
+//! as `업데이트 가능` / `업데이트`, and removing the plugin forgets the record.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -131,6 +142,8 @@ pub const PLUGIN_KINDS: [&str; 5] = ["dsp", "visualizer", "action", "vumeter", "
 pub const MAX_REVOKED_KEYS: usize = 64;
 /// Maximum number of `delegations` records accepted in one index.
 pub const MAX_DELEGATIONS: usize = 32;
+/// Maximum number of `revoked` plugin ids accepted in one index.
+pub const MAX_REVOKED_PLUGINS: usize = 256;
 
 /// A remote plugin market index (`index.json`).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -144,6 +157,10 @@ pub struct PluginIndex {
     /// so a maintainer can revoke a leaked signing key by publishing a new
     /// index without shipping an app update.
     pub revoked_keys: Vec<String>,
+    /// Plugin ids withdrawn from the gallery by the index maintainer. Their
+    /// remote cards are hidden and new installs are refused; installed local
+    /// copies stay in place but are flagged and warned about.
+    pub revoked: Vec<String>,
     /// Root-signed delegations binding a publisher id to its signing key(s).
     pub delegations: Vec<PublisherDelegation>,
     pub plugins: Vec<RemotePluginEntry>,
@@ -156,6 +173,7 @@ impl Default for PluginIndex {
             name: String::new(),
             updated: String::new(),
             revoked_keys: Vec::new(),
+            revoked: Vec::new(),
             delegations: Vec::new(),
             plugins: Vec::new(),
         }
@@ -282,6 +300,34 @@ pub fn parse_index(raw: &str) -> Result<PluginIndex, String> {
         }
     }
     index.revoked_keys = revoked;
+    let builtin_ids = app_core::builtin_plugin_ids();
+    // Withdrawn plugin ids: trimmed, lowercased kebab ids, deduplicated; the
+    // built-in plugins cannot be revoked through the remote index.
+    if index.revoked.len() > MAX_REVOKED_PLUGINS {
+        return Err(format!(
+            "원격 인덱스의 revoked가 너무 많습니다 ({}개 > 최대 {MAX_REVOKED_PLUGINS}개)",
+            index.revoked.len()
+        ));
+    }
+    let mut revoked_plugins = Vec::new();
+    let mut revoked_seen = BTreeSet::new();
+    for raw in std::mem::take(&mut index.revoked) {
+        let id = raw.trim().to_ascii_lowercase();
+        if !valid_plugin_id(&id) {
+            return Err(format!(
+                "원격 인덱스 revoked에 잘못된 플러그인 id가 있습니다: '{id}' (소문자·숫자·-, 2~64자)"
+            ));
+        }
+        if builtin_ids.iter().any(|builtin| builtin == &id) {
+            return Err(format!(
+                "원격 인덱스 revoked에 내장 플러그인 id가 있습니다: {id}"
+            ));
+        }
+        if revoked_seen.insert(id.clone()) {
+            revoked_plugins.push(id);
+        }
+    }
+    index.revoked = revoked_plugins;
     // Publisher delegations: publisher id, valid minisign `.pub`, non-empty
     // signature shape; pubkey/signature are canonicalized (single-line
     // base64) so the signed message and cached index round-trip stably.
@@ -350,7 +396,6 @@ pub fn parse_index(raw: &str) -> Result<PluginIndex, String> {
         delegations.push(delegation);
     }
     index.delegations = delegations;
-    let builtin_ids = app_core::builtin_plugin_ids();
     let mut seen = BTreeSet::new();
     let mut entries = Vec::with_capacity(index.plugins.len());
     for mut entry in index.plugins {
@@ -1127,12 +1172,136 @@ fn safe_archive_path(path: &str) -> bool {
     true
 }
 
-/// A verified remote plugin package: the unpacked files plus whether the ZIP
-/// carried a minisign signature that verified against the configured key.
+/// Which remote plugin package was installed from the market, and at which
+/// version and ZIP SHA-256. Stored in `<config>/plugin-gallery/installed.json`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct InstalledPluginMeta {
+    pub version: String,
+    pub sha256: String,
+}
+
+/// How a remote plugin entry relates to the locally installed user plugin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PluginInstallState {
+    NotInstalled,
+    /// Installed at the same (or newer) manifest version and the same ZIP hash
+    /// when both sides record one.
+    Installed,
+    /// Installed, but the index offers a newer version or a different ZIP
+    /// SHA-256 at the same version.
+    UpdateAvailable,
+}
+
+pub(crate) fn installed_meta_path(plugins_dir: &Path) -> PathBuf {
+    cache_dir(plugins_dir).join("installed.json")
+}
+
+/// Loads `<config>/plugin-gallery/installed.json`; missing or corrupt files
+/// read as an empty map (install metadata is advisory only).
+pub fn load_installed(plugins_dir: &Path) -> BTreeMap<String, InstalledPluginMeta> {
+    let Ok(bytes) = fs::read(installed_meta_path(plugins_dir)) else {
+        return BTreeMap::new();
+    };
+    if bytes.len() > 256 * 1024 {
+        return BTreeMap::new();
+    }
+    serde_json::from_slice(&bytes).unwrap_or_default()
+}
+
+/// Writes the installed-plugin metadata map atomically (temp file + rename in
+/// the gallery cache folder).
+pub fn save_installed(
+    plugins_dir: &Path,
+    map: &BTreeMap<String, InstalledPluginMeta>,
+) -> Result<(), String> {
+    let dir = cache_dir(plugins_dir);
+    fs::create_dir_all(&dir)
+        .map_err(|error| format!("플러그인 설치 기록 폴더를 만들지 못했습니다: {error}"))?;
+    let bytes = serde_json::to_vec_pretty(map)
+        .map_err(|error| format!("플러그인 설치 기록 직렬화 실패: {error}"))?;
+    let path = installed_meta_path(plugins_dir);
+    let temp = dir.join(format!(".installed-{}.tmp", std::process::id()));
+    fs::write(&temp, bytes).map_err(|error| format!("플러그인 설치 기록 쓰기 실패: {error}"))?;
+    fs::rename(&temp, &path).map_err(|error| {
+        let _ = fs::remove_file(&temp);
+        format!("플러그인 설치 기록 저장 실패: {error}")
+    })
+}
+
+/// Records a successful install of `id` at `version` with the actual ZIP
+/// `sha256`, returning the reloaded metadata map.
+pub fn record_installed(
+    plugins_dir: &Path,
+    id: &str,
+    version: &str,
+    sha256: &str,
+) -> Result<BTreeMap<String, InstalledPluginMeta>, String> {
+    let mut map = load_installed(plugins_dir);
+    map.insert(
+        id.to_string(),
+        InstalledPluginMeta {
+            version: version.trim().trim_start_matches(['v', 'V']).to_string(),
+            sha256: sha256.trim().to_ascii_lowercase(),
+        },
+    );
+    save_installed(plugins_dir, &map)?;
+    Ok(map)
+}
+
+/// Forgets the install record for `id` (called when the user removes the
+/// plugin). A missing record is not an error; the file is only rewritten when
+/// something changed.
+pub fn forget_installed(
+    plugins_dir: &Path,
+    id: &str,
+) -> Result<BTreeMap<String, InstalledPluginMeta>, String> {
+    let mut map = load_installed(plugins_dir);
+    if map.remove(id).is_some() {
+        save_installed(plugins_dir, &map)?;
+    }
+    Ok(map)
+}
+
+/// Decides what the Plugin Market should offer for `entry`.
+/// `installed_version` is the manifest version of the installed user plugin
+/// (`None` = not installed locally); `meta` is the recorded install metadata
+/// from [`load_installed`] (may be `None` for plugins installed before
+/// install tracking existed or copied in by hand).
+pub fn plugin_install_state(
+    entry: &RemotePluginEntry,
+    installed_version: Option<&str>,
+    meta: Option<&InstalledPluginMeta>,
+) -> PluginInstallState {
+    let Some(local_version) = installed_version else {
+        return PluginInstallState::NotInstalled;
+    };
+    let version_order = if entry.version.is_empty() || local_version.is_empty() {
+        std::cmp::Ordering::Equal
+    } else {
+        crate::updater::compare_versions(&entry.version, local_version)
+    };
+    let hash_changed = !entry.sha256.is_empty()
+        && meta.is_some_and(|meta| {
+            !meta.sha256.is_empty() && !entry.sha256.eq_ignore_ascii_case(&meta.sha256)
+        });
+    if version_order == std::cmp::Ordering::Greater
+        || (version_order == std::cmp::Ordering::Equal && hash_changed)
+    {
+        PluginInstallState::UpdateAvailable
+    } else {
+        PluginInstallState::Installed
+    }
+}
+
+/// A verified remote plugin package: the unpacked files, the ZIP SHA-256 and
+/// whether the ZIP carried a minisign signature that verified against the
+/// configured key.
 #[derive(Clone, Debug)]
 pub struct PluginPackage {
     pub files: BTreeMap<String, Vec<u8>>,
     pub signed: bool,
+    pub sha256: String,
 }
 
 /// Downloads the plugin ZIP for `entry`, verifies `sha256` and the minisign
@@ -1174,15 +1343,21 @@ pub fn fetch_plugin_package_cancellable(
         require_signed_version(),
     )?;
     let files = extract_plugin_zip(&bytes)?;
-    Ok(PluginPackage { files, signed })
+    Ok(PluginPackage {
+        files,
+        signed,
+        sha256: sha256_hex(&bytes),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_PLUGIN_ZIP_BYTES, RemotePluginEntry, cache_dir, extract_plugin_zip, fetch_index,
-        fetch_plugin_package, load_cached_index, parse_index, resolve_index_url, save_cached_index,
-        sha256_hex, valid_plugin_id,
+        InstalledPluginMeta, MAX_PLUGIN_ZIP_BYTES, MAX_REVOKED_PLUGINS, PluginInstallState,
+        RemotePluginEntry, cache_dir, extract_plugin_zip, fetch_index, fetch_plugin_package,
+        forget_installed, installed_meta_path, load_cached_index, load_installed, parse_index,
+        plugin_install_state, record_installed, resolve_index_url, save_cached_index, sha256_hex,
+        valid_plugin_id,
     };
     use base64::Engine as _;
     use std::fs;
@@ -2551,5 +2726,154 @@ mod tests {
             error.contains("일치하는 루트 신뢰 키가 없습니다"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn index_revoked_plugins_validate_and_dedupe() {
+        let parsed = parse_index(
+            r#"{
+                "version": 1,
+                "plugins": [{ "id": "pulse-lines", "version": "1.0.0", "kind": "visualizer", "file": "p.zip" }],
+                "revoked": [" Withdrawn-Plugin ", "withdrawn-plugin", "old-plugin"]
+            }"#,
+        )
+        .expect("revoked plugin index");
+        assert_eq!(parsed.revoked, ["withdrawn-plugin", "old-plugin"]);
+        assert_eq!(parsed.plugins.len(), 1);
+        // Older indexes without `revoked` stay valid.
+        let plain = parse_index(r#"{"plugins":[]}"#).expect("plain index");
+        assert!(plain.revoked.is_empty());
+        for (bad, needle) in [
+            (r#"{"revoked":["Bad_ID"]}"#, "id"),
+            (r#"{"revoked":["example-rings"]}"#, "내장"),
+            (r#"{"revoked":["theme-studio"]}"#, "내장"),
+            (r#"{"revoked":"pulse-lines"}"#, "JSON"),
+        ] {
+            let error = parse_index(bad).expect_err(bad);
+            assert!(error.contains(needle), "{bad}: {error}");
+        }
+        let too_many: Vec<String> = (0..=MAX_REVOKED_PLUGINS)
+            .map(|index| format!("\"plugin-{index:03}\""))
+            .collect();
+        let error = parse_index(&format!(r#"{{"revoked":[{}]}}"#, too_many.join(",")))
+            .expect_err("too many revoked plugins");
+        assert!(
+            error.contains("revoked") && error.contains("너무 많습니다"),
+            "{error}"
+        );
+        // A revoked id may still be listed in `plugins`; the UI hides/filters
+        // it, and the parsed lists stay independent for that decision.
+        let both = parse_index(
+            r#"{
+                "plugins": [{ "id": "pulse-lines", "version": "1.0.0", "kind": "visualizer", "file": "p.zip" }],
+                "revoked": ["pulse-lines"]
+            }"#,
+        )
+        .expect("entry plus revoked");
+        assert_eq!(both.revoked, ["pulse-lines"]);
+        assert_eq!(both.plugins[0].id, "pulse-lines");
+    }
+
+    #[test]
+    fn installed_plugin_meta_roundtrip_and_update_state() {
+        let root = temp_dir("installed-meta");
+        let plugins_dir = root.join("plugins");
+        assert!(load_installed(&plugins_dir).is_empty());
+        assert!(!installed_meta_path(&plugins_dir).exists());
+
+        let sha_v1 = "a".repeat(64);
+        let map = record_installed(&plugins_dir, "pulse-lines", "v1.0.0", &sha_v1)
+            .expect("record install");
+        assert_eq!(map["pulse-lines"].version, "1.0.0");
+        assert_eq!(map["pulse-lines"].sha256, sha_v1);
+        assert!(installed_meta_path(&plugins_dir).is_file());
+        let sha_v2 = "b".repeat(64);
+        let map = record_installed(&plugins_dir, "night-bars", "2.0.0", &sha_v2.to_uppercase())
+            .expect("record second");
+        assert_eq!(map.len(), 2);
+        assert_eq!(map["night-bars"].sha256, sha_v2);
+        let loaded = load_installed(&plugins_dir);
+        assert_eq!(loaded, map);
+
+        // Corrupt metadata is ignored (advisory only).
+        fs::write(installed_meta_path(&plugins_dir), b"{ not json").unwrap();
+        assert!(load_installed(&plugins_dir).is_empty());
+        // Re-record after corruption and forget one plugin.
+        record_installed(&plugins_dir, "pulse-lines", "1.0.0", &sha_v1).unwrap();
+        record_installed(&plugins_dir, "night-bars", "2.0.0", &sha_v2).unwrap();
+        let map = forget_installed(&plugins_dir, "pulse-lines").expect("forget");
+        assert_eq!(map.len(), 1);
+        assert!(!load_installed(&plugins_dir).contains_key("pulse-lines"));
+        // Forgetting a missing id leaves the file and map untouched.
+        let before = fs::read(installed_meta_path(&plugins_dir)).unwrap();
+        let map = forget_installed(&plugins_dir, "missing-plugin").expect("forget missing");
+        assert_eq!(map.len(), 1);
+        assert_eq!(fs::read(installed_meta_path(&plugins_dir)).unwrap(), before);
+
+        let entry = RemotePluginEntry {
+            id: "pulse-lines".to_string(),
+            version: "1.2.0".to_string(),
+            sha256: sha_v2.clone(),
+            ..RemotePluginEntry::default()
+        };
+        let meta = InstalledPluginMeta {
+            version: "1.0.0".to_string(),
+            sha256: sha_v1.clone(),
+        };
+        assert_eq!(
+            plugin_install_state(&entry, None, None),
+            PluginInstallState::NotInstalled
+        );
+        // Newer index version → update (with or without recorded metadata).
+        assert_eq!(
+            plugin_install_state(&entry, Some("1.0.0"), Some(&meta)),
+            PluginInstallState::UpdateAvailable
+        );
+        assert_eq!(
+            plugin_install_state(&entry, Some("1.0.0"), None),
+            PluginInstallState::UpdateAvailable
+        );
+        // Newer local version than the index → no downgrade offered.
+        let newer_local_meta = InstalledPluginMeta {
+            version: "1.10.0".to_string(),
+            sha256: sha_v2.clone(),
+        };
+        assert_eq!(
+            plugin_install_state(&entry, Some("1.10.0"), Some(&newer_local_meta)),
+            PluginInstallState::Installed
+        );
+        // Same version and same ZIP hash → installed.
+        let same_meta = InstalledPluginMeta {
+            version: "1.2.0".to_string(),
+            sha256: sha_v2.clone(),
+        };
+        assert_eq!(
+            plugin_install_state(&entry, Some("1.2.0"), Some(&same_meta)),
+            PluginInstallState::Installed
+        );
+        // Same version but a different ZIP hash → update (republished ZIP).
+        let changed_meta = InstalledPluginMeta {
+            version: "1.2.0".to_string(),
+            sha256: sha_v1.clone(),
+        };
+        assert_eq!(
+            plugin_install_state(&entry, Some("1.2.0"), Some(&changed_meta)),
+            PluginInstallState::UpdateAvailable
+        );
+        // No recorded metadata or no index hash: same version counts as
+        // installed because the hashes cannot be compared.
+        assert_eq!(
+            plugin_install_state(&entry, Some("1.2.0"), None),
+            PluginInstallState::Installed
+        );
+        let no_hash = RemotePluginEntry {
+            sha256: String::new(),
+            ..entry.clone()
+        };
+        assert_eq!(
+            plugin_install_state(&no_hash, Some("1.2.0"), Some(&changed_meta)),
+            PluginInstallState::Installed
+        );
+        let _ = fs::remove_dir_all(root);
     }
 }

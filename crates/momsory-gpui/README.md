@@ -907,6 +907,51 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     with the environment revocations before every package verification
     (`fetch_plugin_package` receives the loaded index's list), so a leaked
     key can be revoked by publishing a new index without an app update.
+    **Plugin revocation and update tracking**: the index may carry `revoked`
+    (optional, at most 256 kebab plugin ids, trimmed/lowercased, deduplicated,
+    built-in ids rejected; older indexes without it stay valid). Revoked ids
+    are hidden from the remote cards and the active count
+    (`parse_index` keeps `revoked` separate from `plugins`, so an index may
+    list both and the UI lets revocation win), and `install_remote_plugin`
+    refuses to start a download for a revoked id
+    (`철회된 플러그인은 설치할 수 없습니다: <id>`). Installed local copies are
+    never deleted or disabled automatically: the Plugin Market shows `⚠
+    철회된 플러그인: <ids> — 로컬 사본이 남아 있습니다. 설치된 플러그인
+    카드에서 삭제하는 것을 권장합니다.` above the filters, the local catalog
+    card carries a `철회됨` accent-alt chip, and when every listed entry is
+    revoked the remote body reads `원격 인덱스의 모든 플러그인이 철회되었습니다
+    (N개).`. Successful installs record the manifest version and the actual
+    ZIP SHA-256 in `<config>/plugin-gallery/installed.json`
+    (`{ "<id>": { "version", "sha256" } }`; atomic save, a missing or corrupt
+    file reads as `{}`; removing the plugin forgets the record). Remote cards
+    compute `plugin_install_state` from the installed manifest version plus
+    that record: a newer index version **or** a changed ZIP hash at the same
+    version shows an `업데이트 가능` badge (accent-alt border) and an
+    `업데이트` primary button; otherwise installed cards keep `설치됨` /
+    `재설치`; a newer local manifest than the index never offers a downgrade,
+    and a missing record or missing index hash falls back to version
+    comparison only. GUI-verified end-to-end with a local Node server
+    (`http://127.0.0.1:8770/index.json`, fixture `Pulse Lines` visualizer
+    ZIP): v1.0.0 refresh showed `Plugin Flow Fixture · 1개 플러그인` and the
+    `Pulse Lines` card with `설치` → install wrote
+    `plugins/pulse-lines/{plugin.json,main.js}` (manifest 1.0.0),
+    `plugin-gallery/installed.json` `{ "pulse-lines": { "version": "1.0.0",
+    "sha256": "afe9888c…" } }`, card badge `설치됨`, buttons `제거` /
+    `재설치`, notice `원격 플러그인 설치됨: Pulse Lines v1.0.0 (visualizer) …`;
+    serving v2.0.0 (new ZIP `e8390e36…`) and refreshing showed the
+    `업데이트 가능` badge and `업데이트` button → clicking it rewrote the
+    plugin files (manifest 2.0.0, `main.js` `// Pulse Lines fixture 2.0.0`),
+    `installed.json` version `2.0.0` / sha `e8390e36…`, badge back to
+    `설치됨`, notice `… v2.0.0 …`; serving `"revoked": ["pulse-lines"]` and
+    refreshing hid the remote card (`0개`, `원격 인덱스의 모든 플러그인이
+    철회되었습니다 (1개).`), kept the local plugin files and metadata, showed
+    the `⚠ 철회된 플러그인: pulse-lines …` banner and the local catalog
+    `철회됨` chip on the still-installed `Pulse Lines v2.0.0` card → `삭제` +
+    `삭제 확인` removed `plugins/pulse-lines`, cleared the warning and left
+    `installed.json` `{}`. Unit tests cover `revoked`
+    normalization/dedupe/limits/invalid and built-in ids, installed metadata
+    round-trip/corrupt fallback/forget semantics and update-state comparison
+    (newer index, newer local, same version with same/changed/absent hash).
     **Per-publisher delegation**: the index may carry `delegations` (at most
     32 records `{ "publisher": "<kebab id>", "pubkey": "<base64 .pub>",
     "signature": "<base64 minisign .sig>" }`; pubkey/signature are

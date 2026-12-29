@@ -358,6 +358,11 @@ struct PluginGalleryState {
     /// Key ids revoked by the loaded index (`revokedKeys`), merged with the
     /// environment revocations when a package is verified.
     revoked_keys: Vec<String>,
+    /// Plugin ids withdrawn by the loaded index (`revoked`).
+    revoked: Vec<String>,
+    /// Local install metadata (`plugin-gallery/installed.json`): recorded ZIP
+    /// version and sha256 for update detection.
+    installed: BTreeMap<String, remote_plugins::InstalledPluginMeta>,
     /// Publisher key delegations carried by the loaded index (`delegations`).
     delegations: Vec<remote_plugins::PublisherDelegation>,
     /// Search text: every whitespace-separated term must appear (case
@@ -910,6 +915,8 @@ impl MomsoryApp {
                 index_url: index_url.clone(),
                 entries: Vec::new(),
                 revoked_keys: Vec::new(),
+                revoked: Vec::new(),
+                installed: remote_plugins::load_installed(&plugins_dir),
                 delegations: Vec::new(),
                 query: String::new(),
                 kind: None,
@@ -928,6 +935,7 @@ impl MomsoryApp {
             {
                 let count = index.plugins.len();
                 gallery.revoked_keys = index.revoked_keys;
+                gallery.revoked = index.revoked;
                 gallery.delegations = index.delegations;
                 gallery.entries = index.plugins;
                 gallery.loaded = true;
@@ -4318,14 +4326,17 @@ impl MomsoryApp {
                 let remote_plugins::PluginIndex {
                     name,
                     revoked_keys,
+                    revoked,
                     delegations,
                     plugins: entries,
                     ..
                 } = index;
                 let count = entries.len();
                 self.remote_plugins.revoked_keys = revoked_keys;
+                self.remote_plugins.revoked = revoked;
                 self.remote_plugins.delegations = delegations;
                 self.remote_plugins.entries = entries;
+                self.remote_plugins.installed = remote_plugins::load_installed(&self.plugins_dir());
                 self.remote_plugins.loaded = true;
                 self.remote_plugins.from_cache = from_cache;
                 self.remote_plugins.error = None;
@@ -4369,6 +4380,17 @@ impl MomsoryApp {
         else {
             return;
         };
+        if self
+            .remote_plugins
+            .revoked
+            .iter()
+            .any(|revoked| revoked == id)
+        {
+            self.remote_plugins.error = Some(format!("철회된 플러그인은 설치할 수 없습니다: {id}"));
+            self.notice = Some(format!("철회된 플러그인은 설치할 수 없습니다: {id}"));
+            cx.notify();
+            return;
+        }
         let index_url = self.remote_plugins.index_url.clone();
         let revoked = self.remote_plugins.revoked_keys.clone();
         let delegations = self.remote_plugins.delegations.clone();
@@ -4427,12 +4449,22 @@ impl MomsoryApp {
                 manifest.version,
                 manifest.kind,
                 package.signed,
+                package.sha256,
             ))
         });
         match result {
-            Ok((plugin_id, name, version, kind, signed)) => {
+            Ok((plugin_id, name, version, kind, signed, zip_sha256)) => {
                 self.remote_plugins.error = None;
                 self.state = self.core.state();
+                match remote_plugins::record_installed(
+                    &self.plugins_dir(),
+                    &plugin_id,
+                    &version,
+                    &zip_sha256,
+                ) {
+                    Ok(map) => self.remote_plugins.installed = map,
+                    Err(error) => self.remote_plugins.error = Some(error),
+                }
                 let signed_label = if !signed {
                     String::new()
                 } else if publisher.is_empty() {
@@ -4476,6 +4508,10 @@ impl MomsoryApp {
             Ok(()) => {
                 self.state = self.core.state();
                 self.remote_plugins.error = None;
+                match remote_plugins::forget_installed(&self.plugins_dir(), id) {
+                    Ok(map) => self.remote_plugins.installed = map,
+                    Err(error) => self.remote_plugins.error = Some(error),
+                }
                 self.notice = Some(format!("사용자 플러그인 삭제됨: {id}"));
                 eprintln!("[plugins] 삭제: {id}");
             }
@@ -20459,12 +20495,35 @@ impl MomsoryApp {
     fn remote_plugins_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = *self.palette();
         let gallery = &self.remote_plugins;
-        let total = gallery.entries.len();
-        let filtered = sort_remote_plugins(
+        let total = gallery
+            .entries
+            .iter()
+            .filter(|entry| !gallery.revoked.contains(&entry.id))
+            .count();
+        let filtered: Vec<usize> = sort_remote_plugins(
             &gallery.entries,
             filter_remote_plugins(&gallery.entries, &gallery.query, gallery.kind),
             gallery.sort,
-        );
+        )
+        .into_iter()
+        .filter(|&index| {
+            gallery
+                .entries
+                .get(index)
+                .is_some_and(|entry| !gallery.revoked.contains(&entry.id))
+        })
+        .collect();
+        let revoked_installed: Vec<String> = gallery
+            .revoked
+            .iter()
+            .filter(|id| {
+                self.state
+                    .plugins
+                    .iter()
+                    .any(|plugin| !plugin.built_in && plugin.id == **id)
+            })
+            .cloned()
+            .collect();
         let shown = gallery.visible.min(filtered.len());
         let remaining = filtered.len().saturating_sub(shown);
         let filtering = !gallery.query.trim().is_empty() || gallery.kind.is_some();
@@ -20510,9 +20569,16 @@ impl MomsoryApp {
                 .text_size(px(p.font_size(11.)))
                 .text_color(c(p.muted))
                 .child(if gallery.loaded && gallery.error.is_none() {
-                    "원격 인덱스에 등록된 플러그인이 없습니다."
+                    if gallery.entries.is_empty() {
+                        "원격 인덱스에 등록된 플러그인이 없습니다.".to_string()
+                    } else {
+                        format!(
+                            "원격 인덱스의 모든 플러그인이 철회되었습니다 ({}개).",
+                            gallery.entries.len()
+                        )
+                    }
                 } else {
-                    "‘원격 새로고침’을 누르면 인덱스를 받아오고, 성공한 인덱스는 캐시되어 오프라인에서도 표시됩니다."
+                    "‘원격 새로고침’을 누르면 인덱스를 받아오고, 성공한 인덱스는 캐시되어 오프라인에서도 표시됩니다.".to_string()
                 })
                 .into_any_element()
         };
@@ -20734,6 +20800,17 @@ impl MomsoryApp {
                     }),
             )
             .child(status_line)
+            .when(!revoked_installed.is_empty(), |el| {
+                el.child(
+                    div()
+                        .text_size(px(p.font_size(10.5)))
+                        .text_color(c(p.accent_alt))
+                        .child(format!(
+                            "⚠ 철회된 플러그인: {} — 로컬 사본이 남아 있습니다. 설치된 플러그인 카드에서 삭제하는 것을 권장합니다.",
+                            revoked_installed.join(", ")
+                        )),
+                )
+            })
             .child(filter_row)
             .child(body)
             .into_any_element()
@@ -20752,18 +20829,22 @@ impl MomsoryApp {
             .iter()
             .find(|plugin| !plugin.built_in && plugin.id == entry.id)
             .map(|plugin| plugin.version.clone());
+        let install_state = remote_plugins::plugin_install_state(
+            entry,
+            installed_version.as_deref(),
+            self.remote_plugins.installed.get(&entry.id),
+        );
+        let installed = install_state != remote_plugins::PluginInstallState::NotInstalled;
+        let update = install_state == remote_plugins::PluginInstallState::UpdateAvailable;
         let installing = self.remote_plugins.installing.as_deref() == Some(entry.id.as_str());
         let id_install = entry.id.clone();
         let id_remove = entry.id.clone();
-        let (action_label, action_primary) = match installed_version.as_deref() {
-            Some(version)
-                if updater::compare_versions(&entry.version, version)
-                    == std::cmp::Ordering::Greater =>
-            {
-                ("업데이트", true)
-            }
-            Some(_) => ("재설치", false),
-            None => ("설치", true),
+        let (action_label, action_primary) = if update {
+            ("업데이트", true)
+        } else if installed {
+            ("재설치", false)
+        } else {
+            ("설치", true)
         };
         let meta = if entry.author.is_empty() {
             format!("v{} · {}", entry.version, entry.id)
@@ -20803,7 +20884,9 @@ impl MomsoryApp {
             .rounded(px(p.corner_radius(10.)))
             .bg(c(p.panel_alt))
             .border_1()
-            .border_color(if installed_version.is_some() {
+            .border_color(if update {
+                c(p.accent_alt)
+            } else if installed {
                 c(p.accent)
             } else {
                 c(p.border_soft)
@@ -20833,17 +20916,17 @@ impl MomsoryApp {
                             .text_color(c(p.text))
                             .child(entry.name.clone()),
                     )
-                    .when(installed_version.is_some(), |el| {
+                    .when(installed, |el| {
                         el.child(
                             div()
                                 .px(px(p.space(6.)))
                                 .py(px(p.space(1.)))
                                 .rounded(px(p.corner_radius(999.)))
-                                .bg(c(p.accent))
+                                .bg(if update { c(p.accent_alt) } else { c(p.accent) })
                                 .text_size(px(p.font_size(8.5)))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(c(p.bg))
-                                .child("설치됨"),
+                                .child(if update { "업데이트 가능" } else { "설치됨" }),
                         )
                     }),
             )
@@ -20922,7 +21005,7 @@ impl MomsoryApp {
                         h_flex()
                             .gap(px(p.space(4.)))
                             .items_center()
-                            .when(installed_version.is_some(), |el| {
+                            .when(installed, |el| {
                                 el.child(
                                     Button::new(SharedString::from(format!(
                                         "remote-plugin-remove-{index}"
@@ -21003,6 +21086,12 @@ impl MomsoryApp {
             _ => p.muted,
         };
         let enabled = plugin.enabled;
+        let revoked = !plugin.built_in
+            && self
+                .remote_plugins
+                .revoked
+                .iter()
+                .any(|id| id == &plugin.id);
         let id = plugin.id.clone();
         let toggle_id = SharedString::from(format!("plugin-toggle-{}", plugin.id));
         let delete_id = plugin.id.clone();
@@ -21178,6 +21267,19 @@ impl MomsoryApp {
                                                 .text_size(px(p.font_size(9.)))
                                                 .text_color(c(p.muted))
                                                 .child("built-in"),
+                                        )
+                                    })
+                                    .when(revoked, |el| {
+                                        el.child(
+                                            div()
+                                                .px(px(p.space(6.)))
+                                                .py(px(p.space(1.)))
+                                                .rounded(px(p.corner_radius(5.)))
+                                                .bg(c(p.accent_alt))
+                                                .text_size(px(p.font_size(9.)))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(c(p.bg))
+                                                .child("철회됨"),
                                         )
                                     }),
                             )
