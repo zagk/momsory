@@ -54,6 +54,9 @@ function sanitizeState(source) {
   }
   var mode = src.mode === "light" || src.mode === "system" ? src.mode : "dark";
   var corners = src.corners === "square" || src.corners === "soft" || src.corners === "round" ? src.corners : "default";
+  var textScale = typeof src.textScale === "number" && isFinite(src.textScale)
+    ? Math.round(Math.max(0.85, Math.min(1.2, src.textScale)) * 100) / 100
+    : 1;
   return {
     name: clampText(src.name, 40) || "My Studio Theme",
     author: clampText(src.author, 40) || "momsory",
@@ -61,6 +64,7 @@ function sanitizeState(source) {
     mode: mode,
     corners: corners,
     stripes: src.stripes === true,
+    textScale: textScale,
     uiFont: clampText(src.uiFont, 48),
     monoFont: clampText(src.monoFont, 48),
     colors: colors
@@ -82,6 +86,7 @@ function stateFromTheme(theme) {
     mode: src.mode,
     corners: style.corners,
     stripes: style.stripes === true,
+    textScale: style.textScale,
     uiFont: fontName(fonts.ui),
     monoFont: fontName(fonts.mono),
     colors: src.colors
@@ -131,7 +136,7 @@ function themeFrom() {
   if (state.uiFont) fonts.ui = state.uiFont;
   if (state.monoFont) fonts.mono = state.monoFont;
   if (fonts.ui || fonts.mono) theme.fonts = fonts;
-  theme.style = { corners: state.corners, stripes: state.stripes };
+  theme.style = { corners: state.corners, stripes: state.stripes, textScale: state.textScale };
   return theme;
 }
 
@@ -174,7 +179,7 @@ function postPreview(note) {
 function tree() {
   var children = [
     { type: "heading", text: "Theme Studio" },
-    { type: "text", text: "앱 테마의 14가지 색·폰트·모드·모서리·줄무늬를 편집하고 라이브로 미리 본 뒤 저장합니다. 입력 중에는 자동 미리보기, Enter/적용 시 저장 초안에 반영됩니다.", muted: true }
+    { type: "text", text: "앱 테마의 14가지 색·폰트·모드·모서리·줄무늬·글자 배율을 편집하고 라이브로 미리 본 뒤 저장합니다. 입력 중에는 자동 미리보기, Enter/적용 시 저장 초안에 반영됩니다.", muted: true }
   ];
   var error = errorText();
   if (error) {
@@ -198,6 +203,7 @@ function tree() {
     { value: "round", label: "둥글게 (round)" }
   ]});
   children.push({ type: "toggle", id: "stripes", label: "목록 줄무늬 (stripes)", value: state.stripes });
+  children.push({ type: "slider", id: "textScale", label: "글자 배율 (textScale)", value: state.textScale, min: 0.85, max: 1.2, step: 0.05, unit: "×" });
   children.push({ type: "row", children: [
     { type: "input", id: "uiFont", label: "UI 글꼴", value: state.uiFont, placeholder: "비우면 기본 글꼴", maxLength: 48 },
     { type: "input", id: "monoFont", label: "고정폭 글꼴", value: state.monoFont, placeholder: "비우면 기본 글꼴", maxLength: 48 }
@@ -222,6 +228,7 @@ function tree() {
   ]});
   var summary = "미리보기 " + previews + "회 · 색상 " + COLOR_FIELDS.length +
     "개 · 모서리 " + state.corners + (state.stripes ? " · 줄무늬" : "");
+  if (Math.abs(state.textScale - 1) > 0.001) summary += " · 글자 " + state.textScale + "×";
   if (lastSavedId) summary += " · 마지막 저장 id: " + lastSavedId;
   children.push({ type: "text", text: summary, muted: true });
   return { type: "page", title: "Theme Studio", children: children };
@@ -243,6 +250,12 @@ function onInput(id, value) {
   } else if (id === "stripes") {
     state.stripes = value === true || value === "true";
     postPreview("");
+  } else if (id === "textScale") {
+    var scale = Number(value);
+    if (isFinite(scale)) {
+      state.textScale = Math.round(Math.max(0.85, Math.min(1.2, scale)) * 100) / 100;
+      postPreview("");
+    }
   } else if (id === "name") {
     state.name = clampText(value, 40);
   } else if (id === "author") {

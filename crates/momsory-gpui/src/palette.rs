@@ -52,12 +52,24 @@ pub struct Palette {
     pub corner_scale: f32,
     /// Alternating list-row stripes (`style.stripes`).
     pub stripes: bool,
+    /// Typography multiplier from `style.textScale` (0.85–1.2, default 1.0).
+    pub text_scale: f32,
 }
+
+/// Bounds and default for the theme `style.textScale` typography multiplier.
+pub const MIN_TEXT_SCALE: f32 = 0.85;
+pub const MAX_TEXT_SCALE: f32 = 1.2;
+pub const DEFAULT_TEXT_SCALE: f32 = 1.0;
 
 impl Palette {
     /// Scales a base corner radius by the theme's `style.corners` factor.
     pub fn corner_radius(&self, base: f32) -> f32 {
         (base * self.corner_scale).clamp(0.0, 4000.0)
+    }
+
+    /// Scales a base font size by the theme's `style.textScale` factor.
+    pub fn font_size(&self, base: f32) -> f32 {
+        (base * self.text_scale).clamp(1.0, 400.0)
     }
 }
 
@@ -106,7 +118,8 @@ struct ThemeFile {
 }
 
 /// Optional theme-level style choices: `corners` (`default`/`square`/`soft`/
-/// `round`) and `stripes` (alternating list-row backgrounds).
+/// `round`), `stripes` (alternating list-row backgrounds) and `textScale`
+/// (typography multiplier 0.85–1.2, default 1.0).
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ThemeStyleFile {
@@ -114,6 +127,8 @@ struct ThemeStyleFile {
     corners: Option<String>,
     #[serde(default)]
     stripes: Option<bool>,
+    #[serde(default, rename = "textScale")]
+    text_scale: Option<f64>,
 }
 
 /// Optional font tokens: `{ "ui": "Inter", "mono": "JetBrains Mono" }`, or a
@@ -325,6 +340,21 @@ fn parse_theme(source: &str, id_hint: &str) -> Result<Palette, String> {
         }
     };
     let stripes = file.style.stripes.unwrap_or(false);
+    let text_scale = match file.style.text_scale {
+        None => DEFAULT_TEXT_SCALE,
+        Some(value) => {
+            // Compare in f64 with a tolerance: `0.85_f32 as f64` is slightly
+            // above 0.85, which would otherwise reject the inclusive bound.
+            let min = MIN_TEXT_SCALE as f64 - 1.0e-6;
+            let max = MAX_TEXT_SCALE as f64 + 1.0e-6;
+            if !value.is_finite() || !(min..=max).contains(&value) {
+                return Err(format!(
+                    "`style.textScale` must be a number from {MIN_TEXT_SCALE} to {MAX_TEXT_SCALE} (got {value})"
+                ));
+            }
+            value as f32
+        }
+    };
 
     let colors = &file.colors;
     let required = |value: &Option<String>, name: &str| -> Result<u32, String> {
@@ -398,6 +428,7 @@ fn parse_theme(source: &str, id_hint: &str) -> Result<Palette, String> {
         glow,
         corner_scale,
         stripes,
+        text_scale,
     })
 }
 
@@ -1102,6 +1133,7 @@ pub fn mix_palettes_custom(
         // Theme style choices follow the Base theme (no blend part yet).
         corner_scale: base.corner_scale,
         stripes: base.stripes,
+        text_scale: base.text_scale,
     };
     if parts.is_all_blend() {
         ensure_legible(&mut palette);
@@ -1141,7 +1173,10 @@ pub fn theme_to_json(palette: &Palette) -> String {
             "glow": color_hex(palette.glow)
         }
     });
-    if palette.stripes || (palette.corner_scale - 1.0).abs() > 0.01 {
+    if palette.stripes
+        || (palette.corner_scale - 1.0).abs() > 0.01
+        || (palette.text_scale - 1.0).abs() > 0.005
+    {
         let mut style = serde_json::Map::new();
         let corners = if palette.corner_scale <= 0.01 {
             "square"
@@ -1158,6 +1193,10 @@ pub fn theme_to_json(palette: &Palette) -> String {
         );
         if palette.stripes {
             style.insert("stripes".to_string(), serde_json::Value::Bool(true));
+        }
+        if (palette.text_scale - 1.0).abs() > 0.005 {
+            let scale = ((palette.text_scale as f64) * 100.0).round() / 100.0;
+            style.insert("textScale".to_string(), serde_json::json!(scale));
         }
         json["style"] = serde_json::Value::Object(style);
     }
@@ -2505,5 +2544,57 @@ mod tests {
         let mixed_base_square = mix_palettes(&square, &plain, 0.5);
         assert_eq!(mixed_base_square.corner_scale, 0.0);
         assert!(mixed_base_square.stripes);
+    }
+
+    #[test]
+    fn theme_style_text_scale_parses_validates_exports_and_mixes() {
+        let source = r##"{
+            "momsory": "theme", "version": 1, "name": "Scale Test", "mode": "dark",
+            "colors": { "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" },
+            "style": { "textScale": 1.15 }
+        }"##;
+        let theme = parse_theme(source, "scale-test").expect("scaled theme");
+        assert!((theme.text_scale - 1.15).abs() < 1e-6);
+        assert!((theme.font_size(10.0) - 11.5).abs() < 1e-4);
+        assert_eq!(theme.font_size(0.5), 1.0);
+        let exported = theme_to_json(&theme);
+        let json: serde_json::Value = serde_json::from_str(&exported).expect("json");
+        assert_eq!(json["style"]["corners"], "default");
+        assert_eq!(json["style"]["textScale"].as_f64(), Some(1.15));
+        assert!(json["style"].get("stripes").is_none());
+        let reimported = parse_theme(&exported, "scale-test").expect("reimport scale");
+        assert!((reimported.text_scale - 1.15).abs() < 1e-6);
+
+        // Bounds are inclusive; an explicit 1.0 is the default and keeps the
+        // canonical export free of a `style` object.
+        assert!(parse_theme(&source.replace("1.15", "0.85"), "min-scale").is_ok());
+        assert!(parse_theme(&source.replace("1.15", "1.2"), "max-scale").is_ok());
+        let default_source = source.replace(
+            "\"style\": { \"textScale\": 1.15 }",
+            "\"style\": { \"textScale\": 1.0 }",
+        );
+        let default_theme = parse_theme(&default_source, "default-scale").expect("default scale");
+        assert_eq!(default_theme.text_scale, 1.0);
+        let default_json: serde_json::Value =
+            serde_json::from_str(&theme_to_json(&default_theme)).expect("default json");
+        assert!(default_json.get("style").is_none());
+
+        // Out-of-range or non-numeric scales are rejected.
+        for bad in ["0.84", "1.21", "-1", "\"1.1\"", "true"] {
+            let bad_source = source.replace("1.15", bad);
+            assert!(parse_theme(&bad_source, "bad-scale").is_err(), "{bad}");
+        }
+
+        // Mixing keeps the Base theme's text scale.
+        let plain_source = r##"{
+            "momsory": "theme", "version": 1, "name": "Plain", "mode": "dark",
+            "colors": { "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" }
+        }"##;
+        let plain = parse_theme(plain_source, "plain-scale").expect("plain");
+        assert_eq!(plain.text_scale, 1.0);
+        let scaled_base = mix_palettes(&theme, &plain, 0.5);
+        assert!((scaled_base.text_scale - 1.15).abs() < 1e-6);
+        let plain_base = mix_palettes(&plain, &theme, 0.5);
+        assert_eq!(plain_base.text_scale, 1.0);
     }
 }

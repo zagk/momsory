@@ -1068,7 +1068,7 @@ onmessage = function (event) {
             "name": "Midnight Studio",
             "author": "momsory",
             "mode": "dark",
-            "style": { "corners": "square", "stripes": true },
+            "style": { "corners": "square", "stripes": true, "textScale": 1.05 },
             "colors": {
                 "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44"
             }
@@ -1095,6 +1095,18 @@ onmessage = function (event) {
         assert!(children.iter().any(
             |node| matches!(node, PageNode::Toggle { id, value, .. } if id == "stripes" && *value)
         ));
+        let text_scale = children
+            .iter()
+            .find(|node| matches!(node, PageNode::Slider { id, .. } if id == "textScale"))
+            .expect("textScale slider");
+        let PageNode::Slider {
+            value, min, max, ..
+        } = text_scale
+        else {
+            unreachable!()
+        };
+        assert!((*value - 1.05).abs() < 1.0e-9, "initial textScale {value}");
+        assert_eq!((*min, *max), (0.85, 1.2));
 
         // Changing the corner choice previews the style and persists the draft.
         let messages = worker
@@ -1131,6 +1143,23 @@ onmessage = function (event) {
         assert_eq!(preview["theme"]["style"]["stripes"], false);
         assert_eq!(preview["theme"]["style"]["corners"], "round");
 
+        // Stepping the typography slider previews and persists the new scale.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "textScale", "action": "change", "value": 1.15
+            }))
+            .expect("textScale change");
+        let preview = messages
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("textScale preview");
+        assert_eq!(preview["theme"]["style"]["textScale"], 1.15);
+        let storage = messages
+            .iter()
+            .find(|message| message["type"] == "storage-set")
+            .expect("textScale storage");
+        assert_eq!(storage["data"]["draft"]["textScale"], 1.15);
+
         // Saving with the built-in theme's own name must not collide with the
         // embedded `midnight-studio` id.
         let messages = worker
@@ -1143,6 +1172,7 @@ onmessage = function (event) {
         assert_eq!(save["id"], "midnight-studio-custom");
         assert_eq!(save["theme"]["style"]["corners"], "round");
         assert_eq!(save["theme"]["style"]["stripes"], false);
+        assert_eq!(save["theme"]["style"]["textScale"], 1.15);
         let storage = messages
             .iter()
             .find(|message| message["type"] == "storage-set")
@@ -1165,12 +1195,14 @@ onmessage = function (event) {
             .expect("reload preview");
         assert_eq!(preview["theme"]["style"]["corners"], "round");
         assert_eq!(preview["theme"]["style"]["stripes"], false);
+        assert_eq!(preview["theme"]["style"]["textScale"], 1.15);
         assert!(messages.iter().any(|message| message["type"] == "notice"));
         let storage = messages
             .iter()
             .find(|message| message["type"] == "storage-set")
             .expect("reload storage");
         assert_eq!(storage["data"]["draft"]["corners"], "round");
+        assert_eq!(storage["data"]["draft"]["textScale"], 1.15);
     }
 
     #[test]

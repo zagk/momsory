@@ -1315,11 +1315,13 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `storage`. Its page edits the whole app theme with the declarative
     controls: `테마 정보` (name, author, about, mode dark/light/system, corner
     style `기본`/`각짐 (square)`/`부드러움 (soft)`/`둥글게 (round)`, list
-    stripes toggle, UI and monospace font names; invalid font names or missing
-    name/author block preview/save with an inline `⚠` message and notice),
-    `색상` with all 14 theme colors (each an `input color:true` swatch/hex row),
-    `Try on`, `테마 저장`, `현재 테마 불러오기`, plus a summary line (`미리보기
-    N회 · 색상 14개 · 모서리 <corners> [· 줄무늬] [· 마지막 저장 id: …]`). It
+    stripes toggle, typography scale slider `글자 배율 (textScale)` over
+    0.85–1.2 × in 0.05 steps, UI and monospace font names; invalid font names
+    or missing name/author block preview/save with an inline `⚠` message and
+    notice), `색상` with all 14 theme colors (each an `input color:true`
+    swatch/hex row), `Try on`, `테마 저장`, `현재 테마 불러오기`, plus a
+    summary line (`미리보기 N회 · 색상 14개 · 모서리 <corners> [· 줄무늬]
+    [· 글자 <scale>×] [· 마지막 저장 id: …]`). It
     starts from `init.theme` (current palette exported as theme JSON, including
     `style` when non-default) unless a saved draft exists in `init.storage`;
     every edit persists the draft via `storage-set`
@@ -1366,12 +1368,29 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     restored draft `corners:"square"`, `stripes:true`, previewed it again
     (`미리보기 2회 · 색상 14개 · 모서리 square · 줄무늬 · 마지막 저장 id:
     midnight-studio-custom`) and showed `현재 테마를 다시 불러왔습니다`.
+    Typography scale was GUI-verified in a third fixture (2 folders / 4 tracks,
+    clean theme/storage dirs): Theme Studio showed `글자 배율 (textScale)` at
+    `1 ×`; stepping ▶ raised it to `1.2 ×` (▶ disabled at the max) and visibly
+    enlarged text across the sidebar, page header and Theme Studio page
+    (summary `미리보기 4회 · 색상 14개 · 모서리 default · 글자 1.2×`); after
+    renaming to `Scale Studio`, `테마 저장` wrote `themes/scale-studio.json`
+    with `"style":{"corners":"default","textScale":1.2}` and 14 colors,
+    persisted `lastSavedId: "scale-studio"` and `gpui-state.json`
+    `activeTheme: "scale-studio"`, and Player / Theme Gallery showed the
+    larger type (`저장된 테마: Scale Studio (scale-studio)`); after a restart
+    the theme stayed active and Theme Studio reopened with `Scale Studio` /
+    `1.2 ×` from the saved draft; stepping ◀ down to `0.85 ×` (◀ disabled at
+    the min) shrank all text and saved draft `textScale:0.85` (`미리보기 7회 ·
+    색상 14개 · 모서리 default · 글자 0.85× · 마지막 저장 id: scale-studio`),
+    and `현재 테마 불러오기` restored draft `textScale:1.2`, re-previewed the
+    1.2× theme and showed `현재 테마를 다시 불러왔습니다`.
     Unit tests verify the built-in manifest parses as a `tool` with the
     `studio` place and both capabilities, and
     `theme_studio_page_edits_style_and_avoids_builtin_theme_ids` drives the
     real `plugins/theme-studio/main.js` in a `PageWorker` (init from a styled
-    theme, corner change → preview/storage, stripes toggle, save id
-    `midnight-studio-custom`, reload restoring the last saved snapshot)
+    theme with `textScale:1.05` → slider 1.05, corner change → preview/storage,
+    stripes toggle, textScale change to 1.15, save id `midnight-studio-custom`,
+    reload restoring the last saved snapshot including `textScale:1.15`)
   - **Skin Maker**: the sidebar `Skin Maker` row opens a full-window editor
     (library sidebar hidden) that starts from the active skin (built-in /
     Modern skins open as an editable copy, user skins open in place so saving
@@ -1812,7 +1831,7 @@ separate layers so they do not compete for the same appearance settings:
 
 | Layer | Owned by | Edits | Published through |
 | --- | --- | --- | --- |
-| **App theme** | Theme Gallery core + **Theme Studio** plugin (Glint-style `tool` plugin with the `looks` capability) | Whole-window chrome: palette slots (`bg`, `panel`, `panelAlt`, `border`, `text`, `muted`, `dim`, `accent`, `accentAlt`, `control`, `onControl`, `coverBg`, `glow`), UI/mono font tokens & stacks, and theme-level style options (`style.corners`, `style.stripes`; future density, window/background/motion style) in portable theme JSON | `momsory-themes` gallery / local `<themes>/*.json` |
+| **App theme** | Theme Gallery core + **Theme Studio** plugin (Glint-style `tool` plugin with the `looks` capability) | Whole-window chrome: palette slots (`bg`, `panel`, `panelAlt`, `border`, `text`, `muted`, `dim`, `accent`, `accentAlt`, `control`, `onControl`, `coverBg`, `glow`), UI/mono font tokens & stacks, and theme-level style options (`style.corners`, `style.stripes`, `style.textScale`; future density, window/background/motion style) in portable theme JSON | `momsory-themes` gallery / local `<themes>/*.json` |
 | **Player skin** | **Skin Maker** (built-in full-window editor) | Player-stage composition only: declarative `skin.json` elements (cover, title, sliders, buttons, spectrum/VU slots, containers), rects/anchors, resources, custom container templates, and the skin's own player-local theme tokens | user `<config>/skins/<id>/skin.json` |
 
 Rules that keep the boundary stable:
@@ -1857,7 +1876,8 @@ Rules that keep the boundary stable:
 ### Themes
 
 Themes are small, code-free JSON files (no scripts). They change the whole
-window: app chrome, player card, fonts, corners, backgrounds and optional
+window: app chrome, player card, fonts, typography scale, corners, row
+stripes, backgrounds and optional
 motion. A theme only needs `bg`, `panel`, `text` and `accent`; missing colors
 are derived by mixing (like Glint's theme files). Optional **font tokens**
 are a `fonts` object: `{ "fonts": { "ui": "Georgia", "mono": "Consolas" } }`
@@ -1902,7 +1922,7 @@ array), and the theme parser accepts the round-tripped JSON.
 **Theme style** is an optional `style` object in the same theme file:
 
 ```json
-"style": { "corners": "square", "stripes": true }
+"style": { "corners": "square", "stripes": true, "textScale": 1.1 }
 ```
 
 - `style.corners` (default `"default"`): `default` = 1.0× base corner radii,
@@ -1915,14 +1935,27 @@ array), and the theme parser accepts the round-tripped JSON.
   track rows and odd playlist rows (list, card and thumbnail views) get
   `panelAlt` at 0.35 opacity when they are neither active nor custom-colored;
   hover and active/custom backgrounds still win.
-- Invalid corner names, non-boolean `stripes` and unknown fields inside
-  `style` are rejected by the parser; `style` is omitted from the canonical
-  export when it is default, and `mix_palettes_custom` keeps the Base theme's
-  style choices (no blend part yet).
-- Theme Studio's `모서리` choice and `목록 줄무늬 (stripes)` toggle edit this
-  object with live preview, and the Theme Gallery's preview cards, player
-  previews and remote theme cards use the parsed palette (their own card
-  radius follows the selected/current theme palette).
+- `style.textScale` (default `1.0`, range `0.85–1.2`): typography multiplier
+  applied by `Palette::font_size(base)` to all 316 `.text_size(px(...))` call
+  sites in `ui.rs` (including the dynamic library/playlist/appearance sizes),
+  so sidebar labels, page headings, buttons, dialog text, plugin pages and
+  theme/mix preview cards all scale together; only the fixed drag-preview chip
+  stays at 11 px. Values outside 0.85–1.2 and non-numbers are rejected
+  (`style.textScale must be a number from 0.85 to 1.2 (got …)`); export rounds
+  to two decimals and writes `textScale` only when it differs from 1.0 (along
+  with `corners`), and `mix_palettes` keeps the Base theme's scale. At the
+  1.2× maximum some single-line captions truncate with their normal ellipsis
+  and the scrollable library list shows fewer rows, by design.
+- Invalid corner names, non-boolean `stripes`, out-of-range `textScale` and
+  unknown fields inside `style` are rejected by the parser; `style` is omitted
+  from the canonical export when all its options are default, and
+  `mix_palettes_custom` keeps the Base theme's style choices (no blend part
+  yet).
+- Theme Studio's `모서리` choice, `목록 줄무늬 (stripes)` toggle and `글자 배율
+  (textScale)` slider edit this object with live preview, and the Theme
+  Gallery's preview cards, player previews and remote theme cards use the
+  parsed palette (their own card radius and text follow the selected/current
+  theme palette).
 
 Built-ins live in `crates/momsory-gpui/themes/*.json`; user themes go in
 `<config dir>/themes/<id>.json` (the file name is the theme id). The full
