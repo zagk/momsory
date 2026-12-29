@@ -1179,7 +1179,9 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     is the plugin's stored JSON object (`{}` unless the plugin was granted
     `storage`). Host→plugin events are `{type:"event", id, action, value?}`
     (`action` = `click`, `toggle`, `change` for committed choices/sliders/
-    inputs, or `input` for every live edit of an inline input before commit);
+    inputs, `input` for every live edit of an inline input before commit, or
+    `cancel` with the control id when the inline editor is dismissed without
+    committing; plugins that ignore `cancel` keep the live state);
     plugin→host messages (max 16 per call) are `{type:"ui", tree}` (declarative
     page tree rendered natively with GPUI — no DOM/Canvas), `theme-preview` /
     `theme-save` (gated by the `looks` capability), `storage-set` (gated by the
@@ -1221,7 +1223,10 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     value when `color: true`); clicking opens one shared inline editor
     (`plugin_page_input`, focused automatically) with `적용`/`취소`, where
     Enter or `적용` sends the trimmed string truncated to `maxLength` as a
-    `change` event and `취소` discards it; while the editor is open every text
+    `change` event; `취소` closes the editor and sends a `cancel` event with the
+    control id (a plugin may revert the live state it applied for `input`
+    previews; plugins that do not handle `cancel` simply ignore it). While the
+    editor is open every text
     change sends a live `input` event with the same trimmed/truncated value
     (`plugin_page_syncing_input` suppresses the seeding change when the editor
     opens), so plugins can validate or live-preview partial values before
@@ -1337,8 +1342,18 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     Lucida Console`, `Verdana + Consolas` and `Arial + Courier New` (selecting
     one sets the UI/mono names immediately with notice `글꼴 프리셋 적용:
     <name>`; the first clears both so `fonts` is omitted from preview/save and
-    missing installed families fall through the normal font resolution) —
-    then `테마 정보` (name, author, about, mode dark/light/system, corner
+    missing installed families fall through the normal font resolution), an
+    undo/redo button row (`실행 취소` / `다시 실행`, showing a count such as
+    `실행 취소 (2)` when non-empty, up to 30 snapshots: committed edits push
+    the pre-edit state, a live `input` session followed by `change` is one
+    entry, presets/font presets/stripes toggle/choice/slider changes and
+    reload all participate, and a new edit clears redo; `취소` on an inline
+    input sends the host `cancel` event and restores the pre-edit state,
+    preview and draft without touching history; undo/redo restore state,
+    draft and `theme-preview` with notices `실행 취소 (남은 N)` /
+    `실행 취소됨`, `다시 실행 (남은 N)` / `다시 실행됨`, or `실행 취소할
+    변경이 없습니다` / `다시 실행할 변경이 없습니다`), then `테마 정보`
+    (name, author, about, mode dark/light/system, corner
     style `기본`/`각짐 (square)`/`부드러움 (soft)`/`둥글게 (round)`, list
     stripes toggle, backdrop style `단색 (solid)`/`그라데이션 (gradient)`,
     typography scale slider `글자 배율 (textScale)` over 0.85–1.2 × in 0.05
@@ -1456,6 +1471,19 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `uiFont:"Georgia"`, `monoFont:"Consolas"`; three ◀ clicks returned to
     `기본 글꼴 (비움)`, restored the Segoe UI look, showed `글꼴 프리셋 적용:
     기본 글꼴 (비움)` and cleared draft `uiFont:""`, `monoFont:""`.
+    Undo/redo and cancel were GUI-verified in a seventh fixture (2 folders /
+    4 tracks, clean theme/storage dirs): the page showed `실행 취소` / `다시
+    실행`; opening `이름` (Midnight Studio), typing `Scratch` without Enter
+    left the draft file unwritten, and clicking `취소` closed the editor,
+    restored `Midnight Studio` in the row and persisted draft `name:"Midnight
+    Studio"` with the undo button still `실행 취소` (no history entry);
+    reopening `이름`, typing `Undo Test` and clicking `적용` persisted draft
+    `name:"Undo Test"` and changed the buttons to `실행 취소 (1)` / `다시
+    실행`; clicking `실행 취소 (1)` restored `Midnight Studio` in the row and
+    draft (`name:"Midnight Studio"`), showed toast `실행 취소됨` and buttons
+    `실행 취소` / `다시 실행 (1)`; clicking `다시 실행 (1)` restored `Undo
+    Test`, persisted draft `name:"Undo Test"`, showed toast `다시 실행됨` and
+    buttons `실행 취소 (1)` / `다시 실행`.
     Unit tests verify the built-in manifest parses as a `tool` with the
     `studio` place and both capabilities;
     `theme_studio_page_edits_style_and_avoids_builtin_theme_ids` drives the
@@ -1473,7 +1501,12 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `theme_studio_font_presets_apply_and_clear_fonts` checks the 9-option
     `fontPreset` choice (default + 8 pairs), Georgia + Consolas preview/
     storage/notice/save, and the default preset clearing both fonts so
-    `themeFrom` omits `fonts`
+    `themeFrom` omits `fonts`; and
+    `theme_studio_undo_redo_and_cancel_restore_live_edits` checks live
+    `input` → `cancel` restoring preview/draft without a history entry,
+    input+change + stripes toggle + textScale change as three entries, undo
+    ×3 / redo ×3 restoring state/preview/draft with button labels and notices,
+    empty-stack notices, and a new edit clearing the redo stack
   - **Skin Maker**: the sidebar `Skin Maker` row opens a full-window editor
     (library sidebar hidden) that starts from the active skin (built-in /
     Modern skins open as an editable copy, user skins open in place so saving

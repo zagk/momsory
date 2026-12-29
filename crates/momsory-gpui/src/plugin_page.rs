@@ -6,7 +6,9 @@
 //!
 //! * Host → plugin: `{ "type": "init", "theme": { … }, "place": { … } }` once
 //!   when the page opens, `{ "type": "event", "id", "action", "value"? }` for
-//!   each control interaction, and — after the plugin opts in with a `tick`
+//!   each control interaction (`action` = `click`, `toggle`, `change`, or
+//!   `cancel` when an inline input editor is dismissed without committing),
+//!   and — after the plugin opts in with a `tick`
 //!   message — `{ "type": "tick", "now", "elapsedMs", "deltaMs" }` on the
 //!   requested interval (`now` = Unix ms; elapsed since the page opened; delta
 //!   since the previous tick or since ticking was armed).
@@ -1492,6 +1494,217 @@ onmessage = function (event) {
             .expect("default storage");
         assert_eq!(storage["data"]["draft"]["uiFont"], "");
         assert_eq!(storage["data"]["draft"]["monoFont"], "");
+    }
+
+    #[test]
+    fn theme_studio_undo_redo_and_cancel_restore_live_edits() {
+        fn button_label(messages: &[Value], id: &str) -> Option<String> {
+            fn find(node: &PageNode, id: &str) -> Option<String> {
+                match node {
+                    PageNode::Button {
+                        id: button_id,
+                        label,
+                        ..
+                    } if button_id == id => Some(label.clone()),
+                    PageNode::Row { children } | PageNode::Column { children } => {
+                        children.iter().find_map(|child| find(child, id))
+                    }
+                    _ => None,
+                }
+            }
+            let ui = messages
+                .iter()
+                .rev()
+                .find(|message| message["type"] == "ui")?;
+            let tree = parse_page_tree(&ui["tree"]).ok()?;
+            find(&tree.root, id)
+        }
+        fn last_message(messages: &[Value], kind: &str) -> Value {
+            messages
+                .iter()
+                .rev()
+                .find(|message| message["type"] == kind)
+                .cloned()
+                .unwrap_or_else(|| panic!("missing {kind} message"))
+        }
+        fn last_notice(messages: &[Value]) -> String {
+            last_message(messages, "notice")["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        }
+        fn drag(worker: &mut PageWorker, id: &str, action: &str, value: Value) -> Vec<Value> {
+            worker
+                .request(&json!({
+                    "type": "event", "id": id, "action": action, "value": value
+                }))
+                .expect("event request")
+        }
+
+        let mut worker = PageWorker::spawn(include_str!("../../../plugins/theme-studio/main.js"))
+            .expect("spawn theme studio worker");
+        let theme = json!({
+            "momsory": "theme",
+            "version": 1,
+            "name": "History Test",
+            "author": "momsory",
+            "mode": "dark",
+            "colors": {
+                "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44"
+            }
+        });
+        let init = worker
+            .request(&json!({ "type": "init", "theme": theme, "storage": {} }))
+            .expect("init messages");
+        assert_eq!(button_label(&init, "undo").as_deref(), Some("실행 취소"));
+        assert_eq!(button_label(&init, "redo").as_deref(), Some("다시 실행"));
+
+        // Live input previews the edit without persisting; `cancel` restores
+        // the pre-edit state, preview and draft with no history entry.
+        let live = drag(&mut worker, "color-bg", "input", json!("#ff0000"));
+        assert_eq!(
+            last_message(&live, "theme-preview")["theme"]["colors"]["bg"],
+            "#ff0000"
+        );
+        assert_eq!(button_label(&live, "undo").as_deref(), Some("실행 취소"));
+        assert!(!live.iter().any(|message| message["type"] == "storage-set"));
+        let cancel = worker
+            .request(&json!({ "type": "event", "id": "color-bg", "action": "cancel" }))
+            .expect("cancel event");
+        assert_eq!(
+            last_message(&cancel, "theme-preview")["theme"]["colors"]["bg"],
+            "#101820"
+        );
+        assert_eq!(
+            last_message(&cancel, "storage-set")["data"]["draft"]["colors"]["bg"],
+            "#101820"
+        );
+        assert_eq!(button_label(&cancel, "undo").as_deref(), Some("실행 취소"));
+
+        // A live input followed by `change` commits one history entry.
+        let live = drag(&mut worker, "color-bg", "input", json!("#ff0000"));
+        assert_eq!(
+            last_message(&live, "theme-preview")["theme"]["colors"]["bg"],
+            "#ff0000"
+        );
+        let commit = drag(&mut worker, "color-bg", "change", json!("#ff0000"));
+        assert_eq!(
+            last_message(&commit, "storage-set")["data"]["draft"]["colors"]["bg"],
+            "#ff0000"
+        );
+        assert_eq!(
+            button_label(&commit, "undo").as_deref(),
+            Some("실행 취소 (1)")
+        );
+        assert_eq!(button_label(&commit, "redo").as_deref(), Some("다시 실행"));
+
+        // Two more edits: stripes toggle and textScale change.
+        let stripes = drag(&mut worker, "stripes", "toggle", json!(true));
+        assert_eq!(
+            last_message(&stripes, "theme-preview")["theme"]["style"]["stripes"],
+            true
+        );
+        assert_eq!(
+            button_label(&stripes, "undo").as_deref(),
+            Some("실행 취소 (2)")
+        );
+        let scale = drag(&mut worker, "textScale", "change", json!(1.2));
+        assert_eq!(
+            last_message(&scale, "theme-preview")["theme"]["style"]["textScale"],
+            1.2
+        );
+        assert_eq!(
+            button_label(&scale, "undo").as_deref(),
+            Some("실행 취소 (3)")
+        );
+
+        // Undo textScale -> stripes stays; undo stripes -> only bg edit left;
+        // undo the bg edit -> original colors and empty undo stack.
+        let undo1 = drag(&mut worker, "undo", "click", Value::Null);
+        let preview = last_message(&undo1, "theme-preview");
+        assert_eq!(preview["theme"]["style"]["textScale"], 1.0);
+        assert_eq!(preview["theme"]["style"]["stripes"], true);
+        assert_eq!(preview["theme"]["colors"]["bg"], "#ff0000");
+        assert_eq!(
+            last_message(&undo1, "storage-set")["data"]["draft"]["textScale"],
+            1.0
+        );
+        assert_eq!(last_notice(&undo1), "실행 취소 (남은 2)");
+        assert_eq!(
+            button_label(&undo1, "undo").as_deref(),
+            Some("실행 취소 (2)")
+        );
+        assert_eq!(
+            button_label(&undo1, "redo").as_deref(),
+            Some("다시 실행 (1)")
+        );
+        let undo2 = drag(&mut worker, "undo", "click", Value::Null);
+        assert_eq!(
+            last_message(&undo2, "theme-preview")["theme"]["style"]["stripes"],
+            false
+        );
+        assert_eq!(last_notice(&undo2), "실행 취소 (남은 1)");
+        let undo3 = drag(&mut worker, "undo", "click", Value::Null);
+        assert_eq!(
+            last_message(&undo3, "theme-preview")["theme"]["colors"]["bg"],
+            "#101820"
+        );
+        assert_eq!(last_notice(&undo3), "실행 취소됨");
+        assert_eq!(button_label(&undo3, "undo").as_deref(), Some("실행 취소"));
+        assert_eq!(
+            button_label(&undo3, "redo").as_deref(),
+            Some("다시 실행 (3)")
+        );
+        let undo_none = drag(&mut worker, "undo", "click", Value::Null);
+        assert_eq!(last_notice(&undo_none), "실행 취소할 변경이 없습니다");
+        assert!(
+            !undo_none
+                .iter()
+                .any(|message| message["type"] == "theme-preview")
+        );
+
+        // Redo all three steps and exhaust the redo stack.
+        let redo1 = drag(&mut worker, "redo", "click", Value::Null);
+        assert_eq!(
+            last_message(&redo1, "theme-preview")["theme"]["colors"]["bg"],
+            "#ff0000"
+        );
+        assert_eq!(last_notice(&redo1), "다시 실행 (남은 2)");
+        assert_eq!(
+            button_label(&redo1, "redo").as_deref(),
+            Some("다시 실행 (2)")
+        );
+        let redo2 = drag(&mut worker, "redo", "click", Value::Null);
+        assert_eq!(
+            last_message(&redo2, "theme-preview")["theme"]["style"]["stripes"],
+            true
+        );
+        assert_eq!(last_notice(&redo2), "다시 실행 (남은 1)");
+        let redo3 = drag(&mut worker, "redo", "click", Value::Null);
+        assert_eq!(
+            last_message(&redo3, "theme-preview")["theme"]["style"]["textScale"],
+            1.2
+        );
+        assert_eq!(last_notice(&redo3), "다시 실행됨");
+        assert_eq!(button_label(&redo3, "redo").as_deref(), Some("다시 실행"));
+        let redo_none = drag(&mut worker, "redo", "click", Value::Null);
+        assert_eq!(last_notice(&redo_none), "다시 실행할 변경이 없습니다");
+
+        // A new edit after undo clears the redo stack.
+        let undo_once = drag(&mut worker, "undo", "click", Value::Null);
+        assert_eq!(
+            button_label(&undo_once, "redo").as_deref(),
+            Some("다시 실행 (1)")
+        );
+        let branched = drag(&mut worker, "stripes", "toggle", json!(false));
+        assert_eq!(
+            last_message(&branched, "theme-preview")["theme"]["style"]["stripes"],
+            false
+        );
+        assert_eq!(
+            button_label(&branched, "redo").as_deref(),
+            Some("다시 실행")
+        );
     }
 
     #[test]

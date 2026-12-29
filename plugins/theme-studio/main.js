@@ -68,6 +68,33 @@ var lastSavedId = "";
 var previews = 0;
 var presetIndex = 0;
 var fontPresetIndex = 0;
+var undoStack = [];
+var redoStack = [];
+var liveBase = null;
+var MAX_HISTORY = 30;
+
+function stateSnapshot() {
+  return JSON.stringify(state);
+}
+
+function pushUndoText(text) {
+  undoStack.push(text);
+  if (undoStack.length > MAX_HISTORY) undoStack.shift();
+  redoStack = [];
+}
+
+function beginAction() {
+  if (liveBase !== null) {
+    pushUndoText(liveBase);
+    liveBase = null;
+  } else {
+    pushUndoText(stateSnapshot());
+  }
+}
+
+function labelWithCount(label, count) {
+  return count > 0 ? label + " (" + count + ")" : label;
+}
 
 function hexToRgb(value) {
   if (!isHexColor(value)) return null;
@@ -287,6 +314,10 @@ function tree() {
   children.push({ type: "text", text: "선택하면 즉시 적용됩니다. 색상 프리셋은 14가지 색과 모드를, 글꼴 프리셋은 UI·고정폭 글꼴을 바꾸며 이름·설명·스타일은 유지합니다.", muted: true });
   children.push({ type: "choice", id: "preset", label: "색상 프리셋", value: COLOR_PRESETS[presetIndex].id, options: PRESET_OPTIONS });
   children.push({ type: "choice", id: "fontPreset", label: "글꼴 프리셋", value: FONT_PRESETS[fontPresetIndex].id, options: FONT_PRESET_OPTIONS });
+  children.push({ type: "row", children: [
+    { type: "button", id: "undo", label: labelWithCount("실행 취소", undoStack.length) },
+    { type: "button", id: "redo", label: labelWithCount("다시 실행", redoStack.length) }
+  ]});
   children.push({ type: "heading", text: "테마 정보" });
   children.push({ type: "input", id: "name", label: "이름", value: state.name, placeholder: "테마 이름 (최대 40자)", maxLength: 40 });
   children.push({ type: "row", children: [
@@ -393,10 +424,61 @@ onmessage = function (event) {
       state = sanitizeState(initial);
     }
     previews = 0;
+    undoStack = [];
+    redoStack = [];
+    liveBase = null;
     postUi();
     return;
   }
   if (msg.type !== "event") return;
+  if (msg.action === "cancel") {
+    // Host closed the inline editor without committing: discard live edits.
+    if (liveBase !== null) {
+      state = JSON.parse(liveBase);
+      liveBase = null;
+      persist();
+      postPreview("");
+      postUi();
+    }
+    return;
+  }
+  if (msg.id === "undo" && msg.action === "click") {
+    liveBase = null;
+    if (undoStack.length === 0) {
+      postMessage({ type: "notice", text: "실행 취소할 변경이 없습니다" });
+      postUi();
+      return;
+    }
+    redoStack.push(stateSnapshot());
+    state = JSON.parse(undoStack.pop());
+    persist();
+    postPreview("");
+    postMessage({
+      type: "notice",
+      text: undoStack.length > 0 ? "실행 취소 (남은 " + undoStack.length + ")" : "실행 취소됨"
+    });
+    postUi();
+    return;
+  }
+  if (msg.id === "redo" && msg.action === "click") {
+    liveBase = null;
+    if (redoStack.length === 0) {
+      postMessage({ type: "notice", text: "다시 실행할 변경이 없습니다" });
+      postUi();
+      return;
+    }
+    undoStack.push(stateSnapshot());
+    if (undoStack.length > MAX_HISTORY) undoStack.shift();
+    state = JSON.parse(redoStack.pop());
+    persist();
+    postPreview("");
+    postMessage({
+      type: "notice",
+      text: redoStack.length > 0 ? "다시 실행 (남은 " + redoStack.length + ")" : "다시 실행됨"
+    });
+    postUi();
+    return;
+  }
   if (msg.id === "preset" && msg.action === "change") {
     var chosen = null;
     for (var p = 0; p < COLOR_PRESETS.length; p++) {
@@ -407,6 +489,7 @@ onmessage = function (event) {
       }
     }
     if (chosen) {
+      beginAction();
       applyPreset(chosen);
       persist();
       var presetPreview = postPreview("");
@@ -428,6 +511,7 @@ onmessage = function (event) {
       }
     }
     if (chosenFont) {
+      beginAction();
       state.uiFont = chosenFont.ui;
       state.monoFont = chosenFont.mono;
       persist();
@@ -441,6 +525,7 @@ onmessage = function (event) {
     return;
   }
   if (msg.id === "stripes" && msg.action === "toggle") {
+    beginAction();
     state.stripes = !!msg.value;
     persist();
     postPreview("");
@@ -448,11 +533,13 @@ onmessage = function (event) {
     return;
   }
   if (msg.action === "input") {
+    if (liveBase === null) liveBase = stateSnapshot();
     onInput(msg.id, msg.value === undefined ? "" : String(msg.value));
     postUi();
     return;
   }
   if (msg.action === "change") {
+    beginAction();
     onInput(msg.id, msg.value === undefined ? "" : String(msg.value));
     persist();
     postUi();
@@ -478,6 +565,8 @@ onmessage = function (event) {
     postMessage({ type: "theme-save", id: lastSavedId, theme: themeFrom() });
     postUi();
   } else if (msg.id === "reload" && msg.action === "click") {
+    liveBase = null;
+    beginAction();
     state = sanitizeState(initial);
     persist();
     if (errorText()) {

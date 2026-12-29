@@ -12946,7 +12946,10 @@ impl MomsoryApp {
     }
 
     fn plugin_page_cancel_edit(&mut self, cx: &mut Context<Self>) {
-        if self.plugin_page_edit.take().is_some() {
+        if let Some(edit) = self.plugin_page_edit.take() {
+            // Let plugins discard any live `input` state from this edit session
+            // (plugins that do not handle `cancel` simply ignore the event).
+            self.plugin_page_event(&edit.id, "cancel", None, cx);
             cx.notify();
         }
     }
