@@ -273,6 +273,9 @@ function applyPreset(preset) {
 // color/font edit) always shows the preset that actually matches.
 function currentPresetId() {
   for (var i = 0; i < COLOR_PRESETS.length; i++) {
+    // A preset covers colors + mode, so switching mode alone makes the theme
+    // custom even when the 14 colors still match the preset.
+    if (state.mode !== COLOR_PRESETS[i].mode) continue;
     var colors = presetColors(COLOR_PRESETS[i]);
     var matches = true;
     for (var k = 0; k < COLOR_FIELDS.length; k++) {
@@ -727,11 +730,12 @@ function importClipboardTheme(raw) {
     return;
   }
   var validTheme = parsed && typeof parsed === "object" && !Array.isArray(parsed) &&
-    parsed.momsory === "theme" && parsed.colors && typeof parsed.colors === "object" &&
+    parsed.momsory === "theme" && parsed.version === 1 &&
+    parsed.colors && typeof parsed.colors === "object" &&
     isHexColor(parsed.colors.bg) && isHexColor(parsed.colors.panel) &&
     isHexColor(parsed.colors.text) && isHexColor(parsed.colors.accent);
   if (!validTheme) {
-    postMessage({ type: "notice", text: "JSON 붙여넣기 실패: momsory 테마 JSON이 아닙니다 (momsory, colors.bg/panel/text/accent 필요)" });
+    postMessage({ type: "notice", text: "JSON 붙여넣기 실패: momsory 테마 JSON이 아닙니다 (momsory, version 1, colors.bg/panel/text/accent 필요)" });
     postUi();
     return;
   }

@@ -2448,6 +2448,29 @@ onmessage = function (event) {
             "{}",
             notice_text(&messages)
         );
+        // Version 1 is required (the host's theme parser rejects anything
+        // else), so a missing or future version is rejected before preview.
+        for bad in [
+            r##"{"momsory":"theme","colors":{"bg":"#101010","panel":"#1a1a1a","text":"#f5f5f5","accent":"#ff8800"}}"##,
+            r##"{"momsory":"theme","version":2,"colors":{"bg":"#101010","panel":"#1a1a1a","text":"#f5f5f5","accent":"#ff8800"}}"##,
+        ] {
+            let messages = worker
+                .request(&json!({
+                    "type": "event", "id": "paste-json", "action": "clipboard", "value": bad
+                }))
+                .expect("bad version");
+            let notice = notice_text(&messages);
+            assert!(
+                notice.contains("momsory 테마 JSON이 아닙니다") && notice.contains("version 1"),
+                "{notice}"
+            );
+            assert!(preview_of(&messages).is_none());
+            assert!(
+                !messages
+                    .iter()
+                    .any(|message| message["type"] == "storage-set")
+            );
+        }
         // No invalid paste produced a preview, storage write, or undo entry:
         // the undo stack is still empty after the earlier undo.
         let undone = worker
@@ -2604,6 +2627,27 @@ onmessage = function (event) {
             .expect("reopen init");
         assert_eq!(choice(&messages, "preset").0, "dracula");
         assert_eq!(choice(&messages, "fontPreset").0, "georgia");
+
+        // Presets cover colors + mode: switching Dracula colors to light mode
+        // shows 사용자 지정, and re-applying Dracula restores mode dark.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "mode", "action": "change", "value": "light"
+            }))
+            .expect("mode light");
+        assert_eq!(choice(&messages, "preset").0, "사용자 지정");
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "preset", "action": "change", "value": "dracula"
+            }))
+            .expect("dracula after mode switch");
+        assert_eq!(choice(&messages, "preset").0, "dracula");
+        let preview = messages
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("dracula after mode preview");
+        assert_eq!(preview["theme"]["mode"], "dark");
+        assert_eq!(preview["theme"]["colors"]["accent"], "#bd93f9");
 
         // Editing one color makes the color choice custom while the font
         // pair still matches Georgia + Consolas.

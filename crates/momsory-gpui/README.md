@@ -1439,9 +1439,11 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     and `mode` while keeping name/author/about/fonts/style, deriving the
     secondary tokens with `mixHex` like `palette.rs` and showing `프리셋 적용:
     <name>`). Both preset choices are **derived from the current state on
-    every render** — `currentPresetId()` compares all 14 colors with each
-    preset's `presetColors()` and `currentFontPresetId()` compares the UI/mono
-    pair with `FONT_PRESETS` — so reopening Theme Studio on a saved draft or
+    every render** — `currentPresetId()` compares `mode` and all 14 colors with
+    each preset's `mode` / `presetColors()` (switching only the mode, e.g.
+    Dracula colors in light mode, shows `사용자 지정` until a preset is applied
+    again) and `currentFontPresetId()` compares the UI/mono pair with
+    `FONT_PRESETS` — so reopening Theme Studio on a saved draft or
     kept theme shows the preset that actually matches (previously the choices
     fell back to index 0, showing `Nord` / `기본 글꼴 (비움)` for any custom
     colors or saved draft) and undo/redo, reload and raw color/font edits
@@ -1483,8 +1485,8 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     name/author/about/tags/mode/14 colors/UI font stack/mono font/
     style.widgetScales, persists the draft, notifies `JSON 붙여넣기: <name>`,
     marks dirty, and undoes in one step; empty clipboard, malformed JSON,
-    non-theme JSON and missing accent are rejected with notices and no
-    preview/storage/undo entry) cover `JSON 붙여넣기`. GUI-verified without
+    non-theme JSON, missing accent and missing/version-2 `version` are rejected
+    with notices and no preview/storage/undo entry) cover `JSON 붙여넣기`. GUI-verified without
     captures: after `Set-Clipboard` to a `Clipboard Import` theme JSON
     (`accent: #58a6ff`, `fonts.ui: ["Inter", "Segoe UI"]`, `style.corners:
     "soft"`, `textScale: 1.05`, `widgetScales: {sidebar: 1.1, pages: 0.95}`,
@@ -1622,9 +1624,11 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     reply event calls `importClipboardTheme(value)`: empty text →
     `클립보드에 붙여넣을 JSON 텍스트가 없거나 너무 큽니다 (최대 64 KiB)`,
     malformed JSON → `JSON 붙여넣기 실패: 올바른 JSON이 아닙니다`, objects
-    without `momsory:"theme"` plus hex `colors.bg/panel/text/accent` →
-    `JSON 붙여넣기 실패: momsory 테마 JSON이 아닙니다 (momsory,
-    colors.bg/panel/text/accent 필요)`. A valid theme loads through
+    without `momsory:"theme"`, `version:1` and hex
+    `colors.bg/panel/text/accent` → `JSON 붙여넣기 실패: momsory 테마 JSON이
+    아닙니다 (momsory, version 1, colors.bg/panel/text/accent 필요)` (the
+    version check matches the host parser's `version must be 1` rule before
+    any draft/preview side effect). A valid theme loads through
     `stateFromTheme(parsed)` as one undoable edit (`beginAction`), persists
     the draft, previews it, notifies `JSON 붙여넣기: <name>` and marks the
     state dirty; when the JSON has the four core colors (`bg`/`panel`/
