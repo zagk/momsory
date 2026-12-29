@@ -673,6 +673,44 @@ function postPreview(note) {
   return true;
 }
 
+// JSON 붙여넣기: the host answers a clipboard-read request with the clipboard
+// text (empty when unavailable/too large). Accepts only momsory theme JSON
+// with the four required core colors and loads it as one undoable edit.
+function importClipboardTheme(raw) {
+  var text = typeof raw === "string" ? raw : "";
+  if (!text.trim()) {
+    postMessage({ type: "notice", text: "클립보드에 붙여넣을 JSON 텍스트가 없거나 너무 큽니다 (최대 64 KiB)" });
+    postUi();
+    return;
+  }
+  var parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (e) {
+    postMessage({ type: "notice", text: "JSON 붙여넣기 실패: 올바른 JSON이 아닙니다" });
+    postUi();
+    return;
+  }
+  var validTheme = parsed && typeof parsed === "object" && !Array.isArray(parsed) &&
+    parsed.momsory === "theme" && parsed.colors && typeof parsed.colors === "object" &&
+    isHexColor(parsed.colors.bg) && isHexColor(parsed.colors.panel) &&
+    isHexColor(parsed.colors.text) && isHexColor(parsed.colors.accent);
+  if (!validTheme) {
+    postMessage({ type: "notice", text: "JSON 붙여넣기 실패: momsory 테마 JSON이 아닙니다 (momsory, colors.bg/panel/text/accent 필요)" });
+    postUi();
+    return;
+  }
+  beginAction();
+  state = stateFromTheme(parsed);
+  persist();
+  var pastedPreview = postPreview("");
+  postMessage({
+    type: "notice",
+    text: pastedPreview ? "JSON 붙여넣기: " + state.name : "JSON 붙여넣기 실패: " + errorText()
+  });
+  postUi();
+}
+
 function section(id, title, collapsed, children) {
   return { type: "section", id: id, title: title, collapsed: collapsed, children: children };
 }
@@ -795,7 +833,8 @@ function tree() {
       { type: "button", id: "save", label: overwriteExisting ? "덮어쓰기 저장" : "테마 저장" },
       { type: "button", id: "reload", label: "현재 테마 불러오기" },
       { type: "button", id: "fix-contrast", label: "대비 보정" },
-      { type: "button", id: "copy-json", label: "JSON 복사" }
+      { type: "button", id: "copy-json", label: "JSON 복사" },
+      { type: "button", id: "paste-json", label: "JSON 붙여넣기" }
     ]},
     { type: "text", text: summary, muted: true },
     { type: "text", text: dirty ? "● 저장되지 않은 변경 사항 있음" : "변경 사항 없음 (현재 테마와 같음)", muted: !dirty }
@@ -896,6 +935,10 @@ onmessage = function (event) {
     return;
   }
   if (msg.type !== "event") return;
+  if (msg.action === "clipboard") {
+    if (msg.id === "paste-json") importClipboardTheme(msg.value);
+    return;
+  }
   if (msg.action === "cancel") {
     // Host closed the inline editor without committing: discard live edits.
     if (liveBase !== null) {
@@ -1046,6 +1089,9 @@ onmessage = function (event) {
     postMessage({ type: "copy", text: JSON.stringify(themeFrom(), null, 2) });
     postMessage({ type: "notice", text: "현재 테마 JSON을 클립보드에 복사했습니다" });
     postUi();
+  } else if (msg.id === "paste-json" && msg.action === "click") {
+    // Reply arrives as an event with action "clipboard" on a later request.
+    postMessage({ type: "clipboard-read", id: "paste-json" });
   } else if (msg.id === "fix-contrast" && msg.action === "click") {
     // Dry-run the repair on a copy so a passing theme adds no history entry.
     var originalState = state;

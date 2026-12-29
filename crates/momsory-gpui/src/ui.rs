@@ -41,9 +41,10 @@ use crate::palette::{
     theme_to_json,
 };
 use crate::plugin_page::{
-    PAGE_TIMEOUT, PageNode, PageTree, PageWorker, SectionCollapseState, choice_neighbor,
-    format_page_number, is_tick_message, parse_page_tree, parse_plugin_storage,
-    parse_tick_interval, step_page_number, validate_plugin_copy, validate_plugin_storage,
+    MAX_PLUGIN_PASTE_BYTES, PAGE_TIMEOUT, PageNode, PageTree, PageWorker, SectionCollapseState,
+    choice_neighbor, format_page_number, is_tick_message, parse_clipboard_request, parse_page_tree,
+    parse_plugin_storage, parse_tick_interval, step_page_number, validate_plugin_copy,
+    validate_plugin_storage,
 };
 use crate::remote_plugins::{self, RemotePluginEntry};
 use crate::remote_themes::{self, RemoteThemeEntry, RemoteThemePreview, ThemeIndex};
@@ -12922,6 +12923,27 @@ impl MomsoryApp {
                 "copy" => match validate_plugin_copy(&message) {
                     Ok(text) => {
                         cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    }
+                    Err(error) => errors.push(error),
+                },
+                "clipboard-read" => match parse_clipboard_request(&message) {
+                    Ok(request_id) => {
+                        // Reply with an event carrying the clipboard text, or
+                        // an empty string when unavailable or over 64 KiB.
+                        let text = cx
+                            .read_from_clipboard()
+                            .and_then(|item| item.text())
+                            .filter(|text| !text.is_empty() && text.len() <= MAX_PLUGIN_PASTE_BYTES)
+                            .unwrap_or_default();
+                        while self.plugin_page_queue.len() >= PLUGIN_PAGE_QUEUE_LIMIT {
+                            self.plugin_page_queue.pop_front();
+                        }
+                        self.plugin_page_queue.push_back(serde_json::json!({
+                            "type": "event",
+                            "id": request_id,
+                            "action": "clipboard",
+                            "value": text,
+                        }));
                     }
                     Err(error) => errors.push(error),
                 },

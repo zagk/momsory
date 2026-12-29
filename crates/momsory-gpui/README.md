@@ -1235,7 +1235,9 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     (`action` = `click`, `toggle`, `change` for committed choices/sliders/
     inputs, `input` for every live edit of an inline input before commit, or
     `cancel` with the control id when the inline editor is dismissed without
-    committing; plugins that ignore `cancel` keep the live state);
+    committing; plugins that ignore `cancel` keep the live state; a
+    `clipboard-read` request is answered with `action` = `clipboard` and
+    `value` = the clipboard text, or `""` when unavailable/over 64 KiB);
     plugin→host messages (max 16 per call) are `{type:"ui", tree}` (declarative
     page tree rendered natively with GPUI — no DOM/Canvas), `theme-preview` /
     `theme-save` (gated by the `looks` capability), `storage-set` (gated by the
@@ -1245,7 +1247,13 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     the host posts no notice itself, and a missing/empty/oversized `text`
     shows the page error `copy 메시지에 text 문자열이 필요합니다` /
     `복사할 텍스트가 비어 있습니다` / `복사할 텍스트가 너무 큽니다 (최대 64
-    KiB)`), `tick` (`{type:"tick", intervalMs}`: `0` turns ticking off, an
+    KiB)`), `clipboard-read` (`{type:"clipboard-read", id}`: control id
+    `[A-Za-z0-9_-]{1,64}`, needs no capability; the host reads the system
+    clipboard synchronously with `cx.read_from_clipboard().and_then(|i|
+    i.text())`, drops empty or over-64-KiB text to `""`, and pushes
+    `{type:"event", id, action:"clipboard", value}` onto the request queue;
+    invalid ids show `clipboard-read: id는 영문/숫자/-/_ 1~64자여야 합니다`),
+    `tick` (`{type:"tick", intervalMs}`: `0` turns ticking off, an
     integer `100–5000` opts in or reschedules; needs no capability) and
     `notice`. Requests are **asynchronous**
     (`PageWorker::send` + `try_recv`, polled by the UI tick): the page shows
@@ -1468,6 +1476,24 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     on the built-in `Midnight Studio` put 910 bytes of 2-space-indented JSON on
     the Windows clipboard (`name: "Midnight Studio"`, `accent: "#ffa42b"`,
     `mode: "dark"`), read back with `Get-Clipboard -Raw`.
+    For pasting, unit tests `plugin_clipboard_read_request_validates_control_id`
+    (valid ids, missing/empty/bad/65-char/non-string) and
+    `theme_studio_paste_json_from_clipboard_imports_theme` (click sends only
+    `clipboard-read`; a `clipboard` reply with a full theme loads
+    name/author/about/tags/mode/14 colors/UI font stack/mono font/
+    style.widgetScales, persists the draft, notifies `JSON 붙여넣기: <name>`,
+    marks dirty, and undoes in one step; empty clipboard, malformed JSON,
+    non-theme JSON and missing accent are rejected with notices and no
+    preview/storage/undo entry) cover `JSON 붙여넣기`. GUI-verified without
+    captures: after `Set-Clipboard` to a `Clipboard Import` theme JSON
+    (`accent: #58a6ff`, `fonts.ui: ["Inter", "Segoe UI"]`, `style.corners:
+    "soft"`, `textScale: 1.05`, `widgetScales: {sidebar: 1.1, pages: 0.95}`,
+    tags `paste/clip`), clicking `JSON 붙여넣기` in Theme Studio wrote draft
+    `name: "Clipboard Import"`, `accent: #58a6ff`, `mode: "dark"`, `uiFont:
+    "Inter, Segoe UI"`, `corners: "soft"`, `textScale: 1.05`,
+    `widgetSidebar: 1.1`, `widgetPages: 0.95`, `tags: ["paste", "clip"]` to
+    `plugin-storage/theme-studio.json` with the process alive and no stderr
+    errors.
     Unit test `theme_studio_existing_theme_ids_mark_overwrite` covers
     `init.userThemes` filtering (`overwrite-test` / `midnight-studio-custom`
     kept; uppercase, too short, non-string and null entries ignored), the
@@ -1582,7 +1608,18 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     validates via `errorText()`, posts `{type:"copy", text:
     JSON.stringify(themeFrom(), null, 2)}` and the notice `현재 테마 JSON을
     클립보드에 복사했습니다`; an invalid state blocks it with `JSON 복사 불가:
-    …`; no preview/persist/save and no undo entry), plus a summary line
+    …`; no preview/persist/save and no undo entry), `JSON 붙여넣기` (click
+    posts `{type:"clipboard-read", id:"paste-json"}`; the host's `clipboard`
+    reply event calls `importClipboardTheme(value)`: empty text →
+    `클립보드에 붙여넣을 JSON 텍스트가 없거나 너무 큽니다 (최대 64 KiB)`,
+    malformed JSON → `JSON 붙여넣기 실패: 올바른 JSON이 아닙니다`, objects
+    without `momsory:"theme"` plus hex `colors.bg/panel/text/accent` →
+    `JSON 붙여넣기 실패: momsory 테마 JSON이 아닙니다 (momsory,
+    colors.bg/panel/text/accent 필요)`. A valid theme loads through
+    `stateFromTheme(parsed)` as one undoable edit (`beginAction`), persists
+    the draft, previews it, notifies `JSON 붙여넣기: <name>` and marks the
+    state dirty; missing optional fields fall back to `sanitizeState`
+    defaults), plus a summary line
     (`미리보기 N회 · 색상 14개 · 모서리 <corners> [· 줄무늬] [· 밀도 compact]
     [· 배경 gradient] [· 모션 reduced] [· 글자 <scale>×] [· 역할 제목 <h>× ·
     본문 <b>× · 설명 <c>×] [· 위젯 <changed widgets: 사이드바 1.15× ·

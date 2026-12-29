@@ -13,7 +13,9 @@
 //!   disk so a page can warn before overwriting one; tool pages never get skin
 //!   write APIs), `{ "type": "event", "id", "action", "value"? }` for
 //!   each control interaction (`action` = `click`, `toggle`, `change`, or
-//!   `cancel` when an inline input editor is dismissed without committing),
+//!   `cancel` when an inline input editor is dismissed without committing; a
+//!   `clipboard-read` request is answered with `action = "clipboard"` and
+//!   the clipboard text — or an empty string — as `value`),
 //!   and — after the plugin opts in with a `tick`
 //!   message — `{ "type": "tick", "now", "elapsedMs", "deltaMs" }` on the
 //!   requested interval (`now` = Unix ms; elapsed since the page opened; delta
@@ -38,6 +40,12 @@
 //!     [`MAX_PLUGIN_COPY_BYTES`]) to the system clipboard; needs no capability
 //!     and the host does not post its own notice (plugins usually pair it
 //!     with a `notice`);
+//!   - `{ "type": "clipboard-read", "id": "<control id>" }`: asks the host to
+//!     read the system clipboard; needs no capability. The host pushes
+//!     `{ "type": "event", "id", "action": "clipboard", "value": "<text>" }`
+//!     back onto the request queue (empty `value` when the clipboard has no
+//!     text or the text exceeds [`MAX_PLUGIN_PASTE_BYTES`]), so plugins handle
+//!     the reply like any other event on a later request;
 //!   - `{ "type": "notice", "text" }`: short status notice.
 //!
 //! Requests are run asynchronously by the UI (one in flight, queued events,
@@ -72,6 +80,8 @@ pub const MAX_PAGE_PLACEHOLDER_CHARS: usize = 80;
 pub const MAX_PAGE_UNIT_CHARS: usize = 12;
 /// Maximum clipboard text size accepted in a `copy` message (64 KiB).
 pub const MAX_PLUGIN_COPY_BYTES: usize = 64 * 1024;
+/// Maximum clipboard text size returned for a `clipboard-read` request (64 KiB).
+pub const MAX_PLUGIN_PASTE_BYTES: usize = 64 * 1024;
 /// Per-plugin persistent storage limits (`storage` capability): JSON object,
 /// pretty-serialized size and nesting depth.
 pub const MAX_PLUGIN_STORAGE_BYTES: usize = 64 * 1024;
@@ -468,6 +478,16 @@ pub fn validate_plugin_copy(message: &Value) -> Result<String, String> {
         ));
     }
     Ok(text.to_string())
+}
+
+/// Validates a plugin's `clipboard-read` request: returns the control `id`
+/// (`[A-Za-z0-9_-]{1,64}`) that the host echoes in the `clipboard` event.
+pub fn parse_clipboard_request(message: &Value) -> Result<String, String> {
+    let id = string_field(message, "id").unwrap_or_default();
+    if !valid_page_id(&id) {
+        return Err("clipboard-read: `id`는 영문/숫자/-/_ 1~64자여야 합니다".to_string());
+    }
+    Ok(id)
 }
 
 /// Validates and pretty-prints a plugin's `storage-set` payload: must be a
@@ -1280,6 +1300,31 @@ mod tests {
         let multibyte = "가".repeat(MAX_PLUGIN_COPY_BYTES / 3 + 1);
         let error = validate_plugin_copy(&json!({ "text": multibyte })).expect_err("utf8 bytes");
         assert!(error.contains("너무 큽니다"), "{error}");
+    }
+
+    #[test]
+    fn plugin_clipboard_read_request_validates_control_id() {
+        assert_eq!(
+            parse_clipboard_request(&json!({ "type": "clipboard-read", "id": "paste-json" }))
+                .unwrap(),
+            "paste-json"
+        );
+        assert_eq!(
+            parse_clipboard_request(&json!({ "id": "A_b-1" })).unwrap(),
+            "A_b-1"
+        );
+        for bad in [
+            json!({ "type": "clipboard-read" }),
+            json!({ "id": "" }),
+            json!({ "id": "Bad ID" }),
+            json!({ "id": 5 }),
+            json!({ "id": "x".repeat(65) }),
+        ] {
+            let error = parse_clipboard_request(&bad).expect_err(&bad.to_string());
+            assert!(error.contains("clipboard-read"), "{bad}: {error}");
+        }
+        // The clipboard reply bound is 64 KiB.
+        assert_eq!(MAX_PLUGIN_PASTE_BYTES, 64 * 1024);
     }
 
     #[test]
@@ -2226,6 +2271,189 @@ onmessage = function (event) {
         let notice = notice_text(&messages);
         assert!(notice.starts_with("JSON 복사 불가: "), "{notice}");
         assert!(notice.contains("색상 형식 오류 (#rrggbb): bg"), "{notice}");
+    }
+
+    #[test]
+    fn theme_studio_paste_json_from_clipboard_imports_theme() {
+        fn page_texts(messages: &[Value]) -> Vec<String> {
+            let ui = messages
+                .iter()
+                .rev()
+                .find(|message| message["type"] == "ui")
+                .expect("ui message");
+            let tree = parse_page_tree(&ui["tree"]).expect("paste tree");
+            page_children(&tree.root)
+                .into_iter()
+                .filter_map(|node| match node {
+                    PageNode::Text { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        }
+        fn notice_text(messages: &[Value]) -> String {
+            messages
+                .iter()
+                .find(|message| message["type"] == "notice")
+                .and_then(|message| message["text"].as_str())
+                .unwrap_or_default()
+                .to_string()
+        }
+        fn preview_of(messages: &[Value]) -> Option<Value> {
+            messages
+                .iter()
+                .find(|message| message["type"] == "theme-preview")
+                .map(|message| message["theme"].clone())
+        }
+        let source = include_str!("../../../plugins/theme-studio/main.js");
+        let base = json!({
+            "momsory": "theme", "version": 1, "name": "Paste Base", "author": "momsory", "mode": "dark",
+            "colors": { "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" }
+        });
+        let mut worker = PageWorker::spawn(source).expect("spawn paste worker");
+        worker
+            .request(&json!({ "type": "init", "theme": base, "storage": {} }))
+            .expect("paste init");
+
+        // Clicking JSON 붙여넣기 only asks the host for the clipboard text; the
+        // theme import happens when the host answers with action "clipboard".
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "paste-json", "action": "click" }))
+            .expect("paste click");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["type"], "clipboard-read");
+        assert_eq!(messages[0]["id"], "paste-json");
+
+        let pasted = json!({
+            "momsory": "theme", "version": 1, "name": "Pasted Theme", "author": "tester",
+            "about": "from clipboard", "tags": ["Paste", "test"], "mode": "light",
+            "fonts": { "ui": ["Inter", "Segoe UI"], "mono": "Consolas" },
+            "style": {
+                "corners": "round", "textScale": 1.1,
+                "widgetScales": { "sidebar": 1.15 }
+            },
+            "colors": {
+                "bg": "#eff1f5", "panel": "#e6e9ef", "panelAlt": "#dce0e8",
+                "border": "#bcc0cc", "borderSoft": "#ccd0da", "text": "#4c4f69",
+                "muted": "#6c6f85", "dim": "#9ca0b0", "accent": "#8839ef",
+                "accentAlt": "#ea76cb", "control": "#ccd0da", "onControl": "#4c4f69",
+                "coverBg": "#dce0e8", "glow": "#8839ef"
+            }
+        });
+        let pasted_text = serde_json::to_string_pretty(&pasted).expect("paste text");
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "paste-json", "action": "clipboard", "value": pasted_text
+            }))
+            .expect("clipboard reply");
+        let preview = preview_of(&messages).expect("paste preview");
+        assert_eq!(preview["name"], "Pasted Theme");
+        assert_eq!(preview["author"], "tester");
+        assert_eq!(preview["about"], "from clipboard");
+        assert_eq!(preview["tags"], json!(["paste", "test"]));
+        assert_eq!(preview["mode"], "light");
+        assert_eq!(preview["colors"]["bg"], "#eff1f5");
+        assert_eq!(preview["colors"]["accent"], "#8839ef");
+        assert_eq!(preview["colors"]["coverBg"], "#dce0e8");
+        assert_eq!(preview["fonts"]["ui"], json!(["Inter", "Segoe UI"]));
+        assert_eq!(preview["fonts"]["mono"], "Consolas");
+        assert_eq!(preview["style"]["corners"], "round");
+        assert_eq!(preview["style"]["textScale"], 1.1);
+        assert_eq!(preview["style"]["widgetScales"]["sidebar"], 1.15);
+        assert_eq!(notice_text(&messages), "JSON 붙여넣기: Pasted Theme");
+        let storage = messages
+            .iter()
+            .find(|message| message["type"] == "storage-set")
+            .expect("paste storage");
+        assert_eq!(storage["data"]["draft"]["name"], "Pasted Theme");
+        assert_eq!(storage["data"]["draft"]["uiFont"], "Inter, Segoe UI");
+        assert_eq!(storage["data"]["draft"]["widgetSidebar"], 1.15);
+        let texts = page_texts(&messages);
+        assert!(
+            texts
+                .iter()
+                .any(|text| text == "● 저장되지 않은 변경 사항 있음"),
+            "{texts:?}"
+        );
+
+        // The paste is one undoable edit; undo returns to the base theme and
+        // clears the dirty state.
+        let undone = worker
+            .request(&json!({ "type": "event", "id": "undo", "action": "click" }))
+            .expect("undo paste");
+        let preview = preview_of(&undone).expect("undo preview");
+        assert_eq!(preview["name"], "Paste Base");
+        assert_eq!(preview["colors"]["accent"], "#ffaa44");
+        assert_eq!(preview["mode"], "dark");
+        assert!(
+            page_texts(&undone)
+                .iter()
+                .any(|text| text.contains("변경 사항 없음"))
+        );
+
+        // Empty clipboard (or > 64 KiB, which the host also sends as "").
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "paste-json", "action": "clipboard", "value": ""
+            }))
+            .expect("empty clipboard");
+        assert_eq!(
+            notice_text(&messages),
+            "클립보드에 붙여넣을 JSON 텍스트가 없거나 너무 큽니다 (최대 64 KiB)"
+        );
+        assert!(preview_of(&messages).is_none());
+        assert!(
+            !messages
+                .iter()
+                .any(|message| message["type"] == "storage-set")
+        );
+
+        // Invalid JSON and non-theme JSON are rejected without side effects.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "paste-json", "action": "clipboard", "value": "{not json"
+            }))
+            .expect("bad json");
+        assert_eq!(
+            notice_text(&messages),
+            "JSON 붙여넣기 실패: 올바른 JSON이 아닙니다"
+        );
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "paste-json", "action": "clipboard", "value": "{\"foo\":1}"
+            }))
+            .expect("not a theme");
+        assert!(
+            notice_text(&messages).starts_with("JSON 붙여넣기 실패: momsory 테마 JSON이 아닙니다"),
+            "{}",
+            notice_text(&messages)
+        );
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "paste-json", "action": "clipboard",
+                "value": "{\"momsory\":\"theme\",\"colors\":{\"bg\":\"#000000\",\"panel\":\"#111111\",\"text\":\"#ffffff\"}}"
+            }))
+            .expect("missing core color");
+        assert!(
+            notice_text(&messages).contains("momsory 테마 JSON이 아닙니다"),
+            "{}",
+            notice_text(&messages)
+        );
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "paste-json", "action": "clipboard", "value": "[1, 2, 3]"
+            }))
+            .expect("array json");
+        assert!(
+            notice_text(&messages).contains("momsory 테마 JSON이 아닙니다"),
+            "{}",
+            notice_text(&messages)
+        );
+        // No invalid paste produced a preview, storage write, or undo entry:
+        // the undo stack is still empty after the earlier undo.
+        let undone = worker
+            .request(&json!({ "type": "event", "id": "undo", "action": "click" }))
+            .expect("undo after invalid pastes");
+        assert_eq!(notice_text(&undone), "실행 취소할 변경이 없습니다");
     }
 
     #[test]
