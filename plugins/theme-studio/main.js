@@ -183,6 +183,7 @@ function sanitizeState(source) {
   var corners = src.corners === "square" || src.corners === "soft" || src.corners === "round" ? src.corners : "default";
   var density = src.density === "compact" ? "compact" : "default";
   var backdrop = src.backdrop === "gradient" ? "gradient" : "solid";
+  var motion = src.motion === "reduced" ? "reduced" : "full";
   var textScale = typeof src.textScale === "number" && isFinite(src.textScale)
     ? Math.round(Math.max(0.85, Math.min(1.2, src.textScale)) * 100) / 100
     : 1;
@@ -194,6 +195,7 @@ function sanitizeState(source) {
     corners: corners,
     density: density,
     backdrop: backdrop,
+    motion: motion,
     stripes: src.stripes === true,
     textScale: textScale,
     roleHeading: sanitizeRoleScale(src.roleHeading),
@@ -222,6 +224,7 @@ function stateFromTheme(theme) {
     corners: style.corners,
     density: style.density,
     backdrop: style.backdrop,
+    motion: style.motion,
     stripes: style.stripes === true,
     textScale: style.textScale,
     roleHeading: roles.heading,
@@ -280,6 +283,7 @@ function themeFrom() {
     corners: state.corners,
     density: state.density,
     backdrop: state.backdrop,
+    motion: state.motion,
     stripes: state.stripes,
     textScale: state.textScale,
     typeRoles: {
@@ -330,7 +334,7 @@ function postPreview(note) {
 function tree() {
   var children = [
     { type: "heading", text: "Theme Studio" },
-    { type: "text", text: "앱 테마의 14가지 색·폰트·모드·모서리·배경·줄무늬·배치 밀도·글자 배율·역할별 배율을 편집하고 라이브로 미리 본 뒤 저장합니다. 입력 중에는 자동 미리보기, Enter/적용 시 저장 초안에 반영됩니다.", muted: true }
+    { type: "text", text: "앱 테마의 14가지 색·폰트·모드·모서리·배경·줄무늬·배치 밀도·모션·글자 배율·역할별 배율을 편집하고 라이브로 미리 본 뒤 저장합니다. 입력 중에는 자동 미리보기, Enter/적용 시 저장 초안에 반영됩니다.", muted: true }
   ];
   var error = errorText();
   if (error) {
@@ -370,6 +374,10 @@ function tree() {
     { value: "solid", label: "단색 (solid)" },
     { value: "gradient", label: "그라데이션 (gradient)" }
   ]});
+  children.push({ type: "choice", id: "motion", label: "모션 (motion)", value: state.motion, options: [
+    { value: "full", label: "전체 (full)" },
+    { value: "reduced", label: "줄이기 (reduced)" }
+  ]});
   children.push({ type: "slider", id: "textScale", label: "글자 배율 (textScale)", value: state.textScale, min: 0.85, max: 1.2, step: 0.05, unit: "×" });
   children.push({ type: "slider", id: "roleHeading", label: "제목 배율 (heading)", value: state.roleHeading, min: 0.8, max: 1.3, step: 0.05, unit: "×" });
   children.push({ type: "slider", id: "roleBody", label: "본문 배율 (body)", value: state.roleBody, min: 0.8, max: 1.3, step: 0.05, unit: "×" });
@@ -399,7 +407,8 @@ function tree() {
   var summary = "미리보기 " + previews + "회 · 색상 " + COLOR_FIELDS.length +
     "개 · 모서리 " + state.corners + (state.stripes ? " · 줄무늬" : "") +
     (state.density === "compact" ? " · 밀도 compact" : "") +
-    (state.backdrop === "gradient" ? " · 배경 gradient" : "");
+    (state.backdrop === "gradient" ? " · 배경 gradient" : "") +
+    (state.motion === "reduced" ? " · 모션 reduced" : "");
   if (Math.abs(state.textScale - 1) > 0.001) summary += " · 글자 " + state.textScale + "×";
   if (Math.abs(state.roleHeading - 1) > 0.001 || Math.abs(state.roleBody - 1) > 0.001 ||
     Math.abs(state.roleCaption - 1) > 0.001) {
@@ -431,6 +440,9 @@ function onInput(id, value) {
     postPreview("");
   } else if (id === "backdrop") {
     state.backdrop = value === "gradient" ? "gradient" : "solid";
+    postPreview("");
+  } else if (id === "motion") {
+    state.motion = value === "reduced" ? "reduced" : "full";
     postPreview("");
   } else if (id === "textScale") {
     var scale = Number(value);

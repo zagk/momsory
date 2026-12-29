@@ -1862,6 +1862,86 @@ onmessage = function (event) {
     }
 
     #[test]
+    fn theme_studio_motion_choice_previews_and_saves() {
+        let mut worker = PageWorker::spawn(include_str!("../../../plugins/theme-studio/main.js"))
+            .expect("spawn theme studio worker");
+        let theme = json!({
+            "momsory": "theme",
+            "version": 1,
+            "name": "Motion Test",
+            "author": "momsory",
+            "mode": "dark",
+            "style": { "motion": "reduced" },
+            "colors": {
+                "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44"
+            }
+        });
+        let messages = worker
+            .request(&json!({ "type": "init", "theme": theme, "storage": {} }))
+            .expect("init messages");
+        let ui = messages
+            .iter()
+            .find(|message| message["type"] == "ui")
+            .expect("ui message");
+        let tree = parse_page_tree(&ui["tree"]).expect("motion tree");
+        let PageNode::Column { children } = tree.root else {
+            panic!("root column");
+        };
+        let motion = children
+            .iter()
+            .find(|node| matches!(node, PageNode::Choice { id, .. } if id == "motion"))
+            .expect("motion choice");
+        let PageNode::Choice { value, options, .. } = motion else {
+            unreachable!()
+        };
+        assert_eq!(value, "reduced");
+        assert_eq!(options.len(), 2);
+        assert_eq!(options[0].value, "full");
+
+        // reduced -> full previews and stores full motion.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "motion", "action": "change", "value": "full"
+            }))
+            .expect("motion full");
+        let preview = messages
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("motion preview");
+        assert_eq!(preview["theme"]["style"]["motion"], "full");
+        let storage = messages
+            .iter()
+            .find(|message| message["type"] == "storage-set")
+            .expect("motion storage");
+        assert_eq!(storage["data"]["draft"]["motion"], "full");
+
+        // full -> reduced again, then save carries motion: reduced.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "motion", "action": "change", "value": "reduced"
+            }))
+            .expect("motion reduced");
+        let preview = messages
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("motion preview 2");
+        assert_eq!(preview["theme"]["style"]["motion"], "reduced");
+        let storage = messages
+            .iter()
+            .find(|message| message["type"] == "storage-set")
+            .expect("motion storage 2");
+        assert_eq!(storage["data"]["draft"]["motion"], "reduced");
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "save", "action": "click" }))
+            .expect("motion save");
+        let save = messages
+            .iter()
+            .find(|message| message["type"] == "theme-save")
+            .expect("motion theme-save");
+        assert_eq!(save["theme"]["style"]["motion"], "reduced");
+    }
+
+    #[test]
     fn tick_interval_validation_accepts_zero_and_bounded_integers() {
         assert_eq!(
             parse_tick_interval(&json!({ "type": "tick", "intervalMs": 0 })),

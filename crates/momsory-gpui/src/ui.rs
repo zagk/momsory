@@ -35,8 +35,8 @@ use gpui_kit::*;
 use crate::file_dialog;
 use crate::font_bundles::{self, FontBundleRegistry};
 use crate::palette::{
-    Backdrop, MISSING_FONT_PROBE, MIX_SLOT_KEYS, MixOverrides, MixPartMode, MixParts, Palette,
-    apply_to_gpui_kit, color as c, import_theme_json, is_builtin_theme, load_themes,
+    Backdrop, MISSING_FONT_PROBE, MIX_SLOT_KEYS, MixOverrides, MixPartMode, MixParts, Motion,
+    Palette, apply_to_gpui_kit, color as c, import_theme_json, is_builtin_theme, load_themes,
     mix_palettes_custom, mix_slot_get, relative_luminance, resolve_palette_fonts, theme_to_json,
 };
 use crate::plugin_page::{
@@ -829,6 +829,8 @@ pub struct MomsoryApp {
     state_path: PathBuf,
     theme_warnings: Vec<String>,
     view: MarketView,
+    /// Incremented on every view/page switch; keys the view fade-in animation.
+    view_serial: u64,
     search: Entity<InputState>,
     search_query: String,
     seek: Entity<SliderState>,
@@ -1519,6 +1521,7 @@ impl MomsoryApp {
             state_path,
             theme_warnings,
             view: MarketView::Player,
+            view_serial: 0,
             search,
             search_query: String::new(),
             seek,
@@ -7454,6 +7457,7 @@ impl MomsoryApp {
                 self.reload_skin(cx);
                 self.sync_from_state(window, cx);
                 self.view = MarketView::Player;
+                self.view_serial = self.view_serial.wrapping_add(1);
                 self.notice = Some(match activated {
                     Ok(()) => format!("스킨 저장 완료: {name} ({id}) — 활성 스킨으로 적용됨"),
                     Err(error) => format!("스킨은 저장했지만 활성화하지 못했습니다: {error}"),
@@ -10167,6 +10171,7 @@ impl MomsoryApp {
         self.options_open = false;
         self.open_skin_editor(window, cx);
         self.view = MarketView::Editor;
+        self.view_serial = self.view_serial.wrapping_add(1);
         cx.notify();
     }
 
@@ -12341,6 +12346,7 @@ impl MomsoryApp {
                 {
                     self.close_plugin_page(cx);
                     self.view = MarketView::Plugins;
+                    self.view_serial = self.view_serial.wrapping_add(1);
                 }
             }
             Err(error) => self.notice = Some(error),
@@ -12532,6 +12538,7 @@ impl MomsoryApp {
         });
         self.plugin_page_queue.push_back(init_message);
         self.view = MarketView::PluginPage;
+        self.view_serial = self.view_serial.wrapping_add(1);
         self.pump_plugin_page(cx);
         cx.notify();
     }
@@ -13626,6 +13633,24 @@ impl Render for MomsoryApp {
             MarketView::Editor => self.render_editor(window, cx).into_any_element(),
             MarketView::PluginPage => self.render_plugin_page(cx).into_any_element(),
         };
+        // Theme `style.motion`: full fades each newly switched view in (keyed
+        // by the incrementing serial), reduced renders it immediately.
+        let content: AnyElement = if p.motion == Motion::Full {
+            v_flex()
+                .size_full()
+                .min_w(px(0.))
+                .min_h(px(0.))
+                .with_animation(
+                    SharedString::from(format!("view-fade-{}", self.view_serial)),
+                    Animation::new(Duration::from_millis(220))
+                        .with_easing(|delta| 1.0 - (1.0 - delta) * (1.0 - delta)),
+                    |el, delta| el.opacity(delta),
+                )
+                .child(content)
+                .into_any_element()
+        } else {
+            content
+        };
         // The Player view renders its own layout tree (library / player /
         // playlist in any preset arrangement); the Theme Gallery and Plugin
         // Market keep a single sidebar + content split, but follow the
@@ -13717,27 +13742,42 @@ impl Render for MomsoryApp {
                             .relative()
                             .child(content)
                             .when_some(self.notice.clone(), |el, notice| {
-                                el.child(
-                                    div()
-                                        .absolute()
-                                        .left(px(0.))
-                                        .right(px(0.))
-                                        .bottom(px(14.))
-                                        .flex()
-                                        .justify_center()
-                                        .child(
-                                            div()
-                                                .px(px(p.space(14.)))
-                                                .py(px(p.space(7.)))
-                                                .rounded(px(p.corner_radius(10.)))
-                                                .bg(c(p.panel_alt))
-                                                .border_1()
-                                                .border_color(c(p.accent))
-                                                .text_size(px(p.font_size(11.5)))
-                                                .text_color(c(p.text))
-                                                .child(notice),
-                                        ),
-                                )
+                                let toast = div()
+                                    .absolute()
+                                    .left(px(0.))
+                                    .right(px(0.))
+                                    .bottom(px(14.))
+                                    .flex()
+                                    .justify_center()
+                                    .child(
+                                        div()
+                                            .px(px(p.space(14.)))
+                                            .py(px(p.space(7.)))
+                                            .rounded(px(p.corner_radius(10.)))
+                                            .bg(c(p.panel_alt))
+                                            .border_1()
+                                            .border_color(c(p.accent))
+                                            .text_size(px(p.font_size(11.5)))
+                                            .text_color(c(p.text))
+                                            .child(notice.clone()),
+                                    );
+                                let toast: AnyElement = if p.motion == Motion::Full {
+                                    toast
+                                        .with_animation(
+                                            notice_animation_id(&notice),
+                                            Animation::new(Duration::from_millis(200)).with_easing(
+                                                |delta| 1.0 - (1.0 - delta) * (1.0 - delta),
+                                            ),
+                                            |el, delta| {
+                                                el.opacity(delta)
+                                                    .bottom(px(14.0 - (1.0 - delta) * 8.0))
+                                            },
+                                        )
+                                        .into_any_element()
+                                } else {
+                                    toast.into_any_element()
+                                };
+                                el.child(toast)
                             }),
                     )
                     .when_some(trailing_sidebar, |el, sidebar| el.child(sidebar)),
@@ -21115,6 +21155,17 @@ fn appearance_track_color(p: &Palette, configured: &str) -> Hsla {
     } else {
         parse_css_color(configured).unwrap_or(c(p.text))
     }
+}
+
+/// Stable GPUI animation id for a notice toast (FNV-1a of its text), so each
+/// distinct notice fades in once instead of restarting on every re-render.
+fn notice_animation_id(text: &str) -> SharedString {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in text.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    SharedString::from(format!("notice-fade-{hash:x}"))
 }
 
 /// Window/root backdrop for the theme: solid `bg`, or a 135° gradient from

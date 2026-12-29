@@ -59,11 +59,23 @@ pub struct Palette {
     /// Per-role typography multipliers from `style.typeRoles`
     /// (`heading` / `body` / `caption`, each 0.8–1.3, default 1.0).
     pub type_roles: TypeRoles,
+    /// Motion style from `style.motion` (`full` animates view switches and
+    /// notices; `reduced` renders them immediately).
+    pub motion: Motion,
     /// Window backdrop style from `style.backdrop` (`solid` or `gradient`).
     pub backdrop: Backdrop,
     /// Bottom-right gradient end color when `backdrop` is `Gradient` (equals
     /// `bg` for solid).
     pub backdrop_end: u32,
+}
+
+/// Motion style from the theme's `style.motion`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Motion {
+    /// Fade/slide view switches and notices (default).
+    Full,
+    /// Render view switches and notices immediately without animation.
+    Reduced,
 }
 
 /// Window backdrop style from the theme's `style.backdrop`.
@@ -191,7 +203,8 @@ struct ThemeFile {
 /// `round`), `stripes` (alternating list-row backgrounds), `density`
 /// (`default`/`compact`), `textScale` (typography multiplier 0.85–1.2,
 /// default 1.0), `typeRoles` (`heading`/`body`/`caption` multipliers
-/// 0.8–1.3, default 1.0) and `backdrop` (`solid`/`gradient`).
+/// 0.8–1.3, default 1.0), `motion` (`full`/`reduced`) and `backdrop`
+/// (`solid`/`gradient`).
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ThemeStyleFile {
@@ -205,6 +218,8 @@ struct ThemeStyleFile {
     text_scale: Option<f64>,
     #[serde(default, rename = "typeRoles")]
     type_roles: Option<ThemeTypeRolesFile>,
+    #[serde(default)]
+    motion: Option<String>,
     #[serde(default)]
     backdrop: Option<String>,
 }
@@ -448,6 +463,15 @@ fn parse_theme(source: &str, id_hint: &str) -> Result<Palette, String> {
             ));
         }
     };
+    let motion = match file.style.motion.as_deref().unwrap_or("full") {
+        "full" => Motion::Full,
+        "reduced" => Motion::Reduced,
+        other => {
+            return Err(format!(
+                "`style.motion` must be full or reduced (got '{other}')"
+            ));
+        }
+    };
     let text_scale = match file.style.text_scale {
         None => DEFAULT_TEXT_SCALE,
         Some(value) => {
@@ -566,6 +590,7 @@ fn parse_theme(source: &str, id_hint: &str) -> Result<Palette, String> {
         density,
         text_scale,
         type_roles,
+        motion,
         backdrop,
         backdrop_end,
     })
@@ -1299,6 +1324,7 @@ pub fn mix_palettes_custom(
                 + (accent.type_roles.caption - base.type_roles.caption) * tf)
                 .clamp(MIN_ROLE_SCALE, MAX_ROLE_SCALE),
         },
+        motion: base.motion,
         backdrop: base.backdrop,
         backdrop_end: base.backdrop_end,
     };
@@ -1345,6 +1371,7 @@ pub fn theme_to_json(palette: &Palette) -> String {
         || (palette.density - 1.0).abs() > 0.01
         || (palette.text_scale - 1.0).abs() > 0.005
         || !palette.type_roles.is_default()
+        || palette.motion == Motion::Reduced
         || palette.backdrop == Backdrop::Gradient
     {
         let mut style = serde_json::Map::new();
@@ -1387,6 +1414,12 @@ pub fn theme_to_json(palette: &Palette) -> String {
                 }
             }
             style.insert("typeRoles".to_string(), serde_json::Value::Object(roles));
+        }
+        if palette.motion == Motion::Reduced {
+            style.insert(
+                "motion".to_string(),
+                serde_json::Value::String("reduced".to_string()),
+            );
         }
         if palette.backdrop == Backdrop::Gradient {
             style.insert(
@@ -3120,5 +3153,49 @@ mod tests {
         assert!((plain_blended.type_roles.heading - 1.1).abs() < 1.0e-5);
         assert!((plain_blended.type_roles.body - 1.025).abs() < 1.0e-5);
         assert!((plain_blended.type_roles.caption - 0.95).abs() < 1.0e-5);
+    }
+
+    #[test]
+    fn theme_style_motion_parses_exports_and_mixes() {
+        let source = r##"{
+            "momsory": "theme", "version": 1, "name": "Motion Test", "mode": "dark",
+            "colors": { "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" },
+            "style": { "motion": "reduced" }
+        }"##;
+        let theme = parse_theme(source, "motion-test").expect("reduced motion");
+        assert_eq!(theme.motion, Motion::Reduced);
+        let exported = theme_to_json(&theme);
+        let json: serde_json::Value = serde_json::from_str(&exported).expect("json");
+        assert_eq!(json["style"]["motion"], "reduced");
+        assert_eq!(json["style"]["corners"], "default");
+        assert!(json["style"].get("density").is_none());
+        let reimported = parse_theme(&exported, "motion-test").expect("reimport motion");
+        assert_eq!(reimported.motion, Motion::Reduced);
+
+        // Full (and missing) motion is the default and emits no `style`.
+        let full = parse_theme(&source.replace("reduced", "full"), "full-motion").expect("full");
+        assert_eq!(full.motion, Motion::Full);
+        let full_json: serde_json::Value =
+            serde_json::from_str(&theme_to_json(&full)).expect("full json");
+        assert!(full_json.get("style").is_none());
+
+        // Unknown names and non-strings are rejected.
+        for bad in ["\"fast\"", "true", "1"] {
+            assert!(
+                parse_theme(&source.replace("\"reduced\"", bad), "bad-motion").is_err(),
+                "{bad}"
+            );
+        }
+
+        // Mixing keeps the Base theme's motion style.
+        let plain_source = r##"{
+            "momsory": "theme", "version": 1, "name": "Plain", "mode": "dark",
+            "colors": { "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" }
+        }"##;
+        let plain = parse_theme(plain_source, "plain-motion").expect("plain");
+        let reduced_base = mix_palettes(&theme, &plain, 0.5);
+        assert_eq!(reduced_base.motion, Motion::Reduced);
+        let plain_base = mix_palettes(&plain, &theme, 0.5);
+        assert_eq!(plain_base.motion, Motion::Full);
     }
 }

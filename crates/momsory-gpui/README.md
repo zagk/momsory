@@ -1356,7 +1356,8 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     (name, author, about, mode dark/light/system, corner
     style `기본`/`각짐 (square)`/`부드러움 (soft)`/`둥글게 (round)`, list
     stripes toggle, density choice `보통 (default)`/`촘촘히 (compact)`,
-    backdrop style `단색 (solid)`/`그라데이션 (gradient)`,
+    backdrop style `단색 (solid)`/`그라데이션 (gradient)`, motion choice
+    `전체 (full)`/`줄이기 (reduced)`,
     typography scale slider `글자 배율 (textScale)` over 0.85–1.2 × in 0.05
     steps and role sliders `제목 배율 (heading)` / `본문 배율 (body)` /
     `설명 배율 (caption)` over 0.8–1.3 × in 0.05 steps, UI and monospace font
@@ -1365,8 +1366,8 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `색상` with all 14 theme colors (each an `input color:true` swatch/hex
     row), `Try on`, `테마 저장`, `현재 테마 불러오기`, plus a summary line
     (`미리보기 N회 · 색상 14개 · 모서리 <corners> [· 줄무늬] [· 밀도 compact]
-    [· 배경 gradient] [· 글자 <scale>×] [· 역할 제목 <h>× · 본문 <b>× · 설명
-    <c>×] [· 마지막 저장 id: …]`). It
+    [· 배경 gradient] [· 모션 reduced] [· 글자 <scale>×] [· 역할 제목 <h>× ·
+    본문 <b>× · 설명 <c>×] [· 마지막 저장 id: …]`). It
     starts from `init.theme` (current palette exported as theme JSON, including
     `style` when non-default) unless a saved draft exists in `init.storage`;
     every edit persists the draft via `storage-set`
@@ -1518,6 +1519,19 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     (body omitted at default 1.0) and 14 colors, persisted draft
     `roleHeading:1.2`, `roleBody:1`, `roleCaption:0.8`, `lastSavedId` and
     `activeTheme: "midnight-studio-custom"`.
+    Motion style was GUI-verified in a tenth fixture (2 folders / 4 tracks,
+    clean theme/storage dirs): `모션 (motion)` showed `전체 (full)`; one ▶
+    selected `줄이기 (reduced)`, saved draft `motion:"reduced"`, made the undo
+    button `실행 취소 (1)`, and after scrolling to the footer the summary read
+    `미리보기 0회 · 색상 14개 · 모서리 default · 모션 reduced`; `테마 저장`
+    wrote `themes/midnight-studio-custom.json` with
+    `"style":{"corners":"default","motion":"reduced"}` and 14 colors,
+    persisted `lastSavedId`/`activeTheme: "midnight-studio-custom"` and draft
+    `motion:"reduced"`. Switching Player ↔ Theme Studio (and the save notice)
+    stayed fully functional in both full and reduced modes; the one-shot fades
+    (view 220 ms, toast 200 ms) complete well before the 250 ms click-settle
+    used for screenshots, so the captured frames show the settled opacity-1
+    layout in both modes.
     Unit tests verify the built-in manifest parses as a `tool` with the
     `studio` place and both capabilities;
     `theme_studio_page_edits_style_and_avoids_builtin_theme_ids` drives the
@@ -1546,7 +1560,9 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     role sliders' initial values/ranges (0.8–1.3 step 0.05), heading/caption/
     body changes updating `theme-preview` and draft `roleHeading`/`roleBody`/
     `roleCaption`, `typeRoles` export on save, and undo restoring the previous
-    body value
+    body value; and `theme_studio_motion_choice_previews_and_saves` checks the
+    two-option `motion` choice (init `reduced`), `reduced → full → reduced`
+    previews and draft updates, and `style.motion` in `theme-save`
   - **Skin Maker**: the sidebar `Skin Maker` row opens a full-window editor
     (library sidebar hidden) that starts from the active skin (built-in /
     Modern skins open as an editable copy, user skins open in place so saving
@@ -1989,7 +2005,7 @@ separate layers so they do not compete for the same appearance settings:
 
 | Layer | Owned by | Edits | Published through |
 | --- | --- | --- | --- |
-| **App theme** | Theme Gallery core + **Theme Studio** plugin (Glint-style `tool` plugin with the `looks` capability) | Whole-window chrome: palette slots (`bg`, `panel`, `panelAlt`, `border`, `text`, `muted`, `dim`, `accent`, `accentAlt`, `control`, `onControl`, `coverBg`, `glow`), UI/mono font tokens & stacks, and theme-level style options (`style.corners`, `style.stripes`, `style.density`, `style.textScale`, `style.typeRoles`, `style.backdrop`; future window/motion style) in portable theme JSON | `momsory-themes` gallery / local `<themes>/*.json` |
+| **App theme** | Theme Gallery core + **Theme Studio** plugin (Glint-style `tool` plugin with the `looks` capability) | Whole-window chrome: palette slots (`bg`, `panel`, `panelAlt`, `border`, `text`, `muted`, `dim`, `accent`, `accentAlt`, `control`, `onControl`, `coverBg`, `glow`), UI/mono font tokens & stacks, and theme-level style options (`style.corners`, `style.stripes`, `style.density`, `style.textScale`, `style.typeRoles`, `style.motion`, `style.backdrop`; future window/background style) in portable theme JSON | `momsory-themes` gallery / local `<themes>/*.json` |
 | **Player skin** | **Skin Maker** (built-in full-window editor) | Player-stage composition only: declarative `skin.json` elements (cover, title, sliders, buttons, spectrum/VU slots, containers), rects/anchors, resources, custom container templates, and the skin's own player-local theme tokens | user `<config>/skins/<id>/skin.json` |
 
 Rules that keep the boundary stable:
@@ -2080,7 +2096,7 @@ array), and the theme parser accepts the round-tripped JSON.
 **Theme style** is an optional `style` object in the same theme file:
 
 ```json
-"style": { "corners": "square", "stripes": true, "density": "compact", "textScale": 1.1, "typeRoles": { "heading": 1.15, "caption": 0.9 }, "backdrop": "gradient" }
+"style": { "corners": "square", "stripes": true, "density": "compact", "textScale": 1.1, "typeRoles": { "heading": 1.15, "caption": 0.9 }, "motion": "reduced", "backdrop": "gradient" }
 ```
 
 - `style.corners` (default `"default"`): `default` = 1.0× base corner radii,
@@ -2133,6 +2149,17 @@ array), and the theme parser accepts the round-tripped JSON.
   and emits the `style` object whenever any role is non-default; the Mix &
   Match `sizes` (`크기`) part blends these multipliers numerically with the
   ratio or pins them to Base/Accent, alongside the global `textScale`.
+- `style.motion` (default `"full"`): `"full"` enables two one-shot GPUI
+  animations — the main view content fades in over 220 ms (ease-out opacity,
+  keyed by `view_serial`, which increments at every Player / Editor / Plugins /
+  PluginPage switch) and the bottom notice toast fades in while sliding up
+  8 px over 200 ms (`notice_animation_id` = FNV-1a hash of the notice text, so
+  re-renders and ticks never restart it). `"reduced"` renders both immediately
+  at full opacity without animation wrappers; view switches, notices and all
+  layout remain identical. Unknown names and non-strings are rejected
+  (`style.motion must be full or reduced (got '…')`); export writes
+  `"motion":"reduced"` only when reduced, and `mix_palettes` keeps the Base
+  theme's motion.
 - `style.backdrop` (default `"solid"`): `"gradient"` paints the window root
   with GPUI's 135° `linear_gradient` from `bg` to `backdrop_end`, where
   `backdrop_end = mix(bg, accent, 0.20)` (20% accent tint of `bg`; stored in
@@ -2147,16 +2174,17 @@ array), and the theme parser accepts the round-tripped JSON.
   `mix_palettes` keeps the Base theme's backdrop and end color.
 - Invalid corner names, non-boolean `stripes`, unknown `density` names,
   out-of-range `textScale` / `typeRoles` values (or unknown role keys),
-  unknown `backdrop` names and unknown fields inside
+  unknown `motion` / `backdrop` names and unknown fields inside
   `style` are rejected by the parser; `style` is omitted
   from the canonical export when all its options are default, and
-  `mix_palettes_custom` keeps the Base theme's corners, stripes, density and
-  backdrop (typography scale and per-role multipliers follow the `sizes` Mix
-  part).
+  `mix_palettes_custom` keeps the Base theme's corners, stripes, density,
+  motion and backdrop (typography scale and per-role multipliers follow the
+  `sizes` Mix part).
 - Theme Studio's `모서리` choice, `목록 줄무늬 (stripes)` toggle, `배치 밀도
-  (density)` choice, `배경 스타일 (backdrop)` choice, `글자 배율 (textScale)`
-  slider and role sliders (`제목 배율 (heading)` / `본문 배율 (body)` /
-  `설명 배율 (caption)`) edit this object with live preview, and the Theme
+  (density)` choice, `배경 스타일 (backdrop)` choice, `모션 (motion)` choice,
+  `글자 배율 (textScale)` slider and role sliders (`제목 배율 (heading)` /
+  `본문 배율 (body)` / `설명 배율 (caption)`) edit this object with live
+  preview, and the Theme
   Gallery's preview cards, player previews and remote theme cards use the
   parsed palette (their own card radius, spacing, text and backdrop follow the
   selected/current theme palette).
