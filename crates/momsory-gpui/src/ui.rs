@@ -5685,6 +5685,107 @@ impl MomsoryApp {
         cx.notify();
     }
 
+    /// Cycles `Image.colorPlaying` / `colorPaused` through `(기본 색)` +
+    /// theme color tokens; one undo step and preview rebuild.
+    fn editor_cycle_image_state_color(
+        &mut self,
+        direction: i32,
+        playing: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.editor.as_ref() else {
+            return;
+        };
+        let tokens: Vec<String> = editor.draft.theme.colors.keys().cloned().collect();
+        let Some(Element::Image(item)) = self.editor_selected().cloned() else {
+            return;
+        };
+        let current = if playing {
+            item.color_playing.clone()
+        } else {
+            item.color_paused.clone()
+        };
+        let next = cycle_optional_token(&tokens, current.as_deref(), direction);
+        if next == current {
+            return;
+        }
+        self.editor_push_undo();
+        if let Some(Element::Image(item)) = self.editor_selected_mut() {
+            if playing {
+                item.color_playing = next;
+            } else {
+                item.color_paused = next;
+            }
+        }
+        self.rebuild_editor_preview();
+        cx.notify();
+    }
+
+    /// Cycles `Image.visibleWhen` through `(항상 표시)` + boolean bindings;
+    /// one undo step and preview rebuild.
+    fn editor_cycle_image_visible_when(&mut self, direction: i32, cx: &mut Context<Self>) {
+        let tokens: Vec<String> = skin_core::bindings::BOOLEAN_BINDINGS
+            .iter()
+            .map(|spec| spec.name.to_string())
+            .collect();
+        let Some(Element::Image(item)) = self.editor_selected().cloned() else {
+            return;
+        };
+        let next = cycle_optional_token(&tokens, item.visible_when.as_deref(), direction);
+        if next == item.visible_when {
+            return;
+        }
+        self.editor_push_undo();
+        if let Some(Element::Image(item)) = self.editor_selected_mut() {
+            item.visible_when = next;
+        }
+        self.rebuild_editor_preview();
+        cx.notify();
+    }
+
+    /// Steps `Image.opacity` (0–1, 0.05 steps, default 1) or `Image.radius`
+    /// (0–500 px, 1 px steps, default 0); one undo step and preview rebuild.
+    fn editor_cycle_image_number(&mut self, opacity: bool, delta: f32, cx: &mut Context<Self>) {
+        let Some(Element::Image(item)) = self.editor_selected().cloned() else {
+            return;
+        };
+        let next = if opacity {
+            step_optional_bounded(item.opacity, 1.0, delta, 0.0, 1.0, 2)
+        } else {
+            step_optional_bounded(item.radius, 0.0, delta, 0.0, 500.0, 0)
+        };
+        let Some(next) = next else {
+            return;
+        };
+        self.editor_push_undo();
+        if let Some(Element::Image(item)) = self.editor_selected_mut() {
+            if opacity {
+                item.opacity = next;
+            } else {
+                item.radius = next;
+            }
+        }
+        self.rebuild_editor_preview();
+        cx.notify();
+    }
+
+    /// Steps one Image 9-slice inset side (L/T/R/B, >= 0 px); all-zero clears
+    /// the field to `None`; one undo step and preview rebuild.
+    fn editor_cycle_image_inset(&mut self, side: usize, delta: f32, cx: &mut Context<Self>) {
+        let Some(Element::Image(item)) = self.editor_selected().cloned() else {
+            return;
+        };
+        let Some(next) = step_image_inset(item.inset, side, delta) else {
+            return;
+        };
+        self.editor_push_undo();
+        if let Some(Element::Image(item)) = self.editor_selected_mut() {
+            item.inset = next;
+        }
+        self.rebuild_editor_preview();
+        cx.notify();
+    }
+
     fn begin_editor_drag(
         &mut self,
         id: String,
@@ -9012,6 +9113,75 @@ impl MomsoryApp {
                     |this, cx| this.editor_cycle_image_color(-1, cx),
                     |this, cx| this.editor_cycle_image_color(1, cx),
                 ));
+                rows.push(
+                    self.editor_cycle_row(
+                        "재생 중 색",
+                        item.color_playing
+                            .clone()
+                            .unwrap_or_else(|| "(기본 색)".to_string()),
+                        "ed-image-color-playing",
+                        cx,
+                        |this, cx| this.editor_cycle_image_state_color(-1, true, cx),
+                        |this, cx| this.editor_cycle_image_state_color(1, true, cx),
+                    ),
+                );
+                rows.push(
+                    self.editor_cycle_row(
+                        "일시정지 색",
+                        item.color_paused
+                            .clone()
+                            .unwrap_or_else(|| "(기본 색)".to_string()),
+                        "ed-image-color-paused",
+                        cx,
+                        |this, cx| this.editor_cycle_image_state_color(-1, false, cx),
+                        |this, cx| this.editor_cycle_image_state_color(1, false, cx),
+                    ),
+                );
+                rows.push(
+                    self.editor_cycle_row(
+                        "표시 조건 (불리언 바인딩)",
+                        item.visible_when
+                            .clone()
+                            .unwrap_or_else(|| "(항상 표시)".to_string()),
+                        "ed-image-visible-when",
+                        cx,
+                        |this, cx| this.editor_cycle_image_visible_when(-1, cx),
+                        |this, cx| this.editor_cycle_image_visible_when(1, cx),
+                    ),
+                );
+                rows.push(self.editor_cycle_row(
+                    "불투명도",
+                    format!("{:.2}", item.opacity.unwrap_or(1.0)),
+                    "ed-image-opacity",
+                    cx,
+                    |this, cx| this.editor_cycle_image_number(true, -0.05, cx),
+                    |this, cx| this.editor_cycle_image_number(true, 0.05, cx),
+                ));
+                rows.push(self.editor_cycle_row(
+                    "라운드 (px)",
+                    format!("{:.0} px", item.radius.unwrap_or(0.0)),
+                    "ed-image-radius",
+                    cx,
+                    |this, cx| this.editor_cycle_image_number(false, -1.0, cx),
+                    |this, cx| this.editor_cycle_image_number(false, 1.0, cx),
+                ));
+                let inset = item.inset.unwrap_or([0.0; 4]);
+                let inset_sides: [(&'static str, usize); 4] = [
+                    ("9-slice L (px)", 0),
+                    ("9-slice T (px)", 1),
+                    ("9-slice R (px)", 2),
+                    ("9-slice B (px)", 3),
+                ];
+                for (label, side) in inset_sides {
+                    rows.push(self.editor_cycle_row(
+                        label,
+                        format!("{:.0} px", inset[side]),
+                        &format!("ed-image-inset-{side}"),
+                        cx,
+                        move |this, cx| this.editor_cycle_image_inset(side, -1.0, cx),
+                        move |this, cx| this.editor_cycle_image_inset(side, 1.0, cx),
+                    ));
+                }
             }
             Element::Slider(item) | Element::SeekBar(item) | Element::Knob(item) => {
                 rows.push(
@@ -20799,6 +20969,74 @@ fn set_element_anchor(element: &mut Element, anchor: Anchor) {
     }
 }
 
+/// Cycles an optional named choice (`None` = absent/default, shown as the
+/// "(없음)/(기본)" entry first, then `tokens` in order). Forward wraps from the
+/// last token back to `None`; backward wraps from the first token to `None`.
+fn cycle_optional_token(
+    tokens: &[String],
+    current: Option<&str>,
+    direction: i32,
+) -> Option<String> {
+    let len = tokens.len() + 1;
+    let index = current
+        .and_then(|current| tokens.iter().position(|token| token == current))
+        .map(|position| position + 1)
+        .unwrap_or(0);
+    let next = if direction >= 0 {
+        (index + 1) % len
+    } else {
+        (index + len - 1) % len
+    };
+    if next == 0 {
+        None
+    } else {
+        Some(tokens[next - 1].clone())
+    }
+}
+
+/// Rounds and clamps a numeric editor value to `decimals` decimal places.
+fn step_bounded_value(current: f32, delta: f32, min: f32, max: f32, decimals: u32) -> f32 {
+    let scale = 10_f32.powi(decimals as i32);
+    ((current + delta).clamp(min, max) * scale).round() / scale
+}
+
+/// Steps an optional bounded numeric field (opacity/radius): `None` uses
+/// `default`, returns `None` when the value would not visibly change.
+fn step_optional_bounded(
+    current: Option<f32>,
+    default: f32,
+    delta: f32,
+    min: f32,
+    max: f32,
+    decimals: u32,
+) -> Option<Option<f32>> {
+    let base = current.unwrap_or(default);
+    let next = step_bounded_value(base, delta, min, max, decimals);
+    let step = 1.0 / 10_f32.powi(decimals as i32);
+    if current == Some(next) || (current.is_none() && (next - default).abs() < step * 0.5) {
+        return None;
+    }
+    Some(Some(next))
+}
+
+/// Steps one side of an Image 9-slice inset by `delta` px (>= 0, rounded).
+/// All-zero insets clear the field to `None`; returns `None` when unchanged
+/// (web `setImageInset`).
+fn step_image_inset(
+    current: Option<[f32; 4]>,
+    side: usize,
+    delta: f32,
+) -> Option<Option<[f32; 4]>> {
+    let mut next = current.unwrap_or([0.0; 4]);
+    next[side] = (next[side] + delta).clamp(0.0, 4000.0).round();
+    let next = if next.iter().all(|value| *value == 0.0) {
+        None
+    } else {
+        Some(next)
+    };
+    if next == current { None } else { Some(next) }
+}
+
 /// Optional skin metadata (author / description): trimmed, empty clears to
 /// `None` (web `setAuthor` / `setDescription`).
 fn optional_meta_value(raw: &str) -> Option<String> {
@@ -22992,6 +23230,87 @@ mod tests {
             panic!("wide must stay a container");
         };
         assert_eq!(wide.children[0].rect(), [105.0, 52.0, 15.0, 8.0]);
+    }
+
+    #[test]
+    fn image_inspector_cycles_optional_tokens_bounded_numbers_and_insets() {
+        use super::{cycle_optional_token, step_image_inset, step_optional_bounded};
+        let tokens = vec!["accent".to_string(), "text".to_string()];
+        // Optional choice: None -> tokens in order -> wraps back to None.
+        assert_eq!(
+            cycle_optional_token(&tokens, None, 1),
+            Some("accent".to_string())
+        );
+        assert_eq!(
+            cycle_optional_token(&tokens, Some("accent"), 1),
+            Some("text".to_string())
+        );
+        assert_eq!(cycle_optional_token(&tokens, Some("text"), 1), None);
+        assert_eq!(
+            cycle_optional_token(&tokens, None, -1),
+            Some("text".to_string())
+        );
+        assert_eq!(cycle_optional_token(&tokens, Some("accent"), -1), None);
+        assert_eq!(
+            cycle_optional_token(&tokens, Some("text"), -1),
+            Some("accent".to_string())
+        );
+        // Unknown/stale values restart from the first token; empty lists only have None.
+        assert_eq!(
+            cycle_optional_token(&tokens, Some("missing"), 1),
+            Some("accent".to_string())
+        );
+        assert_eq!(cycle_optional_token(&[], None, 1), None);
+        // Opacity (0–1, 0.05 steps, default 1).
+        assert_eq!(
+            step_optional_bounded(None, 1.0, -0.05, 0.0, 1.0, 2),
+            Some(Some(0.95))
+        );
+        assert_eq!(step_optional_bounded(None, 1.0, 0.05, 0.0, 1.0, 2), None);
+        assert_eq!(
+            step_optional_bounded(Some(0.05), 1.0, -0.05, 0.0, 1.0, 2),
+            Some(Some(0.0))
+        );
+        assert_eq!(
+            step_optional_bounded(Some(0.0), 1.0, -0.05, 0.0, 1.0, 2),
+            None
+        );
+        assert_eq!(
+            step_optional_bounded(Some(0.98), 1.0, 0.05, 0.0, 1.0, 2),
+            Some(Some(1.0))
+        );
+        // Radius (0–500, 1 px steps, default 0).
+        assert_eq!(
+            step_optional_bounded(None, 0.0, 1.0, 0.0, 500.0, 0),
+            Some(Some(1.0))
+        );
+        assert_eq!(step_optional_bounded(None, 0.0, -1.0, 0.0, 500.0, 0), None);
+        assert_eq!(
+            step_optional_bounded(Some(500.0), 0.0, 1.0, 0.0, 500.0, 0),
+            None
+        );
+        assert_eq!(
+            step_optional_bounded(Some(10.0), 0.0, -1.0, 0.0, 500.0, 0),
+            Some(Some(9.0))
+        );
+        // 9-slice inset side steps; all-zero clears to None; no-op returns None.
+        assert_eq!(
+            step_image_inset(None, 0, 1.0),
+            Some(Some([1.0, 0.0, 0.0, 0.0]))
+        );
+        assert_eq!(
+            step_image_inset(Some([1.0, 0.0, 0.0, 0.0]), 0, -1.0),
+            Some(None)
+        );
+        assert_eq!(step_image_inset(None, 0, -1.0), None);
+        assert_eq!(
+            step_image_inset(Some([4.0, 4.0, 4.0, 4.0]), 2, 2.0),
+            Some(Some([4.0, 4.0, 6.0, 4.0]))
+        );
+        assert_eq!(
+            step_image_inset(Some([1.0, 2.0, 3.0, 4.0]), 1, -5.0),
+            Some(Some([1.0, 0.0, 3.0, 4.0]))
+        );
     }
 
     #[test]

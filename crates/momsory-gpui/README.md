@@ -1177,8 +1177,29 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
       nudges; for `Text` free-form `표시 텍스트` (`text`) and `대체 텍스트`
       (`fallback`) inputs plus text binding, font token, per-element font size
       (±1 px, clears back to token), color token, text-align cycle and
-      uppercase toggle; button action/resource cycles; image resource cycle and
-      flat color token cycle
+      uppercase toggle; button action/resource cycles; image resource cycle,
+      flat color token cycle and the Image extras bullet below
+    - **Image 속성** (Tauri Image inspector extras): `재생 중 색` /
+      `일시정지 색` cycle rows over `(기본 색)` + theme color tokens
+      (`cycle_optional_token`: `None` → first token → … → last token → `None`,
+      backward wraps to the last token); `표시 조건 (불리언 바인딩)` cycles
+      `(항상 표시)` + `skin_core::bindings::BOOLEAN_BINDINGS` into
+      `visibleWhen`; `불투명도` steps ±0.05 in 0–1 (default 1) and
+      `라운드 (px)` steps ±1 px in 0–500 (default 0) via
+      `step_optional_bounded`; `9-slice L/T/R/B (px)` rows step each inset
+      side ±1 px (0–4000, rounded) into `inset` and clear it back to `None`
+      when all four are zero (`step_image_inset`). Each change is one undo
+      step, rebuilds the preview and is a no-op at bounds/unset defaults. GUI
+      verified on Modern's `background` (`card-bg`): set `재생 중 색` and
+      `일시정지 색` to `accent`, `표시 조건` to `player.playing` (the canvas
+      background disappeared while stopped, confirming live preview),
+      `불투명도` to `0.95`, `라운드` to `1 px`, and stepped the inset rows
+      (`L=1 px`, `R=1 px`, `B=1 px`, `T=0 px`); `복사본으로 저장` wrote
+      `skins/modern-copy/skin.json` with `colorPlaying: "accent"`,
+      `colorPaused: "accent"`, `visibleWhen: "player.playing"`,
+      `opacity: 0.95`, `radius: 1`, `inset: [1,0,1,1]`. Unit test covers
+      optional token cycling/wrapping/unknown/empty lists, bounded numeric
+      no-op/wrap rules and inset step/clear/no-op cases
     - **앵커 · 컨테이너 옵션 · 크기 조절 재배치** (Tauri `toggleAnchor` /
       `setContainerClip` / `setOptionalNumber(radius)` / resize `resizeChildren`):
       every selected element gets an `앵커 — 부모 크기가 바뀔 때 자식
