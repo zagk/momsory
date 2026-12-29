@@ -878,7 +878,7 @@ pub fn install_theme_bytes_with_fonts(
     // A hand-made bundle theme folder `<id>/theme.json` owns its id. Refuse
     // instead of writing `<id>.json` (which shadows the folder) or deleting
     // the folder as a "stale font bundle" when the remote theme has no fonts.
-    if bundle_dir.join("theme.json").is_file() {
+    if crate::palette::is_bundle_theme_dir(themes_dir, id) {
         return Err(format!(
             "같은 id의 번들 테마 폴더가 이미 있습니다: {id} ({}) — 설치하려면 먼저 폴더를 옮기거나 삭제하세요",
             bundle_dir.display()

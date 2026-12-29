@@ -12900,6 +12900,17 @@ impl MomsoryApp {
                         ));
                         continue;
                     }
+                    // A bundle theme folder `<themes>/<id>/theme.json` owns its id:
+                    // writing `<id>.json` would shadow (and hide) the folder when
+                    // themes load, so ask for another save id instead.
+                    if kind == "theme-save"
+                        && crate::palette::is_bundle_theme_dir(&self.themes_dir, id)
+                    {
+                        errors.push(format!(
+                            "번들 테마 폴더가 있는 id에는 저장할 수 없습니다: {id} (다른 이름을 사용하세요)"
+                        ));
+                        continue;
+                    }
                     let Some(theme) = message.get("theme").filter(|value| value.is_object()) else {
                         errors.push("테마 메시지에 theme 객체가 없습니다".to_string());
                         continue;
@@ -13201,31 +13212,52 @@ impl MomsoryApp {
                     .into_any_element()
             })
             .collect();
-        let body: AnyElement = if let Some(error) = page.error.as_ref() {
-            div()
+        // A host-side rejection (e.g. a refused `theme-save`) usually arrives
+        // in the same batch as the plugin's next `ui` tree. Keep that tree
+        // rendered under the error banner so the user can fix the input and
+        // retry without leaving the page; the banner alone is shown only when
+        // there is no tree yet.
+        let nodes: Option<Vec<AnyElement>> = page.tree.as_ref().map(|tree| match &tree.root {
+            PageNode::Column { children } => children
+                .iter()
+                .map(|node| self.plugin_page_node(node, cx))
+                .collect(),
+            other => vec![self.plugin_page_node(other, cx)],
+        });
+        let body: AnyElement = match (page.error.as_ref(), nodes) {
+            (Some(error), Some(nodes)) => v_flex()
+                .gap(px(p.space(9.)))
+                .w_full()
+                .child(
+                    div()
+                        .w_full()
+                        .px(px(p.space(9.)))
+                        .py(px(p.space(7.)))
+                        .rounded(px(p.corner_radius(8.)))
+                        .bg(c(p.panel_alt))
+                        .border_1()
+                        .border_color(c(p.accent_alt))
+                        .text_size(px(p.widget_font_size(Widget::Pages, 11.5)))
+                        .text_color(c(p.accent_alt))
+                        .child(error.clone()),
+                )
+                .children(nodes)
+                .into_any_element(),
+            (Some(error), None) => div()
                 .text_size(px(p.widget_font_size(Widget::Pages, 11.5)))
                 .text_color(c(p.accent_alt))
                 .child(error.clone())
-                .into_any_element()
-        } else if let Some(tree) = page.tree.as_ref() {
-            let nodes: Vec<AnyElement> = match &tree.root {
-                PageNode::Column { children } => children
-                    .iter()
-                    .map(|node| self.plugin_page_node(node, cx))
-                    .collect(),
-                other => vec![self.plugin_page_node(other, cx)],
-            };
-            v_flex()
+                .into_any_element(),
+            (None, Some(nodes)) => v_flex()
                 .gap(px(p.space(9.)))
                 .w_full()
                 .children(nodes)
-                .into_any_element()
-        } else {
-            div()
+                .into_any_element(),
+            (None, None) => div()
                 .text_size(px(p.widget_font_size(Widget::Pages, 11.5)))
                 .text_color(c(p.muted))
                 .child("플러그인의 화면을 기다리는 중…")
-                .into_any_element()
+                .into_any_element(),
         };
         v_flex()
             .flex_1()

@@ -1367,7 +1367,20 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     persists `activeTheme` (notice `플러그인 테마 저장: name (id) → path`);
     the saved id's remote-gallery install record is forgotten via
     `remote_themes::forget_installed`, so the gallery no longer treats the
-    plugin-saved file as the installed remote package.
+    plugin-saved file as the installed remote package. `theme-save` refuses
+    built-in ids and ids owned by a local bundle folder
+    (`palette::is_bundle_theme_dir`: `<themes>/<id>/theme.json`) with
+    `번들 테마 폴더가 있는 id에는 저장할 수 없습니다: <id> (다른 이름을
+    사용하세요)` instead of writing an `<id>.json` that would shadow the folder.
+    A host-side rejection (theme-save/theme-preview/storage errors) keeps the
+    plugin's tree rendered under the error banner (banner above the nodes,
+    full-width bordered row) so the user can correct the input and retry; the
+    banner alone fills the body only when no tree has been posted yet. GUI
+    verified: saving Theme Studio with `saveId` `hand-bundle` against a
+    `themes/hand-bundle/theme.json` fixture showed the error banner + bottom
+    notice, wrote no `hand-bundle.json` and left the bundle folder intact, then
+    changing `saveId` to `gui-ok` and saving wrote `themes/gui-ok.json` and
+    persisted `activeTheme: gui-ok`.
     With `storage`, `storage-set` must carry a JSON object (validated by
     `validate_plugin_storage`: at most 64 KiB pretty-serialized and nesting
     depth 16) and is written to `<config>/plugin-storage/<plugin-id>.json`;

@@ -1965,6 +1965,15 @@ fn convert_import_source(source: &str) -> Result<String, String> {
     Err("지원하지 않는 테마 JSON입니다 — Momsory 테마, VS Code 색 테마(colors), Windows Terminal 색상 구성표 중 하나를 붙여넣으세요".to_string())
 }
 
+/// True when `id` is a bundle theme folder (`<user_dir>/<id>/theme.json`).
+/// Such a folder owns its id: `<id>.json` wins over the folder when themes
+/// load, so writers that would create a plain `<id>.json` (theme imports, remote
+/// installs, plugin `theme-save`) must treat the id as taken instead of
+/// shadowing or deleting the bundle.
+pub fn is_bundle_theme_dir(user_dir: &Path, id: &str) -> bool {
+    user_dir.join(id).join("theme.json").is_file()
+}
+
 /// Validates theme JSON pasted by the user, writes it to `<user_dir>/<id>.json`
 /// with a fresh id derived from the theme name, and returns the parsed palette.
 pub fn import_theme_json(source: &str, user_dir: &Path) -> Result<Palette, String> {
@@ -1987,7 +1996,7 @@ pub fn import_theme_json(source: &str, user_dir: &Path) -> Result<Palette, Strin
     let exists = |id: &str| -> bool {
         is_builtin_theme(id)
             || user_dir.join(format!("{id}.json")).exists()
-            || user_dir.join(id).join("theme.json").is_file()
+            || is_bundle_theme_dir(user_dir, id)
     };
     let mut candidate = base.clone();
     let mut suffix = 2usize;
@@ -2174,10 +2183,16 @@ mod tests {
         )
         .unwrap();
         let sunrise_json = r##"{ "momsory": "theme", "version": 1, "name": "Sunrise", "colors": { "bg": "#202020", "panel": "#2a2a2a", "text": "#f5f5f5", "accent": "#00aaff" } }"##;
+        assert!(is_bundle_theme_dir(&dir, "sunrise"));
+        assert!(!is_bundle_theme_dir(&dir, "sunrise-2"));
         let imported = import_theme_json(sunrise_json, &dir).expect("import next to bundle");
         assert_eq!(imported.id, "sunrise-2");
         assert!(!dir.join("sunrise.json").exists());
         assert!(dir.join("sunrise-2.json").is_file());
+        assert!(
+            !is_bundle_theme_dir(&dir, "sunrise-2"),
+            "a plain <id>.json is not a bundle folder"
+        );
         // Both the bundle folder theme and the imported copy load distinctly.
         let library = load_themes(Some(&dir));
         assert!(library.warnings.is_empty(), "{:?}", library.warnings);
