@@ -2617,6 +2617,27 @@ mod tests {
     }
 
     #[test]
+    fn worker_accepts_a_bom_prefixed_script() {
+        // A user visualizer saved with a UTF-8 BOM (Notepad/PowerShell) still
+        // evaluates; U+FEFF is ECMAScript whitespace.
+        let script = "\u{feff}function onFrame(data) { return [[\"circle\", 1, 1, 1, \"#fff\"]]; }";
+        let mut worker = VisualizerWorker::start(script.to_string()).expect("BOM worker starts");
+        let frame = VisualizerFrame {
+            bars: [0.0; 32],
+            width: DESIGN_WIDTH,
+            height: DESIGN_HEIGHT,
+            dpr: 1.0,
+            playing: true,
+            time: 0.0,
+        };
+        assert!(worker.send_frame(frame));
+        let commands = wait_worker(&mut worker, std::time::Duration::from_secs(2))
+            .expect("BOM frame result")
+            .expect("BOM frame renders");
+        assert!(matches!(commands[0], VisualizerCommand::Circle { .. }));
+    }
+
+    #[test]
     fn worker_thread_evaluates_plugin_frames_and_reports_errors() {
         let frame = VisualizerFrame {
             bars: [0.5; 32],

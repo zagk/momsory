@@ -1437,6 +1437,18 @@ mod tests {
     }
 
     #[test]
+    fn page_worker_accepts_a_bom_prefixed_script() {
+        // A user plugin's JS entry saved with a UTF-8 BOM (Notepad/PowerShell)
+        // must still evaluate; U+FEFF is ECMAScript whitespace.
+        let source = "\u{feff}onmessage = function (event) { postMessage({ type: \"notice\", text: \"bom-ok\" }); };";
+        let mut worker = PageWorker::spawn(source).expect("spawn BOM worker");
+        let messages = worker
+            .request(&json!({ "type": "init" }))
+            .expect("BOM script request");
+        assert_eq!(messages[0]["text"], "bom-ok");
+    }
+
+    #[test]
     fn page_tree_control_lookup_finds_nested_controls_only() {
         let tree = parse_page_tree(&json!({
             "type": "page",

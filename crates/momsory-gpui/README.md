@@ -820,7 +820,9 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
       a hand-edited settings file no longer resets every setting to defaults),
       `skin.json` (`skin_core::parse_skin`) and `plugin.json`
       (`PluginManifest::parse`, so hand-edited user plugin manifests are still
-      discovered); unit tests
+      discovered); BOM-prefixed plugin JS entries also work because Boa treats
+      U+FEFF as whitespace (covered by `page_worker_accepts_a_bom_prefixed_script`
+      and `worker_accepts_a_bom_prefixed_script`); unit tests
       `bom_prefixed_theme_files_and_imports_are_accepted`,
       `bom_prefixed_settings_json_loads_instead_of_defaults` (app-core),
       `unknown_fields_and_bad_json_are_parse_errors` (skin-core, BOM modern
