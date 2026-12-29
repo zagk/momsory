@@ -34,7 +34,7 @@ use gpui_kit::*;
 use crate::file_dialog;
 use crate::font_bundles::{self, FontBundleRegistry};
 use crate::palette::{
-    MISSING_FONT_PROBE, MIX_SLOT_KEYS, MixOverrides, MixPartMode, MixParts, Palette,
+    Backdrop, MISSING_FONT_PROBE, MIX_SLOT_KEYS, MixOverrides, MixPartMode, MixParts, Palette,
     apply_to_gpui_kit, color as c, import_theme_json, is_builtin_theme, load_themes,
     mix_palettes_custom, mix_slot_get, relative_luminance, resolve_palette_fonts, theme_to_json,
 };
@@ -13640,7 +13640,7 @@ impl Render for MomsoryApp {
         v_flex()
             .size_full()
             .relative()
-            .bg(c(p.bg))
+            .bg(theme_backdrop(&p))
             .text_color(c(p.text))
             .font(palette_ui_font(&p))
             // Window-level shortcuts (Space play/pause, Ctrl+Q quit) and
@@ -21070,12 +21070,25 @@ fn remote_theme_preview(preview: &RemoteThemePreview, p: &Palette) -> AnyElement
         .into_any_element()
 }
 
+/// Window/root backdrop for the theme: solid `bg`, or a 135° gradient from
+/// `bg` to the theme's accent-tinted `backdrop_end` (`style.backdrop`).
+fn theme_backdrop(p: &Palette) -> gpui_kit::Background {
+    match p.backdrop {
+        Backdrop::Solid => c(p.bg).into(),
+        Backdrop::Gradient => linear_gradient(
+            135.,
+            linear_color_stop(c(p.bg), 0.),
+            linear_color_stop(c(p.backdrop_end), 1.),
+        ),
+    }
+}
+
 fn theme_preview(p: &Palette) -> impl IntoElement + 'static {
     div()
         .relative()
         .w_full()
         .h(px(132.))
-        .bg(c(p.bg))
+        .bg(theme_backdrop(p))
         .overflow_hidden()
         .child(
             v_flex()

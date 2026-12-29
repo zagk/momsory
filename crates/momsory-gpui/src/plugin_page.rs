@@ -1068,7 +1068,12 @@ onmessage = function (event) {
             "name": "Midnight Studio",
             "author": "momsory",
             "mode": "dark",
-            "style": { "corners": "square", "stripes": true, "textScale": 1.05 },
+            "style": {
+                "corners": "square",
+                "stripes": true,
+                "textScale": 1.05,
+                "backdrop": "gradient"
+            },
             "colors": {
                 "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44"
             }
@@ -1107,6 +1112,14 @@ onmessage = function (event) {
         };
         assert!((*value - 1.05).abs() < 1.0e-9, "initial textScale {value}");
         assert_eq!((*min, *max), (0.85, 1.2));
+        let backdrop = children
+            .iter()
+            .find(|node| matches!(node, PageNode::Choice { id, .. } if id == "backdrop"))
+            .expect("backdrop choice");
+        let PageNode::Choice { value, .. } = backdrop else {
+            unreachable!()
+        };
+        assert_eq!(value, "gradient");
 
         // Changing the corner choice previews the style and persists the draft.
         let messages = worker
@@ -1120,6 +1133,7 @@ onmessage = function (event) {
             .expect("preview message");
         assert_eq!(preview["theme"]["style"]["corners"], "round");
         assert_eq!(preview["theme"]["style"]["stripes"], true);
+        assert_eq!(preview["theme"]["style"]["backdrop"], "gradient");
         assert_eq!(
             preview["theme"]["colors"].as_object().map(|c| c.len()),
             Some(14)
@@ -1160,6 +1174,23 @@ onmessage = function (event) {
             .expect("textScale storage");
         assert_eq!(storage["data"]["draft"]["textScale"], 1.15);
 
+        // Switching the backdrop choice previews and stores it too.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "backdrop", "action": "change", "value": "solid"
+            }))
+            .expect("backdrop change");
+        let preview = messages
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("backdrop preview");
+        assert_eq!(preview["theme"]["style"]["backdrop"], "solid");
+        let storage = messages
+            .iter()
+            .find(|message| message["type"] == "storage-set")
+            .expect("backdrop storage");
+        assert_eq!(storage["data"]["draft"]["backdrop"], "solid");
+
         // Saving with the built-in theme's own name must not collide with the
         // embedded `midnight-studio` id.
         let messages = worker
@@ -1173,6 +1204,7 @@ onmessage = function (event) {
         assert_eq!(save["theme"]["style"]["corners"], "round");
         assert_eq!(save["theme"]["style"]["stripes"], false);
         assert_eq!(save["theme"]["style"]["textScale"], 1.15);
+        assert_eq!(save["theme"]["style"]["backdrop"], "solid");
         let storage = messages
             .iter()
             .find(|message| message["type"] == "storage-set")
@@ -1196,6 +1228,7 @@ onmessage = function (event) {
         assert_eq!(preview["theme"]["style"]["corners"], "round");
         assert_eq!(preview["theme"]["style"]["stripes"], false);
         assert_eq!(preview["theme"]["style"]["textScale"], 1.15);
+        assert_eq!(preview["theme"]["style"]["backdrop"], "solid");
         assert!(messages.iter().any(|message| message["type"] == "notice"));
         let storage = messages
             .iter()
@@ -1203,6 +1236,7 @@ onmessage = function (event) {
             .expect("reload storage");
         assert_eq!(storage["data"]["draft"]["corners"], "round");
         assert_eq!(storage["data"]["draft"]["textScale"], 1.15);
+        assert_eq!(storage["data"]["draft"]["backdrop"], "solid");
     }
 
     #[test]

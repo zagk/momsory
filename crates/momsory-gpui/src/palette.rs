@@ -54,6 +54,20 @@ pub struct Palette {
     pub stripes: bool,
     /// Typography multiplier from `style.textScale` (0.85–1.2, default 1.0).
     pub text_scale: f32,
+    /// Window backdrop style from `style.backdrop` (`solid` or `gradient`).
+    pub backdrop: Backdrop,
+    /// Bottom-right gradient end color when `backdrop` is `Gradient` (equals
+    /// `bg` for solid).
+    pub backdrop_end: u32,
+}
+
+/// Window backdrop style from the theme's `style.backdrop`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Backdrop {
+    /// Plain `bg` (default).
+    Solid,
+    /// 135° gradient from `bg` to `backdrop_end` (20% accent tint of `bg`).
+    Gradient,
 }
 
 /// Bounds and default for the theme `style.textScale` typography multiplier.
@@ -118,8 +132,9 @@ struct ThemeFile {
 }
 
 /// Optional theme-level style choices: `corners` (`default`/`square`/`soft`/
-/// `round`), `stripes` (alternating list-row backgrounds) and `textScale`
-/// (typography multiplier 0.85–1.2, default 1.0).
+/// `round`), `stripes` (alternating list-row backgrounds), `textScale`
+/// (typography multiplier 0.85–1.2, default 1.0) and `backdrop`
+/// (`solid`/`gradient`).
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ThemeStyleFile {
@@ -129,6 +144,8 @@ struct ThemeStyleFile {
     stripes: Option<bool>,
     #[serde(default, rename = "textScale")]
     text_scale: Option<f64>,
+    #[serde(default)]
+    backdrop: Option<String>,
 }
 
 /// Optional font tokens: `{ "ui": "Inter", "mono": "JetBrains Mono" }`, or a
@@ -340,6 +357,15 @@ fn parse_theme(source: &str, id_hint: &str) -> Result<Palette, String> {
         }
     };
     let stripes = file.style.stripes.unwrap_or(false);
+    let backdrop = match file.style.backdrop.as_deref().unwrap_or("solid") {
+        "solid" => Backdrop::Solid,
+        "gradient" => Backdrop::Gradient,
+        other => {
+            return Err(format!(
+                "`style.backdrop` must be solid or gradient (got '{other}')"
+            ));
+        }
+    };
     let text_scale = match file.style.text_scale {
         None => DEFAULT_TEXT_SCALE,
         Some(value) => {
@@ -388,6 +414,11 @@ fn parse_theme(source: &str, id_hint: &str) -> Result<Palette, String> {
     let on_control = optional(&colors.on_control, "onControl")?.unwrap_or(text);
     let cover_bg = optional(&colors.cover_bg, "coverBg")?.unwrap_or_else(|| mix(panel, bg, 0.5));
     let glow = optional(&colors.glow, "glow")?.unwrap_or(accent);
+    // The gradient backdrop fades from `bg` into a 20% accent tint of `bg`.
+    let backdrop_end = match backdrop {
+        Backdrop::Solid => bg,
+        Backdrop::Gradient => mix(bg, accent, 0.20),
+    };
 
     let tags: Vec<&'static str> = file.tags.iter().map(|tag| leak(tag.clone())).collect();
     let font_ui_stack = parse_font_stack(&file.fonts.ui, "fonts.ui")?;
@@ -429,6 +460,8 @@ fn parse_theme(source: &str, id_hint: &str) -> Result<Palette, String> {
         corner_scale,
         stripes,
         text_scale,
+        backdrop,
+        backdrop_end,
     })
 }
 
@@ -1134,6 +1167,8 @@ pub fn mix_palettes_custom(
         corner_scale: base.corner_scale,
         stripes: base.stripes,
         text_scale: base.text_scale,
+        backdrop: base.backdrop,
+        backdrop_end: base.backdrop_end,
     };
     if parts.is_all_blend() {
         ensure_legible(&mut palette);
@@ -1176,6 +1211,7 @@ pub fn theme_to_json(palette: &Palette) -> String {
     if palette.stripes
         || (palette.corner_scale - 1.0).abs() > 0.01
         || (palette.text_scale - 1.0).abs() > 0.005
+        || palette.backdrop == Backdrop::Gradient
     {
         let mut style = serde_json::Map::new();
         let corners = if palette.corner_scale <= 0.01 {
@@ -1197,6 +1233,12 @@ pub fn theme_to_json(palette: &Palette) -> String {
         if (palette.text_scale - 1.0).abs() > 0.005 {
             let scale = ((palette.text_scale as f64) * 100.0).round() / 100.0;
             style.insert("textScale".to_string(), serde_json::json!(scale));
+        }
+        if palette.backdrop == Backdrop::Gradient {
+            style.insert(
+                "backdrop".to_string(),
+                serde_json::Value::String("gradient".to_string()),
+            );
         }
         json["style"] = serde_json::Value::Object(style);
     }
@@ -2596,5 +2638,56 @@ mod tests {
         assert!((scaled_base.text_scale - 1.15).abs() < 1e-6);
         let plain_base = mix_palettes(&plain, &theme, 0.5);
         assert_eq!(plain_base.text_scale, 1.0);
+    }
+
+    #[test]
+    fn theme_style_backdrop_gradient_parses_exports_and_mixes() {
+        let source = r##"{
+            "momsory": "theme", "version": 1, "name": "Backdrop Test", "mode": "dark",
+            "colors": { "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" },
+            "style": { "backdrop": "gradient" }
+        }"##;
+        let theme = parse_theme(source, "backdrop-test").expect("gradient backdrop");
+        assert_eq!(theme.backdrop, Backdrop::Gradient);
+        assert_eq!(theme.backdrop_end, mix(0x101820, 0xffaa44, 0.20));
+        assert_ne!(theme.backdrop_end, theme.bg);
+        let exported = theme_to_json(&theme);
+        let json: serde_json::Value = serde_json::from_str(&exported).expect("json");
+        assert_eq!(json["style"]["backdrop"], "gradient");
+        assert_eq!(json["style"]["corners"], "default");
+        assert!(json["style"].get("stripes").is_none());
+        assert!(json["style"].get("textScale").is_none());
+        let reimported = parse_theme(&exported, "backdrop-test").expect("reimport backdrop");
+        assert_eq!(reimported.backdrop, Backdrop::Gradient);
+        assert_eq!(reimported.backdrop_end, theme.backdrop_end);
+
+        // Explicit solid (and missing backdrop) are the default: a flat `bg`
+        // backdrop and no `style` key in the canonical export.
+        let solid_source = source.replace("gradient", "solid");
+        let solid = parse_theme(&solid_source, "solid-backdrop").expect("solid backdrop");
+        assert_eq!(solid.backdrop, Backdrop::Solid);
+        assert_eq!(solid.backdrop_end, solid.bg);
+        let solid_json: serde_json::Value =
+            serde_json::from_str(&theme_to_json(&solid)).expect("solid json");
+        assert!(solid_json.get("style").is_none());
+
+        // Unknown names and non-string values are rejected.
+        for bad in ["blob", "true", "\"radial\""] {
+            let bad_source = source.replace("\"gradient\"", bad);
+            assert!(parse_theme(&bad_source, "bad-backdrop").is_err(), "{bad}");
+        }
+
+        // Mixing keeps the Base theme's backdrop and its end color.
+        let plain_source = r##"{
+            "momsory": "theme", "version": 1, "name": "Plain", "mode": "dark",
+            "colors": { "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" }
+        }"##;
+        let plain = parse_theme(plain_source, "plain-backdrop").expect("plain");
+        let mixed_base_theme = mix_palettes(&theme, &plain, 0.5);
+        assert_eq!(mixed_base_theme.backdrop, Backdrop::Gradient);
+        assert_eq!(mixed_base_theme.backdrop_end, theme.backdrop_end);
+        let mixed_base_plain = mix_palettes(&plain, &theme, 0.5);
+        assert_eq!(mixed_base_plain.backdrop, Backdrop::Solid);
+        assert_eq!(mixed_base_plain.backdrop_end, plain.bg);
     }
 }

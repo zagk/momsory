@@ -1315,12 +1315,13 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `storage`. Its page edits the whole app theme with the declarative
     controls: `테마 정보` (name, author, about, mode dark/light/system, corner
     style `기본`/`각짐 (square)`/`부드러움 (soft)`/`둥글게 (round)`, list
-    stripes toggle, typography scale slider `글자 배율 (textScale)` over
-    0.85–1.2 × in 0.05 steps, UI and monospace font names; invalid font names
-    or missing name/author block preview/save with an inline `⚠` message and
-    notice), `색상` with all 14 theme colors (each an `input color:true`
-    swatch/hex row), `Try on`, `테마 저장`, `현재 테마 불러오기`, plus a
-    summary line (`미리보기 N회 · 색상 14개 · 모서리 <corners> [· 줄무늬]
+    stripes toggle, backdrop style `단색 (solid)`/`그라데이션 (gradient)`,
+    typography scale slider `글자 배율 (textScale)` over 0.85–1.2 × in 0.05
+    steps, UI and monospace font names; invalid font names or missing
+    name/author block preview/save with an inline `⚠` message and notice),
+    `색상` with all 14 theme colors (each an `input color:true` swatch/hex
+    row), `Try on`, `테마 저장`, `현재 테마 불러오기`, plus a summary line
+    (`미리보기 N회 · 색상 14개 · 모서리 <corners> [· 줄무늬] [· 배경 gradient]
     [· 글자 <scale>×] [· 마지막 저장 id: …]`). It
     starts from `init.theme` (current palette exported as theme JSON, including
     `style` when non-default) unless a saved draft exists in `init.storage`;
@@ -1384,13 +1385,34 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     색상 14개 · 모서리 default · 글자 0.85× · 마지막 저장 id: scale-studio`),
     and `현재 테마 불러오기` restored draft `textScale:1.2`, re-previewed the
     1.2× theme and showed `현재 테마를 다시 불러왔습니다`.
+    Backdrop style was GUI-verified in a fourth fixture (2 folders / 4 tracks,
+    clean theme/storage dirs): `배경 스타일 (backdrop)` started at `단색
+    (solid)`; ▶ switched it to `그라데이션 (gradient)`, saved draft
+    `backdrop:"gradient"`, rendered the 135° navy→warm gradient in the Theme
+    Studio gutter/root background and summary `미리보기 1회 · 색상 14개 ·
+    모서리 default · 배경 gradient`; after renaming to `Aurora Studio`,
+    `테마 저장` wrote `themes/aurora-studio.json` with
+    `"style":{"corners":"default","backdrop":"gradient"}` and 14 colors,
+    persisted `lastSavedId: "aurora-studio"` and `gpui-state.json`
+    `activeTheme: "aurora-studio"`; Theme Gallery showed `저장된 테마: Aurora
+    Studio (aurora-studio)` over the gradient backdrop and Player showed the
+    warm tint in the panel gutters; after a restart Theme Studio reopened with
+    `Aurora Studio` / `그라데이션 (gradient)` from the saved draft; switching
+    to `단색 (solid)` removed the gradient from the gutter and saved draft
+    `backdrop:"solid"` (`미리보기 1회 · 색상 14개 · 모서리 default · 마지막
+    저장 id: aurora-studio`), and `현재 테마 불러오기` restored draft
+    `backdrop:"gradient"`, re-previewed the gradient and showed `현재 테마를
+    다시 불러왔습니다` (summary `미리보기 2회 · 색상 14개 · 모서리 default ·
+    배경 gradient · 마지막 저장 id: aurora-studio`).
     Unit tests verify the built-in manifest parses as a `tool` with the
     `studio` place and both capabilities, and
     `theme_studio_page_edits_style_and_avoids_builtin_theme_ids` drives the
     real `plugins/theme-studio/main.js` in a `PageWorker` (init from a styled
-    theme with `textScale:1.05` → slider 1.05, corner change → preview/storage,
-    stripes toggle, textScale change to 1.15, save id `midnight-studio-custom`,
-    reload restoring the last saved snapshot including `textScale:1.15`)
+    theme with `textScale:1.05` / `backdrop:"gradient"` → slider 1.05 and
+    gradient choice, corner change → preview/storage, stripes toggle,
+    textScale change to 1.15, backdrop change to `solid`, save id
+    `midnight-studio-custom`, reload restoring the last saved snapshot
+    including `textScale:1.15` and `backdrop:"solid"`)
   - **Skin Maker**: the sidebar `Skin Maker` row opens a full-window editor
     (library sidebar hidden) that starts from the active skin (built-in /
     Modern skins open as an editable copy, user skins open in place so saving
@@ -1831,7 +1853,7 @@ separate layers so they do not compete for the same appearance settings:
 
 | Layer | Owned by | Edits | Published through |
 | --- | --- | --- | --- |
-| **App theme** | Theme Gallery core + **Theme Studio** plugin (Glint-style `tool` plugin with the `looks` capability) | Whole-window chrome: palette slots (`bg`, `panel`, `panelAlt`, `border`, `text`, `muted`, `dim`, `accent`, `accentAlt`, `control`, `onControl`, `coverBg`, `glow`), UI/mono font tokens & stacks, and theme-level style options (`style.corners`, `style.stripes`, `style.textScale`; future density, window/background/motion style) in portable theme JSON | `momsory-themes` gallery / local `<themes>/*.json` |
+| **App theme** | Theme Gallery core + **Theme Studio** plugin (Glint-style `tool` plugin with the `looks` capability) | Whole-window chrome: palette slots (`bg`, `panel`, `panelAlt`, `border`, `text`, `muted`, `dim`, `accent`, `accentAlt`, `control`, `onControl`, `coverBg`, `glow`), UI/mono font tokens & stacks, and theme-level style options (`style.corners`, `style.stripes`, `style.textScale`, `style.backdrop`; future density, window/background/motion style) in portable theme JSON | `momsory-themes` gallery / local `<themes>/*.json` |
 | **Player skin** | **Skin Maker** (built-in full-window editor) | Player-stage composition only: declarative `skin.json` elements (cover, title, sliders, buttons, spectrum/VU slots, containers), rects/anchors, resources, custom container templates, and the skin's own player-local theme tokens | user `<config>/skins/<id>/skin.json` |
 
 Rules that keep the boundary stable:
@@ -1922,7 +1944,7 @@ array), and the theme parser accepts the round-tripped JSON.
 **Theme style** is an optional `style` object in the same theme file:
 
 ```json
-"style": { "corners": "square", "stripes": true, "textScale": 1.1 }
+"style": { "corners": "square", "stripes": true, "textScale": 1.1, "backdrop": "gradient" }
 ```
 
 - `style.corners` (default `"default"`): `default` = 1.0× base corner radii,
@@ -1946,16 +1968,30 @@ array), and the theme parser accepts the round-tripped JSON.
   with `corners`), and `mix_palettes` keeps the Base theme's scale. At the
   1.2× maximum some single-line captions truncate with their normal ellipsis
   and the scrollable library list shows fewer rows, by design.
-- Invalid corner names, non-boolean `stripes`, out-of-range `textScale` and
-  unknown fields inside `style` are rejected by the parser; `style` is omitted
+- `style.backdrop` (default `"solid"`): `"gradient"` paints the window root
+  with GPUI's 135° `linear_gradient` from `bg` to `backdrop_end`, where
+  `backdrop_end = mix(bg, accent, 0.20)` (20% accent tint of `bg`; stored in
+  `Palette::backdrop_end`). `theme_backdrop(&Palette)` is used by the root
+  container and by `theme_preview`, so the gradient shows in the main-area
+  background and panel gutters on every page (Theme Gallery, Player, plugin
+  pages, Theme Studio's own gutter) and in theme/mix preview cards; the
+  sidebar stays solid `panel`. Text colors are unchanged (the tint is only 20%
+  of `bg`), so contrast is not reduced. Unknown names and non-strings are
+  rejected (`style.backdrop must be solid or gradient (got '…')`); export
+  writes `"backdrop":"gradient"` only when gradient (alongside `corners`), and
+  `mix_palettes` keeps the Base theme's backdrop and end color.
+- Invalid corner names, non-boolean `stripes`, out-of-range `textScale`, unknown
+  `backdrop` names and unknown fields inside
+  `style` are rejected by the parser; `style` is omitted
   from the canonical export when all its options are default, and
   `mix_palettes_custom` keeps the Base theme's style choices (no blend part
   yet).
-- Theme Studio's `모서리` choice, `목록 줄무늬 (stripes)` toggle and `글자 배율
-  (textScale)` slider edit this object with live preview, and the Theme
+- Theme Studio's `모서리` choice, `목록 줄무늬 (stripes)` toggle, `배경 스타일
+  (backdrop)` choice and `글자 배율 (textScale)` slider edit this object with
+  live preview, and the Theme
   Gallery's preview cards, player previews and remote theme cards use the
-  parsed palette (their own card radius and text follow the selected/current
-  theme palette).
+  parsed palette (their own card radius, text and backdrop follow the
+  selected/current theme palette).
 
 Built-ins live in `crates/momsory-gpui/themes/*.json`; user themes go in
 `<config dir>/themes/<id>.json` (the file name is the theme id). The full
