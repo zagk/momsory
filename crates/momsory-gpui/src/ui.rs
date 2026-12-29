@@ -158,7 +158,7 @@ enum DropPane {
     Playlist,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MarketView {
     Player,
     Themes,
@@ -863,6 +863,13 @@ pub struct MomsoryApp {
     cover: Option<Arc<Image>>,
     notice: Option<String>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// Whether a view switch from `previous` to `next` disarms pending two-step
+/// delete confirmations. Any real view change does; re-clicking the active
+/// nav item keeps the armed `삭제 확인` on the current list.
+fn view_change_disarms_delete(previous: MarketView, next: MarketView) -> bool {
+    previous != next
 }
 
 impl MomsoryApp {
@@ -7555,7 +7562,7 @@ impl MomsoryApp {
                 self.editor = None;
                 self.reload_skin(cx);
                 self.sync_from_state(window, cx);
-                self.view = MarketView::Player;
+                self.set_view(MarketView::Player);
                 self.view_serial = self.view_serial.wrapping_add(1);
                 self.notice = Some(match activated {
                     Ok(()) => format!("스킨 저장 완료: {name} ({id}) — 활성 스킨으로 적용됨"),
@@ -8052,7 +8059,7 @@ impl MomsoryApp {
                             false,
                             cx,
                             |this, cx| {
-                                this.view = MarketView::Player;
+                                this.set_view(MarketView::Player);
                                 cx.notify();
                             },
                         )),
@@ -8750,7 +8757,7 @@ impl MomsoryApp {
                                 false,
                                 cx,
                                 |this, cx| {
-                                    this.view = MarketView::Player;
+                                    this.set_view(MarketView::Player);
                                     cx.notify();
                                 },
                             ))
@@ -10269,7 +10276,7 @@ impl MomsoryApp {
     fn open_editor_from_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.options_open = false;
         self.open_skin_editor(window, cx);
-        self.view = MarketView::Editor;
+        self.set_view(MarketView::Editor);
         self.view_serial = self.view_serial.wrapping_add(1);
         cx.notify();
     }
@@ -11265,7 +11272,7 @@ impl MomsoryApp {
                     cx,
                     |this, cx| {
                         this.options_open = false;
-                        this.view = MarketView::Plugins;
+                        this.set_view(MarketView::Plugins);
                         cx.notify();
                     },
                 ))
@@ -11276,7 +11283,7 @@ impl MomsoryApp {
                     cx,
                     |this, cx| {
                         this.options_open = false;
-                        this.view = MarketView::Themes;
+                        this.set_view(MarketView::Themes);
                         cx.notify();
                     },
                 ))
@@ -12444,7 +12451,7 @@ impl MomsoryApp {
                         .is_some_and(|page| page.plugin_id == id)
                 {
                     self.close_plugin_page(cx);
-                    self.view = MarketView::Plugins;
+                    self.set_view(MarketView::Plugins);
                     self.view_serial = self.view_serial.wrapping_add(1);
                 }
             }
@@ -12516,6 +12523,18 @@ impl MomsoryApp {
             }
         }
         items
+    }
+
+    /// Switches the active view. Leaving the current view disarms any pending
+    /// two-step delete confirmation (Theme Gallery `theme_confirm_delete`,
+    /// Plugin Market `plugin_confirm_delete`), so an armed `삭제 확인` button
+    /// never survives navigating away and back to the list.
+    fn set_view(&mut self, view: MarketView) {
+        if view_change_disarms_delete(self.view, view) {
+            self.theme_confirm_delete = None;
+            self.plugin_confirm_delete = None;
+        }
+        self.view = view;
     }
 
     /// Clears the active plugin page and any live theme it previewed,
@@ -12659,7 +12678,7 @@ impl MomsoryApp {
             last_tick_at: now,
         });
         self.plugin_page_queue.push_back(init_message);
-        self.view = MarketView::PluginPage;
+        self.set_view(MarketView::PluginPage);
         self.view_serial = self.view_serial.wrapping_add(1);
         self.pump_plugin_page(cx);
         cx.notify();
@@ -15746,7 +15765,7 @@ impl MomsoryApp {
                 if target == MarketView::Editor {
                     this.open_skin_editor(window, cx);
                 }
-                this.view = target;
+                this.set_view(target);
                 cx.notify();
             }))
             .child(Icon::new(icon).size(px(15.)).text_color(if active {
@@ -24694,7 +24713,8 @@ mod tests {
         replacement_asset_src, resource_key_slug, resource_usage_count, scale_skin_preview,
         selected_root_ids, set_element_color_slot, tray_tooltip_text, unique_element_id,
         unique_resource_key, unique_skin_copy_id, unique_skin_copy_name, valid_element_id,
-        valid_skin_asset_path, valid_skin_color, visualizer_host_state, watch_sources,
+        valid_skin_asset_path, valid_skin_color, view_change_disarms_delete, visualizer_host_state,
+        watch_sources,
     };
     use skin_core::{Element, Skin as SkinModel};
 
@@ -27363,5 +27383,39 @@ mod tests {
             appearance_track_color(light, "not-a-color"),
             crate::palette::color(light.text)
         );
+    }
+
+    #[test]
+    fn leaving_a_view_disarms_pending_two_step_delete_confirms() {
+        // Any real view change (sidebar nav, "돌아가기"/"닫기", options shortcuts,
+        // opening a plugin page) disarms the armed 삭제 확인 button.
+        for (from, to) in [
+            (MarketView::Themes, MarketView::Player),
+            (MarketView::Themes, MarketView::Plugins),
+            (MarketView::Themes, MarketView::PluginPage),
+            (MarketView::Plugins, MarketView::Player),
+            (MarketView::Plugins, MarketView::PluginPage),
+            (MarketView::PluginPage, MarketView::Plugins),
+            (MarketView::Player, MarketView::Themes),
+            (MarketView::Editor, MarketView::Player),
+        ] {
+            assert!(
+                view_change_disarms_delete(from, to),
+                "{from:?} -> {to:?} must disarm"
+            );
+        }
+        // Re-clicking the active nav item keeps the confirmation armed.
+        for view in [
+            MarketView::Player,
+            MarketView::Themes,
+            MarketView::Plugins,
+            MarketView::PluginPage,
+            MarketView::Editor,
+        ] {
+            assert!(
+                !view_change_disarms_delete(view, view),
+                "{view:?} -> itself must stay armed"
+            );
+        }
     }
 }

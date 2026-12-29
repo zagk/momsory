@@ -818,7 +818,11 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     - **삭제** on user cards (built-ins have no delete button) is two-step:
       first click asks `삭제 확인`, second click removes the JSON file; deleting
       the active/kept theme falls back to the first theme and re-persists
-      `activeTheme`.
+      `activeTheme`. Leaving the view (sidebar nav, `돌아가기`/`닫기`, options
+      shortcuts, opening a plugin page) disarms a pending confirmation via
+      `set_view`, so the armed `삭제 확인` never survives navigating away and
+      back; re-clicking the active nav item keeps it armed (unit test
+      `leaving_a_view_disarms_pending_two_step_delete_confirms`).
   - **Plugin Market**: real local plugin catalog from `AppCore` with working
     enable/disable toggles and **DSP parameter controls**: when a DSP plugin is
     enabled its manifest parameters appear as `− value +` rows with the unit
@@ -826,7 +830,8 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     reset button (`default`); disabled DSP cards show a hint instead of the
     controls. User (non-built-in) cards in the local catalog also have a
     two-step `삭제` / `삭제 확인` button that removes the plugin folder and its
-    state via `AppCore::remove_user_plugin` (verified with a manually
+    state via `AppCore::remove_user_plugin` (leaving the view disarms the
+    pending confirmation the same way as theme delete; verified with a manually
     installed `local-test` visualizer: armed label, second click deleted the
     folder). Visualizer toggles set the active visualizer and start the
     **native visualizer plugin host** (below). The former mock
