@@ -2344,6 +2344,24 @@ onmessage = function (event) {
         assert_eq!(parsed["colors"]["accent"], "#ffaa44");
         assert_eq!(parsed["style"]["widgetScales"]["sidebar"], 1.1);
         assert!(text.contains("\n  \"momsory\""), "pretty printed: {text}");
+        // Default style fields are omitted from the copied JSON.
+        let copied_style = parsed["style"].as_object().expect("copied style");
+        assert_eq!(copied_style.len(), 1);
+        assert!(copied_style.contains_key("widgetScales"));
+        for default_key in [
+            "corners",
+            "stripes",
+            "density",
+            "backdrop",
+            "motion",
+            "textScale",
+            "typeRoles",
+        ] {
+            assert!(
+                !copied_style.contains_key(default_key),
+                "{default_key} omitted"
+            );
+        }
         assert_eq!(
             notice_text(&messages),
             "현재 테마 JSON을 클립보드에 복사했습니다"
@@ -2379,6 +2397,68 @@ onmessage = function (event) {
                 .iter()
                 .any(|text| text.contains("변경 사항 없음"))
         );
+
+        // Non-default style fields are kept; only changed role multipliers
+        // are included inside typeRoles, and an all-default style is omitted.
+        for (id, value) in [
+            ("stripes", json!(true)),
+            ("corners", json!("round")),
+            ("density", json!("compact")),
+            ("backdrop", json!("gradient")),
+            ("motion", json!("reduced")),
+            ("textScale", json!(1.1)),
+            ("roleHeading", json!(1.2)),
+        ] {
+            worker
+                .request(&json!({
+                    "type": "event", "id": id, "action": "change", "value": value
+                }))
+                .unwrap_or_else(|error| panic!("{id}: {error}"));
+        }
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "copy-json", "action": "click" }))
+            .expect("copy styled");
+        let copy = messages
+            .iter()
+            .find(|message| message["type"] == "copy")
+            .expect("styled copy");
+        let styled: Value =
+            serde_json::from_str(copy["text"].as_str().expect("styled text")).expect("styled json");
+        assert_eq!(styled["style"]["corners"], "round");
+        assert_eq!(styled["style"]["stripes"], true);
+        assert_eq!(styled["style"]["density"], "compact");
+        assert_eq!(styled["style"]["backdrop"], "gradient");
+        assert_eq!(styled["style"]["motion"], "reduced");
+        assert_eq!(styled["style"]["textScale"], 1.1);
+        assert_eq!(styled["style"]["typeRoles"], json!({ "heading": 1.2 }));
+        assert!(styled["style"].get("widgetScales").is_none());
+        // The styled copy is accepted by a fresh worker's JSON paste path.
+        let mut fresh = PageWorker::spawn(source).expect("spawn fresh copy worker");
+        fresh
+            .request(&json!({
+                "type": "init", "theme": {
+                    "momsory": "theme", "version": 1, "name": "Fresh", "mode": "dark",
+                    "colors": { "bg": "#101010", "panel": "#161616", "text": "#eeeeee", "accent": "#ff8800" }
+                }, "storage": {}
+            }))
+            .expect("fresh init");
+        let pasted = fresh
+            .request(&json!({
+                "type": "event", "id": "paste-json", "action": "clipboard",
+                "value": copy["text"].as_str().expect("styled text")
+            }))
+            .expect("paste styled copy");
+        let preview = pasted
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("styled paste preview");
+        assert_eq!(preview["theme"]["name"], "Copy Test");
+        assert_eq!(preview["theme"]["style"]["corners"], "round");
+        assert_eq!(preview["theme"]["style"]["stripes"], true);
+        assert_eq!(preview["theme"]["style"]["textScale"], 1.1);
+        assert_eq!(preview["theme"]["style"]["typeRoles"]["heading"], 1.2);
+        // The original worker stays in the styled state for the invalid-copy
+        // check below.
 
         // An invalid color blocks copying (no copy message, notice explains
         // why) and leaves the state flagged as dirty.

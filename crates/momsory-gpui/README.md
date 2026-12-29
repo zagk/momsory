@@ -1480,11 +1480,16 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     or empty `text`, exact 64 KiB accepted, 64 KiB + 1 byte and multi-byte
     UTF-8 overflow rejected) and
     `theme_studio_copy_json_copies_current_draft_without_changing_history`
-    (pretty JSON of the edited draft with widget scales, notice, no
-    preview/save/storage side effects, dirty line kept, undo still reverts the
-    edit, invalid color blocks with `JSON 복사 불가: …`) cover the clipboard
-    action. GUI-verified without captures: clicking `JSON 복사` in Theme Studio
-    on the built-in `Midnight Studio` put 910 bytes of 2-space-indented JSON on
+    (pretty JSON of the edited draft keeping only non-default style keys:
+    widget scales kept while `corners`/`stripes`/`density`/`backdrop`/`motion`/
+    `textScale`/`typeRoles` defaults are omitted; non-default corners round,
+    stripes true, density compact, backdrop gradient, motion reduced,
+    textScale 1.1 and `typeRoles {"heading":1.2}` are kept; styled copy is
+    accepted by a fresh worker's paste path; notice, no preview/save/storage
+    side effects, dirty line kept, undo still reverts the edit, invalid color
+    blocks with `JSON 복사 불가: …`) cover the clipboard action. GUI-verified
+    without captures (before default-style stripping): clicking `JSON 복사` in
+    Theme Studio on the built-in `Midnight Studio` put 2-space-indented JSON on
     the Windows clipboard (`name: "Midnight Studio"`, `accent: "#ffa42b"`,
     `mode: "dark"`), read back with `Get-Clipboard -Raw`.
     For pasting, unit tests `plugin_clipboard_read_request_validates_control_id`
@@ -1665,8 +1670,13 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     otherwise it pushes one undo entry, persists the draft, previews live and
     notifies `대비 보정: N개 색상 조정 (keys…)`), `JSON 복사` (read-only:
     validates via `errorText()`, posts `{type:"copy", text:
-    JSON.stringify(themeFrom(), null, 2)}` and the notice `현재 테마 JSON을
-    클립보드에 복사했습니다`; an invalid state blocks it with `JSON 복사 불가:
+    JSON.stringify(themeForCopy(), null, 2)}` and the notice `현재 테마 JSON을
+    클립보드에 복사했습니다`; `themeForCopy()` strips default style fields —
+    `corners:"default"`, `stripes:false`, `density:"default"`,
+    `backdrop:"solid"`, `motion:"full"`, `textScale:1`, default role
+    multipliers — keeps only non-default `widgetScales`/changed role keys and
+    omits `style` entirely when nothing is non-default; an invalid state blocks
+    it with `JSON 복사 불가:
     …`; no preview/persist/save and no undo entry), `JSON 붙여넣기` (click
     posts `{type:"clipboard-read", id:"paste-json"}`; the host's `clipboard`
     reply event calls `importClipboardTheme(value)`: empty text →

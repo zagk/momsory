@@ -728,6 +728,40 @@ function themeFrom() {
   return theme;
 }
 
+// JSON 복사용: themeFrom()에서 기본값인 style 필드를 덜어낸 깔끔한 내보내기.
+// (미리보기/저장 메시지는 계약대로 모든 필드를 유지한다.)
+function themeForCopy() {
+  var theme = JSON.parse(JSON.stringify(themeFrom()));
+  var style = theme.style || {};
+  var clean = {};
+  if (style.corners && style.corners !== "default") clean.corners = style.corners;
+  if (style.stripes === true) clean.stripes = true;
+  if (style.density && style.density !== "default") clean.density = style.density;
+  if (style.backdrop && style.backdrop !== "solid") clean.backdrop = style.backdrop;
+  if (style.motion && style.motion !== "full") clean.motion = style.motion;
+  if (typeof style.textScale === "number" && Math.abs(style.textScale - 1) > 0.005) {
+    clean.textScale = style.textScale;
+  }
+  if (style.typeRoles && typeof style.typeRoles === "object") {
+    var roles = {};
+    var roleNames = ["heading", "body", "caption"];
+    for (var i = 0; i < roleNames.length; i++) {
+      var roleValue = style.typeRoles[roleNames[i]];
+      if (typeof roleValue === "number" && Math.abs(roleValue - 1) > 0.0005) {
+        roles[roleNames[i]] = roleValue;
+      }
+    }
+    if (Object.keys(roles).length > 0) clean.typeRoles = roles;
+  }
+  if (style.widgetScales && typeof style.widgetScales === "object" &&
+    Object.keys(style.widgetScales).length > 0) {
+    clean.widgetScales = style.widgetScales;
+  }
+  if (Object.keys(clean).length > 0) theme.style = clean;
+  else delete theme.style;
+  return theme;
+}
+
 function persist() {
   postMessage({ type: "storage-set", data: { draft: state, lastSavedId: lastSavedId } });
 }
@@ -1232,7 +1266,7 @@ onmessage = function (event) {
       postUi();
       return;
     }
-    postMessage({ type: "copy", text: JSON.stringify(themeFrom(), null, 2) });
+    postMessage({ type: "copy", text: JSON.stringify(themeForCopy(), null, 2) });
     postMessage({ type: "notice", text: "현재 테마 JSON을 클립보드에 복사했습니다" });
     postUi();
   } else if (msg.id === "paste-json" && msg.action === "click") {
