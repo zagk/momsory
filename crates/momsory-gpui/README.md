@@ -1367,7 +1367,13 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     change sends a live `input` event with the same trimmed/truncated value
     (`plugin_page_syncing_input` suppresses the seeding change when the editor
     opens), so plugins can validate or live-preview partial values before
-    commit; sliders send numeric `change` events.
+    commit; sliders send numeric `change` events. When a new `ui` tree no
+    longer contains the edited control (e.g. a toggle hid the input),
+    `page_tree_has_control` detects it and the host drops the inline editor
+    instead of letting it reappear later with a stale value (unit test
+    `page_tree_control_lookup_finds_nested_controls_only` covers nested
+    row/section lookup, every control kind, and that headings/sections/option
+    values/dividers are not control ids).
     Limits are 200 nodes, depth 8, 24 children per row/column/section, 32
     options, 120/400/80/80/200/80/12 char text bounds and
     `[A-Za-z0-9_-]{1,64}` control ids, with unknown types/oversized or
@@ -1392,7 +1398,10 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     A host-side rejection (theme-save/theme-preview/storage errors) keeps the
     plugin's tree rendered under the error banner (banner above the nodes,
     full-width bordered row) so the user can correct the input and retry; the
-    banner alone fills the body only when no tree has been posted yet. GUI
+    banner alone fills the body when no tree has been posted yet, and a dead
+    worker (script error reply or `플러그인 페이지 응답 시간 초과`) drops the
+    tree and any open inline editor so dead controls are not shown under the
+    banner. GUI
     verified: saving Theme Studio with `saveId` `hand-bundle` against a
     `themes/hand-bundle/theme.json` fixture showed the error banner + bottom
     notice, wrote no `hand-bundle.json` and left the bundle folder intact, then

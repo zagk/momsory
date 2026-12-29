@@ -456,6 +456,27 @@ pub struct PageTree {
     pub root: PageNode,
 }
 
+/// True when `tree` contains a control node (`button`, `choice`, `toggle`,
+/// `input` or `slider`) with the given control id, at any nesting depth inside
+/// rows/columns/sections. Used by the host to drop an inline editor whose
+/// control disappeared after a tree update.
+pub fn page_tree_has_control(tree: &PageTree, id: &str) -> bool {
+    fn walk(node: &PageNode, id: &str) -> bool {
+        match node {
+            PageNode::Row { children }
+            | PageNode::Column { children }
+            | PageNode::Section { children, .. } => children.iter().any(|child| walk(child, id)),
+            PageNode::Button { id: other, .. }
+            | PageNode::Choice { id: other, .. }
+            | PageNode::Toggle { id: other, .. }
+            | PageNode::Input { id: other, .. }
+            | PageNode::Slider { id: other, .. } => other == id,
+            PageNode::Heading { .. } | PageNode::Text { .. } | PageNode::Divider => false,
+        }
+    }
+    walk(&tree.root, id)
+}
+
 fn string_field(value: &Value, key: &str) -> Option<String> {
     value.get(key).and_then(Value::as_str).map(str::to_string)
 }
@@ -1410,6 +1431,54 @@ mod tests {
         assert_eq!(format_page_number(0.5), "0.5");
         assert_eq!(format_page_number(0.15000000000000002), "0.15");
         assert_eq!(format_page_number(-0.0), "0");
+    }
+
+    #[test]
+    fn page_tree_control_lookup_finds_nested_controls_only() {
+        let tree = parse_page_tree(&json!({
+            "type": "page",
+            "children": [
+                { "type": "heading", "text": "Title" },
+                { "type": "section", "id": "info", "title": "Info", "children": [
+                    { "type": "row", "children": [
+                        { "type": "input", "id": "saveId", "label": "저장 id", "value": "x" },
+                        { "type": "button", "id": "save", "label": "저장" }
+                    ]}
+                ]}
+            ]
+        }))
+        .expect("nested tree");
+        assert!(page_tree_has_control(&tree, "saveId"));
+        assert!(page_tree_has_control(&tree, "save"));
+        assert!(!page_tree_has_control(&tree, "missing"));
+        // Non-control nodes, sections and plain text are not controls even when
+        // an id/text matches.
+        assert!(!page_tree_has_control(&tree, "Title"));
+        assert!(!page_tree_has_control(&tree, "info"));
+
+        let controls = parse_page_tree(&json!({
+            "type": "page",
+            "children": [
+                { "type": "choice", "id": "mode", "label": "모드", "value": "dark", "options": [
+                    { "value": "dark", "label": "다크" }
+                ]},
+                { "type": "toggle", "id": "stripes", "label": "줄무늬", "value": false },
+                { "type": "slider", "id": "textScale", "label": "배율", "value": 1.0,
+                  "min": 0.85, "max": 1.2, "step": 0.05 }
+            ]
+        }))
+        .expect("controls tree");
+        for id in ["mode", "stripes", "textScale"] {
+            assert!(page_tree_has_control(&controls, id), "{id}");
+        }
+        // Option values, labels and a Divider are not control ids.
+        assert!(!page_tree_has_control(&controls, "dark"));
+        assert!(!page_tree_has_control(&controls, "모드"));
+        let divider = parse_page_tree(&json!({
+            "type": "page", "children": [{ "type": "divider" }]
+        }))
+        .expect("divider tree");
+        assert!(!page_tree_has_control(&divider, "divider"));
     }
 
     #[test]

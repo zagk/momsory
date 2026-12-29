@@ -42,9 +42,9 @@ use crate::palette::{
 };
 use crate::plugin_page::{
     MAX_PLUGIN_PASTE_BYTES, PAGE_TIMEOUT, PageNode, PageTree, PageWorker, SectionCollapseState,
-    choice_neighbor, format_page_number, is_tick_message, parse_clipboard_request, parse_page_tree,
-    parse_plugin_storage, parse_tick_interval, step_page_number, validate_plugin_copy,
-    validate_plugin_storage,
+    choice_neighbor, format_page_number, is_tick_message, page_tree_has_control,
+    parse_clipboard_request, parse_page_tree, parse_plugin_storage, parse_tick_interval,
+    step_page_number, validate_plugin_copy, validate_plugin_storage,
 };
 use crate::remote_plugins::{self, RemotePluginEntry};
 use crate::remote_themes::{self, RemoteThemeEntry, RemoteThemePreview, ThemeIndex};
@@ -12807,8 +12807,14 @@ impl MomsoryApp {
                 Err(error) => {
                     let text = format!("플러그인 페이지 오류: {error}");
                     if let Some(page) = self.plugin_page.as_mut() {
+                        // The worker is gone: drop its tree (and any inline
+                        // editor below) so dead controls are not shown under
+                        // the error banner. Host-side message rejections keep
+                        // the tree for retrying.
+                        page.tree = None;
                         page.error = Some(text.clone());
                     }
+                    self.plugin_page_edit = None;
                     self.notice = Some(text);
                     self.plugin_page_queue.clear();
                 }
@@ -12823,8 +12829,10 @@ impl MomsoryApp {
                 let text = "플러그인 페이지 응답 시간 초과".to_string();
                 if let Some(page) = self.plugin_page.as_mut() {
                     page.worker.mark_failed(&text);
+                    page.tree = None;
                     page.error = Some(text.clone());
                 }
+                self.plugin_page_edit = None;
                 self.notice = Some(text);
                 self.plugin_page_inflight = None;
                 self.plugin_page_queue.clear();
@@ -12923,8 +12931,18 @@ impl MomsoryApp {
                         .and_then(parse_page_tree);
                     match parsed {
                         Ok(tree) => {
+                            // Close an inline editor whose control is no longer
+                            // part of the new tree (e.g. a toggle hid the input)
+                            // so it cannot reappear later with a stale value.
+                            let edited_gone = self
+                                .plugin_page_edit
+                                .as_ref()
+                                .is_some_and(|edit| !page_tree_has_control(&tree, &edit.id));
                             if let Some(page) = self.plugin_page.as_mut() {
                                 page.tree = Some(tree);
+                            }
+                            if edited_gone {
+                                self.plugin_page_edit = None;
                             }
                         }
                         Err(error) => errors.push(format!("페이지 UI 오류: {error}")),
