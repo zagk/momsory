@@ -244,6 +244,20 @@ pub fn record_installed(
     Ok(map)
 }
 
+/// Forgets the install record for `id` (called when the user deletes a theme).
+/// A missing record is not an error; the file is only rewritten when it
+/// changed.
+pub fn forget_installed(
+    themes_dir: &Path,
+    id: &str,
+) -> Result<BTreeMap<String, InstalledThemeMeta>, String> {
+    let mut map = load_installed(themes_dir);
+    if map.remove(id).is_some() {
+        save_installed(themes_dir, &map)?;
+    }
+    Ok(map)
+}
+
 /// Decides what the gallery should offer for `entry` given its local install
 /// metadata (`None` = not installed locally; callers pass `None` when the
 /// local theme file no longer exists).
@@ -1216,10 +1230,10 @@ fn winhttp_get(
 mod tests {
     use super::{
         InstalledThemeMeta, MAX_INDEX_BYTES, MAX_REVOKED_THEMES, RemoteThemeEntry,
-        ThemeInstallState, cache_dir, download_theme, fetch_index, install_theme_bytes,
-        install_theme_bytes_with_fonts, installed_meta_path, load_cached_index, load_installed,
-        parse_index, record_installed, resolve_index_url, resolve_theme_url, save_cached_index,
-        sha256_hex, theme_install_state, valid_theme_id,
+        ThemeInstallState, cache_dir, download_theme, fetch_index, forget_installed,
+        install_theme_bytes, install_theme_bytes_with_fonts, installed_meta_path,
+        load_cached_index, load_installed, parse_index, record_installed, resolve_index_url,
+        resolve_theme_url, save_cached_index, sha256_hex, theme_install_state, valid_theme_id,
     };
     use crate::palette::{is_builtin_theme, load_themes};
     use std::fs;
@@ -2056,6 +2070,16 @@ mod tests {
         assert_eq!(map["night-owl"].sha256, sha_v2);
         let loaded = load_installed(&themes_dir);
         assert_eq!(loaded, map);
+
+        // Forgetting one id removes it from disk; forgetting a missing id
+        // leaves the file untouched.
+        let map = forget_installed(&themes_dir, "aurora-dusk").expect("forget theme");
+        assert_eq!(map.len(), 1);
+        assert!(!load_installed(&themes_dir).contains_key("aurora-dusk"));
+        let before = fs::read(installed_meta_path(&themes_dir)).unwrap();
+        let map = forget_installed(&themes_dir, "missing-theme").expect("forget missing");
+        assert_eq!(map.len(), 1);
+        assert_eq!(fs::read(installed_meta_path(&themes_dir)).unwrap(), before);
 
         // Corrupt metadata is ignored (advisory only).
         fs::write(installed_meta_path(&themes_dir), b"{ not json").unwrap();

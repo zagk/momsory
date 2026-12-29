@@ -2826,7 +2826,10 @@ Minimal user theme (`<config dir>/themes/sunrise-clay.json` — works as-is):
   index entry with that record using numeric-aware version comparison, and a
   changed hash at the same version also counts as an update: instead of
   `설치됨` / `다시 받기` it then shows an `업데이트 가능` badge and an
-  `업데이트` primary button, and reinstalling updates the record. `revoked`
+  `업데이트` primary button, and reinstalling updates the record. Deleting a
+  user theme (`delete_theme`) forgets its record via `forget_installed` (a
+  missing record leaves the file untouched), so `installed.json` does not keep
+  stale ids. `revoked`
   (≤ 256 kebab ids, deduplicated, no built-in ids) hides those entries from
   the remote cards and the active count; if a revoked theme is still installed
   locally, the section keeps the local copy but shows `⚠ 철회된 테마: <id> —
@@ -2845,8 +2848,9 @@ Minimal user theme (`<config dir>/themes/sunrise-clay.json` — works as-is):
   remote card (0개), kept the local theme file and metadata untouched, and
   showed `⚠ 철회된 테마: aurora-dusk — 로컬 사본이 남아 있습니다. 테마
   카드에서 삭제하는 것을 권장합니다.`. Unit tests cover `revoked`
-  normalization/dedupe/limits/invalid ids, installed metadata round-trip and
-  corrupt-file fallback, and update-state comparison (newer index version,
+  normalization/dedupe/limits/invalid ids, installed metadata round-trip,
+  forget semantics (entry removed; missing id leaves the file bytes unchanged)
+  and corrupt-file fallback, and update-state comparison (newer index version,
   newer local version, same version+hash, same version+changed hash, missing
   hash).
   Verified end-to-end against a local Node HTTP server with artificial

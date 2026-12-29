@@ -3657,6 +3657,14 @@ impl MomsoryApp {
                 if was_saved || was_active {
                     let _ = self.persist_theme_state();
                 }
+                // Drop the remote-gallery install record for the deleted theme
+                // so installed.json does not keep stale entries.
+                match remote_themes::forget_installed(&self.themes_dir, &id) {
+                    Ok(map) => self.remote_gallery.installed = map,
+                    Err(error) => {
+                        self.remote_gallery.error = Some(format!("설치 기록 정리 실패: {error}"));
+                    }
+                }
                 self.notice = Some(format!("사용자 테마 삭제됨: {id}"));
             }
             Err(error) => self.notice = Some(format!("테마 삭제 실패: {error}")),
