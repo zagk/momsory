@@ -23805,7 +23805,10 @@ fn appearance_color_key(scope: AppearanceScope, is_title: bool) -> &'static str 
 /// Normalizes user-typed hex colors: `#RGB`, `RGB`, `#RRGGBB` or `RRGGBB`
 /// (case-insensitive) become lowercase `#rrggbb`.
 fn normalize_hex_input(value: &str) -> Option<String> {
-    let raw = value.trim().trim_start_matches('#');
+    // At most one leading '#': `trim_start_matches` used to accept "##fff"
+    // (and "#" alone with 3-6 hex digits after several hashes) as valid.
+    let trimmed = value.trim();
+    let raw = trimmed.strip_prefix('#').unwrap_or(trimmed);
     let hex = match raw.len() {
         3 => raw.chars().flat_map(|ch| [ch, ch]).collect::<String>(),
         6 => raw.to_string(),
@@ -25961,6 +25964,10 @@ mod tests {
         assert_eq!(normalize_hex_input("#12345"), None);
         assert_eq!(normalize_hex_input("#gggggg"), None);
         assert_eq!(normalize_hex_input("red"), None);
+        // Only one leading '#' is allowed; repeated hashes are rejected.
+        assert_eq!(normalize_hex_input("##fff"), None);
+        assert_eq!(normalize_hex_input("##aabbcc"), None);
+        assert_eq!(normalize_hex_input("#ffaabbcc"), None);
         assert_eq!(
             appearance_color_key(AppearanceScope::Library, true),
             "library-title"

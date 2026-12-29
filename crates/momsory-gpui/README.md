@@ -779,7 +779,9 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
       `coverBg`, `glow`), a hex input pre-filled with the slot's current
       color (override or blended value, `자동 #rrggbb` / `덮어씀 #rrggbb`
       badge) and `색상 적용` / `해제` buttons (Enter also applies). Applying a
-      `#rgb`/`#rrggbb` color stores it in `MixOverrides` and immediately
+      `#rgb`/`#rrggbb` color (at most one leading `#`; `normalize_hex_input`
+      rejects `##fff`/`##aabbcc`, covered in
+      `track_menu_helpers_clamp_format_and_presets`) stores it in `MixOverrides` and immediately
       (re)starts the Mix preview, so the override is live; `mix_palettes_custom`
       applies overrides after the part blend and its contrast repair (the
       picked color is kept verbatim), records them in the description
