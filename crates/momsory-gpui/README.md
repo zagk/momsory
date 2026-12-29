@@ -1315,7 +1315,11 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     proving the saved `false` override had been restored. Unit tests cover the
     `from_overrides`/`overrides` round-trip, invalid/overlong key filtering,
     the 512-entry cap, and `PrototypeState` camelCase serialization with old
-    files defaulting to `{}`. `input`
+    files defaulting to `{}`. Deleting a user plugin (`remove_user_plugin`)
+    calls `SectionCollapseState::remove_plugin(id)` and persists the pruned map
+    when entries were dropped, so removed plugins do not leave stale section
+    keys in `gpui-state.json` (the `<id>::` prefix keeps similar ids apart:
+    removing `other` leaves `other-plugin::id:style`). `input`
     controls show a clickable value row (plus a swatch parsed from the color
     value when `color: true`); clicking opens one shared inline editor
     (`plugin_page_input`, focused automatically) with `적용`/`취소`, where

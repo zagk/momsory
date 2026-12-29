@@ -433,6 +433,16 @@ impl SectionCollapseState {
         self.overrides.insert(key, next);
         next
     }
+
+    /// Drops every override belonging to `plugin_id` (called when a user
+    /// plugin is deleted so `gpui-state.json` does not keep stale sections).
+    /// Returns how many entries were removed.
+    pub fn remove_plugin(&mut self, plugin_id: &str) -> usize {
+        let prefix = format!("{plugin_id}::");
+        let before = self.overrides.len();
+        self.overrides.retain(|key, _| !key.starts_with(&prefix));
+        before - self.overrides.len()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1261,6 +1271,18 @@ mod tests {
             SectionCollapseState::from_overrides(many).overrides().len(),
             MAX_SECTION_OVERRIDES
         );
+        // Deleting a plugin drops only its own overrides; the "<id>::" prefix
+        // keeps similar ids apart (removing "other" leaves "other-plugin").
+        let mut cleanup = SectionCollapseState::default();
+        cleanup.toggle("theme-studio", Some("style"), "스타일", true);
+        cleanup.toggle("theme-studio", Some("colors"), "색상", true);
+        cleanup.toggle("other-plugin", Some("style"), "스타일", true);
+        assert_eq!(cleanup.remove_plugin("theme-studio"), 2);
+        assert_eq!(cleanup.overrides().len(), 1);
+        assert!(cleanup.overrides().contains_key("other-plugin::id:style"));
+        assert_eq!(cleanup.remove_plugin("missing-plugin"), 0);
+        assert_eq!(cleanup.remove_plugin("other"), 0);
+        assert_eq!(cleanup.overrides().len(), 1);
     }
 
     #[test]

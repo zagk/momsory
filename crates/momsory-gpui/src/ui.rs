@@ -4519,6 +4519,13 @@ impl MomsoryApp {
                     Ok(map) => self.remote_plugins.installed = map,
                     Err(error) => self.remote_plugins.error = Some(error),
                 }
+                // Drop persisted section collapse overrides for the deleted
+                // plugin so gpui-state.json does not accumulate stale keys.
+                if self.plugin_page_sections.remove_plugin(id) > 0 {
+                    if let Err(error) = self.persist_theme_state() {
+                        eprintln!("[plugin-page] 섹션 상태 저장 실패: {error}");
+                    }
+                }
                 self.notice = Some(format!("사용자 플러그인 삭제됨: {id}"));
                 eprintln!("[plugins] 삭제: {id}");
             }
