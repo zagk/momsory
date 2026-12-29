@@ -74,8 +74,9 @@ pub struct PluginPlace {
 }
 
 /// A capability a plugin asks the user to allow, with a reason shown before
-/// enabling it (Glint ``may``). Currently the only host-enforced capability is
-/// ``looks`` (live theme preview + saving themes through the narrow theme API).
+/// enabling it (Glint ``may``). Host-enforced capabilities: ``looks`` (live
+/// theme preview + saving themes through the narrow theme API) and ``storage``
+/// (a small per-plugin JSON store under `<config>/plugin-storage/`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PluginMay {
@@ -83,7 +84,7 @@ pub struct PluginMay {
     pub why: String,
 }
 
-pub const PLUGIN_CAPABILITIES: [&str; 1] = ["looks"];
+pub const PLUGIN_CAPABILITIES: [&str; 2] = ["looks", "storage"];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -837,6 +838,24 @@ mod tests {
             "\"menuLabel\": \"커버 찾기\", \"may\": [{ \"capability\": \"looks\", \"why\": \"x\" }]",
         );
         assert!(PluginManifest::parse(&action_with_may).is_err());
+        // `storage` is the second supported capability; duplicates still fail.
+        let tool_storage = r#"{
+          "abiVersion": 1, "id": "studio-store", "name": "Studio", "version": "1.0.0",
+          "kind": "tool", "entry": "main.js",
+          "places": [{ "id": "studio", "label": "Studio" }],
+          "may": [
+            { "capability": "looks", "why": "테마 미리보기와 저장" },
+            { "capability": "storage", "why": "설정을 기억" }
+          ]
+        }"#;
+        let manifest = PluginManifest::parse(tool_storage).expect("tool with storage");
+        assert_eq!(manifest.may.len(), 2);
+        assert_eq!(manifest.may[1].capability, "storage");
+        let duplicate = tool_storage.replace(
+            "{ \"capability\": \"storage\", \"why\": \"설정을 기억\" }",
+            "{ \"capability\": \"looks\", \"why\": \"again\" }",
+        );
+        assert!(PluginManifest::parse(&duplicate).is_err());
     }
 
     #[test]

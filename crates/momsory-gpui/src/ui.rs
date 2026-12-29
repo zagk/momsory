@@ -40,7 +40,7 @@ use crate::palette::{
 };
 use crate::plugin_page::{
     PageNode, PageTree, PageWorker, choice_neighbor, format_page_number, parse_page_tree,
-    step_page_number,
+    parse_plugin_storage, step_page_number, validate_plugin_storage,
 };
 use crate::remote_plugins::{self, RemotePluginEntry};
 use crate::remote_themes::{self, RemoteThemeEntry, RemoteThemePreview, ThemeIndex};
@@ -12374,6 +12374,20 @@ impl MomsoryApp {
         }
     }
 
+    /// `<config>/plugin-storage/` derived from `<config>/themes` (same parent
+    /// convention as the plugins folder).
+    fn plugin_storage_dir(&self) -> PathBuf {
+        self.themes_dir
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(|parent| parent.join("plugin-storage"))
+            .unwrap_or_else(|| self.themes_dir.join("plugin-storage"))
+    }
+
+    fn plugin_storage_path(&self, plugin_id: &str) -> PathBuf {
+        self.plugin_storage_dir().join(format!("{plugin_id}.json"))
+    }
+
     /// Opens a `tool` plugin page: starts its JS worker, sends the initial
     /// theme/place state and renders the declarative UI it answers with.
     fn open_plugin_page(&mut self, plugin_id: &str, place_id: &str, cx: &mut Context<Self>) {
@@ -12424,9 +12438,22 @@ impl MomsoryApp {
         };
         let theme =
             serde_json::from_str::<Value>(&theme_to_json(self.palette())).unwrap_or(Value::Null);
+        let storage_allowed = plugin
+            .may
+            .iter()
+            .any(|capability| capability.capability == "storage");
+        let storage = if storage_allowed {
+            fs::read(self.plugin_storage_path(plugin_id))
+                .ok()
+                .map(|bytes| parse_plugin_storage(&bytes))
+                .unwrap_or_else(|| serde_json::json!({}))
+        } else {
+            serde_json::json!({})
+        };
         let init_message = serde_json::json!({
             "type": "init",
             "theme": theme,
+            "storage": storage,
             "plugin": { "id": plugin.id, "name": plugin.name },
             "place": { "id": place.id, "label": place.label }
         });
@@ -12465,10 +12492,12 @@ impl MomsoryApp {
         else {
             return;
         };
-        let _ = plugin_id;
         let looks = may
             .iter()
             .any(|capability| capability.capability == "looks");
+        let storage_allowed = may
+            .iter()
+            .any(|capability| capability.capability == "storage");
         let mut errors: Vec<String> = Vec::new();
         for message in messages.into_iter().take(16) {
             let kind = message.get("type").and_then(Value::as_str).unwrap_or("");
@@ -12554,6 +12583,34 @@ impl MomsoryApp {
                             }
                         }
                         Err(error) => errors.push(format!("테마 검증 실패: {error}")),
+                    }
+                }
+                "storage-set" => {
+                    if !storage_allowed {
+                        errors.push(
+                            "권한 없음: storage (plugin.json의 may에 선언되지 않았습니다)"
+                                .to_string(),
+                        );
+                        continue;
+                    }
+                    let Some(data) = message.get("data") else {
+                        errors.push("storage-set 메시지에 data가 없습니다".to_string());
+                        continue;
+                    };
+                    match validate_plugin_storage(data) {
+                        Ok(text) => {
+                            let dir = self.plugin_storage_dir();
+                            let path = self.plugin_storage_path(&plugin_id);
+                            let result = fs::create_dir_all(&dir)
+                                .map_err(|error| error.to_string())
+                                .and_then(|_| {
+                                    fs::write(&path, text).map_err(|error| error.to_string())
+                                });
+                            if let Err(error) = result {
+                                errors.push(format!("storage 저장 실패: {error}"));
+                            }
+                        }
+                        Err(error) => errors.push(error),
                     }
                 }
                 "notice" => {

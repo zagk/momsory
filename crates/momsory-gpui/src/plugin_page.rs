@@ -48,6 +48,10 @@ pub const MAX_PAGE_VALUE_CHARS: usize = 80;
 pub const MAX_PAGE_INPUT_VALUE_CHARS: usize = 200;
 pub const MAX_PAGE_PLACEHOLDER_CHARS: usize = 80;
 pub const MAX_PAGE_UNIT_CHARS: usize = 12;
+/// Per-plugin persistent storage limits (`storage` capability): JSON object,
+/// pretty-serialized size and nesting depth.
+pub const MAX_PLUGIN_STORAGE_BYTES: usize = 64 * 1024;
+pub const MAX_PLUGIN_STORAGE_DEPTH: usize = 16;
 
 const PAGE_SHIM: &str = r#"
 var console = {
@@ -285,6 +289,45 @@ fn bounded_text(value: &Value, key: &str, max_chars: usize, what: &str) -> Resul
         return Err(format!("{what}: `{key}`은 1~{max_chars}자여야 합니다"));
     }
     Ok(text)
+}
+
+/// Validates and pretty-prints a plugin's `storage-set` payload: must be a
+/// JSON object, at most [`MAX_PLUGIN_STORAGE_DEPTH`] levels deep and
+/// [`MAX_PLUGIN_STORAGE_BYTES`] bytes once serialized.
+pub fn validate_plugin_storage(data: &Value) -> Result<String, String> {
+    let Value::Object(_) = data else {
+        return Err("storage는 JSON 객체여야 합니다".to_string());
+    };
+    fn depth(value: &Value) -> usize {
+        match value {
+            Value::Array(items) => 1 + items.iter().map(depth).max().unwrap_or(0),
+            Value::Object(map) => 1 + map.values().map(depth).max().unwrap_or(0),
+            _ => 0,
+        }
+    }
+    if depth(data) > MAX_PLUGIN_STORAGE_DEPTH {
+        return Err(format!(
+            "storage 중첩이 너무 깊습니다 (최대 {MAX_PLUGIN_STORAGE_DEPTH})"
+        ));
+    }
+    let text = serde_json::to_string_pretty(data)
+        .map_err(|error| format!("storage 직렬화 실패: {error}"))?;
+    if text.len() > MAX_PLUGIN_STORAGE_BYTES {
+        return Err(format!(
+            "storage가 너무 큽니다 (최대 {} KiB)",
+            MAX_PLUGIN_STORAGE_BYTES / 1024
+        ));
+    }
+    Ok(text)
+}
+
+/// Reads a stored plugin storage file; corrupt or non-object contents fall
+/// back to an empty object so a broken file never prevents the page opening.
+pub fn parse_plugin_storage(bytes: &[u8]) -> Value {
+    serde_json::from_slice::<Value>(bytes)
+        .ok()
+        .filter(Value::is_object)
+        .unwrap_or_else(|| serde_json::json!({}))
 }
 
 /// Parses and validates a plugin page tree. Unknown node types and
@@ -844,6 +887,38 @@ mod tests {
         assert_eq!(format_page_number(0.5), "0.5");
         assert_eq!(format_page_number(0.15000000000000002), "0.15");
         assert_eq!(format_page_number(-0.0), "0");
+    }
+
+    #[test]
+    fn plugin_storage_validation_enforces_object_depth_size_and_fallback() {
+        let pretty = validate_plugin_storage(&serde_json::json!({
+            "accent": "violet",
+            "hex": "#b388ff",
+            "opacity": 90,
+            "nested": { "list": [1, 2, 3] }
+        }))
+        .expect("valid storage");
+        assert!(pretty.contains("\"hex\": \"#b388ff\""));
+        // Non-object payloads are rejected.
+        assert!(validate_plugin_storage(&serde_json::json!([])).is_err());
+        assert!(validate_plugin_storage(&serde_json::json!("text")).is_err());
+        assert!(validate_plugin_storage(&serde_json::Value::Null).is_err());
+        // Too deep.
+        let mut deep = serde_json::json!(1);
+        for _ in 0..=MAX_PLUGIN_STORAGE_DEPTH {
+            deep = serde_json::json!({ "a": deep });
+        }
+        assert!(validate_plugin_storage(&serde_json::json!({ "deep": deep })).is_err());
+        // Too large (the serialized pretty JSON exceeds 64 KiB).
+        let big = serde_json::json!({ "data": "x".repeat(MAX_PLUGIN_STORAGE_BYTES) });
+        assert!(validate_plugin_storage(&big).is_err());
+        // Corrupt or non-object files read as an empty object.
+        assert_eq!(parse_plugin_storage(b"not json"), serde_json::json!({}));
+        assert_eq!(parse_plugin_storage(b"[1,2]"), serde_json::json!({}));
+        assert_eq!(
+            parse_plugin_storage(b"{\"accent\":\"amber\"}"),
+            serde_json::json!({ "accent": "amber" })
+        );
     }
 
     #[test]

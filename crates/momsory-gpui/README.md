@@ -1140,32 +1140,35 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     AEG angles), smoothing defaults/clamps, clockwise needle rotation + 512 px
     cap, stub-bundle loading/needle animation/stopped fallback and
     corrupt-layer errors
-  - **Plugin pages (`tool` plugins + `looks` capability)** (Glint-style
-    `places` / `may`, `src/plugin_page.rs`): a plugin manifest may now use
-    `"kind": "tool"` with a safe relative JS `entry` (default `visualizer.js`),
-    `places: [{ id, label, icon? }]` (1–8 sidebar pages; kebab ids, unique,
-    labels 1–40 chars, optional kebab icon name) and
-    `may: [{ capability, why }]` (up to 6; currently only `looks`, with a
-    1–200 char reason). Only `tool` may declare `places`/`may`, `params` are
-    still DSP-only, unknown capabilities/duplicates are rejected, and a tool
-    without places or with an unsafe entry fails manifest validation. Tool
-    plugins are enabled/disabled through the existing action-tool list
-    (`actionPluginsEnabled`, pruned on load for `action` **and** `tool`),
-    appear in the Plugin Market with a `TOOL` badge, `페이지 N개` and a
-    `요청 권한: looks — why` line, and the remote index accepts the `tool`
-    kind (with a `TOOL` filter chip). `AppCore::plugin_script` returns the
-    installed tool's JS source. Enabled tool places appear as sidebar nav rows
-    (icon mapped from `icon` with a puzzle fallback); clicking one starts a
-    Boa worker thread (`momsory-plugin-page`) with the visualizer runtime
-    limits, a no-op `console`, `self = globalThis`, required
-    `onmessage(event)` and `postMessage(message)` (JSON clone via
-    stringify/parse), and sends `{type:"init", theme, plugin, place}` where
-    `theme` is the current palette as portable theme JSON. Host→plugin events
+  - **Plugin pages (`tool` plugins + `looks` / `storage` capabilities)**
+    (Glint-style `places` / `may`, `src/plugin_page.rs`): a plugin manifest may
+    now use `"kind": "tool"` with a safe relative JS `entry` (default
+    `visualizer.js`), `places: [{ id, label, icon? }]` (1–8 sidebar pages;
+    kebab ids, unique, labels 1–40 chars, optional kebab icon name) and
+    `may: [{ capability, why }]` (up to 6; supported capabilities are `looks`
+    and `storage`, each with a 1–200 char reason). Only `tool` may declare
+    `places`/`may`, `params` are still DSP-only, unknown capabilities/duplicates
+    are rejected, and a tool without places or with an unsafe entry fails
+    manifest validation. Tool plugins are enabled/disabled through the
+    existing action-tool list (`actionPluginsEnabled`, pruned on load for
+    `action` **and** `tool`), appear in the Plugin Market with a `TOOL` badge,
+    `페이지 N개` and a `요청 권한: capability — why` line per capability, and
+    the remote index accepts the `tool` kind (with a `TOOL` filter chip).
+    `AppCore::plugin_script` returns the installed tool's JS source. Enabled
+    tool places appear as sidebar nav rows (icon mapped from `icon` with a
+    puzzle fallback); clicking one starts a Boa worker thread
+    (`momsory-plugin-page`) with the visualizer runtime limits, a no-op
+    `console`, `self = globalThis`, required `onmessage(event)` and
+    `postMessage(message)` (JSON clone via stringify/parse), and sends
+    `{type:"init", theme, storage, plugin, place}` where `theme` is the current
+    palette as portable theme JSON and `storage` is the plugin's stored JSON
+    object (`{}` unless the plugin was granted `storage`). Host→plugin events
     are `{type:"event", id, action, value?}`; plugin→host messages (max 16 per
     call) are `{type:"ui", tree}` (declarative page tree rendered natively with
-    GPUI — no DOM/Canvas), `theme-preview` / `theme-save` (gated by the
-    `looks` capability), and `notice`; requests have a 1200 ms budget and a
-    throwing/timed-out script shows an error banner instead of crashing.
+    GPUI — no DOM/Canvas), `theme-preview` / `theme-save` (gated by the `looks`
+    capability), `storage-set` (gated by the `storage` capability) and
+    `notice`; requests have a 1200 ms budget and a throwing/timed-out script
+    shows an error banner instead of crashing.
     Declarative nodes: `heading`, `text` (`muted`), `row`, `column`, `button`
     (`primary`), `choice` (`value` + 1–32 string/`{value,label}` options, ◀/▶
     wrapping through `choice_neighbor`), `toggle`, `input` (`value`, optional
@@ -1187,6 +1190,13 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `palette()` and applied to gpui-kit), and `theme-save` writes canonical
     `theme_to_json` to `<themes>/<id>.json`, reloads/keeps it as active and
     persists `activeTheme` (notice `플러그인 테마 저장: name (id) → path`).
+    With `storage`, `storage-set` must carry a JSON object (validated by
+    `validate_plugin_storage`: at most 64 KiB pretty-serialized and nesting
+    depth 16) and is written to `<config>/plugin-storage/<plugin-id>.json`;
+    loading a corrupt or non-object file falls back to `{}` via
+    `parse_plugin_storage`, the plugin's id is kebab-validated so the path
+    cannot escape the folder, and storage messages without the capability are
+    rejected with a permission error.
     Leaving the page, disabling the plugin or another view tick drops the
     worker and clears the preview back to the kept/mixed theme. GUI verified
     with fixture `theme-studio-demo` (enabled in settings): sidebar showed
@@ -1210,13 +1220,23 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     slider `90 % → 95 % → 100 %`, disabled ▶ at the max and updated
     `opacity=100`; `Try on` previewed the pink `#ff3366` accent live across the
     window with notice `Try on: Studio violet 100 · #ff3366` and
-    `미리보기 요청 1회`. Unit tests cover page tree
+    `미리보기 요청 1회`. A third fixture pass added the `storage` capability
+    (header chips `looks · 테마 미리보기와 저장` and `storage · 테마 스튜디오
+    설정을 기억`): changing hex to `#ff3366`, stepping the slider to `100 %`
+    and toggling 자동 미리보기 wrote
+    `plugin-storage/theme-studio-demo.json` = `{accent:"violet",
+    hex:"#ff3366", opacity:100, auto:true}`; leaving to Player and reopening
+    Theme Studio restored `#ff3366`, `100 %`, `켜짐` and the status
+    `hex=#ff3366 · opacity=100 · auto=true` (fresh worker, `미리보기 요청
+    0회`). Unit tests cover page tree
     parsing/limits (including input/slider validation), choice wrapping,
-    slider stepping/formatting, worker init/event round-trip and failed
+    slider stepping/formatting, storage object/size/depth validation and
+    corrupt-file fallback, worker init/event round-trip and failed
     scripts. Limits: host calls are synchronous (a bad script can block the UI
-    up to the 1200 ms timeout), page scripts have no timers/fetch/file APIs or
-    persistent storage yet, input controls edit one field at a time (no blur
-    commit), and one `looks` capability covers both preview and save
+    up to the 1200 ms timeout), page scripts have no timers/fetch/file APIs
+    (only the `storage`-gated JSON store and `looks`-gated theme messages),
+    input controls edit one field at a time (no blur commit), and one `looks`
+    capability covers both preview and save
   - **Skin Maker**: the sidebar `Skin Maker` row opens a full-window editor
     (library sidebar hidden) that starts from the active skin (built-in /
     Modern skins open as an editable copy, user skins open in place so saving
@@ -1672,11 +1692,13 @@ Rules that keep the boundary stable:
    `theme.fonts` tokens color elements inside the player stage. It does not
    edit theme JSON, the Theme Gallery catalogue, or app-chrome colors, and it
    does not gain `looks`-like permissions.
-3. **Theme Studio edits only theme JSON through `looks`.** The current
-   `tool` page protocol gives it no file or skin APIs: it receives the active
+3. **Theme Studio edits only theme JSON through `looks`.** The `tool` page
+   protocol gives it no skin or arbitrary file APIs: it receives the active
    theme as `init.theme` and returns validated `theme-preview` /
    `theme-save` messages (kebab theme id, `palette::validate_theme_file`,
-   canonical `theme_to_json`). It never reads or writes `skin.json`.
+   canonical `theme_to_json`). A `storage`-gated `storage-set` only persists
+   the plugin's own JSON settings under `<config>/plugin-storage/` (≤ 64 KiB);
+   it never reads or writes `skin.json`.
 4. **Placement and naming.** Theme Studio is reached as a Theme Gallery /
    plugin page ("앱 테마 스튜디오" concept), not as a replacement for the
    sidebar's `Skin Maker` ("플레이어 스킨 편집기" concept). Shared patterns
