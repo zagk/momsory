@@ -875,6 +875,15 @@ pub fn install_theme_bytes_with_fonts(
     }
     let bundle_dir = themes_dir.join(id);
     let fonts_dir = bundle_fonts_dir(themes_dir, id);
+    // A hand-made bundle theme folder `<id>/theme.json` owns its id. Refuse
+    // instead of writing `<id>.json` (which shadows the folder) or deleting
+    // the folder as a "stale font bundle" when the remote theme has no fonts.
+    if bundle_dir.join("theme.json").is_file() {
+        return Err(format!(
+            "같은 id의 번들 테마 폴더가 이미 있습니다: {id} ({}) — 설치하려면 먼저 폴더를 옮기거나 삭제하세요",
+            bundle_dir.display()
+        ));
+    }
     if fonts.is_empty() {
         // No bundled fonts in this install: drop a stale bundle folder.
         if bundle_dir.is_dir() {
@@ -1806,6 +1815,43 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("비어"), "unexpected error: {error}");
+
+        // A hand-made bundle theme folder `<id>/theme.json` owns its id:
+        // installing a remote theme with the same id refuses (both with and
+        // without bundled fonts) instead of deleting the folder as a stale
+        // font bundle or shadowing it with `<id>.json`.
+        let local_bundle = themes.join("hand-bundle");
+        fs::create_dir_all(local_bundle.join("fonts")).unwrap();
+        fs::write(local_bundle.join("theme.json"), b"{\"local\":true}").unwrap();
+        fs::write(local_bundle.join("fonts").join("Mine.ttf"), b"mine").unwrap();
+        let bundle_theme = r##"{ "momsory": "theme", "version": 1, "name": "Hand Bundle", "colors": { "bg": "#101010", "panel": "#1a1a1a", "text": "#f5f5f5", "accent": "#ff8800" } }"##;
+        let bundle_sha = sha256_hex(bundle_theme.as_bytes());
+        for (label, fonts) in [
+            ("plain", Vec::new()),
+            ("with-font", vec![("New.ttf".to_string(), b"new".to_vec())]),
+        ] {
+            let error = install_theme_bytes_with_fonts(
+                "hand-bundle",
+                &bundle_sha,
+                bundle_theme.as_bytes(),
+                &fonts,
+                &themes,
+            )
+            .expect_err("bundle folder collision must fail");
+            assert!(error.contains("번들 테마 폴더"), "{label}: {error}");
+            assert!(error.contains("hand-bundle"), "{label}: {error}");
+            assert!(!themes.join("hand-bundle.json").exists(), "{label}");
+            assert_eq!(
+                fs::read(local_bundle.join("theme.json")).unwrap(),
+                b"{\"local\":true}",
+                "{label}: bundle theme.json untouched"
+            );
+            assert_eq!(
+                fs::read(local_bundle.join("fonts").join("Mine.ttf")).unwrap(),
+                b"mine",
+                "{label}: bundle font untouched"
+            );
+        }
         let _ = fs::remove_dir_all(root);
     }
 

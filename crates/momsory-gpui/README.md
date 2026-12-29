@@ -2616,6 +2616,13 @@ all fonts are downloaded and verified before anything is written,
 installed to `<themes>/<id>/fonts/` (stale fonts of a previous bundle are
 removed; reinstalling a theme without `fonts` drops the bundle folder), and a
 failed font download or hash mismatch leaves the installed theme untouched.
+A hand-made bundle theme folder `<themes>/<id>/theme.json` owns its id:
+installing a remote theme with that id is refused with `같은 id의 번들 테마
+폴더가 이미 있습니다: <id> (…path…) — 설치하려면 먼저 폴더를 옮기거나
+삭제하세요` before anything is written, so the folder (and its fonts) is
+neither deleted as a stale font bundle nor shadowed by `<id>.json` (covered by
+`remote_theme_font_bundles_validate_download_install_and_clean_up` with and
+without bundled fonts).
 `theme_to_json` (JSON button / 파일 저장 / Mix Keep it) writes `fonts` only
 for keys that were specified (a single family as a string, a stack as an
 array), and the theme parser accepts the round-tripped JSON.
