@@ -176,6 +176,7 @@ function sanitizeState(source) {
   }
   var mode = src.mode === "light" || src.mode === "system" ? src.mode : "dark";
   var corners = src.corners === "square" || src.corners === "soft" || src.corners === "round" ? src.corners : "default";
+  var density = src.density === "compact" ? "compact" : "default";
   var backdrop = src.backdrop === "gradient" ? "gradient" : "solid";
   var textScale = typeof src.textScale === "number" && isFinite(src.textScale)
     ? Math.round(Math.max(0.85, Math.min(1.2, src.textScale)) * 100) / 100
@@ -186,6 +187,7 @@ function sanitizeState(source) {
     about: clampText(src.about, 160),
     mode: mode,
     corners: corners,
+    density: density,
     backdrop: backdrop,
     stripes: src.stripes === true,
     textScale: textScale,
@@ -209,6 +211,7 @@ function stateFromTheme(theme) {
     about: src.about,
     mode: src.mode,
     corners: style.corners,
+    density: style.density,
     backdrop: style.backdrop,
     stripes: style.stripes === true,
     textScale: style.textScale,
@@ -261,7 +264,7 @@ function themeFrom() {
   if (state.uiFont) fonts.ui = state.uiFont;
   if (state.monoFont) fonts.mono = state.monoFont;
   if (fonts.ui || fonts.mono) theme.fonts = fonts;
-  theme.style = { corners: state.corners, backdrop: state.backdrop, stripes: state.stripes, textScale: state.textScale };
+  theme.style = { corners: state.corners, density: state.density, backdrop: state.backdrop, stripes: state.stripes, textScale: state.textScale };
   return theme;
 }
 
@@ -304,7 +307,7 @@ function postPreview(note) {
 function tree() {
   var children = [
     { type: "heading", text: "Theme Studio" },
-    { type: "text", text: "앱 테마의 14가지 색·폰트·모드·모서리·배경·줄무늬·글자 배율을 편집하고 라이브로 미리 본 뒤 저장합니다. 입력 중에는 자동 미리보기, Enter/적용 시 저장 초안에 반영됩니다.", muted: true }
+    { type: "text", text: "앱 테마의 14가지 색·폰트·모드·모서리·배경·줄무늬·배치 밀도·글자 배율을 편집하고 라이브로 미리 본 뒤 저장합니다. 입력 중에는 자동 미리보기, Enter/적용 시 저장 초안에 반영됩니다.", muted: true }
   ];
   var error = errorText();
   if (error) {
@@ -336,6 +339,10 @@ function tree() {
     { value: "round", label: "둥글게 (round)" }
   ]});
   children.push({ type: "toggle", id: "stripes", label: "목록 줄무늬 (stripes)", value: state.stripes });
+  children.push({ type: "choice", id: "density", label: "배치 밀도 (density)", value: state.density, options: [
+    { value: "default", label: "보통 (default)" },
+    { value: "compact", label: "촘촘히 (compact)" }
+  ]});
   children.push({ type: "choice", id: "backdrop", label: "배경 스타일 (backdrop)", value: state.backdrop, options: [
     { value: "solid", label: "단색 (solid)" },
     { value: "gradient", label: "그라데이션 (gradient)" }
@@ -365,6 +372,7 @@ function tree() {
   ]});
   var summary = "미리보기 " + previews + "회 · 색상 " + COLOR_FIELDS.length +
     "개 · 모서리 " + state.corners + (state.stripes ? " · 줄무늬" : "") +
+    (state.density === "compact" ? " · 밀도 compact" : "") +
     (state.backdrop === "gradient" ? " · 배경 gradient" : "");
   if (Math.abs(state.textScale - 1) > 0.001) summary += " · 글자 " + state.textScale + "×";
   if (lastSavedId) summary += " · 마지막 저장 id: " + lastSavedId;
@@ -387,6 +395,9 @@ function onInput(id, value) {
     postPreview("");
   } else if (id === "stripes") {
     state.stripes = value === true || value === "true";
+    postPreview("");
+  } else if (id === "density") {
+    state.density = value === "compact" ? "compact" : "default";
     postPreview("");
   } else if (id === "backdrop") {
     state.backdrop = value === "gradient" ? "gradient" : "solid";

@@ -2384,8 +2384,8 @@ impl MomsoryApp {
             .child(
                 v_flex()
                     .w(px(440.))
-                    .gap(px(8.))
-                    .p(px(18.))
+                    .gap(px(p.space(8.)))
+                    .p(px(p.space(18.)))
                     .rounded(px(p.corner_radius(14.)))
                     .bg(c(p.panel))
                     .border_2()
@@ -2517,9 +2517,9 @@ impl MomsoryApp {
         h_flex()
             .w_full()
             .flex_none()
-            .px(px(14.))
-            .py(px(8.))
-            .gap(px(12.))
+            .px(px(p.space(14.)))
+            .py(px(p.space(8.)))
+            .gap(px(p.space(12.)))
             .items_center()
             .bg(c(p.panel_alt))
             .border_b_1()
@@ -2553,8 +2553,8 @@ impl MomsoryApp {
                 div()
                     .id("scan-cancel")
                     .flex_none()
-                    .px(px(10.))
-                    .py(px(5.))
+                    .px(px(p.space(10.)))
+                    .py(px(p.space(5.)))
                     .rounded(px(p.corner_radius(7.)))
                     .bg(c(p.panel))
                     .border_1()
@@ -5364,10 +5364,10 @@ impl MomsoryApp {
         let draft = &editor.draft;
         let responsive = draft.responsive;
         v_flex()
-            .gap(px(6.))
+            .gap(px(p.space(6.)))
             .child(
                 div()
-                    .pt(px(6.))
+                    .pt(px(p.space(6.)))
                     .border_t_1()
                     .border_color(c(p.border_soft))
                     .text_size(px(p.font_size(10.5)))
@@ -5377,7 +5377,7 @@ impl MomsoryApp {
             )
             .child(
                 v_flex()
-                    .gap(px(3.))
+                    .gap(px(p.space(3.)))
                     .child(
                         div()
                             .text_size(px(p.font_size(9.5)))
@@ -5394,7 +5394,7 @@ impl MomsoryApp {
             )
             .child(
                 v_flex()
-                    .gap(px(3.))
+                    .gap(px(p.space(3.)))
                     .child(
                         div()
                             .text_size(px(p.font_size(9.5)))
@@ -6521,10 +6521,10 @@ impl MomsoryApp {
             chips.push(
                 h_flex()
                     .id(SharedString::from(format!("ed-color-token-{name}")))
-                    .gap(px(4.))
+                    .gap(px(p.space(4.)))
                     .items_center()
-                    .px(px(5.))
-                    .py(px(3.))
+                    .px(px(p.space(5.)))
+                    .py(px(p.space(3.)))
                     .rounded(px(p.corner_radius(5.)))
                     .cursor_pointer()
                     .bg(if active { c(p.border) } else { c(p.panel_alt) })
@@ -6569,10 +6569,10 @@ impl MomsoryApp {
                 let preview = parse_css_color(&value).unwrap_or(c(p.panel_alt));
                 let token_delete = token.clone();
                 v_flex()
-                    .gap(px(4.))
+                    .gap(px(p.space(4.)))
                     .child(
                         h_flex()
-                            .gap(px(6.))
+                            .gap(px(p.space(6.)))
                             .items_center()
                             .child(
                                 div()
@@ -6607,7 +6607,7 @@ impl MomsoryApp {
                     )
                     .child(
                         h_flex()
-                            .gap(px(4.))
+                            .gap(px(p.space(4.)))
                             .items_center()
                             .child(
                                 div()
@@ -6639,7 +6639,7 @@ impl MomsoryApp {
                     )
                     .child(
                         h_flex()
-                            .gap(px(4.))
+                            .gap(px(p.space(4.)))
                             .child(self.editor_action_button_window(
                                 "ed-color-apply".to_string(),
                                 "색상 적용",
@@ -6667,14 +6667,14 @@ impl MomsoryApp {
         };
         v_flex()
             .w_full()
-            .gap(px(6.))
-            .pt(px(8.))
+            .gap(px(p.space(6.)))
+            .pt(px(p.space(8.)))
             .border_t_1()
             .border_color(c(p.border_soft))
             .child(
                 h_flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(px(p.space(6.)))
                     .child(
                         div()
                             .text_size(px(p.font_size(11.)))
@@ -6699,7 +6699,7 @@ impl MomsoryApp {
                         .w_full()
                         .max_h(px(150.))
                         .overflow_y_scroll()
-                        .child(h_flex().flex_wrap().gap(px(4.)).children(chips)),
+                        .child(h_flex().flex_wrap().gap(px(p.space(4.))).children(chips)),
                 )
             })
             .into_any_element()
@@ -6849,10 +6849,10 @@ impl MomsoryApp {
             chips.push(
                 h_flex()
                     .id(SharedString::from(format!("ed-resource-{key}")))
-                    .gap(px(3.))
+                    .gap(px(p.space(3.)))
                     .items_center()
-                    .px(px(5.))
-                    .py(px(3.))
+                    .px(px(p.space(5.)))
+                    .py(px(p.space(3.)))
                     .rounded(px(p.corner_radius(5.)))
                     .cursor_pointer()
                     .bg(if active { c(p.border) } else { c(p.panel_alt) })
@@ -6895,7 +6895,7 @@ impl MomsoryApp {
                 let usage = resource_usage_count(&draft.elements, &key);
                 let key_delete = key.clone();
                 v_flex()
-                    .gap(px(3.))
+                    .gap(px(p.space(3.)))
                     .child(
                         div()
                             .font(palette_mono_font(&p))
@@ -6906,7 +6906,7 @@ impl MomsoryApp {
                     )
                     .child(
                         h_flex()
-                            .gap(px(4.))
+                            .gap(px(p.space(4.)))
                             .items_center()
                             .child(
                                 div()
@@ -6941,7 +6941,7 @@ impl MomsoryApp {
                     )
                     .child(
                         h_flex()
-                            .gap(px(4.))
+                            .gap(px(p.space(4.)))
                             .items_center()
                             .child(
                                 div()
@@ -6993,13 +6993,13 @@ impl MomsoryApp {
                 .w_full()
                 .max_h(px(110.))
                 .overflow_y_scroll()
-                .child(h_flex().flex_wrap().gap(px(4.)).children(chips))
+                .child(h_flex().flex_wrap().gap(px(p.space(4.))).children(chips))
                 .into_any_element()
         };
         v_flex()
             .w_full()
-            .gap(px(6.))
-            .pt(px(8.))
+            .gap(px(p.space(6.)))
+            .pt(px(p.space(8.)))
             .border_t_1()
             .border_color(c(p.border_soft))
             .child(
@@ -7011,7 +7011,7 @@ impl MomsoryApp {
             )
             .child(
                 h_flex()
-                    .gap(px(4.))
+                    .gap(px(p.space(4.)))
                     .items_center()
                     .child(
                         div()
@@ -7321,10 +7321,10 @@ impl MomsoryApp {
             chips.push(
                 h_flex()
                     .id(SharedString::from(format!("ed-elcolor-slot-{}", slot.id)))
-                    .gap(px(4.))
+                    .gap(px(p.space(4.)))
                     .items_center()
-                    .px(px(5.))
-                    .py(px(3.))
+                    .px(px(p.space(5.)))
+                    .py(px(p.space(3.)))
                     .rounded(px(p.corner_radius(5.)))
                     .cursor_pointer()
                     .bg(if active { c(p.border) } else { c(p.panel_alt) })
@@ -7379,7 +7379,7 @@ impl MomsoryApp {
             .unwrap_or_default();
         v_flex()
             .w_full()
-            .gap(px(5.))
+            .gap(px(p.space(5.)))
             .child(
                 div()
                     .text_size(px(p.font_size(9.5)))
@@ -7387,7 +7387,7 @@ impl MomsoryApp {
                     .text_color(c(p.muted))
                     .child("요소 색상 (토큰 또는 직접 색상)"),
             )
-            .child(h_flex().flex_wrap().gap(px(4.)).children(chips))
+            .child(h_flex().flex_wrap().gap(px(p.space(4.))).children(chips))
             .child(
                 div()
                     .truncate()
@@ -7406,7 +7406,7 @@ impl MomsoryApp {
             )
             .child(
                 h_flex()
-                    .gap(px(4.))
+                    .gap(px(p.space(4.)))
                     .child(self.editor_action_button_window(
                         "ed-elcolor-apply".to_string(),
                         "색상 적용",
@@ -7498,7 +7498,7 @@ impl MomsoryApp {
     ) -> AnyElement {
         let p = *self.palette();
         h_flex()
-            .gap(px(4.))
+            .gap(px(p.space(4.)))
             .items_center()
             .child(
                 div()
@@ -7551,8 +7551,8 @@ impl MomsoryApp {
             chips.push(
                 div()
                     .id(SharedString::from(format!("theme-mix-part-{part}-{key}")))
-                    .px(px(7.))
-                    .py(px(2.))
+                    .px(px(p.space(7.)))
+                    .py(px(p.space(2.)))
                     .rounded(px(p.corner_radius(6.)))
                     .cursor_pointer()
                     .bg(if active { c(p.accent) } else { c(p.panel_alt) })
@@ -7577,7 +7577,7 @@ impl MomsoryApp {
             );
         }
         h_flex()
-            .gap(px(4.))
+            .gap(px(p.space(4.)))
             .items_center()
             .child(
                 div()
@@ -7600,8 +7600,8 @@ impl MomsoryApp {
         let accent = self.themes[self.theme_mix_accent.min(len - 1)];
         v_flex()
             .flex_none()
-            .gap(px(8.))
-            .p(px(12.))
+            .gap(px(p.space(8.)))
+            .p(px(p.space(12.)))
             .rounded(px(p.corner_radius(12.)))
             .bg(c(p.panel))
             .border_1()
@@ -7609,7 +7609,7 @@ impl MomsoryApp {
             .child(
                 h_flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(px(p.space(6.)))
                     .child(
                         Icon::new(IconName::Shuffle)
                             .size(px(14.))
@@ -7663,7 +7663,7 @@ impl MomsoryApp {
             .child(
                 h_flex()
                     .flex_wrap()
-                    .gap(px(10.))
+                    .gap(px(p.space(10.)))
                     .items_center()
                     .child(self.theme_pick_cycler(
                         "theme-mix-base",
@@ -7692,7 +7692,7 @@ impl MomsoryApp {
             .child(
                 h_flex()
                     .flex_wrap()
-                    .gap(px(12.))
+                    .gap(px(p.space(12.)))
                     .items_center()
                     .child(
                         div()
@@ -7712,7 +7712,7 @@ impl MomsoryApp {
                 let slot_current = self.theme_mix_slot_color(slot_key);
                 let value_badge: AnyElement = if let Some(value) = slot_override {
                     h_flex()
-                        .gap(px(4.))
+                        .gap(px(p.space(4.)))
                         .items_center()
                         .child(
                             div()
@@ -7744,7 +7744,7 @@ impl MomsoryApp {
                 };
                 h_flex()
                     .flex_wrap()
-                    .gap(px(6.))
+                    .gap(px(p.space(6.)))
                     .items_center()
                     .child(
                         div()
@@ -7800,13 +7800,13 @@ impl MomsoryApp {
             .child(theme_preview(&tp))
             .child(
                 v_flex()
-                    .p(px(14.))
-                    .gap(px(6.))
+                    .p(px(tp.space(14.)))
+                    .gap(px(tp.space(6.)))
                     .child(
                         h_flex()
                             .items_center()
                             .justify_between()
-                            .gap(px(8.))
+                            .gap(px(tp.space(8.)))
                             .child(
                                 div()
                                     .truncate()
@@ -7817,8 +7817,8 @@ impl MomsoryApp {
                             )
                             .child(
                                 div()
-                                    .px(px(7.))
-                                    .py(px(2.))
+                                    .px(px(tp.space(7.)))
+                                    .py(px(tp.space(2.)))
                                     .rounded(px(tp.corner_radius(999.)))
                                     .bg(c(tp.accent_alt))
                                     .text_size(px(tp.font_size(9.)))
@@ -7880,7 +7880,7 @@ impl MomsoryApp {
     ) -> AnyElement {
         let p = *self.palette();
         v_flex()
-            .gap(px(3.))
+            .gap(px(p.space(3.)))
             .child(
                 div()
                     .text_size(px(p.font_size(9.5)))
@@ -7890,7 +7890,7 @@ impl MomsoryApp {
             )
             .child(
                 h_flex()
-                    .gap(px(4.))
+                    .gap(px(p.space(4.)))
                     .items_center()
                     .child(self.editor_action_button(
                         format!("{id}-prev"),
@@ -7926,7 +7926,7 @@ impl MomsoryApp {
                 .flex_1()
                 .items_center()
                 .justify_center()
-                .gap(px(8.))
+                .gap(px(p.space(8.)))
                 .child(
                     div()
                         .text_size(px(p.font_size(12.)))
@@ -7935,7 +7935,7 @@ impl MomsoryApp {
                 )
                 .child(
                     h_flex()
-                        .gap(px(6.))
+                        .gap(px(p.space(6.)))
                         .child(self.editor_action_button_window(
                             "editor-open".to_string(),
                             "스킨 편집기 열기",
@@ -7974,8 +7974,8 @@ impl MomsoryApp {
                 .justify_center()
                 .child(
                     div()
-                        .px(px(10.))
-                        .py(px(5.))
+                        .px(px(p.space(10.)))
+                        .py(px(p.space(5.)))
                         .rounded(px(p.corner_radius(8.)))
                         .bg(c(p.accent))
                         .text_size(px(p.font_size(10.5)))
@@ -8001,7 +8001,7 @@ impl MomsoryApp {
             let label = self.state.skins[current_index].name.clone();
             Some(
                 v_flex()
-                    .gap(px(3.))
+                    .gap(px(p.space(3.)))
                     .child(
                         div()
                             .text_size(px(p.font_size(9.5)))
@@ -8011,7 +8011,7 @@ impl MomsoryApp {
                     )
                     .child(
                         h_flex()
-                            .gap(px(4.))
+                            .gap(px(p.space(4.)))
                             .items_center()
                             .child(self.editor_action_button_window(
                                 "editor-skin-prev".to_string(),
@@ -8053,10 +8053,10 @@ impl MomsoryApp {
                 let padding = 8.0 + *depth as f32 * 12.0;
                 h_flex()
                     .id(SharedString::from(format!("editor-layer-{index}")))
-                    .pl(px(padding))
-                    .pr(px(8.))
-                    .py(px(5.))
-                    .gap(px(6.))
+                    .pl(px(p.space(padding)))
+                    .pr(px(p.space(8.)))
+                    .py(px(p.space(5.)))
+                    .gap(px(p.space(6.)))
                     .items_center()
                     .rounded(px(p.corner_radius(6.)))
                     .cursor_pointer()
@@ -8229,10 +8229,10 @@ impl MomsoryApp {
 
         let error_banner: Option<AnyElement> = editor.error.clone().map(|error| {
             div()
-                .mx(px(12.))
-                .mt(px(6.))
-                .px(px(10.))
-                .py(px(6.))
+                .mx(px(p.space(12.)))
+                .mt(px(p.space(6.)))
+                .px(px(p.space(10.)))
+                .py(px(p.space(6.)))
                 .rounded(px(p.corner_radius(8.)))
                 .bg(c(p.bg))
                 .border_1()
@@ -8258,9 +8258,9 @@ impl MomsoryApp {
                     .border_color(c(p.border))
                     .child(
                         v_flex()
-                            .gap(px(2.))
-                            .px(px(12.))
-                            .py(px(10.))
+                            .gap(px(p.space(2.)))
+                            .px(px(p.space(12.)))
+                            .py(px(p.space(10.)))
                             .border_b_1()
                             .border_color(c(p.border_soft))
                             .child(
@@ -8299,9 +8299,9 @@ impl MomsoryApp {
                     .child(
                         h_flex()
                             .flex_none()
-                            .gap(px(4.))
-                            .px(px(8.))
-                            .py(px(6.))
+                            .gap(px(p.space(4.)))
+                            .px(px(p.space(8.)))
+                            .py(px(p.space(6.)))
                             .items_center()
                             .border_b_1()
                             .border_color(c(p.border_soft))
@@ -8318,9 +8318,9 @@ impl MomsoryApp {
                     .child(
                         v_flex()
                             .flex_none()
-                            .gap(px(4.))
-                            .px(px(8.))
-                            .py(px(6.))
+                            .gap(px(p.space(4.)))
+                            .px(px(p.space(8.)))
+                            .py(px(p.space(6.)))
                             .border_b_1()
                             .border_color(c(p.border_soft))
                             .child(self.editor_action_button_window(
@@ -8338,15 +8338,15 @@ impl MomsoryApp {
                             .flex_1()
                             .min_h(px(0.))
                             .overflow_y_scroll()
-                            .py(px(4.))
+                            .py(px(p.space(4.)))
                             .children(layer_rows),
                     )
                     .child(
                         v_flex()
                             .flex_none()
-                            .gap(px(4.))
-                            .px(px(8.))
-                            .py(px(7.))
+                            .gap(px(p.space(4.)))
+                            .px(px(p.space(8.)))
+                            .py(px(p.space(7.)))
                             .border_t_1()
                             .border_color(c(p.border_soft))
                             .child(
@@ -8364,7 +8364,7 @@ impl MomsoryApp {
                             .child(
                                 h_flex()
                                     .flex_wrap()
-                                    .gap(px(4.))
+                                    .gap(px(p.space(4.)))
                                     .child(self.editor_action_button_window(
                                         "editor-add-text".to_string(),
                                         "+ Text",
@@ -8406,8 +8406,8 @@ impl MomsoryApp {
                             )
                             .child(
                                 v_flex()
-                                    .gap(px(4.))
-                                    .pt(px(2.))
+                                    .gap(px(p.space(4.)))
+                                    .pt(px(p.space(2.)))
                                     .child(
                                         div()
                                             .text_size(px(p.font_size(9.5)))
@@ -8449,9 +8449,9 @@ impl MomsoryApp {
                                                                 .as_deref()
                                                                 == Some(template.name.as_str());
                                                             h_flex()
-                                                                .gap(px(4.))
+                                                                .gap(px(p.space(4.)))
                                                                 .items_center()
-                                                                .mb(px(3.))
+                                                                .mb(px(p.space(3.)))
                                                                 .child(
                                                                     div()
                                                                         .id(SharedString::from(
@@ -8462,8 +8462,8 @@ impl MomsoryApp {
                                                                         ))
                                                                         .flex_1()
                                                                         .min_w(px(0.))
-                                                                        .px(px(6.))
-                                                                        .py(px(4.))
+                                                                        .px(px(p.space(6.)))
+                                                                        .py(px(p.space(4.)))
                                                                         .rounded(px(p.corner_radius(5.)))
                                                                         .bg(c(p.cover_bg))
                                                                         .border_1()
@@ -8509,8 +8509,8 @@ impl MomsoryApp {
                                                                             ),
                                                                         ))
                                                                         .flex_none()
-                                                                        .px(px(5.))
-                                                                        .py(px(4.))
+                                                                        .px(px(p.space(5.)))
+                                                                        .py(px(p.space(4.)))
                                                                         .rounded(px(p.corner_radius(5.)))
                                                                         .bg(c(if armed {
                                                                             p.accent_alt
@@ -8578,9 +8578,9 @@ impl MomsoryApp {
                         h_flex()
                             .flex_none()
                             .items_center()
-                            .gap(px(8.))
-                            .px(px(14.))
-                            .py(px(8.))
+                            .gap(px(p.space(8.)))
+                            .px(px(p.space(14.)))
+                            .py(px(p.space(8.)))
                             .bg(c(p.panel))
                             .border_b_1()
                             .border_color(c(p.border))
@@ -8588,7 +8588,7 @@ impl MomsoryApp {
                                 v_flex()
                                     .flex_1()
                                     .min_w(px(0.))
-                                    .gap(px(1.))
+                                    .gap(px(p.space(1.)))
                                     .child(
                                         div()
                                             .truncate()
@@ -8610,7 +8610,7 @@ impl MomsoryApp {
                             .child(
                                 h_flex()
                                     .flex_none()
-                                    .gap(px(2.))
+                                    .gap(px(p.space(2.)))
                                     .items_center()
                                     .child(self.editor_action_button(
                                         "editor-zoom-out".to_string(),
@@ -8668,8 +8668,8 @@ impl MomsoryApp {
                             .min_h(px(0.))
                             .overflow_x_scroll()
                             .overflow_y_scroll()
-                            .px(px(4.))
-                            .py(px(14.))
+                            .px(px(p.space(4.)))
+                            .py(px(p.space(14.)))
                             .child({
                                 let pan = editor.pan;
                                 let base = 40.0_f32;
@@ -8744,8 +8744,8 @@ impl MomsoryApp {
                     .child(
                         div()
                             .flex_none()
-                            .px(px(12.))
-                            .py(px(10.))
+                            .px(px(p.space(12.)))
+                            .py(px(p.space(10.)))
                             .border_b_1()
                             .border_color(c(p.border_soft))
                             .text_size(px(p.font_size(12.5)))
@@ -8759,7 +8759,7 @@ impl MomsoryApp {
                             .flex_1()
                             .min_h(px(0.))
                             .overflow_y_scroll()
-                            .p(px(12.))
+                            .p(px(p.space(12.)))
                             .child(self.editor_inspector(cx)),
                     ),
             )
@@ -8770,7 +8770,7 @@ impl MomsoryApp {
         let p = *self.palette();
         let Some(element) = self.editor_selected() else {
             return v_flex()
-                .gap(px(9.))
+                .gap(px(p.space(9.)))
                 .child(
                     div()
                         .text_size(px(p.font_size(11.5)))
@@ -8798,12 +8798,12 @@ impl MomsoryApp {
         let mut rows: Vec<AnyElement> = Vec::new();
         rows.push(
             h_flex()
-                .gap(px(6.))
+                .gap(px(p.space(6.)))
                 .items_center()
                 .child(
                     div()
-                        .px(px(6.))
-                        .py(px(2.))
+                        .px(px(p.space(6.)))
+                        .py(px(p.space(2.)))
                         .rounded(px(p.corner_radius(5.)))
                         .bg(c(p.panel_alt))
                         .text_size(px(p.font_size(9.5)))
@@ -8825,8 +8825,8 @@ impl MomsoryApp {
                     el.child(
                         div()
                             .flex_none()
-                            .px(px(6.))
-                            .py(px(2.))
+                            .px(px(p.space(6.)))
+                            .py(px(p.space(2.)))
                             .rounded(px(p.corner_radius(5.)))
                             .bg(c(p.panel_alt))
                             .text_size(px(p.font_size(9.)))
@@ -8840,8 +8840,8 @@ impl MomsoryApp {
             if editor.multi_selected.len() > 1 {
                 rows.push(
                     div()
-                        .px(px(8.))
-                        .py(px(5.))
+                        .px(px(p.space(8.)))
+                        .py(px(p.space(5.)))
                         .rounded(px(p.corner_radius(7.)))
                         .bg(c(p.panel_alt))
                         .border_1()
@@ -8858,7 +8858,7 @@ impl MomsoryApp {
         }
         rows.push(
             v_flex()
-                .gap(px(3.))
+                .gap(px(p.space(3.)))
                 .child(
                     div()
                         .text_size(px(p.font_size(9.5)))
@@ -8877,7 +8877,7 @@ impl MomsoryApp {
         rows.push(
             h_flex()
                 .flex_wrap()
-                .gap(px(4.))
+                .gap(px(p.space(4.)))
                 .items_center()
                 .child(self.editor_action_button(
                     "ed-layer-front".to_string(),
@@ -8921,7 +8921,7 @@ impl MomsoryApp {
             };
             rect_rows.push(
                 h_flex()
-                    .gap(px(4.))
+                    .gap(px(p.space(4.)))
                     .items_center()
                     .child(
                         div()
@@ -8983,7 +8983,7 @@ impl MomsoryApp {
         };
         rows.push(
             v_flex()
-                .gap(px(4.))
+                .gap(px(p.space(4.)))
                 .child(
                     div()
                         .text_size(px(p.font_size(9.5)))
@@ -9040,7 +9040,7 @@ impl MomsoryApp {
             div()
                 .id(SharedString::from(format!("ed-anchor-{key}")))
                 .flex_1()
-                .py(px(4.))
+                .py(px(p.space(4.)))
                 .rounded(px(p.corner_radius(5.)))
                 .flex()
                 .items_center()
@@ -9065,7 +9065,7 @@ impl MomsoryApp {
         .collect();
         rows.push(
             v_flex()
-                .gap(px(4.))
+                .gap(px(p.space(4.)))
                 .child(
                     div()
                         .text_size(px(p.font_size(9.5)))
@@ -9073,7 +9073,7 @@ impl MomsoryApp {
                         .text_color(c(p.muted))
                         .child("앵커 — 부모 크기가 바뀔 때 자식 고정/늘이기 (모두 끄면 가운데)"),
                 )
-                .child(h_flex().gap(px(4.)).children(anchor_buttons))
+                .child(h_flex().gap(px(p.space(4.))).children(anchor_buttons))
                 .child(
                     div()
                         .text_size(px(p.font_size(9.)))
@@ -9087,7 +9087,7 @@ impl MomsoryApp {
             Element::Text(item) => {
                 rows.push(
                     v_flex()
-                        .gap(px(3.))
+                        .gap(px(p.space(3.)))
                         .child(
                             div()
                                 .text_size(px(p.font_size(9.5)))
@@ -9348,7 +9348,7 @@ impl MomsoryApp {
                 let clip_on = item.clip.unwrap_or(true);
                 rows.push(
                     h_flex()
-                        .gap(px(6.))
+                        .gap(px(p.space(6.)))
                         .items_center()
                         .child(self.editor_action_button(
                             "ed-container-clip".to_string(),
@@ -9399,7 +9399,7 @@ impl MomsoryApp {
             let key_browse = key.clone();
             rows.push(
                 v_flex()
-                    .gap(px(3.))
+                    .gap(px(p.space(3.)))
                     .child(
                         div()
                             .text_size(px(p.font_size(9.5)))
@@ -9441,7 +9441,7 @@ impl MomsoryApp {
         }
         rows.push(
             div()
-                .mt(px(4.))
+                .mt(px(p.space(4.)))
                 .text_size(px(p.font_size(10.)))
                 .text_color(c(p.dim))
                 .child("변경은 초안에만 적용됩니다. '복사본으로 저장'을 누르면 검증 후 새 사용자 스킨으로 저장하고 활성화합니다.")
@@ -9450,7 +9450,10 @@ impl MomsoryApp {
         rows.push(self.editor_theme_colors_section(cx));
         rows.push(self.editor_resources_section(cx));
         rows.push(self.editor_skin_info_section(cx));
-        v_flex().gap(px(9.)).children(rows).into_any_element()
+        v_flex()
+            .gap(px(p.space(9.)))
+            .children(rows)
+            .into_any_element()
     }
 
     /// Shows or updates the floating value tooltip of a skin Knob (`rect` is
@@ -9769,8 +9772,8 @@ impl MomsoryApp {
         let p = *self.palette();
         let chip = div()
             .id(SharedString::from(format!("eq-preset-{id}")))
-            .px(px(8.))
-            .py(px(3.))
+            .px(px(p.space(8.)))
+            .py(px(p.space(3.)))
             .rounded(px(p.corner_radius(6.)))
             .text_size(px(p.font_size(10.5)))
             .font_weight(FontWeight::SEMIBOLD)
@@ -9818,7 +9821,7 @@ impl MomsoryApp {
                     .flex_1()
                     .min_w(px(0.))
                     .items_center()
-                    .gap(px(3.))
+                    .gap(px(p.space(3.)))
                     .child(
                         div()
                             .font(palette_mono_font(&p))
@@ -9856,17 +9859,17 @@ impl MomsoryApp {
             .bg(c(p.panel))
             .border_1()
             .border_color(c(p.border))
-            .px(px(14.))
-            .py(px(9.))
-            .gap(px(7.))
+            .px(px(p.space(14.)))
+            .py(px(p.space(9.)))
+            .gap(px(p.space(7.)))
             .child(
                 h_flex()
                     .items_center()
-                    .gap(px(7.))
+                    .gap(px(p.space(7.)))
                     .child(
                         div()
-                            .px(px(5.))
-                            .py(px(1.))
+                            .px(px(p.space(5.)))
+                            .py(px(p.space(1.)))
                             .rounded(px(p.corner_radius(5.)))
                             .bg(c(p.accent))
                             .font(palette_mono_font(&p))
@@ -9903,7 +9906,7 @@ impl MomsoryApp {
                         div()
                             .id("eq-power")
                             .w(px(48.))
-                            .py(px(5.))
+                            .py(px(p.space(5.)))
                             .rounded(px(p.corner_radius(7.)))
                             .flex()
                             .items_center()
@@ -9928,14 +9931,14 @@ impl MomsoryApp {
             )
             .child(
                 h_flex()
-                    .gap(px(6.))
+                    .gap(px(p.space(6.)))
                     .items_center()
                     .flex_wrap()
                     .children(chips),
             )
             .child(
                 h_flex()
-                    .gap(px(4.))
+                    .gap(px(p.space(4.)))
                     .items_end()
                     .when(!enabled, |el| el.opacity(0.5))
                     .children(bands),
@@ -10172,9 +10175,9 @@ impl MomsoryApp {
         let active = self.options_open;
         h_flex()
             .id("nav-Options")
-            .px(px(10.))
-            .py(px(8.))
-            .gap(px(8.))
+            .px(px(p.space(10.)))
+            .py(px(p.space(8.)))
+            .gap(px(p.space(8.)))
             .items_center()
             .rounded(px(p.corner_radius(8.)))
             .cursor_pointer()
@@ -10272,7 +10275,7 @@ impl MomsoryApp {
         let p = *self.palette();
         h_flex()
             .w_full()
-            .gap(px(5.))
+            .gap(px(p.space(5.)))
             .items_center()
             .child(
                 div()
@@ -10341,7 +10344,7 @@ impl MomsoryApp {
         }
         let swatch_line = h_flex()
             .w_full()
-            .gap(px(5.))
+            .gap(px(p.space(5.)))
             .items_center()
             .child(
                 div()
@@ -10359,7 +10362,7 @@ impl MomsoryApp {
                 h_flex()
                     .flex_1()
                     .min_w(px(0.))
-                    .gap(px(5.))
+                    .gap(px(p.space(5.)))
                     .items_center()
                     .flex_wrap()
                     .children(items),
@@ -10367,7 +10370,7 @@ impl MomsoryApp {
         let preview_color = parse_css_color(current).unwrap_or(c(p.text));
         let custom_line = h_flex()
             .w_full()
-            .gap(px(5.))
+            .gap(px(p.space(5.)))
             .items_center()
             .child(
                 div()
@@ -10394,7 +10397,7 @@ impl MomsoryApp {
             });
         v_flex()
             .w_full()
-            .gap(px(4.))
+            .gap(px(p.space(4.)))
             .child(swatch_line)
             .child(custom_line)
             .into_any_element()
@@ -10459,8 +10462,8 @@ impl MomsoryApp {
                 v_flex()
                     .flex_1()
                     .min_w(px(0.))
-                    .gap(px(6.))
-                    .p(px(10.))
+                    .gap(px(p.space(6.)))
+                    .p(px(p.space(10.)))
                     .rounded(px(p.corner_radius(10.)))
                     .bg(c(p.panel))
                     .border_1()
@@ -10478,8 +10481,8 @@ impl MomsoryApp {
         }
         v_flex()
             .w_full()
-            .gap(px(8.))
-            .p(px(12.))
+            .gap(px(p.space(8.)))
+            .p(px(p.space(12.)))
             .rounded(px(p.corner_radius(12.)))
             .bg(c(p.panel_alt))
             .border_1()
@@ -10487,12 +10490,12 @@ impl MomsoryApp {
             .child(
                 h_flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(px(p.space(8.)))
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w(px(0.))
-                            .gap(px(2.))
+                            .gap(px(p.space(2.)))
                             .child(
                                 div()
                                     .text_size(px(p.font_size(13.)))
@@ -10521,8 +10524,8 @@ impl MomsoryApp {
                 el.child(
                     div()
                         .w_full()
-                        .px(px(10.))
-                        .py(px(6.))
+                        .px(px(p.space(10.)))
+                        .py(px(p.space(6.)))
                         .rounded(px(p.corner_radius(8.)))
                         .bg(c(p.panel))
                         .border_1()
@@ -10535,7 +10538,7 @@ impl MomsoryApp {
             .child(
                 h_flex()
                     .w_full()
-                    .gap(px(10.))
+                    .gap(px(p.space(10.)))
                     .items_start()
                     .children(cards),
             )
@@ -10549,7 +10552,7 @@ impl MomsoryApp {
         children: Vec<AnyElement>,
     ) -> AnyElement {
         let p = *self.palette();
-        let mut head = v_flex().gap(px(2.)).child(
+        let mut head = v_flex().gap(px(p.space(2.))).child(
             div()
                 .text_size(px(p.font_size(13.)))
                 .font_weight(FontWeight::BOLD)
@@ -10566,8 +10569,8 @@ impl MomsoryApp {
         }
         v_flex()
             .w_full()
-            .gap(px(8.))
-            .p(px(12.))
+            .gap(px(p.space(8.)))
+            .p(px(p.space(12.)))
             .rounded(px(p.corner_radius(12.)))
             .bg(c(p.panel_alt))
             .border_1()
@@ -10588,14 +10591,14 @@ impl MomsoryApp {
         let p = *self.palette();
         h_flex()
             .w_full()
-            .gap(px(12.))
+            .gap(px(p.space(12.)))
             .items_center()
-            .px(px(4.))
+            .px(px(p.space(4.)))
             .child(
                 v_flex()
                     .flex_1()
                     .min_w(px(0.))
-                    .gap(px(1.))
+                    .gap(px(p.space(1.)))
                     .child(
                         div()
                             .text_size(px(p.font_size(12.)))
@@ -10617,7 +10620,7 @@ impl MomsoryApp {
                     .h(px(22.))
                     .flex_none()
                     .rounded_full()
-                    .px(px(2.))
+                    .px(px(p.space(2.)))
                     .flex()
                     .items_center()
                     .cursor_pointer()
@@ -10643,7 +10646,7 @@ impl MomsoryApp {
     fn options_update_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = *self.palette();
         let state = &self.update_state;
-        let mut status = v_flex().flex_1().min_w(px(0.)).gap(px(3.));
+        let mut status = v_flex().flex_1().min_w(px(0.)).gap(px(p.space(3.)));
         if let Some(error) = state.error.as_ref() {
             status = status.child(
                 div()
@@ -10708,7 +10711,7 @@ impl MomsoryApp {
         }
         let mut row = h_flex()
             .w_full()
-            .gap(px(8.))
+            .gap(px(p.space(8.)))
             .items_center()
             .child(status)
             .child(
@@ -10854,7 +10857,7 @@ impl MomsoryApp {
         source_children.push(
             h_flex()
                 .w_full()
-                .gap(px(6.))
+                .gap(px(p.space(6.)))
                 .items_center()
                 .child(
                     div()
@@ -10883,7 +10886,7 @@ impl MomsoryApp {
         source_children.push(
             h_flex()
                 .w_full()
-                .gap(px(8.))
+                .gap(px(p.space(8.)))
                 .items_center()
                 .child(
                     div()
@@ -10913,7 +10916,7 @@ impl MomsoryApp {
         if self.state.sources.is_empty() {
             source_children.push(
                 div()
-                    .px(px(4.))
+                    .px(px(p.space(4.)))
                     .text_size(px(p.font_size(10.5)))
                     .text_color(c(p.muted))
                     .child("지정된 음악 폴더가 없습니다. 위에 경로를 입력해 추가하세요.")
@@ -10925,10 +10928,10 @@ impl MomsoryApp {
             source_children.push(
                 h_flex()
                     .w_full()
-                    .gap(px(8.))
+                    .gap(px(p.space(8.)))
                     .items_center()
-                    .px(px(8.))
-                    .py(px(6.))
+                    .px(px(p.space(8.)))
+                    .py(px(p.space(6.)))
                     .rounded(px(p.corner_radius(8.)))
                     .bg(c(p.panel))
                     .child(
@@ -11035,10 +11038,10 @@ impl MomsoryApp {
             let armed = armed_skin.as_deref() == Some(skin.id.as_str());
             let row = h_flex()
                 .w_full()
-                .gap(px(8.))
+                .gap(px(p.space(8.)))
                 .items_center()
-                .px(px(10.))
-                .py(px(6.))
+                .px(px(p.space(10.)))
+                .py(px(p.space(6.)))
                 .rounded(px(p.corner_radius(8.)))
                 .bg(c(p.panel))
                 .when(active, |el| el.border_1().border_color(c(p.accent)))
@@ -11047,7 +11050,7 @@ impl MomsoryApp {
                         .id(SharedString::from(format!("opt-skin-select-{}", skin.id)))
                         .flex_1()
                         .min_w(px(0.))
-                        .gap(px(8.))
+                        .gap(px(p.space(8.)))
                         .items_center()
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -11074,8 +11077,8 @@ impl MomsoryApp {
                 )
                 .child(
                     div()
-                        .px(px(6.))
-                        .py(px(1.))
+                        .px(px(p.space(6.)))
+                        .py(px(p.space(1.)))
                         .rounded(px(p.corner_radius(5.)))
                         .bg(if skin.built_in {
                             c(p.panel_alt)
@@ -11092,8 +11095,8 @@ impl MomsoryApp {
                 row.child(
                     div()
                         .id(SharedString::from(format!("opt-skin-delete-{}", skin.id)))
-                        .px(px(8.))
-                        .py(px(3.))
+                        .px(px(p.space(8.)))
+                        .py(px(p.space(3.)))
                         .rounded(px(p.corner_radius(6.)))
                         .cursor_pointer()
                         .bg(if armed {
@@ -11115,7 +11118,7 @@ impl MomsoryApp {
         skin_children.push(
             h_flex()
                 .w_full()
-                .gap(px(8.))
+                .gap(px(p.space(8.)))
                 .items_center()
                 .child(self.editor_action_button_window(
                     "opt-open-editor".to_string(),
@@ -11149,7 +11152,7 @@ impl MomsoryApp {
         let shortcuts = vec![
             h_flex()
                 .w_full()
-                .gap(px(8.))
+                .gap(px(p.space(8.)))
                 .items_center()
                 .child(self.editor_action_button(
                     "opt-open-plugins".to_string(),
@@ -11206,16 +11209,16 @@ impl MomsoryApp {
                     .child(
                         h_flex()
                             .flex_none()
-                            .px(px(16.))
-                            .py(px(11.))
-                            .gap(px(8.))
+                            .px(px(p.space(16.)))
+                            .py(px(p.space(11.)))
+                            .gap(px(p.space(8.)))
                             .items_center()
                             .border_b_1()
                             .border_color(c(p.border_soft))
                             .child(
                                 div()
-                                    .px(px(7.))
-                                    .py(px(2.))
+                                    .px(px(p.space(7.)))
+                                    .py(px(p.space(2.)))
                                     .rounded(px(p.corner_radius(6.)))
                                     .bg(c(p.accent))
                                     .font(palette_mono_font(&p))
@@ -11247,8 +11250,8 @@ impl MomsoryApp {
                             .min_h(px(0.))
                             .min_w(px(0.))
                             .overflow_y_scroll()
-                            .p(px(14.))
-                            .child(v_flex().w_full().gap(px(12.)).children(body)),
+                            .p(px(p.space(14.)))
+                            .child(v_flex().w_full().gap(px(p.space(12.))).children(body)),
                     ),
             )
             .into_any_element()
@@ -11713,7 +11716,7 @@ impl MomsoryApp {
                         .h(px(rect[3]))
                         .flex()
                         .items_end()
-                        .gap(px(gap))
+                        .gap(px(p.space(gap)))
                         .children(nodes)
                         .into_any_element(),
                 )
@@ -12153,7 +12156,7 @@ impl MomsoryApp {
                             div()
                                 .flex()
                                 .flex_row()
-                                .gap(px(gap))
+                                .gap(px(p.space(gap)))
                                 .flex_1()
                                 .min_h(px(0.))
                                 .children(cells)
@@ -12169,7 +12172,7 @@ impl MomsoryApp {
                             .h(px(rect[3]))
                             .flex()
                             .flex_col()
-                            .gap(px(gap))
+                            .gap(px(p.space(gap)))
                             .children(rows)
                             .into_any_element(),
                     )
@@ -12196,7 +12199,7 @@ impl MomsoryApp {
                             div()
                                 .flex()
                                 .flex_col()
-                                .gap(px(gap))
+                                .gap(px(p.space(gap)))
                                 .flex_1()
                                 .min_w(px(0.))
                                 .children(cells)
@@ -12212,7 +12215,7 @@ impl MomsoryApp {
                             .h(px(rect[3]))
                             .flex()
                             .flex_row()
-                            .gap(px(gap))
+                            .gap(px(p.space(gap)))
                             .children(columns)
                             .into_any_element(),
                     )
@@ -12374,9 +12377,9 @@ impl MomsoryApp {
                             "nav-plugin-{}-{}",
                             plugin.id, place.id
                         )))
-                        .px(px(10.))
-                        .py(px(8.))
-                        .gap(px(8.))
+                        .px(px(p.space(10.)))
+                        .py(px(p.space(8.)))
+                        .gap(px(p.space(8.)))
                         .items_center()
                         .rounded(px(p.corner_radius(8.)))
                         .cursor_pointer()
@@ -12975,8 +12978,8 @@ impl MomsoryApp {
             .iter()
             .map(|capability| {
                 div()
-                    .px(px(7.))
-                    .py(px(2.))
+                    .px(px(p.space(7.)))
+                    .py(px(p.space(2.)))
                     .rounded(px(p.corner_radius(6.)))
                     .bg(c(p.panel_alt))
                     .border_1()
@@ -13002,7 +13005,7 @@ impl MomsoryApp {
                 other => vec![self.plugin_page_node(other, cx)],
             };
             v_flex()
-                .gap(px(9.))
+                .gap(px(p.space(9.)))
                 .w_full()
                 .children(nodes)
                 .into_any_element()
@@ -13017,7 +13020,7 @@ impl MomsoryApp {
             .flex_1()
             .min_w(px(0.))
             .min_h(px(0.))
-            .p(px(14.))
+            .p(px(p.space(14.)))
             .child(
                 v_flex()
                     .flex_1()
@@ -13029,14 +13032,14 @@ impl MomsoryApp {
                     .child(
                         v_flex()
                             .flex_none()
-                            .gap(px(4.))
-                            .px(px(16.))
-                            .py(px(12.))
+                            .gap(px(p.space(4.)))
+                            .px(px(p.space(16.)))
+                            .py(px(p.space(12.)))
                             .border_b_1()
                             .border_color(c(p.border_soft))
                             .child(
                                 h_flex()
-                                    .gap(px(8.))
+                                    .gap(px(p.space(8.)))
                                     .items_center()
                                     .child(
                                         div()
@@ -13075,7 +13078,7 @@ impl MomsoryApp {
                             .when(!may_chips.is_empty(), |el| {
                                 el.child(
                                     h_flex()
-                                        .gap(px(5.))
+                                        .gap(px(p.space(5.)))
                                         .flex_wrap()
                                         .items_center()
                                         .child(
@@ -13094,7 +13097,7 @@ impl MomsoryApp {
                             .flex_1()
                             .min_h(px(0.))
                             .overflow_y_scroll()
-                            .p(px(16.))
+                            .p(px(p.space(16.)))
                             .child(body),
                     ),
             )
@@ -13120,7 +13123,7 @@ impl MomsoryApp {
                     .map(|child| self.plugin_page_node(child, cx))
                     .collect();
                 h_flex()
-                    .gap(px(6.))
+                    .gap(px(p.space(6.)))
                     .items_center()
                     .flex_wrap()
                     .children(nodes)
@@ -13132,7 +13135,7 @@ impl MomsoryApp {
                     .map(|child| self.plugin_page_node(child, cx))
                     .collect();
                 v_flex()
-                    .gap(px(8.))
+                    .gap(px(p.space(8.)))
                     .w_full()
                     .children(nodes)
                     .into_any_element()
@@ -13157,7 +13160,7 @@ impl MomsoryApp {
                 let toggle_id = id.clone();
                 let next = !*value;
                 h_flex()
-                    .gap(px(8.))
+                    .gap(px(p.space(8.)))
                     .items_center()
                     .child(
                         div()
@@ -13198,7 +13201,7 @@ impl MomsoryApp {
                 let prev_id = id.clone();
                 let next_id = id.clone();
                 v_flex()
-                    .gap(px(3.))
+                    .gap(px(p.space(3.)))
                     .child(
                         div()
                             .text_size(px(p.font_size(9.5)))
@@ -13208,7 +13211,7 @@ impl MomsoryApp {
                     )
                     .child(
                         h_flex()
-                            .gap(px(4.))
+                            .gap(px(p.space(4.)))
                             .items_center()
                             .child(
                                 Button::new(SharedString::from(format!("page-choice-{id}-prev")))
@@ -13273,7 +13276,7 @@ impl MomsoryApp {
                     .is_some_and(|edit| edit.id == *id);
                 if editing {
                     h_flex()
-                        .gap(px(6.))
+                        .gap(px(p.space(6.)))
                         .items_center()
                         .flex_wrap()
                         .child(
@@ -13334,7 +13337,7 @@ impl MomsoryApp {
                     let click_value = value.clone();
                     let max = *max_length;
                     v_flex()
-                        .gap(px(3.))
+                        .gap(px(p.space(3.)))
                         .child(
                             div()
                                 .text_size(px(p.font_size(9.5)))
@@ -13345,10 +13348,10 @@ impl MomsoryApp {
                         .child(
                             h_flex()
                                 .id(SharedString::from(format!("page-input-{id}")))
-                                .gap(px(7.))
+                                .gap(px(p.space(7.)))
                                 .items_center()
-                                .px(px(8.))
-                                .py(px(5.))
+                                .px(px(p.space(8.)))
+                                .py(px(p.space(5.)))
                                 .rounded(px(p.corner_radius(7.)))
                                 .bg(c(p.panel_alt))
                                 .border_1()
@@ -13433,7 +13436,7 @@ impl MomsoryApp {
                         );
                     }));
                 v_flex()
-                    .gap(px(3.))
+                    .gap(px(p.space(3.)))
                     .child(
                         div()
                             .text_size(px(p.font_size(9.5)))
@@ -13443,7 +13446,7 @@ impl MomsoryApp {
                     )
                     .child(
                         h_flex()
-                            .gap(px(4.))
+                            .gap(px(p.space(4.)))
                             .items_center()
                             .child(prev_button)
                             .child(
@@ -13669,7 +13672,7 @@ impl Render for MomsoryApp {
                 TitleBar::new().child(
                     h_flex()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(px(p.space(8.)))
                         .child(
                             Icon::new(IconName::Music)
                                 .size(px(14.))
@@ -13684,8 +13687,8 @@ impl Render for MomsoryApp {
                         )
                         .child(
                             div()
-                                .px(px(7.))
-                                .py(px(2.))
+                                .px(px(p.space(7.)))
+                                .py(px(p.space(2.)))
                                 .rounded(px(p.corner_radius(999.)))
                                 .bg(c(p.panel_alt))
                                 .border_1()
@@ -13724,8 +13727,8 @@ impl Render for MomsoryApp {
                                         .justify_center()
                                         .child(
                                             div()
-                                                .px(px(14.))
-                                                .py(px(7.))
+                                                .px(px(p.space(14.)))
+                                                .py(px(p.space(7.)))
                                                 .rounded(px(p.corner_radius(10.)))
                                                 .bg(c(p.panel_alt))
                                                 .border_1()
@@ -13974,8 +13977,8 @@ impl MomsoryApp {
             v_flex()
                 .flex_1()
                 .min_h(px(0.))
-                .p(px(14.))
-                .gap(px(6.))
+                .p(px(p.space(14.)))
+                .gap(px(p.space(6.)))
                 .child(
                     div()
                         .text_size(px(p.font_size(12.5)))
@@ -13991,8 +13994,8 @@ impl MomsoryApp {
                 )
                 .child(
                     div()
-                        .mt(px(4.))
-                        .p(px(8.))
+                        .mt(px(p.space(4.)))
+                        .p(px(p.space(8.)))
                         .rounded(px(p.corner_radius(8.)))
                         .bg(c(p.cover_bg))
                         .font(palette_mono_font(&p))
@@ -14005,7 +14008,7 @@ impl MomsoryApp {
             div()
                 .flex_1()
                 .min_h(px(0.))
-                .p(px(14.))
+                .p(px(p.space(14.)))
                 .text_size(px(p.font_size(12.)))
                 .text_color(c(p.muted))
                 .child(format!(
@@ -14055,10 +14058,10 @@ impl MomsoryApp {
             }))
             .child(
                 h_flex()
-                    .px(px(16.))
-                    .pt(px(14.))
-                    .pb(px(8.))
-                    .gap(px(10.))
+                    .px(px(p.space(16.)))
+                    .pt(px(p.space(14.)))
+                    .pb(px(p.space(8.)))
+                    .gap(px(p.space(10.)))
                     .items_center()
                     .child(
                         div()
@@ -14077,7 +14080,7 @@ impl MomsoryApp {
                     )
                     .child(
                         v_flex()
-                            .gap(px(1.))
+                            .gap(px(p.space(1.)))
                             .child(
                                 div()
                                     .text_size(px(p.font_size(18.)))
@@ -14096,9 +14099,9 @@ impl MomsoryApp {
             )
             .child(
                 h_flex()
-                    .px(px(12.))
-                    .pb(px(6.))
-                    .gap(px(5.))
+                    .px(px(p.space(12.)))
+                    .pb(px(p.space(6.)))
+                    .gap(px(p.space(5.)))
                     .items_center()
                     .child(
                         div()
@@ -14144,24 +14147,24 @@ impl MomsoryApp {
             )
             .child(
                 div()
-                    .px(px(10.))
-                    .pb(px(8.))
+                    .px(px(p.space(10.)))
+                    .pb(px(p.space(8.)))
                     .child(Input::new(&self.search).cleanable(true)),
             )
             .child(content)
             .child(
                 v_flex()
                     .flex_none()
-                    .gap(px(2.))
-                    .p(px(8.))
+                    .gap(px(p.space(2.)))
+                    .p(px(p.space(8.)))
                     .border_t_1()
                     .border_color(c(p.border_soft))
                     .child(
                         div()
                             .id("skin-cycle")
-                            .px(px(10.))
-                            .py(px(7.))
-                            .mb(px(4.))
+                            .px(px(p.space(10.)))
+                            .py(px(p.space(7.)))
+                            .mb(px(p.space(4.)))
                             .rounded(px(p.corner_radius(8.)))
                             .bg(c(p.cover_bg))
                             .border_1()
@@ -14173,7 +14176,7 @@ impl MomsoryApp {
                             }))
                             .child(
                                 h_flex()
-                                    .gap(px(8.))
+                                    .gap(px(p.space(8.)))
                                     .items_center()
                                     .child(
                                         Icon::new(IconName::Palette)
@@ -14184,7 +14187,7 @@ impl MomsoryApp {
                                         v_flex()
                                             .flex_1()
                                             .min_w(px(0.))
-                                            .gap(px(1.))
+                                            .gap(px(p.space(1.)))
                                             .child(
                                                 div()
                                                     .text_size(px(p.font_size(9.)))
@@ -14328,10 +14331,10 @@ impl MomsoryApp {
         let grip_id = format!("lib-track-grip-{row_id}");
         h_flex()
             .id(SharedString::from(format!("lib-track-{row_id}")))
-            .mx(px(2.))
-            .px(px(8.))
-            .py(px(5.))
-            .gap(px(8.))
+            .mx(px(p.space(2.)))
+            .px(px(p.space(8.)))
+            .py(px(p.space(5.)))
+            .gap(px(p.space(8.)))
             .items_center()
             .rounded(px(p.corner_radius(7.)))
             .cursor_pointer()
@@ -14402,7 +14405,7 @@ impl MomsoryApp {
             .child(
                 div().flex_1().min_w(px(0.)).child(
                     v_flex()
-                        .gap(px(1.))
+                        .gap(px(p.space(1.)))
                         .child(
                             div()
                                 .truncate()
@@ -14641,10 +14644,10 @@ impl MomsoryApp {
             rows.push(
                 h_flex()
                     .id(SharedString::from(format!("lib-folder-{key}")))
-                    .mt(px(4.))
-                    .px(px(8.))
-                    .py(px(5.))
-                    .gap(px(6.))
+                    .mt(px(p.space(4.)))
+                    .px(px(p.space(8.)))
+                    .py(px(p.space(5.)))
+                    .gap(px(p.space(6.)))
                     .items_center()
                     .rounded(px(p.corner_radius(7.)))
                     .cursor_pointer()
@@ -14735,8 +14738,8 @@ impl MomsoryApp {
             .flex_1()
             .min_h(px(0.))
             .overflow_y_scroll()
-            .px(px(6.))
-            .pb(px(8.))
+            .px(px(p.space(6.)))
+            .pb(px(p.space(8.)))
             .children(rows)
             .into_any_element()
     }
@@ -14796,7 +14799,7 @@ impl MomsoryApp {
                     .id(SharedString::from(format!("lib-tile-{key}")))
                     .w(px(tile))
                     .flex_none()
-                    .gap(px(4.))
+                    .gap(px(p.space(4.)))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.play_folder(&key_click, window, cx);
@@ -14845,8 +14848,8 @@ impl MomsoryApp {
                                     .absolute()
                                     .right(px(6.))
                                     .bottom(px(6.))
-                                    .px(px(6.))
-                                    .py(px(2.))
+                                    .px(px(p.space(6.)))
+                                    .py(px(p.space(2.)))
                                     .rounded(px(p.corner_radius(5.)))
                                     .bg(c(p.bg).opacity(0.82))
                                     .text_size(px(p.font_size(9.)))
@@ -14890,11 +14893,11 @@ impl MomsoryApp {
             .flex_1()
             .min_h(px(0.))
             .overflow_y_scroll()
-            .p(px(8.))
+            .p(px(p.space(8.)))
             .child(
                 h_flex()
                     .flex_wrap()
-                    .gap(px(8.))
+                    .gap(px(p.space(8.)))
                     .items_start()
                     .children(tiles),
             )
@@ -14963,7 +14966,7 @@ impl MomsoryApp {
                         .id(SharedString::from(format!("lib-track-tile-{tile_id}")))
                         .w(px(tile))
                         .flex_none()
-                        .gap(px(4.))
+                        .gap(px(p.space(4.)))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             this.play_library_path(&path_click, window, cx);
@@ -15028,8 +15031,8 @@ impl MomsoryApp {
                                             .absolute()
                                             .left(px(6.))
                                             .top(px(6.))
-                                            .px(px(6.))
-                                            .py(px(2.))
+                                            .px(px(p.space(6.)))
+                                            .py(px(p.space(2.)))
                                             .rounded(px(p.corner_radius(5.)))
                                             .bg(c(p.accent))
                                             .text_size(px(p.font_size(9.)))
@@ -15043,8 +15046,8 @@ impl MomsoryApp {
                                         .absolute()
                                         .right(px(6.))
                                         .bottom(px(6.))
-                                        .px(px(6.))
-                                        .py(px(2.))
+                                        .px(px(p.space(6.)))
+                                        .py(px(p.space(2.)))
                                         .rounded(px(p.corner_radius(5.)))
                                         .bg(c(p.bg).opacity(0.82))
                                         .font(palette_mono_font(&p))
@@ -15090,11 +15093,11 @@ impl MomsoryApp {
             .flex_1()
             .min_h(px(0.))
             .overflow_y_scroll()
-            .p(px(8.))
+            .p(px(p.space(8.)))
             .child(
                 h_flex()
                     .flex_wrap()
-                    .gap(px(8.))
+                    .gap(px(p.space(8.)))
                     .items_start()
                     .children(tiles),
             )
@@ -15189,7 +15192,7 @@ impl MomsoryApp {
                         .left(px(12.))
                         .right(px(26.))
                         .bottom(px(8.))
-                        .gap(px(2.))
+                        .gap(px(p.space(2.)))
                         .child(
                             div()
                                 .truncate()
@@ -15245,9 +15248,9 @@ impl MomsoryApp {
                     children.push(
                         h_flex()
                             .id(SharedString::from(format!("lib-thumb-track-{row_id}")))
-                            .px(px(9.))
-                            .py(px(4.))
-                            .gap(px(8.))
+                            .px(px(p.space(9.)))
+                            .py(px(p.space(4.)))
+                            .gap(px(p.space(8.)))
                             .items_center()
                             .rounded(px(p.corner_radius(6.)))
                             .cursor_pointer()
@@ -15344,8 +15347,8 @@ impl MomsoryApp {
             cards.push(
                 v_flex()
                     .w_full()
-                    .gap(px(3.))
-                    .mb(px(6.))
+                    .gap(px(p.space(3.)))
+                    .mb(px(p.space(6.)))
                     .children(children)
                     .into_any_element(),
             );
@@ -15355,8 +15358,8 @@ impl MomsoryApp {
             .flex_1()
             .min_h(px(0.))
             .overflow_y_scroll()
-            .px(px(8.))
-            .pb(px(8.))
+            .px(px(p.space(8.)))
+            .pb(px(p.space(8.)))
             .children(cards)
             .into_any_element()
     }
@@ -15373,9 +15376,9 @@ impl MomsoryApp {
         let id = SharedString::from(format!("nav-{label}"));
         h_flex()
             .id(id)
-            .px(px(10.))
-            .py(px(8.))
-            .gap(px(8.))
+            .px(px(p.space(10.)))
+            .py(px(p.space(8.)))
+            .gap(px(p.space(8.)))
             .items_center()
             .rounded(px(p.corner_radius(8.)))
             .cursor_pointer()
@@ -15444,6 +15447,7 @@ impl MomsoryApp {
         queue_width: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let p = *self.palette();
         match node {
             LayoutNode::Panel { panel, .. } => match panel {
                 PanelId::Library => {
@@ -15518,7 +15522,7 @@ impl MomsoryApp {
                 let mut container = div().flex().w_full().h_full().min_w(px(0.)).min_h(px(0.));
                 container = match direction {
                     LayoutDirection::Row => container.flex_row(),
-                    LayoutDirection::Column => container.flex_col().gap(px(12.)),
+                    LayoutDirection::Column => container.flex_col().gap(px(p.space(12.))),
                 };
                 for (slot, (_, child)) in visible.iter().enumerate() {
                     let child_el = self.render_layout_node(child, player_width, queue_width, cx);
@@ -15567,7 +15571,9 @@ impl MomsoryApp {
     /// Player panel content (skin stage or card + EQ) with the 14 px top/side
     /// padding shared by every preset; the playlist column gap provides the
     /// space below it.
+
     fn render_player_panel(&self, stage_width: f32, cx: &mut Context<Self>) -> AnyElement {
+        let p = *self.palette();
         let player: AnyElement = if self.skin.is_some() {
             self.render_skin_stage(stage_width, cx)
         } else {
@@ -15576,9 +15582,9 @@ impl MomsoryApp {
         v_flex()
             .w_full()
             .flex_none()
-            .gap(px(12.))
-            .px(px(14.))
-            .pt(px(14.))
+            .gap(px(p.space(12.)))
+            .px(px(p.space(14.)))
+            .pt(px(p.space(14.)))
             .child(player)
             .when(self.eq_open, |el| el.child(self.eq_panel(cx)))
             .into_any_element()
@@ -15606,12 +15612,13 @@ impl MomsoryApp {
     }
 
     fn render_playlist_panel(&self, queue_width: f32, cx: &mut Context<Self>) -> AnyElement {
+        let p = *self.palette();
         div()
             .w_full()
             .h_full()
             .min_h(px(0.))
-            .px(px(14.))
-            .pb(px(14.))
+            .px(px(p.space(14.)))
+            .pb(px(p.space(14.)))
             .flex()
             .flex_col()
             .on_drag_move::<ExternalPaths>(cx.listener(
@@ -15699,8 +15706,8 @@ impl MomsoryApp {
                 div()
                     .id(SharedString::from(format!("layout-preset-{id}")))
                     .w_full()
-                    .px(px(8.))
-                    .py(px(6.))
+                    .px(px(p.space(8.)))
+                    .py(px(p.space(6.)))
                     .rounded(px(p.corner_radius(7.)))
                     .border_1()
                     .border_color(if active {
@@ -15716,7 +15723,7 @@ impl MomsoryApp {
                     }))
                     .child(
                         v_flex()
-                            .gap(px(2.))
+                            .gap(px(p.space(2.)))
                             .child(
                                 div()
                                     .text_size(px(p.font_size(11.5)))
@@ -15740,8 +15747,8 @@ impl MomsoryApp {
             .left(px(mx))
             .top(px(my))
             .w(px(268.))
-            .p(px(10.))
-            .gap(px(6.))
+            .p(px(p.space(10.)))
+            .gap(px(p.space(6.)))
             .rounded(px(p.corner_radius(12.)))
             .bg(c(p.panel))
             .border_1()
@@ -15758,8 +15765,8 @@ impl MomsoryApp {
                 h_flex()
                     .items_center()
                     .justify_between()
-                    .px(px(4.))
-                    .pb(px(4.))
+                    .px(px(p.space(4.)))
+                    .pb(px(p.space(4.)))
                     .child(
                         div()
                             .text_size(px(p.font_size(12.5)))
@@ -15780,7 +15787,7 @@ impl MomsoryApp {
                 h_flex()
                     .items_center()
                     .justify_between()
-                    .pt(px(6.))
+                    .pt(px(p.space(6.)))
                     .border_t_1()
                     .border_color(c(p.border_soft))
                     .child(
@@ -15906,7 +15913,7 @@ impl MomsoryApp {
             h_flex()
                 .h(px(46.))
                 .items_end()
-                .gap(px(2.))
+                .gap(px(p.space(2.)))
                 .children(self.spectrum.iter().enumerate().map(|(index, value)| {
                     let height = 5.0 + value.clamp(0.0, 1.0) * 40.0;
                     let bar_color = if index % 7 == 0 {
@@ -15926,15 +15933,15 @@ impl MomsoryApp {
 
         v_flex()
             .flex_none()
-            .gap(px(14.))
-            .p(px(22.))
+            .gap(px(p.space(14.)))
+            .p(px(p.space(22.)))
             .rounded(px(p.corner_radius(16.)))
             .bg(c(p.panel))
             .border_1()
             .border_color(c(p.border))
             .child(
                 h_flex()
-                    .gap(px(20.))
+                    .gap(px(p.space(20.)))
                     .items_start()
                     .child(
                         div()
@@ -15950,17 +15957,17 @@ impl MomsoryApp {
                         v_flex()
                             .flex_1()
                             .min_w(px(0.))
-                            .gap(px(6.))
+                            .gap(px(p.space(6.)))
                             .child(
                                 h_flex()
-                                    .gap(px(8.))
+                                    .gap(px(p.space(8.)))
                                     .items_center()
                                     .child(
                                         h_flex()
-                                            .gap(px(6.))
+                                            .gap(px(p.space(6.)))
                                             .items_center()
-                                            .px(px(8.))
-                                            .py(px(3.))
+                                            .px(px(p.space(8.)))
+                                            .py(px(p.space(3.)))
                                             .rounded(px(p.corner_radius(999.)))
                                             .bg(c(p.panel_alt))
                                             .border_1()
@@ -15982,8 +15989,8 @@ impl MomsoryApp {
                                     .when(!format_badge.is_empty(), |el| {
                                         el.child(
                                             div()
-                                                .px(px(6.))
-                                                .py(px(2.))
+                                                .px(px(p.space(6.)))
+                                                .py(px(p.space(2.)))
                                                 .rounded(px(p.corner_radius(5.)))
                                                 .bg(c(p.accent))
                                                 .text_size(px(p.font_size(9.)))
@@ -16020,12 +16027,12 @@ impl MomsoryApp {
                                         file
                                     }),
                             )
-                            .child(div().mt(px(4.)).child(spectrum)),
+                            .child(div().mt(px(p.space(4.))).child(spectrum)),
                     ),
             )
             .child(
                 h_flex()
-                    .gap(px(12.))
+                    .gap(px(p.space(12.)))
                     .items_center()
                     .child(
                         div()
@@ -16055,11 +16062,11 @@ impl MomsoryApp {
                 h_flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(12.))
+                    .gap(px(p.space(12.)))
                     .child(
                         h_flex()
                             .items_center()
-                            .gap(px(8.))
+                            .gap(px(p.space(8.)))
                             .child(
                                 Button::new("btn-prev")
                                     .ghost()
@@ -16105,7 +16112,7 @@ impl MomsoryApp {
                     .child(
                         h_flex()
                             .items_center()
-                            .gap(px(8.))
+                            .gap(px(p.space(8.)))
                             .child(
                                 Button::new("btn-mute")
                                     .ghost()
@@ -16536,8 +16543,8 @@ impl MomsoryApp {
             .id(SharedString::from(id.to_string()))
             .w_full()
             .items_center()
-            .px(px(10.))
-            .py(px(7.))
+            .px(px(p.space(10.)))
+            .py(px(p.space(7.)))
             .rounded(px(p.corner_radius(8.)))
             .bg(c(p.panel_alt))
             .border_1()
@@ -16603,8 +16610,8 @@ impl MomsoryApp {
                     .w_full()
                     .flex()
                     .items_center()
-                    .gap(px(7.))
-                    .px(px(8.))
+                    .gap(px(p.space(7.)))
+                    .px(px(p.space(8.)))
                     .rounded(px(p.corner_radius(6.)))
                     .cursor_pointer()
                     .when(active, |el| el.bg(c(p.accent).opacity(0.14)))
@@ -16633,8 +16640,8 @@ impl MomsoryApp {
                         el.child(
                             div()
                                 .flex_none()
-                                .px(px(4.))
-                                .py(px(1.))
+                                .px(px(p.space(4.)))
+                                .py(px(p.space(1.)))
                                 .rounded(px(p.corner_radius(4.)))
                                 .border_1()
                                 .border_color(c(p.accent).opacity(0.3))
@@ -16654,8 +16661,8 @@ impl MomsoryApp {
             .left(px(mx))
             .top(px(my))
             .w(px(218.))
-            .p(px(5.))
-            .gap(px(2.))
+            .p(px(p.space(5.)))
+            .gap(px(p.space(2.)))
             .rounded(px(p.corner_radius(10.)))
             .bg(c(p.panel))
             .border_1()
@@ -16670,8 +16677,8 @@ impl MomsoryApp {
                 h_flex()
                     .items_center()
                     .justify_between()
-                    .px(px(8.))
-                    .py(px(6.))
+                    .px(px(p.space(8.)))
+                    .py(px(p.space(6.)))
                     .border_b_1()
                     .border_color(c(p.border_soft))
                     .child(
@@ -16692,10 +16699,10 @@ impl MomsoryApp {
             .children(items)
             .child(
                 div()
-                    .mt(px(4.))
-                    .pt(px(5.))
-                    .px(px(8.))
-                    .pb(px(3.))
+                    .mt(px(p.space(4.)))
+                    .pt(px(p.space(5.)))
+                    .px(px(p.space(8.)))
+                    .pb(px(p.space(3.)))
                     .border_t_1()
                     .border_color(c(p.border_soft))
                     .text_size(px(p.font_size(9.5)))
@@ -16800,8 +16807,8 @@ impl MomsoryApp {
             .left(px(mx))
             .top(px(my))
             .w(px(284.))
-            .p(px(10.))
-            .gap(px(8.))
+            .p(px(p.space(10.)))
+            .gap(px(p.space(8.)))
             .rounded(px(p.corner_radius(12.)))
             .bg(c(p.panel))
             .border_1()
@@ -16812,7 +16819,7 @@ impl MomsoryApp {
             }))
             .child(
                 v_flex()
-                    .gap(px(2.))
+                    .gap(px(p.space(2.)))
                     .child(
                         div()
                             .truncate()
@@ -16834,7 +16841,7 @@ impl MomsoryApp {
             )
             .child(
                 v_flex()
-                    .gap(px(5.))
+                    .gap(px(p.space(5.)))
                     .child(
                         div()
                             .text_size(px(p.font_size(9.5)))
@@ -16842,11 +16849,16 @@ impl MomsoryApp {
                             .text_color(c(p.muted))
                             .child("배경색"),
                     )
-                    .child(h_flex().gap(px(4.)).items_center().children(swatches)),
+                    .child(
+                        h_flex()
+                            .gap(px(p.space(4.)))
+                            .items_center()
+                            .children(swatches),
+                    ),
             )
             .child(
                 h_flex()
-                    .gap(px(6.))
+                    .gap(px(p.space(6.)))
                     .items_center()
                     .child(
                         div()
@@ -17012,8 +17024,8 @@ impl MomsoryApp {
                     .bg(c(p.panel))
                     .border_1()
                     .border_color(c(p.border))
-                    .p(px(16.))
-                    .gap(px(10.))
+                    .p(px(p.space(16.)))
+                    .gap(px(p.space(10.)))
                     .child(
                         div()
                             .text_size(px(p.font_size(14.)))
@@ -17030,7 +17042,7 @@ impl MomsoryApp {
                     .child(
                         h_flex()
                             .justify_end()
-                            .gap(px(8.))
+                            .gap(px(p.space(8.)))
                             .child(self.editor_action_button(
                                 "confirm-delete-cancel".to_string(),
                                 "취소",
@@ -17249,8 +17261,8 @@ impl MomsoryApp {
                 h_flex()
                     .id(SharedString::from(format!("sort-{id}")))
                     .w_full()
-                    .px(px(8.))
-                    .py(px(6.))
+                    .px(px(p.space(8.)))
+                    .py(px(p.space(6.)))
                     .rounded(px(p.corner_radius(7.)))
                     .cursor_pointer()
                     .when(active, |el| el.bg(c(p.panel)))
@@ -17285,8 +17297,8 @@ impl MomsoryApp {
             .top(px(42.))
             .right(px(8.))
             .w(px(220.))
-            .p(px(10.))
-            .gap(px(4.))
+            .p(px(p.space(10.)))
+            .gap(px(p.space(4.)))
             .rounded(px(p.corner_radius(12.)))
             .bg(c(p.panel_alt))
             .border_1()
@@ -17295,7 +17307,7 @@ impl MomsoryApp {
             .child(
                 h_flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(px(p.space(6.)))
                     .child(
                         Icon::new(IconName::ArrowUpDown)
                             .size(px(13.))
@@ -17352,8 +17364,8 @@ impl MomsoryApp {
         if items.is_empty() {
             rows.push(
                 div()
-                    .px(px(2.))
-                    .py(px(4.))
+                    .px(px(p.space(2.)))
+                    .py(px(p.space(4.)))
                     .text_size(px(p.font_size(10.5)))
                     .text_color(c(p.dim))
                     .child("저장된 스마트 재생목록이 없습니다.")
@@ -17373,7 +17385,7 @@ impl MomsoryApp {
             rows.push(
                 h_flex()
                     .w_full()
-                    .gap(px(4.))
+                    .gap(px(p.space(4.)))
                     .items_center()
                     .rounded(px(p.corner_radius(7.)))
                     .when(active, |el| el.bg(c(p.panel)))
@@ -17382,10 +17394,10 @@ impl MomsoryApp {
                             .id(SharedString::from(format!("smart-apply-{index}")))
                             .flex_1()
                             .min_w(px(0.))
-                            .gap(px(6.))
+                            .gap(px(p.space(6.)))
                             .items_center()
-                            .px(px(8.))
-                            .py(px(6.))
+                            .px(px(p.space(8.)))
+                            .py(px(p.space(6.)))
                             .rounded(px(p.corner_radius(7.)))
                             .cursor_pointer()
                             .when(!active, |el| el.hover(|style| style.bg(c(p.panel))))
@@ -17396,7 +17408,7 @@ impl MomsoryApp {
                                 v_flex()
                                     .flex_1()
                                     .min_w(px(0.))
-                                    .gap(px(1.))
+                                    .gap(px(p.space(1.)))
                                     .child(
                                         div()
                                             .truncate()
@@ -17491,10 +17503,10 @@ impl MomsoryApp {
         }
         let save_area: AnyElement = if let Some(old_name) = self.smart_rename_target.clone() {
             v_flex()
-                .gap(px(4.))
+                .gap(px(p.space(4.)))
                 .child(
                     div()
-                        .px(px(2.))
+                        .px(px(p.space(2.)))
                         .text_size(px(p.font_size(10.)))
                         .text_color(c(p.muted))
                         .child(format!("이름 변경 중: {old_name}")),
@@ -17502,7 +17514,7 @@ impl MomsoryApp {
                 .child(
                     h_flex()
                         .w_full()
-                        .gap(px(6.))
+                        .gap(px(p.space(6.)))
                         .items_center()
                         .child(
                             div()
@@ -17530,7 +17542,7 @@ impl MomsoryApp {
                 .into_any_element()
         } else if active_query.is_empty() {
             div()
-                .px(px(2.))
+                .px(px(p.space(2.)))
                 .text_size(px(p.font_size(10.)))
                 .text_color(c(p.dim))
                 .child("검색식을 입력하면 현재 검색을 스마트 재생목록으로 저장할 수 있습니다.")
@@ -17538,7 +17550,7 @@ impl MomsoryApp {
         } else {
             h_flex()
                 .w_full()
-                .gap(px(6.))
+                .gap(px(p.space(6.)))
                 .items_center()
                 .child(
                     div()
@@ -17562,8 +17574,8 @@ impl MomsoryApp {
             .top(px(42.))
             .right(px(8.))
             .w(px(330.))
-            .p(px(10.))
-            .gap(px(8.))
+            .p(px(p.space(10.)))
+            .gap(px(p.space(8.)))
             .rounded(px(p.corner_radius(12.)))
             .bg(c(p.panel_alt))
             .border_1()
@@ -17572,7 +17584,7 @@ impl MomsoryApp {
             .child(
                 h_flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(px(p.space(6.)))
                     .child(
                         Icon::new(IconName::Bookmark)
                             .size(px(13.))
@@ -17606,14 +17618,14 @@ impl MomsoryApp {
             .child(
                 v_flex()
                     .id("smart-list-scroll")
-                    .gap(px(1.))
+                    .gap(px(p.space(1.)))
                     .when(items.len() > 5, |el| el.max_h(px(170.)).overflow_y_scroll())
                     .children(rows),
             )
             .child(div().h(px(1.)).w_full().bg(c(p.border_soft)))
             .child(
                 v_flex()
-                    .gap(px(4.))
+                    .gap(px(p.space(4.)))
                     .child(
                         div()
                             .text_size(px(p.font_size(9.5)))
@@ -17761,7 +17773,7 @@ impl MomsoryApp {
             div()
                 .flex_1()
                 .min_h(px(0.))
-                .p(px(14.))
+                .p(px(p.space(14.)))
                 .text_size(px(p.font_size(12.)))
                 .text_color(c(p.muted))
                 .child(
@@ -17773,8 +17785,8 @@ impl MomsoryApp {
             v_flex()
                 .flex_1()
                 .min_h(px(0.))
-                .gap(px(4.))
-                .p(px(14.))
+                .gap(px(p.space(4.)))
+                .p(px(p.space(14.)))
                 .child(
                     div()
                         .text_size(px(p.font_size(12.)))
@@ -17821,9 +17833,9 @@ impl MomsoryApp {
             .child(
                 h_flex()
                     .flex_none()
-                    .px(px(12.))
-                    .py(px(8.))
-                    .gap(px(8.))
+                    .px(px(p.space(12.)))
+                    .py(px(p.space(8.)))
+                    .gap(px(p.space(8.)))
                     .items_center()
                     .border_b_1()
                     .border_color(c(p.border_soft))
@@ -17937,8 +17949,8 @@ impl MomsoryApp {
         if m3u_paths.is_empty() {
             saved_rows.push(
                 div()
-                    .px(px(2.))
-                    .py(px(4.))
+                    .px(px(p.space(2.)))
+                    .py(px(p.space(4.)))
                     .text_size(px(p.font_size(10.5)))
                     .text_color(c(p.dim))
                     .child("저장하거나 연 M3U 파일이 없습니다.")
@@ -17959,8 +17971,8 @@ impl MomsoryApp {
                 div()
                     .id(SharedString::from(format!("m3u-saved-{path}")))
                     .w_full()
-                    .px(px(8.))
-                    .py(px(6.))
+                    .px(px(p.space(8.)))
+                    .py(px(p.space(6.)))
                     .rounded(px(p.corner_radius(7.)))
                     .cursor_pointer()
                     .hover(|style| style.bg(c(p.panel)))
@@ -17969,7 +17981,7 @@ impl MomsoryApp {
                     }))
                     .child(
                         v_flex()
-                            .gap(px(1.))
+                            .gap(px(p.space(1.)))
                             .child(
                                 div()
                                     .truncate()
@@ -17995,8 +18007,8 @@ impl MomsoryApp {
             .top(px(40.))
             .right(px(8.))
             .w(px(340.))
-            .p(px(10.))
-            .gap(px(8.))
+            .p(px(p.space(10.)))
+            .gap(px(p.space(8.)))
             .rounded(px(p.corner_radius(12.)))
             .bg(c(p.panel_alt))
             .border_1()
@@ -18005,7 +18017,7 @@ impl MomsoryApp {
             .child(
                 h_flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(px(p.space(6.)))
                     .child(
                         Icon::new(IconName::ListMusic)
                             .size(px(13.))
@@ -18038,7 +18050,7 @@ impl MomsoryApp {
             )
             .child(
                 v_flex()
-                    .gap(px(4.))
+                    .gap(px(p.space(4.)))
                     .child(
                         div()
                             .text_size(px(p.font_size(9.5)))
@@ -18055,7 +18067,7 @@ impl MomsoryApp {
                     .child(
                         h_flex()
                             .flex_wrap()
-                            .gap(px(6.))
+                            .gap(px(p.space(6.)))
                             .child(self.editor_action_button(
                                 "m3u-export".to_string(),
                                 "M3U 저장",
@@ -18088,7 +18100,7 @@ impl MomsoryApp {
             )
             .child(
                 v_flex()
-                    .gap(px(2.))
+                    .gap(px(p.space(2.)))
                     .child(
                         div()
                             .text_size(px(p.font_size(9.5)))
@@ -18099,7 +18111,7 @@ impl MomsoryApp {
                     .child(
                         v_flex()
                             .id("m3u-saved-scroll")
-                            .gap(px(1.))
+                            .gap(px(p.space(1.)))
                             .when(m3u_paths.len() > 5, |el| {
                                 el.max_h(px(150.)).overflow_y_scroll()
                             })
@@ -18143,12 +18155,12 @@ impl MomsoryApp {
             rows.push(
                 h_flex()
                     .id(SharedString::from(format!("queue-folder-{key}")))
-                    .mx(px(6.))
-                    .mt(px(2.))
-                    .pl(px(8.))
-                    .pr(px(6.))
-                    .py(px(6.))
-                    .gap(px(7.))
+                    .mx(px(p.space(6.)))
+                    .mt(px(p.space(2.)))
+                    .pl(px(p.space(8.)))
+                    .pr(px(p.space(6.)))
+                    .py(px(p.space(6.)))
+                    .gap(px(p.space(7.)))
                     .items_center()
                     .rounded(px(p.corner_radius(7.)))
                     .cursor_pointer()
@@ -18251,7 +18263,7 @@ impl MomsoryApp {
             .min_h(px(0.))
             .min_w(px(0.))
             .overflow_y_scroll()
-            .py(px(5.))
+            .py(px(p.space(5.)))
             .children(rows)
             .into_any_element()
     }
@@ -18284,7 +18296,7 @@ impl MomsoryApp {
         let ink_dim = if dark_ink { c(0x3d4755) } else { c(p.dim) };
         h_flex()
             .id(SharedString::from(format!("queue-row-{index}")))
-            .mx(px(4.))
+            .mx(px(p.space(4.)))
             .rounded(px(p.corner_radius(7.)))
             .when(active, |el| el.bg(c(p.panel_alt)))
             .when(
@@ -18344,9 +18356,9 @@ impl MomsoryApp {
                     .id(SharedString::from(format!("queue-row-play-{index}")))
                     .flex_1()
                     .min_w(px(0.))
-                    .px(px(12.))
-                    .py(px(6.))
-                    .gap(px(10.))
+                    .px(px(p.space(12.)))
+                    .py(px(p.space(6.)))
+                    .gap(px(p.space(10.)))
                     .items_center()
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -18396,7 +18408,7 @@ impl MomsoryApp {
                 div()
                     .id(SharedString::from(format!("queue-row-remove-{index}")))
                     .flex_none()
-                    .mr(px(6.))
+                    .mr(px(p.space(6.)))
                     .size(px(22.))
                     .rounded(px(p.corner_radius(6.)))
                     .flex()
@@ -18539,8 +18551,8 @@ impl MomsoryApp {
                             .absolute()
                             .right(px(9.))
                             .bottom(px(9.))
-                            .px(px(7.))
-                            .py(px(2.))
+                            .px(px(p.space(7.)))
+                            .py(px(p.space(2.)))
                             .rounded(px(p.corner_radius(6.)))
                             .bg(c(p.bg).opacity(0.82))
                             .font(palette_mono_font(&p))
@@ -18552,16 +18564,16 @@ impl MomsoryApp {
             )
             .child(
                 h_flex()
-                    .px(px(10.))
-                    .pt(px(7.))
-                    .pb(px(4.))
-                    .gap(px(6.))
+                    .px(px(p.space(10.)))
+                    .pt(px(p.space(7.)))
+                    .pb(px(p.space(4.)))
+                    .gap(px(p.space(6.)))
                     .items_center()
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w(px(0.))
-                            .gap(px(1.))
+                            .gap(px(p.space(1.)))
                             .child(
                                 div()
                                     .truncate()
@@ -18611,9 +18623,9 @@ impl MomsoryApp {
             )
             .child(
                 v_flex()
-                    .px(px(6.))
-                    .pb(px(7.))
-                    .gap(px(1.))
+                    .px(px(p.space(6.)))
+                    .pb(px(p.space(7.)))
+                    .gap(px(p.space(1.)))
                     .children(track_rows),
             )
             .into_any_element()
@@ -18705,9 +18717,9 @@ impl MomsoryApp {
                     .id(SharedString::from(format!("queue-card-row-play-{index}")))
                     .flex_1()
                     .min_w(px(0.))
-                    .px(px(6.))
-                    .py(px(4.))
-                    .gap(px(6.))
+                    .px(px(p.space(6.)))
+                    .py(px(p.space(4.)))
+                    .gap(px(p.space(6.)))
                     .items_center()
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -18745,7 +18757,7 @@ impl MomsoryApp {
                     .id(SharedString::from(format!("queue-card-row-remove-{index}")))
                     .flex_none()
                     .size(px(20.))
-                    .mr(px(2.))
+                    .mr(px(p.space(2.)))
                     .rounded(px(p.corner_radius(5.)))
                     .flex()
                     .items_center()
@@ -18766,6 +18778,7 @@ impl MomsoryApp {
         tile: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let p = *self.palette();
         let cards: Vec<AnyElement> = groups
             .iter()
             .map(|(key, label, items)| self.queue_folder_card(key, label, items, tile, cx))
@@ -18776,12 +18789,12 @@ impl MomsoryApp {
             .min_h(px(0.))
             .min_w(px(0.))
             .overflow_y_scroll()
-            .px(px(12.))
-            .py(px(10.))
+            .px(px(p.space(12.)))
+            .py(px(p.space(10.)))
             .child(
                 h_flex()
                     .flex_wrap()
-                    .gap(px(12.))
+                    .gap(px(p.space(12.)))
                     .items_start()
                     .children(cards),
             )
@@ -18795,6 +18808,7 @@ impl MomsoryApp {
         col_width: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let p = *self.palette();
         let cols = cols.max(1);
         let mut columns: Vec<(f32, Vec<usize>)> = vec![(0.0, Vec::new()); cols];
         for (index, (_, _, items)) in groups.iter().enumerate() {
@@ -18826,7 +18840,7 @@ impl MomsoryApp {
                 v_flex()
                     .flex_none()
                     .w(px(col_width))
-                    .gap(px(12.))
+                    .gap(px(p.space(12.)))
                     .children(cards)
                     .into_any_element()
             })
@@ -18837,9 +18851,14 @@ impl MomsoryApp {
             .min_h(px(0.))
             .min_w(px(0.))
             .overflow_y_scroll()
-            .px(px(12.))
-            .py(px(10.))
-            .child(h_flex().gap(px(12.)).items_start().children(column_els))
+            .px(px(p.space(12.)))
+            .py(px(p.space(10.)))
+            .child(
+                h_flex()
+                    .gap(px(p.space(12.)))
+                    .items_start()
+                    .children(column_els),
+            )
             .into_any_element()
     }
 
@@ -18932,9 +18951,9 @@ impl MomsoryApp {
                     .child(
                         h_flex()
                             .relative()
-                            .px(px(12.))
-                            .py(px(9.))
-                            .gap(px(8.))
+                            .px(px(p.space(12.)))
+                            .py(px(p.space(9.)))
+                            .gap(px(p.space(8.)))
                             .items_center()
                             .child(
                                 div()
@@ -19026,9 +19045,9 @@ impl MomsoryApp {
             .min_h(px(0.))
             .min_w(px(0.))
             .overflow_y_scroll()
-            .px(px(10.))
-            .py(px(8.))
-            .child(v_flex().gap(px(8.)).children(sections))
+            .px(px(p.space(10.)))
+            .py(px(p.space(8.)))
+            .child(v_flex().gap(px(p.space(8.))).children(sections))
             .into_any_element()
     }
 
@@ -19119,9 +19138,9 @@ impl MomsoryApp {
                     .id(SharedString::from(format!("queue-thumb-row-play-{index}")))
                     .flex_1()
                     .min_w(px(0.))
-                    .px(px(12.))
-                    .py(px(6.))
-                    .gap(px(10.))
+                    .px(px(p.space(12.)))
+                    .py(px(p.space(6.)))
+                    .gap(px(p.space(10.)))
                     .items_center()
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -19144,7 +19163,7 @@ impl MomsoryApp {
                         v_flex()
                             .flex_1()
                             .min_w(px(0.))
-                            .gap(px(1.))
+                            .gap(px(p.space(1.)))
                             .child(
                                 div()
                                     .truncate()
@@ -19180,7 +19199,7 @@ impl MomsoryApp {
                         "queue-thumb-row-remove-{index}"
                     )))
                     .flex_none()
-                    .mr(px(8.))
+                    .mr(px(p.space(8.)))
                     .size(px(22.))
                     .rounded(px(p.corner_radius(6.)))
                     .flex()
@@ -19235,8 +19254,8 @@ impl MomsoryApp {
             .min_w(px(0.))
             .h_full()
             .bg(c(p.panel_alt))
-            .p(px(18.))
-            .gap(px(12.))
+            .p(px(p.space(18.)))
+            .gap(px(p.space(12.)))
             .child(
                 h_flex()
                     .items_center()
@@ -19245,7 +19264,7 @@ impl MomsoryApp {
                         v_flex()
                             .flex_1()
                             .min_w(px(0.))
-                            .gap(px(3.))
+                            .gap(px(p.space(3.)))
                             .child(
                                 div()
                                     .text_size(px(p.font_size(22.)))
@@ -19265,7 +19284,7 @@ impl MomsoryApp {
                     .child(
                         h_flex()
                             .flex_none()
-                            .gap(px(8.))
+                            .gap(px(p.space(8.)))
                             .child(
                                 Button::new("theme-import")
                                     .secondary()
@@ -19321,10 +19340,10 @@ impl MomsoryApp {
                 el.child(
                     h_flex()
                         .flex_none()
-                        .gap(px(10.))
+                        .gap(px(p.space(10.)))
                         .items_center()
-                        .px(px(12.))
-                        .py(px(9.))
+                        .px(px(p.space(12.)))
+                        .py(px(p.space(9.)))
                         .rounded(px(p.corner_radius(10.)))
                         .bg(c(active_theme.panel))
                         .border_1()
@@ -19338,7 +19357,7 @@ impl MomsoryApp {
                             v_flex()
                                 .flex_1()
                                 .min_w(px(0.))
-                                .gap(px(2.))
+                                .gap(px(p.space(2.)))
                                 .child(
                                     div()
                                         .text_size(px(p.font_size(12.5)))
@@ -19385,9 +19404,9 @@ impl MomsoryApp {
                 el.child(
                     h_flex()
                         .flex_none()
-                        .gap(px(8.))
+                        .gap(px(p.space(8.)))
                         .items_center()
-                        .px(px(4.))
+                        .px(px(p.space(4.)))
                         .child(
                             Icon::new(IconName::Check)
                                 .size(px(13.))
@@ -19413,13 +19432,13 @@ impl MomsoryApp {
                     .child(
                         v_flex()
                             .w_full()
-                            .gap(px(14.))
+                            .gap(px(p.space(14.)))
                             .items_start()
                             .child(self.remote_themes_section(cx))
                             .child(
                                 h_flex()
                                     .flex_wrap()
-                                    .gap(px(14.))
+                                    .gap(px(p.space(14.)))
                                     .items_start()
                                     .children(cards),
                             ),
@@ -19428,9 +19447,9 @@ impl MomsoryApp {
             .child(
                 h_flex()
                     .flex_none()
-                    .gap(px(8.))
+                    .gap(px(p.space(8.)))
                     .items_center()
-                    .px(px(4.))
+                    .px(px(p.space(4.)))
                     .child(
                         Icon::new(IconName::Store)
                             .size(px(13.))
@@ -19481,11 +19500,11 @@ impl MomsoryApp {
             .collect();
         let body: AnyElement = if !cards.is_empty() {
             v_flex()
-                .gap(px(8.))
+                .gap(px(p.space(8.)))
                 .child(
                     h_flex()
                         .flex_wrap()
-                        .gap(px(10.))
+                        .gap(px(p.space(10.)))
                         .items_start()
                         .children(cards),
                 )
@@ -19530,8 +19549,8 @@ impl MomsoryApp {
                     "remote-theme-mode-{}",
                     target.unwrap_or("all")
                 )))
-                .px(px(8.))
-                .py(px(3.))
+                .px(px(p.space(8.)))
+                .py(px(p.space(3.)))
                 .rounded(px(p.corner_radius(999.)))
                 .cursor_pointer()
                 .text_size(px(p.font_size(9.5)))
@@ -19551,7 +19570,7 @@ impl MomsoryApp {
                 .into_any_element()
         };
         let filter_row = h_flex()
-            .gap(px(5.))
+            .gap(px(p.space(5.)))
             .items_center()
             .flex_wrap()
             .child(
@@ -19579,8 +19598,8 @@ impl MomsoryApp {
             .child(
                 div()
                     .id("remote-themes-sort")
-                    .px(px(8.))
-                    .py(px(3.))
+                    .px(px(p.space(8.)))
+                    .py(px(p.space(3.)))
                     .rounded(px(p.corner_radius(999.)))
                     .border_1()
                     .border_color(if gallery.sort == RemoteSort::Default {
@@ -19620,7 +19639,7 @@ impl MomsoryApp {
             );
         let status_line: AnyElement = if let Some(error) = gallery.error.as_ref() {
             h_flex()
-                .gap(px(6.))
+                .gap(px(p.space(6.)))
                 .items_start()
                 .child(
                     Icon::new(IconName::CircleAlert)
@@ -19656,15 +19675,15 @@ impl MomsoryApp {
         v_flex()
             .w_full()
             .flex_none()
-            .gap(px(8.))
-            .p(px(12.))
+            .gap(px(p.space(8.)))
+            .p(px(p.space(12.)))
             .rounded(px(p.corner_radius(12.)))
             .bg(c(p.panel))
             .border_1()
             .border_color(c(p.border))
             .child(
                 h_flex()
-                    .gap(px(8.))
+                    .gap(px(p.space(8.)))
                     .items_center()
                     .child(
                         Icon::new(IconName::Store)
@@ -19681,8 +19700,8 @@ impl MomsoryApp {
                     .when(gallery.from_cache, |el| {
                         el.child(
                             div()
-                                .px(px(6.))
-                                .py(px(2.))
+                                .px(px(p.space(6.)))
+                                .py(px(p.space(2.)))
                                 .rounded(px(p.corner_radius(999.)))
                                 .bg(c(p.accent_alt))
                                 .text_size(px(p.font_size(9.)))
@@ -19769,8 +19788,8 @@ impl MomsoryApp {
             .take(4)
             .map(|tag| {
                 div()
-                    .px(px(5.))
-                    .py(px(1.))
+                    .px(px(p.space(5.)))
+                    .py(px(p.space(1.)))
                     .rounded(px(p.corner_radius(4.)))
                     .bg(c(p.control))
                     .text_size(px(p.font_size(9.)))
@@ -19782,8 +19801,8 @@ impl MomsoryApp {
         v_flex()
             .w(px(262.))
             .flex_none()
-            .gap(px(4.))
-            .p(px(10.))
+            .gap(px(p.space(4.)))
+            .p(px(p.space(10.)))
             .rounded(px(p.corner_radius(10.)))
             .bg(c(p.panel_alt))
             .border_1()
@@ -19795,7 +19814,7 @@ impl MomsoryApp {
             .when_some(preview, |el, preview| el.child(preview))
             .child(
                 h_flex()
-                    .gap(px(6.))
+                    .gap(px(p.space(6.)))
                     .items_center()
                     .child(
                         div()
@@ -19810,8 +19829,8 @@ impl MomsoryApp {
                     .when(installed, |el| {
                         el.child(
                             div()
-                                .px(px(6.))
-                                .py(px(1.))
+                                .px(px(p.space(6.)))
+                                .py(px(p.space(1.)))
                                 .rounded(px(p.corner_radius(999.)))
                                 .bg(c(p.accent))
                                 .text_size(px(p.font_size(8.5)))
@@ -19841,11 +19860,11 @@ impl MomsoryApp {
                     }),
             )
             .when(!tags.is_empty(), |el| {
-                el.child(h_flex().gap(px(4.)).items_center().children(tags))
+                el.child(h_flex().gap(px(p.space(4.))).items_center().children(tags))
             })
             .child(
                 h_flex()
-                    .gap(px(6.))
+                    .gap(px(p.space(6.)))
                     .items_center()
                     .justify_between()
                     .child(
@@ -19860,7 +19879,7 @@ impl MomsoryApp {
                     )
                     .child(
                         h_flex()
-                            .gap(px(4.))
+                            .gap(px(p.space(4.)))
                             .items_center()
                             .child(
                                 Button::new(SharedString::from(format!(
@@ -19934,13 +19953,13 @@ impl MomsoryApp {
             .child(preview)
             .child(
                 v_flex()
-                    .p(px(14.))
-                    .gap(px(6.))
+                    .p(px(tp.space(14.)))
+                    .gap(px(tp.space(6.)))
                     .child(
                         h_flex()
                             .items_center()
                             .justify_between()
-                            .gap(px(8.))
+                            .gap(px(tp.space(8.)))
                             .child(
                                 div()
                                     .truncate()
@@ -19957,8 +19976,8 @@ impl MomsoryApp {
                                 };
                                 el.child(
                                     div()
-                                        .px(px(7.))
-                                        .py(px(2.))
+                                        .px(px(tp.space(7.)))
+                                        .py(px(tp.space(2.)))
                                         .rounded(px(tp.corner_radius(999.)))
                                         .bg(c(badge_color))
                                         .text_size(px(tp.font_size(9.)))
@@ -19989,28 +20008,25 @@ impl MomsoryApp {
                             .text_color(c(tp.text))
                             .child(theme.about),
                     )
+                    .child(h_flex().gap(px(tp.space(6.))).flex_wrap().children(
+                        theme.tags.iter().map(|tag| {
+                            div()
+                                .px(px(tp.space(7.)))
+                                .py(px(tp.space(2.)))
+                                .rounded(px(tp.corner_radius(5.)))
+                                .bg(c(tp.panel_alt))
+                                .border_1()
+                                .border_color(c(tp.border_soft))
+                                .font(palette_mono_font(&tp))
+                                .text_size(px(tp.font_size(9.5)))
+                                .text_color(c(tp.muted))
+                                .child(*tag)
+                        }),
+                    ))
                     .child(
                         h_flex()
-                            .gap(px(6.))
-                            .flex_wrap()
-                            .children(theme.tags.iter().map(|tag| {
-                                div()
-                                    .px(px(7.))
-                                    .py(px(2.))
-                                    .rounded(px(tp.corner_radius(5.)))
-                                    .bg(c(tp.panel_alt))
-                                    .border_1()
-                                    .border_color(c(tp.border_soft))
-                                    .font(palette_mono_font(&tp))
-                                    .text_size(px(tp.font_size(9.5)))
-                                    .text_color(c(tp.muted))
-                                    .child(*tag)
-                            })),
-                    )
-                    .child(
-                        h_flex()
-                            .mt(px(4.))
-                            .gap(px(8.))
+                            .mt(px(tp.space(4.)))
+                            .gap(px(tp.space(8.)))
                             .items_center()
                             .child(
                                 Button::new(button_id.clone())
@@ -20103,15 +20119,15 @@ impl MomsoryApp {
             .min_w(px(0.))
             .h_full()
             .bg(c(p.panel_alt))
-            .p(px(18.))
-            .gap(px(12.))
+            .p(px(p.space(18.)))
+            .gap(px(p.space(12.)))
             .child(
                 h_flex()
                     .items_center()
                     .justify_between()
                     .child(
                         v_flex()
-                            .gap(px(3.))
+                            .gap(px(p.space(3.)))
                             .child(
                                 div()
                                     .text_size(px(p.font_size(22.)))
@@ -20150,10 +20166,10 @@ impl MomsoryApp {
                     .child(
                         v_flex()
                             .w_full()
-                            .gap(px(10.))
+                            .gap(px(p.space(10.)))
                             .child(self.remote_plugins_section(cx))
                             .child(
-                                h_flex().gap(px(8.)).items_center().child(
+                                h_flex().gap(px(p.space(8.))).items_center().child(
                                     div()
                                         .text_size(px(p.font_size(11.)))
                                         .font_weight(FontWeight::SEMIBOLD)
@@ -20167,9 +20183,9 @@ impl MomsoryApp {
             .child(
                 h_flex()
                     .flex_none()
-                    .gap(px(8.))
+                    .gap(px(p.space(8.)))
                     .items_center()
-                    .px(px(4.))
+                    .px(px(p.space(4.)))
                     .child(
                         Icon::new(IconName::Github)
                             .size(px(13.))
@@ -20206,11 +20222,11 @@ impl MomsoryApp {
             .collect();
         let body: AnyElement = if !cards.is_empty() {
             v_flex()
-                .gap(px(8.))
+                .gap(px(p.space(8.)))
                 .child(
                     h_flex()
                         .flex_wrap()
-                        .gap(px(10.))
+                        .gap(px(p.space(10.)))
                         .items_start()
                         .children(cards),
                 )
@@ -20255,8 +20271,8 @@ impl MomsoryApp {
                     "remote-plugin-kind-{}",
                     target.unwrap_or("all")
                 )))
-                .px(px(8.))
-                .py(px(3.))
+                .px(px(p.space(8.)))
+                .py(px(p.space(3.)))
                 .rounded(px(p.corner_radius(999.)))
                 .cursor_pointer()
                 .text_size(px(p.font_size(9.5)))
@@ -20276,7 +20292,7 @@ impl MomsoryApp {
                 .into_any_element()
         };
         let filter_row = h_flex()
-            .gap(px(5.))
+            .gap(px(p.space(5.)))
             .items_center()
             .flex_wrap()
             .child(
@@ -20310,8 +20326,8 @@ impl MomsoryApp {
             .child(
                 div()
                     .id("remote-plugins-sort")
-                    .px(px(8.))
-                    .py(px(3.))
+                    .px(px(p.space(8.)))
+                    .py(px(p.space(3.)))
                     .rounded(px(p.corner_radius(999.)))
                     .border_1()
                     .border_color(if gallery.sort == RemoteSort::Default {
@@ -20351,7 +20367,7 @@ impl MomsoryApp {
             );
         let status_line: AnyElement = if let Some(error) = gallery.error.as_ref() {
             h_flex()
-                .gap(px(6.))
+                .gap(px(p.space(6.)))
                 .items_start()
                 .child(
                     Icon::new(IconName::CircleAlert)
@@ -20387,15 +20403,15 @@ impl MomsoryApp {
         v_flex()
             .w_full()
             .flex_none()
-            .gap(px(8.))
-            .p(px(12.))
+            .gap(px(p.space(8.)))
+            .p(px(p.space(12.)))
             .rounded(px(p.corner_radius(12.)))
             .bg(c(p.panel))
             .border_1()
             .border_color(c(p.border))
             .child(
                 h_flex()
-                    .gap(px(8.))
+                    .gap(px(p.space(8.)))
                     .items_center()
                     .child(
                         Icon::new(IconName::Store)
@@ -20412,8 +20428,8 @@ impl MomsoryApp {
                     .when(gallery.from_cache, |el| {
                         el.child(
                             div()
-                                .px(px(6.))
-                                .py(px(2.))
+                                .px(px(p.space(6.)))
+                                .py(px(p.space(2.)))
                                 .rounded(px(p.corner_radius(999.)))
                                 .bg(c(p.accent_alt))
                                 .text_size(px(p.font_size(9.)))
@@ -20515,8 +20531,8 @@ impl MomsoryApp {
                 .iter()
                 .map(|token| {
                     div()
-                        .px(px(5.))
-                        .py(px(1.))
+                        .px(px(p.space(5.)))
+                        .py(px(p.space(1.)))
                         .rounded(px(p.corner_radius(4.)))
                         .bg(c(p.control))
                         .text_size(px(p.font_size(9.)))
@@ -20529,8 +20545,8 @@ impl MomsoryApp {
         v_flex()
             .w(px(268.))
             .flex_none()
-            .gap(px(4.))
-            .p(px(10.))
+            .gap(px(p.space(4.)))
+            .p(px(p.space(10.)))
             .rounded(px(p.corner_radius(10.)))
             .bg(c(p.panel_alt))
             .border_1()
@@ -20541,12 +20557,12 @@ impl MomsoryApp {
             })
             .child(
                 h_flex()
-                    .gap(px(6.))
+                    .gap(px(p.space(6.)))
                     .items_center()
                     .child(
                         div()
-                            .px(px(5.))
-                            .py(px(1.))
+                            .px(px(p.space(5.)))
+                            .py(px(p.space(1.)))
                             .rounded(px(p.corner_radius(4.)))
                             .bg(c(p.control))
                             .font(palette_mono_font(&p))
@@ -20567,8 +20583,8 @@ impl MomsoryApp {
                     .when(installed_version.is_some(), |el| {
                         el.child(
                             div()
-                                .px(px(6.))
-                                .py(px(1.))
+                                .px(px(p.space(6.)))
+                                .py(px(p.space(1.)))
                                 .rounded(px(p.corner_radius(999.)))
                                 .bg(c(p.accent))
                                 .text_size(px(p.font_size(8.5)))
@@ -20600,7 +20616,7 @@ impl MomsoryApp {
             .child(
                 h_flex()
                     .flex_wrap()
-                    .gap(px(4.))
+                    .gap(px(p.space(4.)))
                     .items_center()
                     .child(
                         div()
@@ -20612,8 +20628,8 @@ impl MomsoryApp {
                     .when(!entry.signature.is_empty(), |el| {
                         el.child(
                             div()
-                                .px(px(5.))
-                                .py(px(1.))
+                                .px(px(p.space(5.)))
+                                .py(px(p.space(1.)))
                                 .rounded(px(p.corner_radius(4.)))
                                 .bg(c(p.accent).opacity(0.18))
                                 .text_size(px(p.font_size(9.)))
@@ -20624,8 +20640,8 @@ impl MomsoryApp {
                     .when(!entry.publisher.is_empty(), |el| {
                         el.child(
                             div()
-                                .px(px(5.))
-                                .py(px(1.))
+                                .px(px(p.space(5.)))
+                                .py(px(p.space(1.)))
                                 .rounded(px(p.corner_radius(4.)))
                                 .bg(c(p.accent_alt).opacity(0.16))
                                 .text_size(px(p.font_size(9.)))
@@ -20636,7 +20652,7 @@ impl MomsoryApp {
             )
             .child(
                 h_flex()
-                    .gap(px(5.))
+                    .gap(px(p.space(5.)))
                     .items_center()
                     .justify_between()
                     .child(
@@ -20651,7 +20667,7 @@ impl MomsoryApp {
                     )
                     .child(
                         h_flex()
-                            .gap(px(4.))
+                            .gap(px(p.space(4.)))
                             .items_center()
                             .when(installed_version.is_some(), |el| {
                                 el.child(
@@ -20777,7 +20793,7 @@ impl MomsoryApp {
                     let id_reset = param.id.clone();
                     h_flex()
                         .w_full()
-                        .gap(px(6.))
+                        .gap(px(p.space(6.)))
                         .items_center()
                         .child(
                             div()
@@ -20847,8 +20863,8 @@ impl MomsoryApp {
         };
         v_flex()
             .w_full()
-            .gap(px(10.))
-            .p(px(14.))
+            .gap(px(p.space(10.)))
+            .p(px(p.space(14.)))
             .rounded(px(p.corner_radius(12.)))
             .bg(c(p.panel))
             .border_1()
@@ -20856,7 +20872,7 @@ impl MomsoryApp {
             .child(
                 h_flex()
                     .w_full()
-                    .gap(px(12.))
+                    .gap(px(p.space(12.)))
                     .items_center()
                     .child(
                         div()
@@ -20880,10 +20896,10 @@ impl MomsoryApp {
                         v_flex()
                             .flex_1()
                             .min_w(px(0.))
-                            .gap(px(3.))
+                            .gap(px(p.space(3.)))
                             .child(
                                 h_flex()
-                                    .gap(px(7.))
+                                    .gap(px(p.space(7.)))
                                     .items_center()
                                     .child(
                                         div()
@@ -20902,8 +20918,8 @@ impl MomsoryApp {
                                     .when(plugin.built_in, |el| {
                                         el.child(
                                             div()
-                                                .px(px(6.))
-                                                .py(px(1.))
+                                                .px(px(p.space(6.)))
+                                                .py(px(p.space(1.)))
                                                 .rounded(px(p.corner_radius(5.)))
                                                 .bg(c(p.panel_alt))
                                                 .text_size(px(p.font_size(9.)))
@@ -20937,7 +20953,7 @@ impl MomsoryApp {
                     .child(
                         h_flex()
                             .flex_none()
-                            .gap(px(4.))
+                            .gap(px(p.space(4.)))
                             .items_center()
                             .when(!plugin.built_in, |el| {
                                 el.child(
@@ -20980,8 +20996,8 @@ impl MomsoryApp {
                 el.child(
                     v_flex()
                         .w_full()
-                        .gap(px(5.))
-                        .pl(px(58.))
+                        .gap(px(p.space(5.)))
+                        .pl(px(p.space(58.)))
                         .child(
                             div()
                                 .text_size(px(p.font_size(9.5)))
@@ -21011,12 +21027,12 @@ fn remote_theme_preview(preview: &RemoteThemePreview, p: &Palette) -> AnyElement
         .flex_none()
         .rounded(px(p.corner_radius(8.)))
         .bg(bg)
-        .p(px(7.))
-        .gap(px(6.))
+        .p(px(p.space(7.)))
+        .gap(px(p.space(6.)))
         .overflow_hidden()
         .child(
             h_flex()
-                .gap(px(5.))
+                .gap(px(p.space(5.)))
                 .items_center()
                 .flex_none()
                 .child(div().w(px(42.)).h(px(6.)).rounded_full().bg(accent))
@@ -21041,14 +21057,14 @@ fn remote_theme_preview(preview: &RemoteThemePreview, p: &Palette) -> AnyElement
             h_flex()
                 .flex_1()
                 .min_h(px(0.))
-                .gap(px(6.))
+                .gap(px(p.space(6.)))
                 .items_stretch()
                 .child(
                     v_flex()
                         .flex_1()
                         .min_w(px(0.))
-                        .gap(px(4.))
-                        .p(px(6.))
+                        .gap(px(p.space(4.)))
+                        .p(px(p.space(6.)))
                         .rounded(px(p.corner_radius(6.)))
                         .bg(panel)
                         .child(
@@ -21128,8 +21144,8 @@ fn theme_preview(p: &Palette) -> impl IntoElement + 'static {
                 .top(px(10.))
                 .bottom(px(10.))
                 .w(px(64.))
-                .p(px(7.))
-                .gap(px(5.))
+                .p(px(p.space(7.)))
+                .gap(px(p.space(5.)))
                 .rounded(px(p.corner_radius(8.)))
                 .bg(c(p.panel))
                 .border_1()
@@ -21146,8 +21162,8 @@ fn theme_preview(p: &Palette) -> impl IntoElement + 'static {
                 .top(px(10.))
                 .w(px(212.))
                 .h(px(70.))
-                .p(px(9.))
-                .gap(px(9.))
+                .p(px(p.space(9.)))
+                .gap(px(p.space(9.)))
                 .rounded(px(p.corner_radius(8.)))
                 .bg(c(p.panel))
                 .border_1()
@@ -21166,12 +21182,12 @@ fn theme_preview(p: &Palette) -> impl IntoElement + 'static {
                 .child(
                     v_flex()
                         .flex_1()
-                        .gap(px(5.))
+                        .gap(px(p.space(5.)))
                         .child(div().w(px(104.)).h(px(7.)).rounded_full().bg(c(p.text)))
                         .child(div().w(px(66.)).h(px(5.)).rounded_full().bg(c(p.muted)))
                         .child(
                             h_flex()
-                                .gap(px(3.))
+                                .gap(px(p.space(3.)))
                                 .items_end()
                                 .child(div().w(px(44.)).h(px(4.)).rounded_full().bg(c(p.accent)))
                                 .child(
@@ -21187,8 +21203,8 @@ fn theme_preview(p: &Palette) -> impl IntoElement + 'static {
                 .bottom(px(10.))
                 .w(px(212.))
                 .h(px(30.))
-                .px(px(9.))
-                .gap(px(6.))
+                .px(px(p.space(9.)))
+                .gap(px(p.space(6.)))
                 .items_center()
                 .rounded(px(p.corner_radius(8.)))
                 .bg(c(p.panel_alt))

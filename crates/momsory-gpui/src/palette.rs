@@ -52,6 +52,8 @@ pub struct Palette {
     pub corner_scale: f32,
     /// Alternating list-row stripes (`style.stripes`).
     pub stripes: bool,
+    /// Spacing multiplier from `style.density` (0.85 compact, 1.0 default).
+    pub density: f32,
     /// Typography multiplier from `style.textScale` (0.85–1.2, default 1.0).
     pub text_scale: f32,
     /// Window backdrop style from `style.backdrop` (`solid` or `gradient`).
@@ -84,6 +86,12 @@ impl Palette {
     /// Scales a base font size by the theme's `style.textScale` factor.
     pub fn font_size(&self, base: f32) -> f32 {
         (base * self.text_scale).clamp(1.0, 400.0)
+    }
+
+    /// Scales a base padding/gap by the theme's `style.density` factor
+    /// (`compact` = 0.85, default = 1.0).
+    pub fn space(&self, base: f32) -> f32 {
+        (base * self.density).clamp(0.0, 400.0)
     }
 }
 
@@ -132,9 +140,9 @@ struct ThemeFile {
 }
 
 /// Optional theme-level style choices: `corners` (`default`/`square`/`soft`/
-/// `round`), `stripes` (alternating list-row backgrounds), `textScale`
-/// (typography multiplier 0.85–1.2, default 1.0) and `backdrop`
-/// (`solid`/`gradient`).
+/// `round`), `stripes` (alternating list-row backgrounds), `density`
+/// (`default`/`compact`), `textScale` (typography multiplier 0.85–1.2,
+/// default 1.0) and `backdrop` (`solid`/`gradient`).
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ThemeStyleFile {
@@ -142,6 +150,8 @@ struct ThemeStyleFile {
     corners: Option<String>,
     #[serde(default)]
     stripes: Option<bool>,
+    #[serde(default)]
+    density: Option<String>,
     #[serde(default, rename = "textScale")]
     text_scale: Option<f64>,
     #[serde(default)]
@@ -357,6 +367,15 @@ fn parse_theme(source: &str, id_hint: &str) -> Result<Palette, String> {
         }
     };
     let stripes = file.style.stripes.unwrap_or(false);
+    let density = match file.style.density.as_deref().unwrap_or("default") {
+        "default" => 1.0,
+        "compact" => 0.85,
+        other => {
+            return Err(format!(
+                "`style.density` must be default or compact (got '{other}')"
+            ));
+        }
+    };
     let backdrop = match file.style.backdrop.as_deref().unwrap_or("solid") {
         "solid" => Backdrop::Solid,
         "gradient" => Backdrop::Gradient,
@@ -459,6 +478,7 @@ fn parse_theme(source: &str, id_hint: &str) -> Result<Palette, String> {
         glow,
         corner_scale,
         stripes,
+        density,
         text_scale,
         backdrop,
         backdrop_end,
@@ -1179,6 +1199,7 @@ pub fn mix_palettes_custom(
         // scale has its own `sizes` part (numeric Blend or Base/Accent pick).
         corner_scale: base.corner_scale,
         stripes: base.stripes,
+        density: base.density,
         text_scale: (base.text_scale + (accent.text_scale - base.text_scale) * tf)
             .clamp(MIN_TEXT_SCALE, MAX_TEXT_SCALE),
         backdrop: base.backdrop,
@@ -1224,6 +1245,7 @@ pub fn theme_to_json(palette: &Palette) -> String {
     });
     if palette.stripes
         || (palette.corner_scale - 1.0).abs() > 0.01
+        || (palette.density - 1.0).abs() > 0.01
         || (palette.text_scale - 1.0).abs() > 0.005
         || palette.backdrop == Backdrop::Gradient
     {
@@ -1243,6 +1265,12 @@ pub fn theme_to_json(palette: &Palette) -> String {
         );
         if palette.stripes {
             style.insert("stripes".to_string(), serde_json::Value::Bool(true));
+        }
+        if (palette.density - 1.0).abs() > 0.01 {
+            style.insert(
+                "density".to_string(),
+                serde_json::Value::String("compact".to_string()),
+            );
         }
         if (palette.text_scale - 1.0).abs() > 0.005 {
             let scale = ((palette.text_scale as f64) * 100.0).round() / 100.0;
@@ -2801,5 +2829,56 @@ mod tests {
             "{}",
             parts.summary()
         );
+    }
+
+    #[test]
+    fn theme_style_density_parses_scales_spacing_exports_and_mixes() {
+        let source = r##"{
+            "momsory": "theme", "version": 1, "name": "Density Test", "mode": "dark",
+            "colors": { "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" },
+            "style": { "density": "compact" }
+        }"##;
+        let theme = parse_theme(source, "density-test").expect("compact density");
+        assert!((theme.density - 0.85).abs() < 1.0e-6);
+        assert!((theme.space(10.0) - 8.5).abs() < 1.0e-4);
+        assert_eq!(theme.space(0.0), 0.0);
+        assert_eq!(theme.space(1000.0), 400.0);
+        let exported = theme_to_json(&theme);
+        let json: serde_json::Value = serde_json::from_str(&exported).expect("json");
+        assert_eq!(json["style"]["density"], "compact");
+        assert_eq!(json["style"]["corners"], "default");
+        assert!(json["style"].get("stripes").is_none());
+        assert!(json["style"].get("textScale").is_none());
+        assert!(json["style"].get("backdrop").is_none());
+        let reimported = parse_theme(&exported, "density-test").expect("reimport density");
+        assert!((reimported.density - 0.85).abs() < 1.0e-6);
+
+        // Explicit default (and a missing density) is a flat 1.0 scale and
+        // leaves the canonical export without a `style` object.
+        let default_source = source.replace("\"density\": \"compact\"", "\"density\": \"default\"");
+        let default_theme =
+            parse_theme(&default_source, "density-default").expect("default density");
+        assert_eq!(default_theme.density, 1.0);
+        assert_eq!(default_theme.space(10.0), 10.0);
+        let default_json: serde_json::Value =
+            serde_json::from_str(&theme_to_json(&default_theme)).expect("default json");
+        assert!(default_json.get("style").is_none());
+
+        // Unknown names and non-string values are rejected.
+        for bad in ["\"tight\"", "0.85", "true"] {
+            let bad_source = source.replace("\"compact\"", bad);
+            assert!(parse_theme(&bad_source, "bad-density").is_err(), "{bad}");
+        }
+
+        // Mixing keeps the Base theme's density.
+        let plain_source = r##"{
+            "momsory": "theme", "version": 1, "name": "Plain", "mode": "dark",
+            "colors": { "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" }
+        }"##;
+        let plain = parse_theme(plain_source, "plain-density").expect("plain");
+        let compact_base = mix_palettes(&theme, &plain, 0.5);
+        assert!((compact_base.density - 0.85).abs() < 1.0e-6);
+        let plain_base = mix_palettes(&plain, &theme, 0.5);
+        assert_eq!(plain_base.density, 1.0);
     }
 }

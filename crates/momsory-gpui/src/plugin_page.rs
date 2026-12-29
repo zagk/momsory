@@ -1073,6 +1073,7 @@ onmessage = function (event) {
             "style": {
                 "corners": "square",
                 "stripes": true,
+                "density": "compact",
                 "textScale": 1.05,
                 "backdrop": "gradient"
             },
@@ -1122,6 +1123,14 @@ onmessage = function (event) {
             unreachable!()
         };
         assert_eq!(value, "gradient");
+        let density = children
+            .iter()
+            .find(|node| matches!(node, PageNode::Choice { id, .. } if id == "density"))
+            .expect("density choice");
+        let PageNode::Choice { value, .. } = density else {
+            unreachable!()
+        };
+        assert_eq!(value, "compact");
 
         // Changing the corner choice previews the style and persists the draft.
         let messages = worker
@@ -1136,6 +1145,7 @@ onmessage = function (event) {
         assert_eq!(preview["theme"]["style"]["corners"], "round");
         assert_eq!(preview["theme"]["style"]["stripes"], true);
         assert_eq!(preview["theme"]["style"]["backdrop"], "gradient");
+        assert_eq!(preview["theme"]["style"]["density"], "compact");
         assert_eq!(
             preview["theme"]["colors"].as_object().map(|c| c.len()),
             Some(14)
@@ -1193,6 +1203,23 @@ onmessage = function (event) {
             .expect("backdrop storage");
         assert_eq!(storage["data"]["draft"]["backdrop"], "solid");
 
+        // Switching the density choice previews and stores it too.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "density", "action": "change", "value": "default"
+            }))
+            .expect("density change");
+        let preview = messages
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("density preview");
+        assert_eq!(preview["theme"]["style"]["density"], "default");
+        let storage = messages
+            .iter()
+            .find(|message| message["type"] == "storage-set")
+            .expect("density storage");
+        assert_eq!(storage["data"]["draft"]["density"], "default");
+
         // Saving with the built-in theme's own name must not collide with the
         // embedded `midnight-studio` id.
         let messages = worker
@@ -1207,6 +1234,7 @@ onmessage = function (event) {
         assert_eq!(save["theme"]["style"]["stripes"], false);
         assert_eq!(save["theme"]["style"]["textScale"], 1.15);
         assert_eq!(save["theme"]["style"]["backdrop"], "solid");
+        assert_eq!(save["theme"]["style"]["density"], "default");
         let storage = messages
             .iter()
             .find(|message| message["type"] == "storage-set")
@@ -1231,6 +1259,7 @@ onmessage = function (event) {
         assert_eq!(preview["theme"]["style"]["stripes"], false);
         assert_eq!(preview["theme"]["style"]["textScale"], 1.15);
         assert_eq!(preview["theme"]["style"]["backdrop"], "solid");
+        assert_eq!(preview["theme"]["style"]["density"], "default");
         assert!(messages.iter().any(|message| message["type"] == "notice"));
         let storage = messages
             .iter()
@@ -1239,6 +1268,7 @@ onmessage = function (event) {
         assert_eq!(storage["data"]["draft"]["corners"], "round");
         assert_eq!(storage["data"]["draft"]["textScale"], 1.15);
         assert_eq!(storage["data"]["draft"]["backdrop"], "solid");
+        assert_eq!(storage["data"]["draft"]["density"], "default");
     }
 
     #[test]

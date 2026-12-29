@@ -1355,14 +1355,15 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     변경이 없습니다` / `다시 실행할 변경이 없습니다`), then `테마 정보`
     (name, author, about, mode dark/light/system, corner
     style `기본`/`각짐 (square)`/`부드러움 (soft)`/`둥글게 (round)`, list
-    stripes toggle, backdrop style `단색 (solid)`/`그라데이션 (gradient)`,
+    stripes toggle, density choice `보통 (default)`/`촘촘히 (compact)`,
+    backdrop style `단색 (solid)`/`그라데이션 (gradient)`,
     typography scale slider `글자 배율 (textScale)` over 0.85–1.2 × in 0.05
     steps, UI and monospace font names; invalid font names or missing
     name/author block preview/save with an inline `⚠` message and notice),
     `색상` with all 14 theme colors (each an `input color:true` swatch/hex
     row), `Try on`, `테마 저장`, `현재 테마 불러오기`, plus a summary line
-    (`미리보기 N회 · 색상 14개 · 모서리 <corners> [· 줄무늬] [· 배경 gradient]
-    [· 글자 <scale>×] [· 마지막 저장 id: …]`). It
+    (`미리보기 N회 · 색상 14개 · 모서리 <corners> [· 줄무늬] [· 밀도 compact]
+    [· 배경 gradient] [· 글자 <scale>×] [· 마지막 저장 id: …]`). It
     starts from `init.theme` (current palette exported as theme JSON, including
     `style` when non-default) unless a saved draft exists in `init.storage`;
     every edit persists the draft via `storage-set`
@@ -1484,15 +1485,31 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `실행 취소` / `다시 실행 (1)`; clicking `다시 실행 (1)` restored `Undo
     Test`, persisted draft `name:"Undo Test"`, showed toast `다시 실행됨` and
     buttons `실행 취소 (1)` / `다시 실행`.
+    Density was GUI-verified in an eighth fixture (2 folders / 4 tracks, clean
+    theme/storage dirs): after scrolling, `배치 밀도 (density)` showed `보통
+    (default)`; one ▶ selected `촘촘히 (compact)`, saved draft
+    `density:"compact"` (`실행 취소 (1)` appeared), visibly tightened the
+    sidebar nav rows, library rows, Theme Studio card paddings/gaps and page
+    footer (summary `미리보기 1회 · 색상 14개 · 모서리 default · 밀도
+    compact`), and `테마 저장` (name unchanged `Midnight Studio`) derived
+    `midnight-studio-custom`, wrote
+    `themes/midnight-studio-custom.json` with
+    `"style":{"corners":"default","density":"compact"}` and 14 colors,
+    persisted `lastSavedId`/`activeTheme: "midnight-studio-custom"` and
+    showed `플러그인 테마 저장: Midnight Studio (midnight-studio-custom) → …`;
+    Player and Theme Gallery rendered tighter with no clipped content, and a
+    restart with that theme kept the compact sidebar, player, queue and
+    Theme Gallery layout.
     Unit tests verify the built-in manifest parses as a `tool` with the
     `studio` place and both capabilities;
     `theme_studio_page_edits_style_and_avoids_builtin_theme_ids` drives the
     real `plugins/theme-studio/main.js` in a `PageWorker` (init from a styled
-    theme with `textScale:1.05` / `backdrop:"gradient"` → slider 1.05 and
-    gradient choice, corner change → preview/storage, stripes toggle,
-    textScale change to 1.15, backdrop change to `solid`, save id
+    theme with `density:"compact"` / `textScale:1.05` / `backdrop:"gradient"`
+    → density/gradient choices and slider 1.05, corner change →
+    preview/storage, stripes toggle, textScale change to 1.15, backdrop change
+    to `solid`, density change to `default`, save id
     `midnight-studio-custom`, reload restoring the last saved snapshot
-    including `textScale:1.15` and `backdrop:"solid"`), and
+    including `textScale:1.15`, `backdrop:"solid"` and `density:"default"`), and
     `theme_studio_presets_apply_palette_modes_and_keep_content` checks the
     9-option preset choice (`nord` … `catppuccin-latte`), Dracula's 14
     colors/mode with preserved name/about/fonts/style, the notice/storage/UI
@@ -1948,7 +1965,7 @@ separate layers so they do not compete for the same appearance settings:
 
 | Layer | Owned by | Edits | Published through |
 | --- | --- | --- | --- |
-| **App theme** | Theme Gallery core + **Theme Studio** plugin (Glint-style `tool` plugin with the `looks` capability) | Whole-window chrome: palette slots (`bg`, `panel`, `panelAlt`, `border`, `text`, `muted`, `dim`, `accent`, `accentAlt`, `control`, `onControl`, `coverBg`, `glow`), UI/mono font tokens & stacks, and theme-level style options (`style.corners`, `style.stripes`, `style.textScale`, `style.backdrop`; future density, window/background/motion style) in portable theme JSON | `momsory-themes` gallery / local `<themes>/*.json` |
+| **App theme** | Theme Gallery core + **Theme Studio** plugin (Glint-style `tool` plugin with the `looks` capability) | Whole-window chrome: palette slots (`bg`, `panel`, `panelAlt`, `border`, `text`, `muted`, `dim`, `accent`, `accentAlt`, `control`, `onControl`, `coverBg`, `glow`), UI/mono font tokens & stacks, and theme-level style options (`style.corners`, `style.stripes`, `style.density`, `style.textScale`, `style.backdrop`; future window/motion style) in portable theme JSON | `momsory-themes` gallery / local `<themes>/*.json` |
 | **Player skin** | **Skin Maker** (built-in full-window editor) | Player-stage composition only: declarative `skin.json` elements (cover, title, sliders, buttons, spectrum/VU slots, containers), rects/anchors, resources, custom container templates, and the skin's own player-local theme tokens | user `<config>/skins/<id>/skin.json` |
 
 Rules that keep the boundary stable:
@@ -2039,7 +2056,7 @@ array), and the theme parser accepts the round-tripped JSON.
 **Theme style** is an optional `style` object in the same theme file:
 
 ```json
-"style": { "corners": "square", "stripes": true, "textScale": 1.1, "backdrop": "gradient" }
+"style": { "corners": "square", "stripes": true, "density": "compact", "textScale": 1.1, "backdrop": "gradient" }
 ```
 
 - `style.corners` (default `"default"`): `default` = 1.0× base corner radii,
@@ -2052,6 +2069,17 @@ array), and the theme parser accepts the round-tripped JSON.
   track rows and odd playlist rows (list, card and thumbnail views) get
   `panelAlt` at 0.35 opacity when they are neither active nor custom-colored;
   hover and active/custom backgrounds still win.
+- `style.density` (default `"default"`): `"compact"` = 0.85× spacing multiplier
+  via `Palette::space(base)`, applied to 519 padding/gap/margin call sites in
+  `ui.rs` (`.p`/`.px`/`.py`/`.pt`/`.pb`/`.pl`/`.pr`/`.mx`/`.mt`/`.mb`/`.mr`/
+  `.gap`, with `tp.space` in theme/mix preview cards). Fixed widths/heights,
+  font sizes, corner radii and the 3 drag-preview chip spacings stay unchanged,
+  so compact mode tightens sidebar/nav/list rows, card and panel padding,
+  gutters and stack gaps without shrinking text or scaling fixed-height
+  controls; it is safe where spacious spacing would overflow. Only `default`
+  and `compact` are accepted (`style.density must be default or compact (got
+  '…')`); export writes `"density":"compact"` (alongside `corners`) when
+  compact, and Mix keeps the Base theme's density.
 - `style.textScale` (default `1.0`, range `0.85–1.2`): typography multiplier
   applied by `Palette::font_size(base)` to all 316 `.text_size(px(...))` call
   sites in `ui.rs` (including the dynamic library/playlist/appearance sizes),
@@ -2076,17 +2104,18 @@ array), and the theme parser accepts the round-tripped JSON.
   rejected (`style.backdrop must be solid or gradient (got '…')`); export
   writes `"backdrop":"gradient"` only when gradient (alongside `corners`), and
   `mix_palettes` keeps the Base theme's backdrop and end color.
-- Invalid corner names, non-boolean `stripes`, out-of-range `textScale`, unknown
+- Invalid corner names, non-boolean `stripes`, unknown `density` names,
+  out-of-range `textScale`, unknown
   `backdrop` names and unknown fields inside
   `style` are rejected by the parser; `style` is omitted
   from the canonical export when all its options are default, and
-  `mix_palettes_custom` keeps the Base theme's corners, stripes and backdrop
-  (the typography scale has its own `sizes` Mix part).
-- Theme Studio's `모서리` choice, `목록 줄무늬 (stripes)` toggle, `배경 스타일
-  (backdrop)` choice and `글자 배율 (textScale)` slider edit this object with
-  live preview, and the Theme
+  `mix_palettes_custom` keeps the Base theme's corners, stripes, density and
+  backdrop (the typography scale has its own `sizes` Mix part).
+- Theme Studio's `모서리` choice, `목록 줄무늬 (stripes)` toggle, `배치 밀도
+  (density)` choice, `배경 스타일 (backdrop)` choice and `글자 배율
+  (textScale)` slider edit this object with live preview, and the Theme
   Gallery's preview cards, player previews and remote theme cards use the
-  parsed palette (their own card radius, text and backdrop follow the
+  parsed palette (their own card radius, spacing, text and backdrop follow the
   selected/current theme palette).
 
 **Light-theme appearance defaults.** `AppearanceSettings` ships dark-panel
