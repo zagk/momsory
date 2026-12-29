@@ -1642,8 +1642,12 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     Below the summary the page shows an unsaved-changes line derived on every
     render (`isDirty()`): `변경 사항 없음 (현재 테마와 같음)` (muted) when the
     state equals the saved/active snapshot (`savedSnapshot` from `initial` at
-    init, refreshed after `테마 저장`; `dirtySnapshot` normalizes the default
-    `about` fallback so saving with a blank description stays clean), or the
+    init, refreshed after `테마 저장`; `dirtySnapshot` deep-copies the raw
+    state — it deliberately does **not** run `sanitizeState()`, so an
+    intentionally blank name/author or a half-typed invalid color cannot be
+    replaced by its default and hidden — and only normalizes the `about`
+    fallback themeFrom fills, so saving with a blank description stays clean),
+    or the
     non-muted `● 저장되지 않은 변경 사항 있음` after any edit / preset /
     slider / reload difference; undo back to the saved state or `현재 테마
     불러오기` returns it to clean, and reopening the page with a stored draft
@@ -1657,7 +1661,15 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `theme_studio_unsaved_status_tracks_edits_save_reload_and_draft` covers
     init/clean, edit/dirty, undo/clean, save with blank about/clean,
     reload/clean, undo after a later preset/clean, and reopening with a
-    differing draft (dirty) then reload (clean).
+    differing draft (dirty) then reload (clean). Unit test
+    `theme_studio_unsaved_status_detects_blank_name_and_invalid_color` starts
+    from the default-name/author/color state (`My Studio Theme` / `momsory` /
+    bg `#0c1117`) and verifies that clearing the name (`(이름 필요)` preview)
+    or author, or typing invalid bg `zzz` (with the `⚠ 색상 형식 오류 (#rrggbb):
+    bg` banner) all switch the line to `● 저장되지 않은 변경 사항 있음`, while
+    undo restores `변경 사항 없음` (and a valid bg edit behaves the same).
+    This is a logic-only change in the embedded JS, covered by the Boa worker
+    tests above (no GUI run/captures for this fix).
     Opening the page with a saved draft that differs from the active theme
     also restores the draft preview: after `postUi()` the init handler sends a
     `theme-preview` (id `theme-studio-preview`) carrying `themeFrom()` without

@@ -2802,6 +2802,105 @@ onmessage = function (event) {
     }
 
     #[test]
+    fn theme_studio_unsaved_status_detects_blank_name_and_invalid_color() {
+        fn page_texts(messages: &[Value]) -> Vec<String> {
+            let ui = messages
+                .iter()
+                .rev()
+                .find(|message| message["type"] == "ui")
+                .expect("ui message");
+            let tree = parse_page_tree(&ui["tree"]).expect("dirty edge tree");
+            page_children(&tree.root)
+                .into_iter()
+                .filter_map(|node| match node {
+                    PageNode::Text { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        }
+        fn status(messages: &[Value]) -> String {
+            page_texts(messages)
+                .into_iter()
+                .find(|text| text.contains("저장되지 않은") || text.contains("변경 사항 없음"))
+                .expect("dirty status")
+        }
+        fn preview_line(messages: &[Value]) -> String {
+            page_texts(messages)
+                .into_iter()
+                .find(|text| text.starts_with("저장 id 미리보기:"))
+                .expect("save id preview")
+        }
+        let source = include_str!("../../../plugins/theme-studio/main.js");
+        // Empty colors -> editor defaults: name "My Studio Theme", author
+        // "momsory", bg "#0c1117".
+        let base = json!({ "momsory": "theme", "version": 1, "colors": {} });
+        let mut worker = PageWorker::spawn(source).expect("spawn edge worker");
+        let messages = worker
+            .request(&json!({ "type": "init", "theme": base, "storage": {} }))
+            .expect("edge init");
+        assert!(status(&messages).starts_with("변경 사항 없음"));
+        assert_eq!(preview_line(&messages), "저장 id 미리보기: my-studio-theme");
+
+        // Clearing the name must count as dirty even though sanitizeState would
+        // substitute the default name back (which equals the saved snapshot).
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "name", "action": "change", "value": ""
+            }))
+            .expect("blank name");
+        assert!(status(&messages).starts_with("● 저장되지 않은 변경 사항 있음"));
+        assert_eq!(preview_line(&messages), "저장 id 미리보기: (이름 필요)");
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "undo", "action": "click" }))
+            .expect("undo blank name");
+        assert!(status(&messages).starts_with("변경 사항 없음"));
+
+        // The author default is "momsory": clearing it is also detected.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "author", "action": "change", "value": ""
+            }))
+            .expect("blank author");
+        assert!(status(&messages).starts_with("● 저장되지 않은 변경 사항 있음"));
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "undo", "action": "click" }))
+            .expect("undo blank author");
+        assert!(status(&messages).starts_with("변경 사항 없음"));
+
+        // A half-typed invalid color is dirty even though its sanitized
+        // fallback (#0c1117) equals the saved default bg.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "color-bg", "action": "change", "value": "zzz"
+            }))
+            .expect("invalid color");
+        assert!(status(&messages).starts_with("● 저장되지 않은 변경 사항 있음"));
+        assert!(
+            page_texts(&messages)
+                .iter()
+                .any(|text| text.starts_with("⚠ ") && text.contains("색상 형식 오류 (#rrggbb): bg")),
+            "{:?}",
+            page_texts(&messages)
+        );
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "undo", "action": "click" }))
+            .expect("undo invalid color");
+        assert!(status(&messages).starts_with("변경 사항 없음"));
+
+        // A valid edit is dirty and undoing it is clean again.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "color-bg", "action": "change", "value": "#123456"
+            }))
+            .expect("valid color");
+        assert!(status(&messages).starts_with("● 저장되지 않은 변경 사항 있음"));
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "undo", "action": "click" }))
+            .expect("undo valid color");
+        assert!(status(&messages).starts_with("변경 사항 없음"));
+    }
+
+    #[test]
     fn theme_studio_imports_active_skin_palette() {
         fn ui_tree(messages: &[Value]) -> PageTree {
             let ui = messages

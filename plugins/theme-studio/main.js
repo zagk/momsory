@@ -101,11 +101,14 @@ function stateSnapshot() {
   return JSON.stringify(state);
 }
 
-// Serializes a state for the unsaved-changes indicator. The `about` fallback
-// themeFrom fills for empty descriptions is applied here too, so saving a
-// theme with a blank about field still compares clean until the next edit.
+// Serializes a state for the unsaved-changes indicator. It deliberately does
+// not run sanitizeState(): an intentionally blank name/author or a half-typed
+// invalid color must differ from the saved state (sanitizing would substitute
+// the defaults back and could hide the edit). Only the `about` fallback that
+// themeFrom fills for empty descriptions is applied, so saving a theme with a
+// blank about field still compares clean until the next edit.
 function dirtySnapshot(value) {
-  var copy = sanitizeState(value);
+  var copy = JSON.parse(JSON.stringify(value));
   if (!copy.about) copy.about = "Theme Studio에서 만든 테마";
   return JSON.stringify(copy);
 }
