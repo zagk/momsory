@@ -90,6 +90,8 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 
 /// Parses skin JSON without semantic validation.
 pub fn parse_skin(source: &str) -> Result<Skin, Vec<Diagnostic>> {
+    // Tolerate a UTF-8 BOM from hand-edited (Notepad/PowerShell) skin.json files.
+    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     serde_json::from_str::<Skin>(source).map_err(|error| {
         vec![Diagnostic::with_hint(
             "PARSE_ERROR",
@@ -426,6 +428,17 @@ mod tests {
         let bad_json = "{ not json";
         let error = validate_skin(bad_json, None).unwrap_err();
         assert_eq!(error[0].code, "PARSE_ERROR");
+
+        // A UTF-8 BOM (Notepad / PowerShell -Encoding UTF8) is tolerated so a
+        // hand-edited skin.json still parses and validates.
+        let valid = r#"{ "formatVersion": 1, "id": "bom-skin", "name": "BOM", "size": {"width":300,"height":150}, "theme": {"colors": {}, "fonts": {}}, "elements": [] }"#;
+        let with_bom = format!("\u{feff}{valid}");
+        let skin = parse_skin(&with_bom).expect("BOM skin parses");
+        assert_eq!(skin.id, "bom-skin");
+        let modern_bom = format!("\u{feff}{}", builtin::MODERN_TEMPLATE_JSON);
+        let modern = validate_skin(&modern_bom, None).expect("BOM modern skin validates");
+        let plain = validate_skin(builtin::MODERN_TEMPLATE_JSON, None).expect("plain modern");
+        assert_eq!(modern.id, plain.id);
     }
 
     #[test]

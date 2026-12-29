@@ -151,6 +151,9 @@ pub struct PluginManifest {
 
 impl PluginManifest {
     pub fn parse(source: &str) -> Result<Self, PluginError> {
+        // Tolerate a UTF-8 BOM from hand-edited (Notepad/PowerShell) plugin.json
+        // files; serde_json would reject it as a syntax error.
+        let source = source.strip_prefix('\u{feff}').unwrap_or(source);
         let manifest: Self = serde_json::from_str(source)
             .map_err(|error| PluginError(format!("plugin.json 형식 오류: {error}")))?;
         manifest.validate()?;
@@ -701,6 +704,11 @@ mod tests {
         assert_eq!(manifest.params.len(), 2);
         assert_eq!(manifest.params[0].id, "drive");
         assert_eq!(manifest.params[1].id, "mix");
+        // A UTF-8 BOM (Notepad / PowerShell -Encoding UTF8) is tolerated.
+        let with_bom = format!("\u{feff}{BUILTIN_EXAMPLE_MANIFEST}");
+        let bom = PluginManifest::parse(&with_bom).expect("BOM manifest");
+        assert_eq!(bom.id, "example-warmth");
+        assert_eq!(bom.params.len(), 2);
     }
 
     #[test]

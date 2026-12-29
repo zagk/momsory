@@ -815,12 +815,18 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
       parsing by `palette::strip_bom`, so BOM-prefixed theme files load, import
       and VS Code/Windows Terminal conversions work, and the imported copy is
       written without a BOM; the same BOM tolerance applies to remote
-      theme/plugin indexes, `gpui-state.json`, plugin storage files and
+      theme/plugin indexes, `gpui-state.json`, plugin storage files,
       `settings.json` itself (`AppCore` strips a leading BOM before parsing, so
-      a hand-edited settings file no longer resets every setting to defaults;
-      unit tests `bom_prefixed_theme_files_and_imports_are_accepted`,
-      `bom_prefixed_settings_json_loads_instead_of_defaults` (app-core), plus
-      cases in `parse_index_normalizes_entries_and_rejects_invalid_ones`,
+      a hand-edited settings file no longer resets every setting to defaults),
+      `skin.json` (`skin_core::parse_skin`) and `plugin.json`
+      (`PluginManifest::parse`, so hand-edited user plugin manifests are still
+      discovered); unit tests
+      `bom_prefixed_theme_files_and_imports_are_accepted`,
+      `bom_prefixed_settings_json_loads_instead_of_defaults` (app-core),
+      `unknown_fields_and_bad_json_are_parse_errors` (skin-core, BOM modern
+      template validates) and `builtin_manifest_is_valid` (plugin-host, BOM
+      example manifest parses), plus cases in
+      `parse_index_normalizes_entries_and_rejects_invalid_ones`,
       `parse_index_validates_ids_kinds_permissions_and_hashes`,
       `prototype_state_grid_mode_defaults_off_and_round_trips` and
       `plugin_storage_validation_enforces_object_depth_size_and_fallback`);
