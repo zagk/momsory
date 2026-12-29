@@ -1091,6 +1091,47 @@ fn watch_folders_setting_defaults_on_and_persists() {
 }
 
 #[test]
+fn bom_prefixed_settings_json_loads_instead_of_defaults() {
+    let root = std::env::temp_dir().join(format!(
+        "momsory-bom-settings-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    ));
+    let config = root.join("config").join("settings.json");
+    fs::create_dir_all(root.join("config")).expect("create config dir");
+    // A UTF-8 BOM (Notepad / PowerShell -Encoding UTF8) must not make the
+    // whole settings file fall back to defaults.
+    fs::write(
+        &config,
+        "\u{feff}{\"volume\":0.5,\"closeToTray\":false,\"watchFolders\":false,\"confirmDelete\":false}",
+    )
+    .expect("write BOM settings");
+    let core =
+        AppCore::new(Some(config.clone())).expect("audio device is required for this test");
+    let state = core.state();
+    assert!(!state.close_to_tray, "closeToTray loaded from BOM settings");
+    assert!(!state.watch_folders, "watchFolders loaded from BOM settings");
+    assert!(!state.confirm_delete, "confirmDelete loaded from BOM settings");
+    assert!((state.volume - 0.5).abs() < 1e-3, "volume {}", state.volume);
+    drop(core);
+
+    // Saving rewrites the file without a BOM and keeps the loaded values.
+    let mut reopened = AppCore::new(Some(config.clone())).expect("reopen core");
+    reopened.set_watch_folders(true).expect("save settings");
+    let saved = fs::read_to_string(&config).expect("read settings");
+    assert!(!saved.starts_with('\u{feff}'), "saved settings have no BOM");
+    let again = AppCore::new(Some(config)).expect("reopen again");
+    let state = again.state();
+    assert!(state.watch_folders);
+    assert!(!state.close_to_tray);
+    assert!(!state.confirm_delete);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn sqlite_index_caches_metadata_and_invalidates_on_change() {
     let root = std::env::temp_dir().join(format!(
         "momsory-index-test-{}-{}",

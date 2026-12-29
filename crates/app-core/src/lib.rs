@@ -920,7 +920,12 @@ impl AppCore {
         let mut settings = config_path
             .as_ref()
             .and_then(|path| fs::read_to_string(path).ok())
-            .and_then(|text| serde_json::from_str::<Settings>(&text).ok())
+            .and_then(|text| {
+                // Tolerate a UTF-8 BOM from hand-edited (Notepad/PowerShell)
+                // settings files; serde_json rejects it as a syntax error.
+                let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+                serde_json::from_str::<Settings>(text).ok()
+            })
             .unwrap_or_default();
         settings.appearance = settings.appearance.sanitized();
         settings.track_colors = sanitize_track_colors(settings.track_colors);
