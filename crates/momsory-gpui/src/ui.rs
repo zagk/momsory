@@ -771,6 +771,9 @@ pub struct MomsoryApp {
     /// Shared inline editor for the active plugin page's `input` controls.
     plugin_page_input: Entity<InputState>,
     plugin_page_edit: Option<PluginPageEdit>,
+    /// Suppresses the live `input` event while `plugin_page_begin_edit` seeds
+    /// the shared input with the node's current value.
+    plugin_page_syncing_input: bool,
     theme_confirm_delete: Option<String>,
     themes_dir: PathBuf,
     remote_gallery: RemoteGalleryState,
@@ -993,7 +996,9 @@ impl MomsoryApp {
             &plugin_page_input,
             window,
             |this: &mut Self, _input, event: &InputEvent, _window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
+                if matches!(event, InputEvent::Change) && !this.plugin_page_syncing_input {
+                    this.plugin_page_input_changed(cx);
+                } else if matches!(event, InputEvent::PressEnter { .. }) {
                     this.plugin_page_commit_input(cx);
                 }
             },
@@ -1469,6 +1474,7 @@ impl MomsoryApp {
             plugin_theme_preview: None,
             plugin_page_input,
             plugin_page_edit: None,
+            plugin_page_syncing_input: false,
             theme_confirm_delete: None,
             themes_dir,
             state_path,
@@ -12694,11 +12700,27 @@ impl MomsoryApp {
             id: id.to_string(),
             max_length,
         });
+        self.plugin_page_syncing_input = true;
         self.plugin_page_input
             .update(cx, |input, cx| input.set_value(value, window, cx));
+        self.plugin_page_syncing_input = false;
         let handle = self.plugin_page_input.read(cx).focus_handle(cx);
         handle.focus(window, cx);
         cx.notify();
+    }
+
+    /// Sends a live `input` event while the inline editor changes (before
+    /// commit), so plugins can validate or live-preview partially typed values.
+    fn plugin_page_input_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(edit) = self.plugin_page_edit.clone() else {
+            return;
+        };
+        let raw = self.plugin_page_input.read(cx).value().trim().to_string();
+        let value = match edit.max_length {
+            Some(max) => raw.chars().take(max).collect::<String>(),
+            None => raw,
+        };
+        self.plugin_page_event(&edit.id, "input", Some(Value::String(value)), cx);
     }
 
     /// Commits the inline `input` edit (Enter or `적용`): sends a `change`

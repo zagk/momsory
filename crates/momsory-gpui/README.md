@@ -1163,7 +1163,9 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `{type:"init", theme, storage, plugin, place}` where `theme` is the current
     palette as portable theme JSON and `storage` is the plugin's stored JSON
     object (`{}` unless the plugin was granted `storage`). Host→plugin events
-    are `{type:"event", id, action, value?}`; plugin→host messages (max 16 per
+    are `{type:"event", id, action, value?}` (`action` = `click`, `toggle`,
+    `change` for committed choices/sliders/inputs, or `input` for every live
+    edit of an inline input before commit); plugin→host messages (max 16 per
     call) are `{type:"ui", tree}` (declarative page tree rendered natively with
     GPUI — no DOM/Canvas), `theme-preview` / `theme-save` (gated by the `looks`
     capability), `storage-set` (gated by the `storage` capability) and
@@ -1180,7 +1182,11 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     value when `color: true`); clicking opens one shared inline editor
     (`plugin_page_input`, focused automatically) with `적용`/`취소`, where
     Enter or `적용` sends the trimmed string truncated to `maxLength` as a
-    `change` event and `취소` discards it; sliders send numeric `change` events.
+    `change` event and `취소` discards it; while the editor is open every text
+    change sends a live `input` event with the same trimmed/truncated value
+    (`plugin_page_syncing_input` suppresses the seeding change when the editor
+    opens), so plugins can validate or live-preview partial values before
+    commit; sliders send numeric `change` events.
     Limits are 200 nodes, depth 8, 24 children per row/column, 32 options,
     120/400/80/80/200/80/12 char text bounds and `[A-Za-z0-9_-]{1,64}` control
     ids, with unknown types/oversized or out-of-range nodes rejected by
@@ -1228,14 +1234,23 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     hex:"#ff3366", opacity:100, auto:true}`; leaving to Player and reopening
     Theme Studio restored `#ff3366`, `100 %`, `켜짐` and the status
     `hex=#ff3366 · opacity=100 · auto=true` (fresh worker, `미리보기 요청
-    0회`). Unit tests cover page tree
+    0회`). A fourth fixture pass exercised live input: clicking the hex field
+    opened the editor, pasting `#00d0ff` (without Enter) sent only an `input`
+    event and immediately previewed the cyan accent across the window with
+    notice `입력 미리보기: #00d0ff` and `미리보기 요청 1회`, while the storage
+    file still did not exist; pressing Enter then sent `change`, closed the
+    editor, persisted `plugin-storage/theme-studio-demo.json` =
+    `{accent:"violet", hex:"#00d0ff", opacity:90, auto:false}`, showed the
+    cyan swatch/`#00d0ff` row, notice `적용됨: #00d0ff` and `미리보기 요청
+    2회`. Unit tests cover page tree
     parsing/limits (including input/slider validation), choice wrapping,
     slider stepping/formatting, storage object/size/depth validation and
     corrupt-file fallback, worker init/event round-trip and failed
     scripts. Limits: host calls are synchronous (a bad script can block the UI
     up to the 1200 ms timeout), page scripts have no timers/fetch/file APIs
     (only the `storage`-gated JSON store and `looks`-gated theme messages),
-    input controls edit one field at a time (no blur commit), and one `looks`
+    input controls edit one field at a time (no blur commit; each live
+    keystroke sends a synchronous `input` request), and one `looks`
     capability covers both preview and save
   - **Skin Maker**: the sidebar `Skin Maker` row opens a full-window editor
     (library sidebar hidden) that starts from the active skin (built-in /
