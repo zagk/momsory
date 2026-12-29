@@ -525,6 +525,38 @@ function sanitizeState(source) {
   };
 }
 
+function themeHex(value) {
+  return isHexColor(value) ? value.trim().toLowerCase() : "";
+}
+
+// Mirrors palette.rs: a theme needs only bg/panel/text/accent; every other
+// slot falls back to the same mixHex ratios instead of the editor's defaults.
+function colorsFromTheme(raw) {
+  if (!raw || typeof raw !== "object") return raw;
+  var bg = themeHex(raw.bg);
+  var panel = themeHex(raw.panel);
+  var text = themeHex(raw.text);
+  var accent = themeHex(raw.accent);
+  if (!bg || !panel || !text || !accent) return raw;
+  var panelAlt = themeHex(raw.panelAlt) || mixHex(panel, text, 0.07);
+  return {
+    bg: bg,
+    panel: panel,
+    panelAlt: panelAlt,
+    border: themeHex(raw.border) || mixHex(panel, text, 0.16),
+    borderSoft: themeHex(raw.borderSoft) || mixHex(panel, text, 0.09),
+    text: text,
+    muted: themeHex(raw.muted) || mixHex(text, panel, 0.36),
+    dim: themeHex(raw.dim) || mixHex(text, panel, 0.56),
+    accent: accent,
+    accentAlt: themeHex(raw.accentAlt) || mixHex(accent, panel, 0.10),
+    control: themeHex(raw.control) || panelAlt,
+    onControl: themeHex(raw.onControl) || text,
+    coverBg: themeHex(raw.coverBg) || mixHex(panel, bg, 0.5),
+    glow: themeHex(raw.glow) || accent
+  };
+}
+
 function stateFromTheme(theme) {
   var src = theme && typeof theme === "object" ? theme : {};
   var fonts = src.fonts && typeof src.fonts === "object" ? src.fonts : {};
@@ -560,7 +592,7 @@ function stateFromTheme(theme) {
     widgetPages: widgets.pages,
     uiFont: fontName(fonts.ui),
     monoFont: fontName(fonts.mono),
-    colors: src.colors
+    colors: colorsFromTheme(src.colors)
   });
 }
 

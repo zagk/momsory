@@ -1493,6 +1493,15 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     "Inter, Segoe UI"`, `corners: "soft"`, `textScale: 1.05`,
     `widgetSidebar: 1.1`, `widgetPages: 0.95`, `tags: ["paste", "clip"]` to
     `plugin-storage/theme-studio.json` with the process alive and no stderr
+    errors. Unit test `theme_studio_minimal_theme_derives_secondary_colors`
+    covers a pasted 4-color theme deriving `panelAlt #25313c`, `border
+    #39444f`, `borderSoft #293540`, `muted #a0a8b1`, `dim #757e88`,
+    `accentAlt #e89c42`, `control #25313c`, `onControl #eef4fa`, `coverBg
+    #131d27`, `glow #ffaa44`, plus an init theme with explicit `muted
+    #123456` / `accentAlt #ABCDEF` keeping those (lowercased) while deriving
+    the rest. GUI-verified without captures: pasting the minimal `Minimal GUI`
+    JSON from the clipboard wrote exactly those derived colors to the draft in
+    `plugin-storage/theme-studio.json` with the process alive and no stderr
     errors.
     Unit test `theme_studio_existing_theme_ids_mark_overwrite` covers
     `init.userThemes` filtering (`overwrite-test` / `midnight-studio-custom`
@@ -1618,8 +1627,14 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     colors.bg/panel/text/accent 필요)`. A valid theme loads through
     `stateFromTheme(parsed)` as one undoable edit (`beginAction`), persists
     the draft, previews it, notifies `JSON 붙여넣기: <name>` and marks the
-    state dirty; missing optional fields fall back to `sanitizeState`
-    defaults), plus a summary line
+    state dirty; when the JSON has the four core colors (`bg`/`panel`/
+    `text`/`accent`) but omits secondary slots, `colorsFromTheme()` derives them
+    with the same `mixHex` ratios as `palette.rs` (`panelAlt` 7% panel→text,
+    `border` 16%, `borderSoft` 9%, `muted` 36% text→panel, `dim` 56%,
+    `accentAlt` 10% accent→panel, `control` = `panelAlt`, `onControl` =
+    `text`, `coverBg` 50% panel→bg, `glow` = `accent`; explicit secondary
+    colors win and are lowercased), instead of the editor's default palette;
+    other missing fields fall back to `sanitizeState` defaults), plus a summary line
     (`미리보기 N회 · 색상 14개 · 모서리 <corners> [· 줄무늬] [· 밀도 compact]
     [· 배경 gradient] [· 모션 reduced] [· 글자 <scale>×] [· 역할 제목 <h>× ·
     본문 <b>× · 설명 <c>×] [· 위젯 <changed widgets: 사이드바 1.15× ·

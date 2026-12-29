@@ -2457,6 +2457,86 @@ onmessage = function (event) {
     }
 
     #[test]
+    fn theme_studio_minimal_theme_derives_secondary_colors() {
+        fn preview_of(messages: &[Value]) -> Value {
+            messages
+                .iter()
+                .find(|message| message["type"] == "theme-preview")
+                .expect("theme-preview")["theme"]
+                .clone()
+        }
+        let source = include_str!("../../../plugins/theme-studio/main.js");
+        let base = json!({
+            "momsory": "theme", "version": 1, "name": "Base", "author": "momsory", "mode": "dark",
+            "colors": { "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" }
+        });
+        let mut worker = PageWorker::spawn(source).expect("spawn minimal worker");
+        worker
+            .request(&json!({ "type": "init", "theme": base, "storage": {} }))
+            .expect("minimal init");
+
+        // A minimal momsory theme (only bg/panel/text/accent) pasted from the
+        // clipboard derives every secondary slot with the palette.rs mix ratios.
+        let minimal = json!({
+            "momsory": "theme", "version": 1, "name": "Minimal Paste", "author": "tester", "mode": "dark",
+            "colors": { "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" }
+        });
+        worker
+            .request(&json!({ "type": "event", "id": "paste-json", "action": "click" }))
+            .expect("paste request");
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "paste-json", "action": "clipboard",
+                "value": serde_json::to_string_pretty(&minimal).expect("minimal text")
+            }))
+            .expect("minimal clipboard reply");
+        let preview = preview_of(&messages);
+        assert_eq!(preview["name"], "Minimal Paste");
+        for (key, expected) in [
+            ("bg", "#101820"),
+            ("panel", "#16222e"),
+            ("panelAlt", "#25313c"),
+            ("border", "#39444f"),
+            ("borderSoft", "#293540"),
+            ("text", "#eef4fa"),
+            ("muted", "#a0a8b1"),
+            ("dim", "#757e88"),
+            ("accent", "#ffaa44"),
+            ("accentAlt", "#e89c42"),
+            ("control", "#25313c"),
+            ("onControl", "#eef4fa"),
+            ("coverBg", "#131d27"),
+            ("glow", "#ffaa44"),
+        ] {
+            assert_eq!(preview["colors"][key], expected, "minimal {key}");
+        }
+
+        // Explicit secondary colors win over the derived values (and hex case
+        // is normalized to lowercase); missing slots are still derived.
+        let partial = json!({
+            "momsory": "theme", "version": 1, "name": "Partial Theme", "mode": "dark",
+            "colors": {
+                "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44",
+                "muted": "#123456", "accentAlt": "#ABCDEF"
+            }
+        });
+        let mut partial_worker = PageWorker::spawn(source).expect("spawn partial worker");
+        partial_worker
+            .request(&json!({ "type": "init", "theme": partial, "storage": {} }))
+            .expect("partial init");
+        let messages = partial_worker
+            .request(&json!({ "type": "event", "id": "try-on", "action": "click" }))
+            .expect("partial try-on");
+        let preview = preview_of(&messages);
+        assert_eq!(preview["name"], "Partial Theme");
+        assert_eq!(preview["colors"]["muted"], "#123456");
+        assert_eq!(preview["colors"]["accentAlt"], "#abcdef");
+        assert_eq!(preview["colors"]["border"], "#39444f");
+        assert_eq!(preview["colors"]["control"], "#25313c");
+        assert_eq!(preview["colors"]["glow"], "#ffaa44");
+    }
+
+    #[test]
     fn theme_studio_preset_choices_follow_current_colors_and_fonts() {
         fn choice(messages: &[Value], id: &str) -> (String, Vec<PageOption>) {
             let ui = messages
