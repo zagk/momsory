@@ -36,8 +36,9 @@ use crate::file_dialog;
 use crate::font_bundles::{self, FontBundleRegistry};
 use crate::palette::{
     Backdrop, MISSING_FONT_PROBE, MIX_SLOT_KEYS, MixOverrides, MixPartMode, MixParts, Motion,
-    Palette, apply_to_gpui_kit, color as c, import_theme_json, is_builtin_theme, load_themes,
-    mix_palettes_custom, mix_slot_get, relative_luminance, resolve_palette_fonts, theme_to_json,
+    Palette, Widget, apply_to_gpui_kit, color as c, import_theme_json, is_builtin_theme,
+    load_themes, mix_palettes_custom, mix_slot_get, relative_luminance, resolve_palette_fonts,
+    theme_to_json,
 };
 use crate::plugin_page::{
     PAGE_TIMEOUT, PageNode, PageTree, PageWorker, SectionCollapseState, choice_neighbor,
@@ -2909,7 +2910,7 @@ impl MomsoryApp {
                     .right(px(6.))
                     .bottom(px(4.))
                     .font(palette_mono_font(&p))
-                    .text_size(px(p.font_size(8.)))
+                    .text_size(px(p.widget_font_size(Widget::Player, 8.)))
                     .text_color(Hsla::from(rgb(0xffffff)).opacity(0.5))
                     .child(runtime.active_skin.clone()),
             );
@@ -5442,7 +5443,7 @@ impl MomsoryApp {
                     .pt(px(p.space(6.)))
                     .border_t_1()
                     .border_color(c(p.border_soft))
-                    .text_size(px(p.font_size(10.5)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 10.5)))
                     .font_weight(FontWeight::BOLD)
                     .text_color(c(p.text))
                     .child("스킨 정보"),
@@ -5452,7 +5453,7 @@ impl MomsoryApp {
                     .gap(px(p.space(3.)))
                     .child(
                         div()
-                            .text_size(px(p.font_size(9.5)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(p.muted))
                             .child("작성자"),
@@ -5469,7 +5470,7 @@ impl MomsoryApp {
                     .gap(px(p.space(3.)))
                     .child(
                         div()
-                            .text_size(px(p.font_size(9.5)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(p.muted))
                             .child("설명"),
@@ -5512,7 +5513,7 @@ impl MomsoryApp {
             ))
             .child(
                 div()
-                    .text_size(px(p.font_size(9.)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 9.)))
                     .text_color(c(p.dim))
                     .child(
                         "켜짐: 스테이지 폭에 맞춰 늘리고 최상위 요소를 앵커 규칙으로 재배치합니다(저장 폭 미만으로는 줄이지 않음). 꺼짐: 저장한 크기로 고정합니다. 편집 캔버스는 항상 선언 크기입니다.",
@@ -6622,7 +6623,7 @@ impl MomsoryApp {
                     .child(
                         div()
                             .font(palette_mono_font(&p))
-                            .text_size(px(p.font_size(9.)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 9.)))
                             .text_color(if active { c(p.text) } else { c(p.muted) })
                             .child(name.clone()),
                     )
@@ -6661,7 +6662,7 @@ impl MomsoryApp {
                                     .min_w(px(0.))
                                     .truncate()
                                     .font(palette_mono_font(&p))
-                                    .text_size(px(p.font_size(10.)))
+                                    .text_size(px(p.widget_font_size(Widget::Pages, 10.)))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(c(p.text))
                                     .child(token.clone()),
@@ -6669,7 +6670,7 @@ impl MomsoryApp {
                     )
                     .child(
                         div()
-                            .text_size(px(p.font_size(9.)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 9.)))
                             .text_color(c(p.dim))
                             .child(if usage > 0 {
                                 format!("{token} · 요소 {usage}개에서 사용 중")
@@ -6732,7 +6733,7 @@ impl MomsoryApp {
                     .into_any_element()
             }
             None => div()
-                .text_size(px(p.font_size(10.)))
+                .text_size(px(p.widget_font_size(Widget::Pages, 10.)))
                 .text_color(c(p.dim))
                 .child("색상 토큰을 선택하거나 + 색상으로 새 토큰을 추가하세요.")
                 .into_any_element(),
@@ -6749,7 +6750,7 @@ impl MomsoryApp {
                     .gap(px(p.space(6.)))
                     .child(
                         div()
-                            .text_size(px(p.font_size(11.)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 11.)))
                             .font_weight(FontWeight::BOLD)
                             .text_color(c(p.text))
                             .child("테마 색상"),
@@ -6941,7 +6942,7 @@ impl MomsoryApp {
                     .child(
                         div()
                             .font(palette_mono_font(&p))
-                            .text_size(px(p.font_size(9.)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 9.)))
                             .text_color(if active { c(p.text) } else { c(p.muted) })
                             .child(key.clone()),
                     )
@@ -6949,7 +6950,7 @@ impl MomsoryApp {
                         el.child(
                             div()
                                 .font(palette_mono_font(&p))
-                                .text_size(px(p.font_size(8.)))
+                                .text_size(px(p.widget_font_size(Widget::Pages, 8.)))
                                 .text_color(c(p.accent))
                                 .child(format!("·{usage}")),
                         )
@@ -6971,7 +6972,7 @@ impl MomsoryApp {
                     .child(
                         div()
                             .font(palette_mono_font(&p))
-                            .text_size(px(p.font_size(10.)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 10.)))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(p.text))
                             .child(key.clone()),
@@ -7003,7 +7004,7 @@ impl MomsoryApp {
                     )
                     .child(
                         div()
-                            .text_size(px(p.font_size(9.)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 9.)))
                             .text_color(c(p.dim))
                             .child(if usage > 0 {
                                 format!("요소 {usage}개에서 사용 중")
@@ -7048,14 +7049,14 @@ impl MomsoryApp {
                     .into_any_element()
             }
             None => div()
-                .text_size(px(p.font_size(10.)))
+                .text_size(px(p.widget_font_size(Widget::Pages, 10.)))
                 .text_color(c(p.dim))
                 .child("리소스를 선택하거나 아래에서 새 이미지를 추가하세요.")
                 .into_any_element(),
         };
         let chips_box: AnyElement = if chips.is_empty() {
             div()
-                .text_size(px(p.font_size(9.5)))
+                .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                 .text_color(c(p.dim))
                 .child("등록된 리소스가 없습니다.")
                 .into_any_element()
@@ -7076,7 +7077,7 @@ impl MomsoryApp {
             .border_color(c(p.border_soft))
             .child(
                 div()
-                    .text_size(px(p.font_size(11.)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 11.)))
                     .font_weight(FontWeight::BOLD)
                     .text_color(c(p.text))
                     .child("리소스"),
@@ -7421,7 +7422,7 @@ impl MomsoryApp {
                     )
                     .child(
                         div()
-                            .text_size(px(p.font_size(9.)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 9.)))
                             .text_color(if active { c(p.text) } else { c(p.muted) })
                             .child(slot.label),
                     )
@@ -7429,7 +7430,7 @@ impl MomsoryApp {
                         el.child(
                             div()
                                 .font(palette_mono_font(&p))
-                                .text_size(px(p.font_size(8.)))
+                                .text_size(px(p.widget_font_size(Widget::Pages, 8.)))
                                 .text_color(c(p.dim))
                                 .child(value),
                         )
@@ -7454,7 +7455,7 @@ impl MomsoryApp {
             .gap(px(p.space(5.)))
             .child(
                 div()
-                    .text_size(px(p.font_size(9.5)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c(p.muted))
                     .child("요소 색상 (토큰 또는 직접 색상)"),
@@ -7464,7 +7465,7 @@ impl MomsoryApp {
                 div()
                     .truncate()
                     .font(palette_mono_font(&p))
-                    .text_size(px(p.font_size(9.)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 9.)))
                     .text_color(c(p.dim))
                     .child(current_label),
             )
@@ -7575,7 +7576,7 @@ impl MomsoryApp {
             .items_center()
             .child(
                 div()
-                    .text_size(px(p.font_size(9.5)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c(p.muted))
                     .child(label),
@@ -7586,7 +7587,7 @@ impl MomsoryApp {
                     .w(px(128.))
                     .truncate()
                     .text_align(gpui_kit::TextAlign::Center)
-                    .text_size(px(p.font_size(11.)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 11.)))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c(p.text))
                     .child(value),
@@ -7641,7 +7642,7 @@ impl MomsoryApp {
                     }))
                     .child(
                         div()
-                            .text_size(px(p.font_size(9.5)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(if active { c(p.cover_bg) } else { c(p.text) })
                             .child(text),
@@ -7654,7 +7655,7 @@ impl MomsoryApp {
             .items_center()
             .child(
                 div()
-                    .text_size(px(p.font_size(10.)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 10.)))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c(p.muted))
                     .child(label),
@@ -7690,21 +7691,21 @@ impl MomsoryApp {
                     )
                     .child(
                         div()
-                            .text_size(px(p.font_size(12.5)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 12.5)))
                             .font_weight(FontWeight::BOLD)
                             .text_color(c(p.text))
                             .child("Mix & Match"),
                     )
                     .child(
                         div()
-                            .text_size(px(p.font_size(10.5)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 10.5)))
                             .text_color(c(p.muted))
                             .child("두 테마를 비율대로 섞어 새 테마를 미리 입어봅니다"),
                     )
                     .child(div().flex_1())
                     .child(
                         div()
-                            .text_size(px(p.font_size(10.)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 10.)))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(p.muted))
                             .child("비율"),
@@ -7721,7 +7722,7 @@ impl MomsoryApp {
                             .w(px(42.))
                             .text_align(gpui_kit::TextAlign::Center)
                             .font(palette_mono_font(&p))
-                            .text_size(px(p.font_size(11.)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 11.)))
                             .text_color(c(p.accent))
                             .child(format!("{:.0}%", self.theme_mix_ratio * 100.0)),
                     )
@@ -7769,7 +7770,7 @@ impl MomsoryApp {
                     .items_center()
                     .child(
                         div()
-                            .text_size(px(p.font_size(10.)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 10.)))
                             .text_color(c(p.dim))
                             .child("파츠별 소스 (Mix는 비율 적용)"),
                     )
@@ -7798,7 +7799,7 @@ impl MomsoryApp {
                         .child(
                             div()
                                 .font(palette_mono_font(&p))
-                                .text_size(px(p.font_size(9.5)))
+                                .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                                 .text_color(c(p.accent))
                                 .child(format!("덮어씀 #{value:06x}")),
                         )
@@ -7806,7 +7807,7 @@ impl MomsoryApp {
                 } else {
                     div()
                         .font(palette_mono_font(&p))
-                        .text_size(px(p.font_size(9.5)))
+                        .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                         .text_color(c(p.dim))
                         .child(
                             slot_current
@@ -7821,7 +7822,7 @@ impl MomsoryApp {
                     .items_center()
                     .child(
                         div()
-                            .text_size(px(p.font_size(10.)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 10.)))
                             .text_color(c(p.dim))
                             .child("단일 색상 덮어쓰기"),
                     )
@@ -7883,7 +7884,7 @@ impl MomsoryApp {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(tp.font_size(15.)))
+                                    .text_size(px(tp.widget_font_size(Widget::Pages, 15.)))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(c(tp.text))
                                     .child(mix.name),
@@ -7894,7 +7895,7 @@ impl MomsoryApp {
                                     .py(px(tp.space(2.)))
                                     .rounded(px(tp.corner_radius(999.)))
                                     .bg(c(tp.accent_alt))
-                                    .text_size(px(tp.font_size(9.)))
+                                    .text_size(px(tp.widget_font_size(Widget::Pages, 9.)))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(c(tp.cover_bg))
                                     .child("MIX · TRY ON"),
@@ -7902,20 +7903,20 @@ impl MomsoryApp {
                     )
                     .child(
                         div()
-                            .text_size(px(tp.font_size(11.)))
+                            .text_size(px(tp.widget_font_size(Widget::Pages, 11.)))
                             .text_color(c(tp.muted))
                             .child(format!("by {} · {}", mix.author, mix.mode)),
                     )
                     .child(
                         div()
-                            .text_size(px(tp.font_size(12.)))
+                            .text_size(px(tp.widget_font_size(Widget::Pages, 12.)))
                             .text_color(c(tp.text))
                             .child(mix.about),
                     )
                     .child(
                         div()
                             .font(palette_mono_font(&tp))
-                            .text_size(px(tp.font_size(9.5)))
+                            .text_size(px(tp.widget_font_size(Widget::Pages, 9.5)))
                             .text_color(c(tp.dim))
                             .child(mix.id),
                     ),
@@ -7956,7 +7957,7 @@ impl MomsoryApp {
             .gap(px(p.space(3.)))
             .child(
                 div()
-                    .text_size(px(p.font_size(9.5)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c(p.muted))
                     .child(label),
@@ -7979,7 +7980,7 @@ impl MomsoryApp {
                             .truncate()
                             .text_align(gpui_kit::TextAlign::Center)
                             .font(palette_mono_font(&p))
-                            .text_size(px(p.font_size(10.)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 10.)))
                             .text_color(c(p.text))
                             .child(value),
                     )
@@ -8002,7 +8003,7 @@ impl MomsoryApp {
                 .gap(px(p.space(8.)))
                 .child(
                     div()
-                        .text_size(px(p.font_size(12.)))
+                        .text_size(px(p.widget_font_size(Widget::Pages, 12.)))
                         .text_color(c(p.muted))
                         .child("편집 중인 스킨 초안이 없습니다."),
                 )
@@ -8051,7 +8052,7 @@ impl MomsoryApp {
                         .py(px(p.space(5.)))
                         .rounded(px(p.corner_radius(8.)))
                         .bg(c(p.accent))
-                        .text_size(px(p.font_size(10.5)))
+                        .text_size(px(p.widget_font_size(Widget::Pages, 10.5)))
                         .font_weight(FontWeight::BOLD)
                         .text_color(c(p.cover_bg))
                         .child(format!("놓으면 '{target}' 컨테이너로 이동")),
@@ -8077,7 +8078,7 @@ impl MomsoryApp {
                     .gap(px(p.space(3.)))
                     .child(
                         div()
-                            .text_size(px(p.font_size(9.5)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(p.muted))
                             .child("스킨 불러오기"),
@@ -8100,7 +8101,7 @@ impl MomsoryApp {
                                     .truncate()
                                     .text_align(gpui_kit::TextAlign::Center)
                                     .font(palette_mono_font(&p))
-                                    .text_size(px(p.font_size(10.)))
+                                    .text_size(px(p.widget_font_size(Widget::Pages, 10.)))
                                     .text_color(c(p.text))
                                     .child(label),
                             )
@@ -8150,7 +8151,7 @@ impl MomsoryApp {
                             .w(px(54.))
                             .flex_none()
                             .font(palette_mono_font(&p))
-                            .text_size(px(p.font_size(8.5)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 8.5)))
                             .text_color(c(p.accent))
                             .child(*kind),
                     )
@@ -8159,7 +8160,7 @@ impl MomsoryApp {
                             .flex_1()
                             .min_w(px(0.))
                             .truncate()
-                            .text_size(px(p.font_size(11.)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 11.)))
                             .text_color(if primary {
                                 c(p.accent)
                             } else if active {
@@ -8310,7 +8311,7 @@ impl MomsoryApp {
                 .bg(c(p.bg))
                 .border_1()
                 .border_color(c(p.accent_alt))
-                .text_size(px(p.font_size(10.5)))
+                .text_size(px(p.widget_font_size(Widget::Pages, 10.5)))
                 .text_color(c(p.text))
                 .child(error)
                 .into_any_element()
@@ -8338,7 +8339,7 @@ impl MomsoryApp {
                             .border_color(c(p.border_soft))
                             .child(
                                 div()
-                                    .text_size(px(p.font_size(9.5)))
+                                    .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(c(p.accent))
                                     .child("SKIN MAKER"),
@@ -8346,7 +8347,7 @@ impl MomsoryApp {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(p.font_size(11.5)))
+                                    .text_size(px(p.widget_font_size(Widget::Pages, 11.5)))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(c(p.text))
                                     .child(draft.name.clone()),
@@ -8355,7 +8356,7 @@ impl MomsoryApp {
                                 div()
                                     .truncate()
                                     .font(palette_mono_font(&p))
-                                    .text_size(px(p.font_size(9.)))
+                                    .text_size(px(p.widget_font_size(Widget::Pages, 9.)))
                                     .text_color(c(p.dim))
                                     .child(format!(
                                         "{} · {}요소{}",
@@ -8483,7 +8484,7 @@ impl MomsoryApp {
                                     .pt(px(p.space(2.)))
                                     .child(
                                         div()
-                                            .text_size(px(p.font_size(9.5)))
+                                            .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(c(p.muted))
                                             .child("템플릿 (컨테이너 저장 · 클릭해 삽입)"),
@@ -8564,7 +8565,7 @@ impl MomsoryApp {
                                                                         .child(
                                                                             div()
                                                                                 .truncate()
-                                                                                .text_size(px(p.font_size(10.)))
+                                                                                .text_size(px(p.widget_font_size(Widget::Pages, 10.)))
                                                                                 .text_color(c(p.text))
                                                                                 .child(
                                                                                     template
@@ -8608,7 +8609,7 @@ impl MomsoryApp {
                                                                         ))
                                                                         .child(
                                                                             div()
-                                                                                .text_size(px(p.font_size(10.)))
+                                                                                .text_size(px(p.widget_font_size(Widget::Pages, 10.)))
                                                                                 .font_weight(
                                                                                     FontWeight::SEMIBOLD,
                                                                                 )
@@ -8633,7 +8634,7 @@ impl MomsoryApp {
                             )
                             .child(
                                 div()
-                                    .text_size(px(p.font_size(9.5)))
+                                    .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                                     .text_color(c(p.dim))
                                     .child(format!(
                                         "복사본으로 저장: {} ({})",
@@ -8665,7 +8666,7 @@ impl MomsoryApp {
                                     .child(
                                         div()
                                             .truncate()
-                                            .text_size(px(p.font_size(13.)))
+                                            .text_size(px(p.widget_font_size(Widget::Pages, 13.)))
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(c(p.text))
                                             .child(format!("Skin Maker · {}", draft.name)),
@@ -8673,7 +8674,7 @@ impl MomsoryApp {
                                     .child(
                                         div()
                                             .truncate()
-                                            .text_size(px(p.font_size(10.)))
+                                            .text_size(px(p.widget_font_size(Widget::Pages, 10.)))
                                             .text_color(c(p.muted))
                                             .child(
                                                 "레이어를 선택해 인스펙터에서 수정하거나, 캔버스에서 드래그해 이동·크기 조절하세요.",
@@ -8821,7 +8822,7 @@ impl MomsoryApp {
                             .py(px(p.space(10.)))
                             .border_b_1()
                             .border_color(c(p.border_soft))
-                            .text_size(px(p.font_size(12.5)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 12.5)))
                             .font_weight(FontWeight::BOLD)
                             .text_color(c(p.text))
                             .child("선택한 요소"),
@@ -8846,7 +8847,7 @@ impl MomsoryApp {
                 .gap(px(p.space(9.)))
                 .child(
                     div()
-                        .text_size(px(p.font_size(11.5)))
+                        .text_size(px(p.widget_font_size(Widget::Pages, 11.5)))
                         .text_color(c(p.muted))
                         .child("왼쪽 레이어 목록에서 요소를 선택하세요."),
                 )
@@ -8879,7 +8880,7 @@ impl MomsoryApp {
                         .py(px(p.space(2.)))
                         .rounded(px(p.corner_radius(5.)))
                         .bg(c(p.panel_alt))
-                        .text_size(px(p.font_size(9.5)))
+                        .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                         .font_weight(FontWeight::BOLD)
                         .text_color(c(p.accent))
                         .child(kind),
@@ -8890,7 +8891,7 @@ impl MomsoryApp {
                         .min_w(px(0.))
                         .truncate()
                         .font(palette_mono_font(&p))
-                        .text_size(px(p.font_size(10.)))
+                        .text_size(px(p.widget_font_size(Widget::Pages, 10.)))
                         .text_color(c(p.text))
                         .child(id.clone()),
                 )
@@ -8902,7 +8903,7 @@ impl MomsoryApp {
                             .py(px(p.space(2.)))
                             .rounded(px(p.corner_radius(5.)))
                             .bg(c(p.panel_alt))
-                            .text_size(px(p.font_size(9.)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 9.)))
                             .text_color(c(p.muted))
                             .child(format!("↳ {parent}")),
                     )
@@ -8919,7 +8920,7 @@ impl MomsoryApp {
                         .bg(c(p.panel_alt))
                         .border_1()
                         .border_color(c(p.accent))
-                        .text_size(px(p.font_size(10.)))
+                        .text_size(px(p.widget_font_size(Widget::Pages, 10.)))
                         .text_color(c(p.text))
                         .child(format!(
                             "{}개 요소 선택됨 · 복제/삭제/이동은 선택 전체에 적용",
@@ -8934,7 +8935,7 @@ impl MomsoryApp {
                 .gap(px(p.space(3.)))
                 .child(
                     div()
-                        .text_size(px(p.font_size(9.5)))
+                        .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(c(p.muted))
                         .child("요소 ID (소문자·숫자·-, 전체에서 유일)"),
@@ -8999,7 +9000,7 @@ impl MomsoryApp {
                     .child(
                         div()
                             .w(px(14.))
-                            .text_size(px(p.font_size(10.)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 10.)))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(p.muted))
                             .child(*label),
@@ -9016,7 +9017,7 @@ impl MomsoryApp {
                             .flex_1()
                             .text_align(gpui_kit::TextAlign::Center)
                             .font(palette_mono_font(&p))
-                            .text_size(px(p.font_size(10.5)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 10.5)))
                             .text_color(c(p.text))
                             .child(text),
                     )
@@ -9059,7 +9060,7 @@ impl MomsoryApp {
                 .gap(px(p.space(4.)))
                 .child(
                     div()
-                        .text_size(px(p.font_size(9.5)))
+                        .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(c(p.muted))
                         .child("위치 / 크기 (px)"),
@@ -9067,7 +9068,7 @@ impl MomsoryApp {
                 .children(rect_rows)
                 .child(
                     div()
-                        .text_size(px(p.font_size(9.)))
+                        .text_size(px(p.widget_font_size(Widget::Pages, 9.)))
                         .text_color(c(p.dim))
                         .child(rect_hint),
                 )
@@ -9122,7 +9123,7 @@ impl MomsoryApp {
                 .bg(c(if active { p.accent } else { p.panel_alt }))
                 .border_1()
                 .border_color(c(if active { p.accent } else { p.border_soft }))
-                .text_size(px(p.font_size(10.)))
+                .text_size(px(p.widget_font_size(Widget::Pages, 10.)))
                 .font_weight(if active {
                     FontWeight::SEMIBOLD
                 } else {
@@ -9141,7 +9142,7 @@ impl MomsoryApp {
                 .gap(px(p.space(4.)))
                 .child(
                     div()
-                        .text_size(px(p.font_size(9.5)))
+                        .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(c(p.muted))
                         .child("앵커 — 부모 크기가 바뀔 때 자식 고정/늘이기 (모두 끄면 가운데)"),
@@ -9149,7 +9150,7 @@ impl MomsoryApp {
                 .child(h_flex().gap(px(p.space(4.))).children(anchor_buttons))
                 .child(
                     div()
-                        .text_size(px(p.font_size(9.)))
+                        .text_size(px(p.widget_font_size(Widget::Pages, 9.)))
                         .text_color(c(p.dim))
                         .child(anchor_summary(anchor)),
                 )
@@ -9163,7 +9164,7 @@ impl MomsoryApp {
                         .gap(px(p.space(3.)))
                         .child(
                             div()
-                                .text_size(px(p.font_size(9.5)))
+                                .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(c(p.muted))
                                 .child("표시 텍스트 (bind가 없을 때)"),
@@ -9176,7 +9177,7 @@ impl MomsoryApp {
                         )
                         .child(
                             div()
-                                .text_size(px(p.font_size(9.5)))
+                                .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(c(p.muted))
                                 .child("대체 텍스트 (fallback)"),
@@ -9373,7 +9374,7 @@ impl MomsoryApp {
             Element::Slider(item) | Element::SeekBar(item) | Element::Knob(item) => {
                 rows.push(
                     div()
-                        .text_size(px(p.font_size(10.5)))
+                        .text_size(px(p.widget_font_size(Widget::Pages, 10.5)))
                         .text_color(c(p.muted))
                         .child(format!("바인딩: {} · 동작: {}", item.bind, item.action))
                         .into_any_element(),
@@ -9390,7 +9391,7 @@ impl MomsoryApp {
                 };
                 rows.push(
                     div()
-                        .text_size(px(p.font_size(10.5)))
+                        .text_size(px(p.widget_font_size(Widget::Pages, 10.5)))
                         .text_color(c(p.muted))
                         .child(format!(
                             "VU 미터 · {}세그먼트 · {channels} · {orientation}",
@@ -9402,7 +9403,7 @@ impl MomsoryApp {
             Element::Animator(item) => {
                 rows.push(
                     div()
-                        .text_size(px(p.font_size(10.5)))
+                        .text_size(px(p.widget_font_size(Widget::Pages, 10.5)))
                         .text_color(c(p.muted))
                         .child(format!(
                             "스프라이트 애니메이션 · {}프레임 · {}fps · {}",
@@ -9436,7 +9437,7 @@ impl MomsoryApp {
                         ))
                         .child(
                             div()
-                                .text_size(px(p.font_size(10.5)))
+                                .text_size(px(p.widget_font_size(Widget::Pages, 10.5)))
                                 .text_color(c(p.muted))
                                 .child(format!("자식 {}개", item.children.len())),
                         )
@@ -9475,7 +9476,7 @@ impl MomsoryApp {
                     .gap(px(p.space(3.)))
                     .child(
                         div()
-                            .text_size(px(p.font_size(9.5)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(p.muted))
                             .child("리소스 교체 (로컬 이미지 파일)"),
@@ -9483,7 +9484,7 @@ impl MomsoryApp {
                     .child(
                         div()
                             .font(palette_mono_font(&p))
-                            .text_size(px(p.font_size(9.5)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                             .text_color(c(p.dim))
                             .child(format!("{key} · {src}")),
                     )
@@ -9515,7 +9516,7 @@ impl MomsoryApp {
         rows.push(
             div()
                 .mt(px(p.space(4.)))
-                .text_size(px(p.font_size(10.)))
+                .text_size(px(p.widget_font_size(Widget::Pages, 10.)))
                 .text_color(c(p.dim))
                 .child("변경은 초안에만 적용됩니다. '복사본으로 저장'을 누르면 검증 후 새 사용자 스킨으로 저장하고 활성화합니다.")
                 .into_any_element(),
@@ -9848,7 +9849,7 @@ impl MomsoryApp {
             .px(px(p.space(8.)))
             .py(px(p.space(3.)))
             .rounded(px(p.corner_radius(6.)))
-            .text_size(px(p.font_size(10.5)))
+            .text_size(px(p.widget_font_size(Widget::Player, 10.5)))
             .font_weight(FontWeight::SEMIBOLD)
             .when(active, |el| el.bg(c(p.accent)).text_color(c(p.cover_bg)))
             .when(!active, |el| {
@@ -9898,7 +9899,7 @@ impl MomsoryApp {
                     .child(
                         div()
                             .font(palette_mono_font(&p))
-                            .text_size(px(p.font_size(9.5)))
+                            .text_size(px(p.widget_font_size(Widget::Player, 9.5)))
                             .text_color(gain_color)
                             .child(format_gain(gain)),
                     )
@@ -9919,7 +9920,7 @@ impl MomsoryApp {
                     .child(
                         div()
                             .font(palette_mono_font(&p))
-                            .text_size(px(p.font_size(9.)))
+                            .text_size(px(p.widget_font_size(Widget::Player, 9.)))
                             .text_color(c(p.muted))
                             .child(*label),
                     )
@@ -9946,14 +9947,14 @@ impl MomsoryApp {
                             .rounded(px(p.corner_radius(5.)))
                             .bg(c(p.accent))
                             .font(palette_mono_font(&p))
-                            .text_size(px(p.font_size(9.5)))
+                            .text_size(px(p.widget_font_size(Widget::Player, 9.5)))
                             .font_weight(FontWeight::BOLD)
                             .text_color(c(p.cover_bg))
                             .child("EQ"),
                     )
                     .child(
                         div()
-                            .text_size(px(p.font_size(12.5)))
+                            .text_size(px(p.widget_font_size(Widget::Player, 12.5)))
                             .font_weight(FontWeight::BOLD)
                             .text_color(c(p.text))
                             .child("이퀄라이저"),
@@ -9961,7 +9962,7 @@ impl MomsoryApp {
                     .child(
                         div()
                             .font(palette_mono_font(&p))
-                            .text_size(px(p.font_size(9.5)))
+                            .text_size(px(p.widget_font_size(Widget::Player, 9.5)))
                             .text_color(c(p.dim))
                             .child("10밴드 · ±12dB"),
                     )
@@ -9993,7 +9994,7 @@ impl MomsoryApp {
                                     .hover(|style| style.bg(c(p.cover_bg)))
                             })
                             .font(palette_mono_font(&p))
-                            .text_size(px(p.font_size(10.5)))
+                            .text_size(px(p.widget_font_size(Widget::Player, 10.5)))
                             .font_weight(FontWeight::BOLD)
                             .text_color(if enabled { c(p.cover_bg) } else { c(p.muted) })
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -10265,7 +10266,7 @@ impl MomsoryApp {
             )
             .child(
                 div()
-                    .text_size(px(p.font_size(12.)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 12.)))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if active { c(p.text) } else { c(p.muted) })
                     .child("Options"),
@@ -10355,7 +10356,7 @@ impl MomsoryApp {
                 div()
                     .w(px(86.))
                     .flex_none()
-                    .text_size(px(p.font_size(11.)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 11.)))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c(p.text))
                     .child(label),
@@ -10367,7 +10368,7 @@ impl MomsoryApp {
                     .min_w(px(0.))
                     .text_align(gpui_kit::TextAlign::Center)
                     .font(palette_mono_font(&p))
-                    .text_size(px(p.font_size(10.5)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 10.5)))
                     .text_color(c(p.accent))
                     .child(value),
             )
@@ -10424,7 +10425,7 @@ impl MomsoryApp {
                 div()
                     .w(px(86.))
                     .flex_none()
-                    .text_size(px(p.font_size(10.)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 10.)))
                     .text_color(c(p.muted))
                     .child(if is_title {
                         "제목 색"
@@ -10544,7 +10545,7 @@ impl MomsoryApp {
                     .border_color(c(p.border))
                     .child(
                         div()
-                            .text_size(px(p.font_size(11.5)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 11.5)))
                             .font_weight(FontWeight::BOLD)
                             .text_color(c(p.text))
                             .child(scope_label),
@@ -10572,14 +10573,14 @@ impl MomsoryApp {
                             .gap(px(p.space(2.)))
                             .child(
                                 div()
-                                    .text_size(px(p.font_size(13.)))
+                                    .text_size(px(p.widget_font_size(Widget::Pages, 13.)))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(c(p.text))
                                     .child("화면 설정"),
                             )
                             .child(
                                 div()
-                                    .text_size(px(p.font_size(10.5)))
+                                    .text_size(px(p.widget_font_size(Widget::Pages, 10.5)))
                                     .text_color(c(p.muted))
                                     .child(
                                         "앨범 제목·노래 목록의 크기(px)와 색(스와치 또는 #rrggbb 직접 입력), 썸네일 크기(%)를 라이브러리와 재생목록 각각 조절합니다.",
@@ -10604,7 +10605,7 @@ impl MomsoryApp {
                         .bg(c(p.panel))
                         .border_1()
                         .border_color(c(p.accent_alt))
-                        .text_size(px(p.font_size(10.5)))
+                        .text_size(px(p.widget_font_size(Widget::Pages, 10.5)))
                         .text_color(c(p.text))
                         .child(error),
                 )
@@ -10628,7 +10629,7 @@ impl MomsoryApp {
         let p = *self.palette();
         let mut head = v_flex().gap(px(p.space(2.))).child(
             div()
-                .text_size(px(p.font_size(13.)))
+                .text_size(px(p.widget_font_size(Widget::Pages, 13.)))
                 .font_weight(FontWeight::BOLD)
                 .text_color(c(p.text))
                 .child(title),
@@ -10636,7 +10637,7 @@ impl MomsoryApp {
         if let Some(subtitle) = subtitle {
             head = head.child(
                 div()
-                    .text_size(px(p.font_size(10.5)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 10.5)))
                     .text_color(c(p.muted))
                     .child(subtitle),
             );
@@ -10675,14 +10676,14 @@ impl MomsoryApp {
                     .gap(px(p.space(1.)))
                     .child(
                         div()
-                            .text_size(px(p.font_size(12.)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 12.)))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(p.text))
                             .child(name),
                     )
                     .child(
                         div()
-                            .text_size(px(p.font_size(10.)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 10.)))
                             .text_color(c(p.muted))
                             .child(sub.into()),
                     ),
@@ -10724,21 +10725,21 @@ impl MomsoryApp {
         if let Some(error) = state.error.as_ref() {
             status = status.child(
                 div()
-                    .text_size(px(p.font_size(11.)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 11.)))
                     .text_color(c(p.accent_alt))
                     .child(format!("업데이트 확인 실패: {error}")),
             );
         } else if state.loading {
             status = status.child(
                 div()
-                    .text_size(px(p.font_size(11.)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 11.)))
                     .text_color(c(p.muted))
                     .child("업데이트 매니페스트를 확인하는 중…"),
             );
         } else if let Some(info) = state.info.as_ref() {
             status = status.child(
                 div()
-                    .text_size(px(p.font_size(12.)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 12.)))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c(p.accent))
                     .child(format!(
@@ -10749,7 +10750,7 @@ impl MomsoryApp {
             if !info.notes.is_empty() {
                 status = status.child(
                     div()
-                        .text_size(px(p.font_size(10.5)))
+                        .text_size(px(p.widget_font_size(Widget::Pages, 10.5)))
                         .text_color(c(p.muted))
                         .child(info.notes.clone()),
                 );
@@ -10757,7 +10758,7 @@ impl MomsoryApp {
             if !info.pub_date.is_empty() {
                 status = status.child(
                     div()
-                        .text_size(px(p.font_size(9.5)))
+                        .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                         .text_color(c(p.dim))
                         .child(format!("게시: {}", info.pub_date)),
                 );
@@ -10765,7 +10766,7 @@ impl MomsoryApp {
         } else if state.checked {
             status = status.child(
                 div()
-                    .text_size(px(p.font_size(11.)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 11.)))
                     .text_color(c(p.muted))
                     .child(format!(
                         "최신 버전을 사용 중입니다: v{}",
@@ -10775,7 +10776,7 @@ impl MomsoryApp {
         } else {
             status = status.child(
                 div()
-                    .text_size(px(p.font_size(11.)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 11.)))
                     .text_color(c(p.muted))
                     .child(format!(
                         "현재 버전 v{} · GitHub Releases의 최신 매니페스트와 비교합니다",
@@ -10867,7 +10868,7 @@ impl MomsoryApp {
             };
             extra.push(
                 div()
-                    .text_size(px(p.font_size(10.5)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 10.5)))
                     .text_color(c(p.muted))
                     .child(progress_text)
                     .into_any_element(),
@@ -10876,7 +10877,7 @@ impl MomsoryApp {
         if let Some(error) = state.install_error.as_ref() {
             extra.push(
                 div()
-                    .text_size(px(p.font_size(10.5)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 10.5)))
                     .text_color(c(p.accent_alt))
                     .child(format!("업데이트 설치 준비 실패: {error}"))
                     .into_any_element(),
@@ -10885,7 +10886,7 @@ impl MomsoryApp {
         if let Some(staged) = state.staged.as_ref() {
             extra.push(
                 div()
-                    .text_size(px(p.font_size(10.5)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 10.5)))
                     .text_color(c(p.accent))
                     .child(format!(
                         "minisign 서명 검증 완료 · v{} · {} · {} — '설치 시작'을 누르면 설치 파일(/P /UPDATE)을 실행하고 앱을 종료합니다",
@@ -10914,7 +10915,7 @@ impl MomsoryApp {
         children.extend(extra);
         children.push(
             div()
-                .text_size(px(p.font_size(9.5)))
+                .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                 .text_color(c(p.dim))
                 .child(hint)
                 .into_any_element(),
@@ -10965,7 +10966,7 @@ impl MomsoryApp {
                 .child(
                     div()
                         .font(palette_mono_font(&p))
-                        .text_size(px(p.font_size(10.)))
+                        .text_size(px(p.widget_font_size(Widget::Pages, 10.)))
                         .text_color(c(p.dim))
                         .child(format!(
                             "라이브러리 {}곡 · 음악 폴더 {}개",
@@ -10991,7 +10992,7 @@ impl MomsoryApp {
             source_children.push(
                 div()
                     .px(px(p.space(4.)))
-                    .text_size(px(p.font_size(10.5)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 10.5)))
                     .text_color(c(p.muted))
                     .child("지정된 음악 폴더가 없습니다. 위에 경로를 입력해 추가하세요.")
                     .into_any_element(),
@@ -11019,7 +11020,7 @@ impl MomsoryApp {
                             .min_w(px(0.))
                             .truncate()
                             .font(palette_mono_font(&p))
-                            .text_size(px(p.font_size(10.5)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 10.5)))
                             .text_color(c(p.text))
                             .child(source.clone()),
                     )
@@ -11133,7 +11134,7 @@ impl MomsoryApp {
                         .child(
                             div()
                                 .truncate()
-                                .text_size(px(p.font_size(12.)))
+                                .text_size(px(p.widget_font_size(Widget::Pages, 12.)))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(if active { c(p.accent) } else { c(p.text) })
                                 .child(skin.name.clone()),
@@ -11141,7 +11142,7 @@ impl MomsoryApp {
                         .child(
                             div()
                                 .font(palette_mono_font(&p))
-                                .text_size(px(p.font_size(9.5)))
+                                .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                                 .text_color(c(p.dim))
                                 .child(skin.id.clone()),
                         )
@@ -11159,7 +11160,7 @@ impl MomsoryApp {
                         } else {
                             c(p.accent).opacity(0.22)
                         })
-                        .text_size(px(p.font_size(9.)))
+                        .text_size(px(p.widget_font_size(Widget::Pages, 9.)))
                         .text_color(c(p.muted))
                         .child(if skin.built_in { "내장" } else { "사용자" }),
                 );
@@ -11178,7 +11179,7 @@ impl MomsoryApp {
                         } else {
                             c(p.panel_alt)
                         })
-                        .text_size(px(p.font_size(10.)))
+                        .text_size(px(p.widget_font_size(Widget::Pages, 10.)))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(c(p.text))
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -11203,7 +11204,7 @@ impl MomsoryApp {
                 ))
                 .child(
                     div()
-                        .text_size(px(p.font_size(10.)))
+                        .text_size(px(p.widget_font_size(Widget::Pages, 10.)))
                         .text_color(c(p.dim))
                         .child("선택한 스킨은 즉시 적용되고 설정에 저장됩니다."),
                 )
@@ -11256,7 +11257,7 @@ impl MomsoryApp {
         body.push(self.options_update_section(cx));
         body.push(
             div()
-                .text_size(px(p.font_size(10.)))
+                .text_size(px(p.widget_font_size(Widget::Pages, 10.)))
                 .text_color(c(p.dim))
                 .child("설정은 프로토타입 설정 파일(settings.json)에 즉시 저장됩니다.")
                 .into_any_element(),
@@ -11296,14 +11297,14 @@ impl MomsoryApp {
                                     .rounded(px(p.corner_radius(6.)))
                                     .bg(c(p.accent))
                                     .font(palette_mono_font(&p))
-                                    .text_size(px(p.font_size(9.5)))
+                                    .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(c(p.cover_bg))
                                     .child("OPTIONS"),
                             )
                             .child(
                                 div()
-                                    .text_size(px(p.font_size(14.)))
+                                    .text_size(px(p.widget_font_size(Widget::Pages, 14.)))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(c(p.text))
                                     .child("옵션"),
@@ -11567,7 +11568,7 @@ impl MomsoryApp {
                     .text_align(align)
                     .font_family(SharedString::from(font.family))
                     .font_weight(FontWeight(font.weight))
-                    .text_size(px(p.font_size(font.size)))
+                    .text_size(px(p.widget_font_size(Widget::Player, font.size)))
                     .text_color(color)
                     .child(text);
                 Some(node.child(label).into_any_element())
@@ -12117,7 +12118,7 @@ impl MomsoryApp {
                             .items_center()
                             .justify_center()
                             .font(palette_mono_font(&p))
-                            .text_size(px(p.font_size(11.)))
+                            .text_size(px(p.widget_font_size(Widget::Player, 11.)))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(p.text))
                             .child(tooltip.text.clone()),
@@ -12473,7 +12474,7 @@ impl MomsoryApp {
                                 .flex_1()
                                 .min_w(px(0.))
                                 .truncate()
-                                .text_size(px(p.font_size(12.)))
+                                .text_size(px(p.widget_font_size(Widget::Sidebar, 12.)))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(if is_active { c(p.text) } else { c(p.muted) })
                                 .child(place.label.clone()),
@@ -13042,7 +13043,7 @@ impl MomsoryApp {
                 .flex_1()
                 .items_center()
                 .justify_center()
-                .text_size(px(p.font_size(12.)))
+                .text_size(px(p.widget_font_size(Widget::Pages, 12.)))
                 .text_color(c(p.muted))
                 .child("열려 있는 플러그인 페이지가 없습니다.");
         };
@@ -13060,7 +13061,7 @@ impl MomsoryApp {
                     .bg(c(p.panel_alt))
                     .border_1()
                     .border_color(c(p.border_soft))
-                    .text_size(px(p.font_size(9.5)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                     .text_color(c(p.accent))
                     .child(format!("{} · {}", capability.capability, capability.why))
                     .into_any_element()
@@ -13068,7 +13069,7 @@ impl MomsoryApp {
             .collect();
         let body: AnyElement = if let Some(error) = page.error.as_ref() {
             div()
-                .text_size(px(p.font_size(11.5)))
+                .text_size(px(p.widget_font_size(Widget::Pages, 11.5)))
                 .text_color(c(p.accent_alt))
                 .child(error.clone())
                 .into_any_element()
@@ -13087,7 +13088,7 @@ impl MomsoryApp {
                 .into_any_element()
         } else {
             div()
-                .text_size(px(p.font_size(11.5)))
+                .text_size(px(p.widget_font_size(Widget::Pages, 11.5)))
                 .text_color(c(p.muted))
                 .child("플러그인의 화면을 기다리는 중…")
                 .into_any_element()
@@ -13119,14 +13120,14 @@ impl MomsoryApp {
                                     .items_center()
                                     .child(
                                         div()
-                                            .text_size(px(p.font_size(9.5)))
+                                            .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(c(p.accent))
                                             .child("PLUGIN PAGE"),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(p.font_size(13.)))
+                                            .text_size(px(p.widget_font_size(Widget::Pages, 13.)))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(c(p.text))
                                             .child(page.place_label.clone()),
@@ -13134,7 +13135,7 @@ impl MomsoryApp {
                                     .child(
                                         div()
                                             .font(palette_mono_font(&p))
-                                            .text_size(px(p.font_size(9.5)))
+                                            .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                                             .text_color(c(p.dim))
                                             .child(format!(
                                                 "{} · {}",
@@ -13145,7 +13146,9 @@ impl MomsoryApp {
                                         el.child(div().flex_1()).child(
                                             div()
                                                 .font(palette_mono_font(&p))
-                                                .text_size(px(p.font_size(9.5)))
+                                                .text_size(px(
+                                                    p.widget_font_size(Widget::Pages, 9.5)
+                                                ))
                                                 .text_color(c(p.accent))
                                                 .child(format!("처리 중… ({pending_count})")),
                                         )
@@ -13159,7 +13162,9 @@ impl MomsoryApp {
                                         .items_center()
                                         .child(
                                             div()
-                                                .text_size(px(p.font_size(9.5)))
+                                                .text_size(px(
+                                                    p.widget_font_size(Widget::Pages, 9.5)
+                                                ))
                                                 .text_color(c(p.muted))
                                                 .child("권한:"),
                                         )
@@ -13187,13 +13192,13 @@ impl MomsoryApp {
         let p = *self.palette();
         match node {
             PageNode::Heading { text } => div()
-                .text_size(px(p.font_size(15.)))
+                .text_size(px(p.widget_font_size(Widget::Pages, 15.)))
                 .font_weight(FontWeight::BOLD)
                 .text_color(c(p.text))
                 .child(text.clone())
                 .into_any_element(),
             PageNode::Text { text, muted } => div()
-                .text_size(px(p.font_size(11.5)))
+                .text_size(px(p.widget_font_size(Widget::Pages, 11.5)))
                 .text_color(c(if *muted { p.muted } else { p.text }))
                 .child(text.clone())
                 .into_any_element(),
@@ -13283,7 +13288,7 @@ impl MomsoryApp {
             .items_center()
             .child(
                 div()
-                    .text_size(px(p.font_size(11.5)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 11.5)))
                     .text_color(c(p.text))
                     .child(label.clone()),
             )
@@ -13325,7 +13330,7 @@ impl MomsoryApp {
             .gap(px(p.space(3.)))
             .child(
                 div()
-                    .text_size(px(p.font_size(9.5)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c(p.muted))
                     .child(label.clone()),
@@ -13356,7 +13361,7 @@ impl MomsoryApp {
                             .min_w(px(120.))
                             .text_align(gpui_kit::TextAlign::Center)
                             .font(palette_mono_font(&p))
-                            .text_size(px(p.font_size(11.)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 11.)))
                             .text_color(c(p.text))
                             .child(current_label),
                     )
@@ -13405,7 +13410,7 @@ impl MomsoryApp {
                 .flex_wrap()
                 .child(
                     div()
-                        .text_size(px(p.font_size(9.5)))
+                        .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(c(p.muted))
                         .child(label.clone()),
@@ -13464,7 +13469,7 @@ impl MomsoryApp {
                 .gap(px(p.space(3.)))
                 .child(
                     div()
-                        .text_size(px(p.font_size(9.5)))
+                        .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(c(p.muted))
                         .child(label.clone()),
@@ -13489,14 +13494,14 @@ impl MomsoryApp {
                                 .min_w(px(0.))
                                 .truncate()
                                 .font(palette_mono_font(&p))
-                                .text_size(px(p.font_size(10.5)))
+                                .text_size(px(p.widget_font_size(Widget::Pages, 10.5)))
                                 .text_color(c(if empty { p.dim } else { p.text }))
                                 .child(display),
                         )
                         .child(
                             div()
                                 .flex_none()
-                                .text_size(px(p.font_size(9.)))
+                                .text_size(px(p.widget_font_size(Widget::Pages, 9.)))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(c(p.accent))
                                 .child("편집"),
@@ -13554,7 +13559,7 @@ impl MomsoryApp {
             .gap(px(p.space(3.)))
             .child(
                 div()
-                    .text_size(px(p.font_size(9.5)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c(p.muted))
                     .child(label.clone()),
@@ -13570,7 +13575,7 @@ impl MomsoryApp {
                             .min_w(px(100.))
                             .text_align(gpui_kit::TextAlign::Center)
                             .font(palette_mono_font(&p))
-                            .text_size(px(p.font_size(11.)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 11.)))
                             .text_color(c(p.text))
                             .child(value_text),
                     )
@@ -13626,7 +13631,7 @@ impl MomsoryApp {
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(p.font_size(11.)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 11.)))
                     .text_color(c(p.accent))
                     .child(if is_collapsed { "▸" } else { "▾" }),
             )
@@ -13635,7 +13640,7 @@ impl MomsoryApp {
                     .flex_1()
                     .min_w(px(0.))
                     .truncate()
-                    .text_size(px(p.font_size(12.5)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 12.5)))
                     .font_weight(FontWeight::BOLD)
                     .text_color(c(p.text))
                     .child(title.clone()),
@@ -13643,7 +13648,7 @@ impl MomsoryApp {
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(p.font_size(9.5)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c(p.muted))
                     .child(if is_collapsed { "펼치기" } else { "접기" }),
@@ -14226,14 +14231,14 @@ impl MomsoryApp {
                 .gap(px(p.space(6.)))
                 .child(
                     div()
-                        .text_size(px(p.font_size(12.5)))
+                        .text_size(px(p.widget_font_size(Widget::Sidebar, 12.5)))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(c(p.text))
                         .child("라이브러리가 비어 있습니다"),
                 )
                 .child(
                     div()
-                        .text_size(px(p.font_size(11.5)))
+                        .text_size(px(p.widget_font_size(Widget::Sidebar, 11.5)))
                         .text_color(c(p.muted))
                         .child("실행 파일에 음악 폴더를 인자로 넘기면 라이브러리를 스캔합니다."),
                 )
@@ -14244,7 +14249,7 @@ impl MomsoryApp {
                         .rounded(px(p.corner_radius(8.)))
                         .bg(c(p.cover_bg))
                         .font(palette_mono_font(&p))
-                        .text_size(px(p.font_size(10.5)))
+                        .text_size(px(p.widget_font_size(Widget::Sidebar, 10.5)))
                         .text_color(c(p.accent))
                         .child("momsory-gpui.exe \"C:\\Music\""),
                 )
@@ -14254,7 +14259,7 @@ impl MomsoryApp {
                 .flex_1()
                 .min_h(px(0.))
                 .p(px(p.space(14.)))
-                .text_size(px(p.font_size(12.)))
+                .text_size(px(p.widget_font_size(Widget::Sidebar, 12.)))
                 .text_color(c(p.muted))
                 .child(format!(
                     "“{}” 검색 결과가 없습니다.",
@@ -14328,14 +14333,14 @@ impl MomsoryApp {
                             .gap(px(p.space(1.)))
                             .child(
                                 div()
-                                    .text_size(px(p.font_size(18.)))
+                                    .text_size(px(p.widget_font_size(Widget::Sidebar, 18.)))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(c(p.text))
                                     .child("momsory"),
                             )
                             .child(
                                 div()
-                                    .text_size(px(p.font_size(9.5)))
+                                    .text_size(px(p.widget_font_size(Widget::Sidebar, 9.5)))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(c(p.dim))
                                     .child("GPUI · NATIVE PLAYER"),
@@ -14350,7 +14355,7 @@ impl MomsoryApp {
                     .items_center()
                     .child(
                         div()
-                            .text_size(px(p.font_size(10.5)))
+                            .text_size(px(p.widget_font_size(Widget::Sidebar, 10.5)))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(p.muted))
                             .child("LIBRARY"),
@@ -14361,7 +14366,7 @@ impl MomsoryApp {
                             .min_w(px(0.))
                             .truncate()
                             .font(palette_mono_font(&p))
-                            .text_size(px(p.font_size(9.5)))
+                            .text_size(px(p.widget_font_size(Widget::Sidebar, 9.5)))
                             .text_color(c(p.dim))
                             .child(counts),
                     )
@@ -14435,7 +14440,9 @@ impl MomsoryApp {
                                             .gap(px(p.space(1.)))
                                             .child(
                                                 div()
-                                                    .text_size(px(p.font_size(9.)))
+                                                    .text_size(px(
+                                                        p.widget_font_size(Widget::Sidebar, 9.)
+                                                    ))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(c(p.dim))
                                                     .child("SKIN · 클릭하여 변경"),
@@ -14443,7 +14450,9 @@ impl MomsoryApp {
                                             .child(
                                                 div()
                                                     .truncate()
-                                                    .text_size(px(p.font_size(11.5)))
+                                                    .text_size(px(
+                                                        p.widget_font_size(Widget::Sidebar, 11.5)
+                                                    ))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(c(p.text))
                                                     .child(skin_name),
@@ -14643,7 +14652,7 @@ impl MomsoryApp {
                     .w(px(15.))
                     .flex_none()
                     .font(palette_mono_font(&p))
-                    .text_size(px(p.font_size(9.5)))
+                    .text_size(px(p.widget_font_size(Widget::Sidebar, 9.5)))
                     .text_color(ink_dim)
                     .child(if active { "▶" } else { "♪" }),
             )
@@ -14654,14 +14663,17 @@ impl MomsoryApp {
                         .child(
                             div()
                                 .truncate()
-                                .text_size(px(p.font_size(track_size)))
+                                .text_size(px(p.widget_font_size(Widget::Sidebar, track_size)))
                                 .text_color(if active { c(p.accent) } else { track_color })
                                 .child(track.title.clone()),
                         )
                         .child(
                             div()
                                 .truncate()
-                                .text_size(px(p.font_size((track_size - 2.0).max(8.0))))
+                                .text_size(px(p.widget_font_size(
+                                    Widget::Sidebar,
+                                    (track_size - 2.0).max(8.0),
+                                )))
                                 .text_color(ink_muted)
                                 .child(
                                     track
@@ -14676,7 +14688,7 @@ impl MomsoryApp {
                 div()
                     .flex_none()
                     .font(palette_mono_font(&p))
-                    .text_size(px(p.font_size(9.5)))
+                    .text_size(px(p.widget_font_size(Widget::Sidebar, 9.5)))
                     .text_color(ink_dim)
                     .child(time),
             )
@@ -14927,7 +14939,7 @@ impl MomsoryApp {
                     .child(
                         div()
                             .w(px(10.))
-                            .text_size(px(p.font_size(10.)))
+                            .text_size(px(p.widget_font_size(Widget::Sidebar, 10.)))
                             .text_color(c(p.dim))
                             .child(if collapsed { "▸" } else { "▾" }),
                     )
@@ -14949,7 +14961,7 @@ impl MomsoryApp {
                             .flex_1()
                             .min_w(px(0.))
                             .truncate()
-                            .text_size(px(p.font_size(title_size)))
+                            .text_size(px(p.widget_font_size(Widget::Sidebar, title_size)))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(if folder_current {
                                 c(p.accent)
@@ -14961,7 +14973,7 @@ impl MomsoryApp {
                     .child(
                         div()
                             .font(palette_mono_font(&p))
-                            .text_size(px(p.font_size(10.)))
+                            .text_size(px(p.widget_font_size(Widget::Sidebar, 10.)))
                             .text_color(c(p.dim))
                             .child(format!("{count}곡")),
                     )
@@ -15097,7 +15109,7 @@ impl MomsoryApp {
                                     .py(px(p.space(2.)))
                                     .rounded(px(p.corner_radius(5.)))
                                     .bg(c(p.bg).opacity(0.82))
-                                    .text_size(px(p.font_size(9.)))
+                                    .text_size(px(p.widget_font_size(Widget::Sidebar, 9.)))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(c(p.text))
                                     .child(format!("{}곡", tracks.len())),
@@ -15113,7 +15125,7 @@ impl MomsoryApp {
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(p.font_size(title_size)))
+                            .text_size(px(p.widget_font_size(Widget::Sidebar, title_size)))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(if folder_current {
                                 c(p.accent)
@@ -15126,7 +15138,7 @@ impl MomsoryApp {
                         div()
                             .truncate()
                             .font(palette_mono_font(&p))
-                            .text_size(px(p.font_size(sub_size)))
+                            .text_size(px(p.widget_font_size(Widget::Sidebar, sub_size)))
                             .text_color(c(p.dim))
                             .child(format!("{} · {}곡", format_time(total_ms), tracks.len())),
                     )
@@ -15280,7 +15292,7 @@ impl MomsoryApp {
                                             .py(px(p.space(2.)))
                                             .rounded(px(p.corner_radius(5.)))
                                             .bg(c(p.accent))
-                                            .text_size(px(p.font_size(9.)))
+                                            .text_size(px(p.widget_font_size(Widget::Sidebar, 9.)))
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(c(p.cover_bg))
                                             .child("▶ 재생 중"),
@@ -15296,7 +15308,7 @@ impl MomsoryApp {
                                         .rounded(px(p.corner_radius(5.)))
                                         .bg(c(p.bg).opacity(0.82))
                                         .font(palette_mono_font(&p))
-                                        .text_size(px(p.font_size(9.)))
+                                        .text_size(px(p.widget_font_size(Widget::Sidebar, 9.)))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(c(p.text))
                                         .child(format_time(track.duration_ms)),
@@ -15312,7 +15324,7 @@ impl MomsoryApp {
                         .child(
                             div()
                                 .truncate()
-                                .text_size(px(p.font_size(title_size)))
+                                .text_size(px(p.widget_font_size(Widget::Sidebar, title_size)))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(if active { c(p.accent) } else { title_color })
                                 .child(track.title.clone()),
@@ -15321,7 +15333,7 @@ impl MomsoryApp {
                             div()
                                 .truncate()
                                 .font(palette_mono_font(&p))
-                                .text_size(px(p.font_size(sub_size)))
+                                .text_size(px(p.widget_font_size(Widget::Sidebar, sub_size)))
                                 .text_color(c(p.muted))
                                 .child(format!(
                                     "{} · {}",
@@ -15441,7 +15453,7 @@ impl MomsoryApp {
                         .child(
                             div()
                                 .truncate()
-                                .text_size(px(p.font_size(title_size)))
+                                .text_size(px(p.widget_font_size(Widget::Sidebar, title_size)))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(title_color)
                                 .child(label.clone()),
@@ -15449,7 +15461,10 @@ impl MomsoryApp {
                         .child(
                             div()
                                 .font(palette_mono_font(&p))
-                                .text_size(px(p.font_size((track_size - 3.0).max(8.0))))
+                                .text_size(px(p.widget_font_size(
+                                    Widget::Sidebar,
+                                    (track_size - 3.0).max(8.0),
+                                )))
                                 .text_color(c(p.muted))
                                 .child(format!("{}곡 · {}", tracks.len(), format_time(total_ms))),
                         ),
@@ -15459,7 +15474,7 @@ impl MomsoryApp {
                         .absolute()
                         .right(px(9.))
                         .top(px(7.))
-                        .text_size(px(p.font_size(11.)))
+                        .text_size(px(p.widget_font_size(Widget::Sidebar, 11.)))
                         .text_color(c(p.text))
                         .child(if collapsed { "▸" } else { "▾" }),
                 )
@@ -15563,7 +15578,7 @@ impl MomsoryApp {
                                     .w(px(13.))
                                     .flex_none()
                                     .font(palette_mono_font(&p))
-                                    .text_size(px(p.font_size(9.)))
+                                    .text_size(px(p.widget_font_size(Widget::Sidebar, 9.)))
                                     .text_color(ink_dim)
                                     .child(if active { "▶" } else { "♪" }),
                             )
@@ -15572,7 +15587,7 @@ impl MomsoryApp {
                                     .flex_1()
                                     .min_w(px(0.))
                                     .truncate()
-                                    .text_size(px(p.font_size(track_size)))
+                                    .text_size(px(p.widget_font_size(Widget::Sidebar, track_size)))
                                     .text_color(if active { c(p.accent) } else { track_color })
                                     .child(track.title.clone()),
                             )
@@ -15580,7 +15595,7 @@ impl MomsoryApp {
                                 div()
                                     .flex_none()
                                     .font(palette_mono_font(&p))
-                                    .text_size(px(p.font_size(9.5)))
+                                    .text_size(px(p.widget_font_size(Widget::Sidebar, 9.5)))
                                     .text_color(ink_dim)
                                     .child(format_time(track.duration_ms)),
                             )
@@ -15643,7 +15658,7 @@ impl MomsoryApp {
             }))
             .child(
                 div()
-                    .text_size(px(p.font_size(12.)))
+                    .text_size(px(p.widget_font_size(Widget::Sidebar, 12.)))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if active { c(p.text) } else { c(p.muted) })
                     .child(label),
@@ -16225,7 +16240,9 @@ impl MomsoryApp {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(p.font_size(10.)))
+                                                    .text_size(px(
+                                                        p.widget_font_size(Widget::Player, 10.)
+                                                    ))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(c(p.text))
                                                     .child(status_label),
@@ -16238,7 +16255,9 @@ impl MomsoryApp {
                                                 .py(px(p.space(2.)))
                                                 .rounded(px(p.corner_radius(5.)))
                                                 .bg(c(p.accent))
-                                                .text_size(px(p.font_size(9.)))
+                                                .text_size(px(
+                                                    p.widget_font_size(Widget::Player, 9.)
+                                                ))
                                                 .font_weight(FontWeight::BOLD)
                                                 .text_color(c(p.cover_bg))
                                                 .child(format_badge),
@@ -16248,7 +16267,7 @@ impl MomsoryApp {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(p.font_size(29.)))
+                                    .text_size(px(p.widget_font_size(Widget::Player, 29.)))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(c(p.text))
                                     .child(title),
@@ -16256,7 +16275,7 @@ impl MomsoryApp {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(p.font_size(14.)))
+                                    .text_size(px(p.widget_font_size(Widget::Player, 14.)))
                                     .text_color(c(p.muted))
                                     .child(subtitle),
                             )
@@ -16264,7 +16283,7 @@ impl MomsoryApp {
                                 div()
                                     .truncate()
                                     .font(palette_mono_font(&p))
-                                    .text_size(px(p.font_size(10.5)))
+                                    .text_size(px(p.widget_font_size(Widget::Player, 10.5)))
                                     .text_color(c(p.dim))
                                     .child(if file.is_empty() {
                                         "momsory gpui prototype".to_string()
@@ -16284,7 +16303,7 @@ impl MomsoryApp {
                             .w(px(46.))
                             .text_right()
                             .font(palette_mono_font(&p))
-                            .text_size(px(p.font_size(11.5)))
+                            .text_size(px(p.widget_font_size(Widget::Player, 11.5)))
                             .text_color(c(p.muted))
                             .child(format_time(position)),
                     )
@@ -16298,7 +16317,7 @@ impl MomsoryApp {
                         div()
                             .w(px(46.))
                             .font(palette_mono_font(&p))
-                            .text_size(px(p.font_size(11.5)))
+                            .text_size(px(p.widget_font_size(Widget::Player, 11.5)))
                             .text_color(c(p.muted))
                             .child(format_time(duration)),
                     ),
@@ -16385,7 +16404,7 @@ impl MomsoryApp {
                                     .w(px(34.))
                                     .text_right()
                                     .font(palette_mono_font(&p))
-                                    .text_size(px(p.font_size(11.)))
+                                    .text_size(px(p.widget_font_size(Widget::Player, 11.)))
                                     .text_color(c(p.muted))
                                     .child(format!("{volume_percent}")),
                             ),
@@ -18019,7 +18038,7 @@ impl MomsoryApp {
                 .flex_1()
                 .min_h(px(0.))
                 .p(px(p.space(14.)))
-                .text_size(px(p.font_size(12.)))
+                .text_size(px(p.widget_font_size(Widget::Playlist, 12.)))
                 .text_color(c(p.muted))
                 .child(
                     "재생목록이 비어 있습니다. 라이브러리에서 곡을 클릭하거나 끌어다 놓아 추가하세요.",
@@ -18034,14 +18053,14 @@ impl MomsoryApp {
                 .p(px(p.space(14.)))
                 .child(
                     div()
-                        .text_size(px(p.font_size(12.)))
+                        .text_size(px(p.widget_font_size(Widget::Playlist, 12.)))
                         .text_color(c(p.muted))
                         .child(title),
                 )
                 .when_some(hint, |el, hint| {
                     el.child(
                         div()
-                            .text_size(px(p.font_size(10.5)))
+                            .text_size(px(p.widget_font_size(Widget::Playlist, 10.5)))
                             .text_color(c(p.dim))
                             .child(hint),
                     )
@@ -18091,7 +18110,7 @@ impl MomsoryApp {
                     )
                     .child(
                         div()
-                            .text_size(px(p.font_size(12.5)))
+                            .text_size(px(p.widget_font_size(Widget::Playlist, 12.5)))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(p.text))
                             .child("재생목록"),
@@ -18099,7 +18118,7 @@ impl MomsoryApp {
                     .child(
                         div()
                             .font(palette_mono_font(&p))
-                            .text_size(px(p.font_size(10.)))
+                            .text_size(px(p.widget_font_size(Widget::Playlist, 10.)))
                             .text_color(c(p.dim))
                             .child(counts),
                     )
@@ -18440,7 +18459,7 @@ impl MomsoryApp {
                     .child(
                         div()
                             .w(px(10.))
-                            .text_size(px(p.font_size(10.)))
+                            .text_size(px(p.widget_font_size(Widget::Playlist, 10.)))
                             .text_color(c(p.dim))
                             .child(if collapsed { "▸" } else { "▾" }),
                     )
@@ -18454,7 +18473,7 @@ impl MomsoryApp {
                             .flex_1()
                             .min_w(px(0.))
                             .truncate()
-                            .text_size(px(p.font_size(title_size)))
+                            .text_size(px(p.widget_font_size(Widget::Playlist, title_size)))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(if has_current {
                                 c(p.accent)
@@ -18466,7 +18485,7 @@ impl MomsoryApp {
                     .child(
                         div()
                             .font(palette_mono_font(&p))
-                            .text_size(px(p.font_size(10.)))
+                            .text_size(px(p.widget_font_size(Widget::Playlist, 10.)))
                             .text_color(c(p.dim))
                             .child(format!("{}곡 · {}", items.len(), format_time(total_ms))),
                     )
@@ -18614,7 +18633,7 @@ impl MomsoryApp {
                             .w(px(24.))
                             .flex_none()
                             .font(palette_mono_font(&p))
-                            .text_size(px(p.font_size(10.)))
+                            .text_size(px(p.widget_font_size(Widget::Playlist, 10.)))
                             .text_color(if active { c(p.accent) } else { ink_dim })
                             .child(if active {
                                 "▶".to_string()
@@ -18627,7 +18646,7 @@ impl MomsoryApp {
                             .flex_1()
                             .min_w(px(0.))
                             .truncate()
-                            .text_size(px(p.font_size(track_size)))
+                            .text_size(px(p.widget_font_size(Widget::Playlist, track_size)))
                             .text_color(if active { c(p.accent) } else { track_color })
                             .child(track.title.clone()),
                     )
@@ -18636,7 +18655,9 @@ impl MomsoryApp {
                             .w(px(170.))
                             .flex_none()
                             .truncate()
-                            .text_size(px(p.font_size((track_size - 1.0).max(8.5))))
+                            .text_size(px(
+                                p.widget_font_size(Widget::Playlist, (track_size - 1.0).max(8.5))
+                            ))
                             .text_color(ink_muted)
                             .child(track.artist.clone().unwrap_or_else(|| "—".to_string())),
                     )
@@ -18644,7 +18665,7 @@ impl MomsoryApp {
                         div()
                             .flex_none()
                             .font(palette_mono_font(&p))
-                            .text_size(px(p.font_size(10.)))
+                            .text_size(px(p.widget_font_size(Widget::Playlist, 10.)))
                             .text_color(ink_dim)
                             .child(time),
                     ),
@@ -18801,7 +18822,7 @@ impl MomsoryApp {
                             .rounded(px(p.corner_radius(6.)))
                             .bg(c(p.bg).opacity(0.82))
                             .font(palette_mono_font(&p))
-                            .text_size(px(p.font_size(9.5)))
+                            .text_size(px(p.widget_font_size(Widget::Playlist, 9.5)))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(p.text))
                             .child(format!("{}곡", items.len())),
@@ -18822,7 +18843,7 @@ impl MomsoryApp {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(p.font_size(title_size)))
+                                    .text_size(px(p.widget_font_size(Widget::Playlist, title_size)))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(if has_current {
                                         c(p.accent)
@@ -18835,7 +18856,7 @@ impl MomsoryApp {
                                 div()
                                     .truncate()
                                     .font(palette_mono_font(&p))
-                                    .text_size(px(p.font_size(9.5)))
+                                    .text_size(px(p.widget_font_size(Widget::Playlist, 9.5)))
                                     .text_color(c(p.dim))
                                     .child(format!(
                                         "{} · {}곡",
@@ -18975,7 +18996,7 @@ impl MomsoryApp {
                             .w(px(12.))
                             .flex_none()
                             .font(palette_mono_font(&p))
-                            .text_size(px(p.font_size(9.)))
+                            .text_size(px(p.widget_font_size(Widget::Playlist, 9.)))
                             .text_color(if active { c(p.accent) } else { ink_dim })
                             .child(if active { "▶" } else { "♪" }),
                     )
@@ -18984,7 +19005,7 @@ impl MomsoryApp {
                             .flex_1()
                             .min_w(px(0.))
                             .truncate()
-                            .text_size(px(p.font_size(track_size)))
+                            .text_size(px(p.widget_font_size(Widget::Playlist, track_size)))
                             .text_color(if active { c(p.accent) } else { track_color })
                             .child(track.title.clone()),
                     )
@@ -18992,7 +19013,7 @@ impl MomsoryApp {
                         div()
                             .flex_none()
                             .font(palette_mono_font(&p))
-                            .text_size(px(p.font_size(9.5)))
+                            .text_size(px(p.widget_font_size(Widget::Playlist, 9.5)))
                             .text_color(ink_dim)
                             .child(time),
                     ),
@@ -19202,7 +19223,7 @@ impl MomsoryApp {
                             .items_center()
                             .child(
                                 div()
-                                    .text_size(px(p.font_size(11.)))
+                                    .text_size(px(p.widget_font_size(Widget::Playlist, 11.)))
                                     .text_color(c(p.text))
                                     .child(if collapsed { "▸" } else { "▾" }),
                             )
@@ -19216,7 +19237,7 @@ impl MomsoryApp {
                                     .flex_1()
                                     .min_w(px(0.))
                                     .truncate()
-                                    .text_size(px(p.font_size(title_size)))
+                                    .text_size(px(p.widget_font_size(Widget::Playlist, title_size)))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(title_color)
                                     .child(label.clone()),
@@ -19224,7 +19245,10 @@ impl MomsoryApp {
                             .child(
                                 div()
                                     .font(palette_mono_font(&p))
-                                    .text_size(px(p.font_size((track_size - 2.0).max(8.0))))
+                                    .text_size(px(p.widget_font_size(
+                                        Widget::Playlist,
+                                        (track_size - 2.0).max(8.0),
+                                    )))
                                     .text_color(c(p.muted))
                                     .child(format!(
                                         "{}곡 · {}",
@@ -19396,7 +19420,7 @@ impl MomsoryApp {
                             .w(px(24.))
                             .flex_none()
                             .font(palette_mono_font(&p))
-                            .text_size(px(p.font_size(10.)))
+                            .text_size(px(p.widget_font_size(Widget::Playlist, 10.)))
                             .text_color(if active { c(p.accent) } else { ink_dim })
                             .child(if active {
                                 "▶".to_string()
@@ -19412,14 +19436,17 @@ impl MomsoryApp {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(p.font_size(track_size)))
+                                    .text_size(px(p.widget_font_size(Widget::Playlist, track_size)))
                                     .text_color(if active { c(p.accent) } else { track_color })
                                     .child(track.title.clone()),
                             )
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(p.font_size((track_size - 2.0).max(8.0))))
+                                    .text_size(px(p.widget_font_size(
+                                        Widget::Playlist,
+                                        (track_size - 2.0).max(8.0),
+                                    )))
                                     .text_color(ink_muted)
                                     .child(
                                         track
@@ -19433,7 +19460,7 @@ impl MomsoryApp {
                         div()
                             .flex_none()
                             .font(palette_mono_font(&p))
-                            .text_size(px(p.font_size(10.)))
+                            .text_size(px(p.widget_font_size(Widget::Playlist, 10.)))
                             .text_color(ink_dim)
                             .child(time),
                     ),
@@ -19512,14 +19539,14 @@ impl MomsoryApp {
                             .gap(px(p.space(3.)))
                             .child(
                                 div()
-                                    .text_size(px(p.font_size(22.)))
+                                    .text_size(px(p.widget_font_size(Widget::Pages, 22.)))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(c(p.text))
                                     .child("Theme Gallery"),
                             )
                             .child(
                                 div()
-                                    .text_size(px(p.font_size(12.)))
+                                    .text_size(px(p.widget_font_size(Widget::Pages, 12.)))
                                     .text_color(c(p.muted))
                                     .child(
                                         "Glint 스타일: 코드 없는 테마 JSON · Try on으로 미리 입어보고 Keep it으로 유지, Take it off로 되돌립니다. 두 테마를 섞거나 Momsory·VS Code·Windows Terminal 테마 JSON을 가져올 수 있습니다.",
@@ -19605,7 +19632,7 @@ impl MomsoryApp {
                                 .gap(px(p.space(2.)))
                                 .child(
                                     div()
-                                        .text_size(px(p.font_size(12.5)))
+                                        .text_size(px(p.widget_font_size(Widget::Pages, 12.5)))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(c(active_theme.text))
                                         .child(format!(
@@ -19620,7 +19647,7 @@ impl MomsoryApp {
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(p.font_size(11.)))
+                                        .text_size(px(p.widget_font_size(Widget::Pages, 11.)))
                                         .text_color(c(active_theme.muted))
                                         .child("아직 저장되지 않았습니다. Keep it을 누르면 다음 실행에도 유지됩니다."),
                                 ),
@@ -19659,7 +19686,7 @@ impl MomsoryApp {
                         )
                         .child(
                             div()
-                                .text_size(px(p.font_size(11.5)))
+                                .text_size(px(p.widget_font_size(Widget::Pages, 11.5)))
                                 .text_color(c(p.muted))
                                 .child(format!(
                                     "저장된 테마: {} ({}) — 다른 테마를 눌러 Try on 해보세요.",
@@ -19705,7 +19732,7 @@ impl MomsoryApp {
                             .flex_1()
                             .min_w(px(0.))
                             .truncate()
-                            .text_size(px(p.font_size(11.)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 11.)))
                             .text_color(if self.theme_warnings.is_empty() {
                                 c(p.dim)
                             } else {
@@ -19792,7 +19819,7 @@ impl MomsoryApp {
                 .into_any_element()
         } else if total > 0 && gallery.loaded && gallery.error.is_none() && filtering {
             div()
-                .text_size(px(p.font_size(11.)))
+                .text_size(px(p.widget_font_size(Widget::Pages, 11.)))
                 .text_color(c(p.muted))
                 .child(format!(
                     "검색·필터와 일치하는 원격 테마가 없습니다 (전체 {total}개)."
@@ -19800,7 +19827,7 @@ impl MomsoryApp {
                 .into_any_element()
         } else {
             div()
-                .text_size(px(p.font_size(11.)))
+                .text_size(px(p.widget_font_size(Widget::Pages, 11.)))
                 .text_color(c(p.muted))
                 .child(if gallery.loaded && gallery.error.is_none() {
                     "원격 인덱스에 등록된 테마가 없습니다."
@@ -19821,7 +19848,7 @@ impl MomsoryApp {
                 .py(px(p.space(3.)))
                 .rounded(px(p.corner_radius(999.)))
                 .cursor_pointer()
-                .text_size(px(p.font_size(9.5)))
+                .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                 .font_weight(FontWeight::SEMIBOLD)
                 .when(active, |el| el.bg(c(p.accent)).text_color(c(p.cover_bg)))
                 .when(!active, |el| {
@@ -19876,7 +19903,7 @@ impl MomsoryApp {
                         c(p.accent)
                     })
                     .cursor_pointer()
-                    .text_size(px(p.font_size(9.5)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(if gallery.sort == RemoteSort::Default {
                         c(p.muted)
@@ -19895,7 +19922,7 @@ impl MomsoryApp {
             .child(
                 div()
                     .font(palette_mono_font(&p))
-                    .text_size(px(p.font_size(9.5)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                     .text_color(c(p.dim))
                     .child(if filtering {
                         format!("{shown} / {}개 표시 · 전체 {total}개", filtered.len())
@@ -19918,20 +19945,20 @@ impl MomsoryApp {
                     div()
                         .flex_1()
                         .min_w(px(0.))
-                        .text_size(px(p.font_size(10.5)))
+                        .text_size(px(p.widget_font_size(Widget::Pages, 10.5)))
                         .text_color(c(p.accent_alt))
                         .child(error.clone()),
                 )
                 .into_any_element()
         } else if let Some(status) = gallery.status.as_ref() {
             div()
-                .text_size(px(p.font_size(10.5)))
+                .text_size(px(p.widget_font_size(Widget::Pages, 10.5)))
                 .text_color(c(p.muted))
                 .child(status.clone())
                 .into_any_element()
         } else {
             div()
-                .text_size(px(p.font_size(10.5)))
+                .text_size(px(p.widget_font_size(Widget::Pages, 10.5)))
                 .text_color(c(p.dim))
                 .child(format!(
                     "인덱스 URL: {} · 다른 서버를 쓰려면 {} 환경 변수를 설정하세요",
@@ -19960,7 +19987,7 @@ impl MomsoryApp {
                     )
                     .child(
                         div()
-                            .text_size(px(p.font_size(13.5)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 13.5)))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(p.text))
                             .child("원격 테마 갤러리"),
@@ -19972,7 +19999,7 @@ impl MomsoryApp {
                                 .py(px(p.space(2.)))
                                 .rounded(px(p.corner_radius(999.)))
                                 .bg(c(p.accent_alt))
-                                .text_size(px(p.font_size(9.)))
+                                .text_size(px(p.widget_font_size(Widget::Pages, 9.)))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(c(p.bg))
                                 .child("캐시"),
@@ -19984,7 +20011,7 @@ impl MomsoryApp {
                             .min_w(px(0.))
                             .truncate()
                             .font(palette_mono_font(&p))
-                            .text_size(px(p.font_size(9.5)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                             .text_color(c(p.dim))
                             .child(gallery.index_url.clone()),
                     )
@@ -20024,7 +20051,7 @@ impl MomsoryApp {
             .when(!revoked_installed.is_empty(), |el| {
                 el.child(
                     div()
-                        .text_size(px(p.font_size(10.5)))
+                        .text_size(px(p.widget_font_size(Widget::Pages, 10.5)))
                         .text_color(c(p.accent_alt))
                         .child(format!(
                             "⚠ 철회된 테마: {} — 로컬 사본이 남아 있습니다. 테마 카드에서 삭제하는 것을 권장합니다.",
@@ -20077,7 +20104,7 @@ impl MomsoryApp {
                     .py(px(p.space(1.)))
                     .rounded(px(p.corner_radius(4.)))
                     .bg(c(p.control))
-                    .text_size(px(p.font_size(9.)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 9.)))
                     .text_color(c(p.muted))
                     .child(tag.clone())
                     .into_any_element()
@@ -20106,7 +20133,7 @@ impl MomsoryApp {
                             .flex_1()
                             .min_w(px(0.))
                             .truncate()
-                            .text_size(px(p.font_size(12.5)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 12.5)))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(p.text))
                             .child(entry.name.clone()),
@@ -20118,7 +20145,7 @@ impl MomsoryApp {
                                 .py(px(p.space(1.)))
                                 .rounded(px(p.corner_radius(999.)))
                                 .bg(if update { c(p.accent_alt) } else { c(p.accent) })
-                                .text_size(px(p.font_size(8.5)))
+                                .text_size(px(p.widget_font_size(Widget::Pages, 8.5)))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(c(p.bg))
                                 .child(if update { "업데이트 가능" } else { "설치됨" }),
@@ -20129,14 +20156,14 @@ impl MomsoryApp {
                 div()
                     .truncate()
                     .font(palette_mono_font(&p))
-                    .text_size(px(p.font_size(9.5)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                     .text_color(c(p.dim))
                     .child(meta),
             )
             .child(
                 div()
                     .truncate()
-                    .text_size(px(p.font_size(10.5)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 10.5)))
                     .text_color(c(p.muted))
                     .child(if entry.about.is_empty() {
                         entry.name.clone()
@@ -20158,7 +20185,7 @@ impl MomsoryApp {
                             .min_w(px(0.))
                             .truncate()
                             .font(palette_mono_font(&p))
-                            .text_size(px(p.font_size(9.)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 9.)))
                             .text_color(c(p.dim))
                             .child(detail),
                     )
@@ -20252,7 +20279,7 @@ impl MomsoryApp {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(tp.font_size(15.)))
+                                    .text_size(px(tp.widget_font_size(Widget::Pages, 15.)))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(c(tp.text))
                                     .child(theme.name),
@@ -20269,7 +20296,7 @@ impl MomsoryApp {
                                         .py(px(tp.space(2.)))
                                         .rounded(px(tp.corner_radius(999.)))
                                         .bg(c(badge_color))
-                                        .text_size(px(tp.font_size(9.)))
+                                        .text_size(px(tp.widget_font_size(Widget::Pages, 9.)))
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(c(tp.cover_bg))
                                         .child(badge),
@@ -20278,7 +20305,7 @@ impl MomsoryApp {
                     )
                     .child(
                         div()
-                            .text_size(px(tp.font_size(11.)))
+                            .text_size(px(tp.widget_font_size(Widget::Pages, 11.)))
                             .text_color(c(tp.muted))
                             .child(format!(
                                 "by {} · {}{}",
@@ -20293,7 +20320,7 @@ impl MomsoryApp {
                     )
                     .child(
                         div()
-                            .text_size(px(tp.font_size(12.)))
+                            .text_size(px(tp.widget_font_size(Widget::Pages, 12.)))
                             .text_color(c(tp.text))
                             .child(theme.about),
                     )
@@ -20307,7 +20334,7 @@ impl MomsoryApp {
                                 .border_1()
                                 .border_color(c(tp.border_soft))
                                 .font(palette_mono_font(&tp))
-                                .text_size(px(tp.font_size(9.5)))
+                                .text_size(px(tp.widget_font_size(Widget::Pages, 9.5)))
                                 .text_color(c(tp.muted))
                                 .child(*tag)
                         }),
@@ -20388,7 +20415,7 @@ impl MomsoryApp {
                     .child(
                         div()
                             .font(palette_mono_font(&tp))
-                            .text_size(px(tp.font_size(9.5)))
+                            .text_size(px(tp.widget_font_size(Widget::Pages, 9.5)))
                             .text_color(c(tp.dim))
                             .child(theme.id),
                     ),
@@ -20419,14 +20446,14 @@ impl MomsoryApp {
                             .gap(px(p.space(3.)))
                             .child(
                                 div()
-                                    .text_size(px(p.font_size(22.)))
+                                    .text_size(px(p.widget_font_size(Widget::Pages, 22.)))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(c(p.text))
                                     .child("Plugin Market"),
                             )
                             .child(
                                 div()
-                                    .text_size(px(p.font_size(12.)))
+                                    .text_size(px(p.widget_font_size(Widget::Pages, 12.)))
                                     .text_color(c(p.muted))
                                     .child(format!(
                                         "Glint 스타일: 플러그인은 선언형 manifest(plugin.json)와 코드/WASM으로 배포합니다 · 현재 {} / {} 사용 중",
@@ -20460,7 +20487,7 @@ impl MomsoryApp {
                             .child(
                                 h_flex().gap(px(p.space(8.))).items_center().child(
                                     div()
-                                        .text_size(px(p.font_size(11.)))
+                                        .text_size(px(p.widget_font_size(Widget::Pages, 11.)))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(c(p.muted))
                                         .child("설치된 플러그인 (로컬 카탈로그)"),
@@ -20482,7 +20509,7 @@ impl MomsoryApp {
                     )
                     .child(
                         div()
-                            .text_size(px(p.font_size(11.)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 11.)))
                             .text_color(c(p.dim))
                             .child(format!(
                                 "원격 플러그인 마켓: {} 환경 변수로 인덱스 URL 변경 · plugin.json + plugin ZIP을 받아 검증(SHA-256·경로·manifest·id 일치) 후 <config>/plugins/<id>/에 설치하고, 권한은 인덱스에 명시된 토큰으로 표시합니다.",
@@ -20558,7 +20585,7 @@ impl MomsoryApp {
                 .into_any_element()
         } else if total > 0 && gallery.loaded && gallery.error.is_none() && filtering {
             div()
-                .text_size(px(p.font_size(11.)))
+                .text_size(px(p.widget_font_size(Widget::Pages, 11.)))
                 .text_color(c(p.muted))
                 .child(format!(
                     "검색·필터와 일치하는 원격 플러그인이 없습니다 (전체 {total}개)."
@@ -20566,7 +20593,7 @@ impl MomsoryApp {
                 .into_any_element()
         } else {
             div()
-                .text_size(px(p.font_size(11.)))
+                .text_size(px(p.widget_font_size(Widget::Pages, 11.)))
                 .text_color(c(p.muted))
                 .child(if gallery.loaded && gallery.error.is_none() {
                     if gallery.entries.is_empty() {
@@ -20594,7 +20621,7 @@ impl MomsoryApp {
                 .py(px(p.space(3.)))
                 .rounded(px(p.corner_radius(999.)))
                 .cursor_pointer()
-                .text_size(px(p.font_size(9.5)))
+                .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                 .font_weight(FontWeight::SEMIBOLD)
                 .when(active, |el| el.bg(c(p.accent)).text_color(c(p.cover_bg)))
                 .when(!active, |el| {
@@ -20655,7 +20682,7 @@ impl MomsoryApp {
                         c(p.accent)
                     })
                     .cursor_pointer()
-                    .text_size(px(p.font_size(9.5)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(if gallery.sort == RemoteSort::Default {
                         c(p.muted)
@@ -20674,7 +20701,7 @@ impl MomsoryApp {
             .child(
                 div()
                     .font(palette_mono_font(&p))
-                    .text_size(px(p.font_size(9.5)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                     .text_color(c(p.dim))
                     .child(if filtering {
                         format!("{shown} / {}개 표시 · 전체 {total}개", filtered.len())
@@ -20697,20 +20724,20 @@ impl MomsoryApp {
                     div()
                         .flex_1()
                         .min_w(px(0.))
-                        .text_size(px(p.font_size(10.5)))
+                        .text_size(px(p.widget_font_size(Widget::Pages, 10.5)))
                         .text_color(c(p.accent_alt))
                         .child(error.clone()),
                 )
                 .into_any_element()
         } else if let Some(status) = gallery.status.as_ref() {
             div()
-                .text_size(px(p.font_size(10.5)))
+                .text_size(px(p.widget_font_size(Widget::Pages, 10.5)))
                 .text_color(c(p.muted))
                 .child(status.clone())
                 .into_any_element()
         } else {
             div()
-                .text_size(px(p.font_size(10.5)))
+                .text_size(px(p.widget_font_size(Widget::Pages, 10.5)))
                 .text_color(c(p.dim))
                 .child(format!(
                     "인덱스 URL: {} · 다른 서버를 쓰려면 {} 환경 변수를 설정하세요",
@@ -20739,7 +20766,7 @@ impl MomsoryApp {
                     )
                     .child(
                         div()
-                            .text_size(px(p.font_size(13.5)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 13.5)))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(p.text))
                             .child("원격 플러그인 마켓"),
@@ -20751,7 +20778,7 @@ impl MomsoryApp {
                                 .py(px(p.space(2.)))
                                 .rounded(px(p.corner_radius(999.)))
                                 .bg(c(p.accent_alt))
-                                .text_size(px(p.font_size(9.)))
+                                .text_size(px(p.widget_font_size(Widget::Pages, 9.)))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(c(p.bg))
                                 .child("캐시"),
@@ -20763,7 +20790,7 @@ impl MomsoryApp {
                             .min_w(px(0.))
                             .truncate()
                             .font(palette_mono_font(&p))
-                            .text_size(px(p.font_size(9.5)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                             .text_color(c(p.dim))
                             .child(gallery.index_url.clone()),
                     )
@@ -20803,7 +20830,7 @@ impl MomsoryApp {
             .when(!revoked_installed.is_empty(), |el| {
                 el.child(
                     div()
-                        .text_size(px(p.font_size(10.5)))
+                        .text_size(px(p.widget_font_size(Widget::Pages, 10.5)))
                         .text_color(c(p.accent_alt))
                         .child(format!(
                             "⚠ 철회된 플러그인: {} — 로컬 사본이 남아 있습니다. 설치된 플러그인 카드에서 삭제하는 것을 권장합니다.",
@@ -20854,7 +20881,7 @@ impl MomsoryApp {
         let permission_chips: Vec<AnyElement> = if entry.permissions.is_empty() {
             vec![
                 div()
-                    .text_size(px(p.font_size(9.5)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                     .text_color(c(p.dim))
                     .child("권한 없음")
                     .into_any_element(),
@@ -20869,7 +20896,7 @@ impl MomsoryApp {
                         .py(px(p.space(1.)))
                         .rounded(px(p.corner_radius(4.)))
                         .bg(c(p.control))
-                        .text_size(px(p.font_size(9.)))
+                        .text_size(px(p.widget_font_size(Widget::Pages, 9.)))
                         .text_color(c(p.muted))
                         .child(plugin_permission_label(token))
                         .into_any_element()
@@ -20902,7 +20929,7 @@ impl MomsoryApp {
                             .rounded(px(p.corner_radius(4.)))
                             .bg(c(p.control))
                             .font(palette_mono_font(&p))
-                            .text_size(px(p.font_size(8.5)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 8.5)))
                             .text_color(c(p.accent_alt))
                             .child(plugin_kind_badge(&entry.kind)),
                     )
@@ -20911,7 +20938,7 @@ impl MomsoryApp {
                             .flex_1()
                             .min_w(px(0.))
                             .truncate()
-                            .text_size(px(p.font_size(12.5)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 12.5)))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(p.text))
                             .child(entry.name.clone()),
@@ -20923,7 +20950,7 @@ impl MomsoryApp {
                                 .py(px(p.space(1.)))
                                 .rounded(px(p.corner_radius(999.)))
                                 .bg(if update { c(p.accent_alt) } else { c(p.accent) })
-                                .text_size(px(p.font_size(8.5)))
+                                .text_size(px(p.widget_font_size(Widget::Pages, 8.5)))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(c(p.bg))
                                 .child(if update { "업데이트 가능" } else { "설치됨" }),
@@ -20934,14 +20961,14 @@ impl MomsoryApp {
                 div()
                     .truncate()
                     .font(palette_mono_font(&p))
-                    .text_size(px(p.font_size(9.5)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                     .text_color(c(p.dim))
                     .child(meta),
             )
             .child(
                 div()
                     .truncate()
-                    .text_size(px(p.font_size(10.5)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 10.5)))
                     .text_color(c(p.muted))
                     .child(if entry.about.is_empty() {
                         entry.name.clone()
@@ -20956,7 +20983,7 @@ impl MomsoryApp {
                     .items_center()
                     .child(
                         div()
-                            .text_size(px(p.font_size(9.)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 9.)))
                             .text_color(c(p.dim))
                             .child("권한"),
                     )
@@ -20968,7 +20995,7 @@ impl MomsoryApp {
                                 .py(px(p.space(1.)))
                                 .rounded(px(p.corner_radius(4.)))
                                 .bg(c(p.accent).opacity(0.18))
-                                .text_size(px(p.font_size(9.)))
+                                .text_size(px(p.widget_font_size(Widget::Pages, 9.)))
                                 .text_color(c(p.accent))
                                 .child("서명 있음"),
                         )
@@ -20980,7 +21007,7 @@ impl MomsoryApp {
                                 .py(px(p.space(1.)))
                                 .rounded(px(p.corner_radius(4.)))
                                 .bg(c(p.accent_alt).opacity(0.16))
-                                .text_size(px(p.font_size(9.)))
+                                .text_size(px(p.widget_font_size(Widget::Pages, 9.)))
                                 .text_color(c(p.accent_alt))
                                 .child(format!("게시자 {}", entry.publisher)),
                         )
@@ -20997,7 +21024,7 @@ impl MomsoryApp {
                             .min_w(px(0.))
                             .truncate()
                             .font(palette_mono_font(&p))
-                            .text_size(px(p.font_size(9.)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 9.)))
                             .text_color(c(p.dim))
                             .child(entry.file.clone()),
                     )
@@ -21142,7 +21169,7 @@ impl MomsoryApp {
                                 .w(px(112.))
                                 .flex_none()
                                 .truncate()
-                                .text_size(px(p.font_size(11.)))
+                                .text_size(px(p.widget_font_size(Widget::Pages, 11.)))
                                 .text_color(c(p.text))
                                 .child(param.name.clone()),
                         )
@@ -21159,7 +21186,7 @@ impl MomsoryApp {
                                 .min_w(px(0.))
                                 .text_align(gpui_kit::TextAlign::Center)
                                 .font(palette_mono_font(&p))
-                                .text_size(px(p.font_size(10.5)))
+                                .text_size(px(p.widget_font_size(Widget::Pages, 10.5)))
                                 .text_color(c(p.accent))
                                 .child(format_param_value(param.value, param.unit.as_deref())),
                         )
@@ -21183,7 +21210,7 @@ impl MomsoryApp {
                                 .flex_none()
                                 .text_align(gpui_kit::TextAlign::Right)
                                 .font(palette_mono_font(&p))
-                                .text_size(px(p.font_size(9.)))
+                                .text_size(px(p.widget_font_size(Widget::Pages, 9.)))
                                 .text_color(c(p.dim))
                                 .child(format!(
                                     "{} – {}",
@@ -21197,7 +21224,7 @@ impl MomsoryApp {
         } else {
             vec![
                 div()
-                    .text_size(px(p.font_size(10.5)))
+                    .text_size(px(p.widget_font_size(Widget::Pages, 10.5)))
                     .text_color(c(p.dim))
                     .child("사용을 켜면 파라미터를 조절할 수 있습니다.")
                     .into_any_element(),
@@ -21229,7 +21256,7 @@ impl MomsoryApp {
                             .border_1()
                             .border_color(c(p.border_soft))
                             .font(palette_mono_font(&p))
-                            .text_size(px(p.font_size(10.)))
+                            .text_size(px(p.widget_font_size(Widget::Pages, 10.)))
                             .font_weight(FontWeight::BOLD)
                             .text_color(c(kind_color))
                             .child(kind_label),
@@ -21245,7 +21272,7 @@ impl MomsoryApp {
                                     .items_center()
                                     .child(
                                         div()
-                                            .text_size(px(p.font_size(13.5)))
+                                            .text_size(px(p.widget_font_size(Widget::Pages, 13.5)))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(c(p.text))
                                             .child(plugin.name.clone()),
@@ -21253,7 +21280,7 @@ impl MomsoryApp {
                                     .child(
                                         div()
                                             .font(palette_mono_font(&p))
-                                            .text_size(px(p.font_size(9.5)))
+                                            .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                                             .text_color(c(p.dim))
                                             .child(format!("v{}", plugin.version)),
                                     )
@@ -21264,7 +21291,7 @@ impl MomsoryApp {
                                                 .py(px(p.space(1.)))
                                                 .rounded(px(p.corner_radius(5.)))
                                                 .bg(c(p.panel_alt))
-                                                .text_size(px(p.font_size(9.)))
+                                                .text_size(px(p.widget_font_size(Widget::Pages, 9.)))
                                                 .text_color(c(p.muted))
                                                 .child("built-in"),
                                         )
@@ -21276,7 +21303,7 @@ impl MomsoryApp {
                                                 .py(px(p.space(1.)))
                                                 .rounded(px(p.corner_radius(5.)))
                                                 .bg(c(p.accent_alt))
-                                                .text_size(px(p.font_size(9.)))
+                                                .text_size(px(p.widget_font_size(Widget::Pages, 9.)))
                                                 .font_weight(FontWeight::BOLD)
                                                 .text_color(c(p.bg))
                                                 .child("철회됨"),
@@ -21285,14 +21312,14 @@ impl MomsoryApp {
                             )
                             .child(
                                 div()
-                                    .text_size(px(p.font_size(11.5)))
+                                    .text_size(px(p.widget_font_size(Widget::Pages, 11.5)))
                                     .text_color(c(p.muted))
                                     .child(description),
                             )
                             .when(!may_text.is_empty(), |el| {
                                 el.child(
                                     div()
-                                        .text_size(px(p.font_size(10.)))
+                                        .text_size(px(p.widget_font_size(Widget::Pages, 10.)))
                                         .text_color(c(p.accent))
                                         .child(format!("요청 권한: {may_text}")),
                                 )
@@ -21300,7 +21327,7 @@ impl MomsoryApp {
                             .child(
                                 div()
                                     .font(palette_mono_font(&p))
-                                    .text_size(px(p.font_size(9.5)))
+                                    .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                                     .text_color(c(p.dim))
                                     .child(format!("{}{} · {}{}", author, params, plugin.id, places_text)),
                             ),
@@ -21355,7 +21382,7 @@ impl MomsoryApp {
                         .pl(px(p.space(58.)))
                         .child(
                             div()
-                                .text_size(px(p.font_size(9.5)))
+                                .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(c(p.muted))
                                 .child("파라미터"),

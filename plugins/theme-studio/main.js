@@ -314,6 +314,10 @@ function sanitizeState(source) {
     roleHeading: sanitizeRoleScale(src.roleHeading),
     roleBody: sanitizeRoleScale(src.roleBody),
     roleCaption: sanitizeRoleScale(src.roleCaption),
+    widgetSidebar: sanitizeRoleScale(src.widgetSidebar),
+    widgetPlaylist: sanitizeRoleScale(src.widgetPlaylist),
+    widgetPlayer: sanitizeRoleScale(src.widgetPlayer),
+    widgetPages: sanitizeRoleScale(src.widgetPages),
     uiFont: clampText(src.uiFont, 48),
     monoFont: clampText(src.monoFont, 48),
     colors: colors
@@ -325,6 +329,7 @@ function stateFromTheme(theme) {
   var fonts = src.fonts && typeof src.fonts === "object" ? src.fonts : {};
   var style = src.style && typeof src.style === "object" ? src.style : {};
   var roles = style.typeRoles && typeof style.typeRoles === "object" ? style.typeRoles : {};
+  var widgets = style.widgetScales && typeof style.widgetScales === "object" ? style.widgetScales : {};
   var fontName = function (value) {
     if (Array.isArray(value)) return typeof value[0] === "string" ? value[0] : "";
     return typeof value === "string" ? value : "";
@@ -344,6 +349,10 @@ function stateFromTheme(theme) {
     roleHeading: roles.heading,
     roleBody: roles.body,
     roleCaption: roles.caption,
+    widgetSidebar: widgets.sidebar,
+    widgetPlaylist: widgets.playlist,
+    widgetPlayer: widgets.player,
+    widgetPages: widgets.pages,
     uiFont: fontName(fonts.ui),
     monoFont: fontName(fonts.mono),
     colors: src.colors
@@ -406,6 +415,12 @@ function themeFrom() {
       caption: state.roleCaption
     }
   };
+  var widgetScales = {};
+  if (Math.abs(state.widgetSidebar - 1) > 0.0005) widgetScales.sidebar = state.widgetSidebar;
+  if (Math.abs(state.widgetPlaylist - 1) > 0.0005) widgetScales.playlist = state.widgetPlaylist;
+  if (Math.abs(state.widgetPlayer - 1) > 0.0005) widgetScales.player = state.widgetPlayer;
+  if (Math.abs(state.widgetPages - 1) > 0.0005) widgetScales.pages = state.widgetPages;
+  if (Object.keys(widgetScales).length > 0) theme.style.widgetScales = widgetScales;
   return theme;
 }
 
@@ -506,6 +521,12 @@ function tree() {
     { type: "slider", id: "roleHeading", label: "제목 배율 (heading)", value: state.roleHeading, min: 0.8, max: 1.3, step: 0.05, unit: "×" },
     { type: "slider", id: "roleBody", label: "본문 배율 (body)", value: state.roleBody, min: 0.8, max: 1.3, step: 0.05, unit: "×" },
     { type: "slider", id: "roleCaption", label: "설명 배율 (caption)", value: state.roleCaption, min: 0.8, max: 1.3, step: 0.05, unit: "×" },
+    { type: "divider" },
+    { type: "slider", id: "widgetSidebar", label: "사이드바 글자 배율 (sidebar)", value: state.widgetSidebar, min: 0.8, max: 1.3, step: 0.05, unit: "×" },
+    { type: "slider", id: "widgetPlaylist", label: "재생목록 글자 배율 (playlist)", value: state.widgetPlaylist, min: 0.8, max: 1.3, step: 0.05, unit: "×" },
+    { type: "slider", id: "widgetPlayer", label: "플레이어 글자 배율 (player)", value: state.widgetPlayer, min: 0.8, max: 1.3, step: 0.05, unit: "×" },
+    { type: "slider", id: "widgetPages", label: "페이지 글자 배율 (pages)", value: state.widgetPages, min: 0.8, max: 1.3, step: 0.05, unit: "×" },
+    { type: "divider" },
     { type: "row", children: [
       { type: "input", id: "uiFont", label: "UI 글꼴", value: state.uiFont, placeholder: "비우면 기본 글꼴", maxLength: 48 },
       { type: "input", id: "monoFont", label: "고정폭 글꼴", value: state.monoFont, placeholder: "비우면 기본 글꼴", maxLength: 48 }
@@ -537,6 +558,12 @@ function tree() {
     Math.abs(state.roleCaption - 1) > 0.001) {
     summary += " · 역할 제목 " + state.roleHeading + "× · 본문 " + state.roleBody + "× · 설명 " + state.roleCaption + "×";
   }
+  var widgetSummary = [];
+  if (Math.abs(state.widgetSidebar - 1) > 0.001) widgetSummary.push("사이드바 " + state.widgetSidebar + "×");
+  if (Math.abs(state.widgetPlaylist - 1) > 0.001) widgetSummary.push("재생목록 " + state.widgetPlaylist + "×");
+  if (Math.abs(state.widgetPlayer - 1) > 0.001) widgetSummary.push("플레이어 " + state.widgetPlayer + "×");
+  if (Math.abs(state.widgetPages - 1) > 0.001) widgetSummary.push("페이지 " + state.widgetPages + "×");
+  if (widgetSummary.length > 0) summary += " · 위젯 " + widgetSummary.join(" · ");
   if (lastSavedId) summary += " · 마지막 저장 id: " + lastSavedId;
   children.push(section("actions", "미리보기 · 저장", false, [
     { type: "row", children: [
@@ -581,13 +608,18 @@ function onInput(id, value) {
       state.textScale = Math.round(Math.max(0.85, Math.min(1.2, scale)) * 100) / 100;
       postPreview("");
     }
-  } else if (id === "roleHeading" || id === "roleBody" || id === "roleCaption") {
+  } else if (id === "roleHeading" || id === "roleBody" || id === "roleCaption" ||
+    id === "widgetSidebar" || id === "widgetPlaylist" || id === "widgetPlayer" || id === "widgetPages") {
     var roleValue = Number(value);
     if (isFinite(roleValue)) {
       var roleScale = Math.round(Math.max(0.8, Math.min(1.3, roleValue)) * 100) / 100;
       if (id === "roleHeading") state.roleHeading = roleScale;
       else if (id === "roleBody") state.roleBody = roleScale;
-      else state.roleCaption = roleScale;
+      else if (id === "roleCaption") state.roleCaption = roleScale;
+      else if (id === "widgetSidebar") state.widgetSidebar = roleScale;
+      else if (id === "widgetPlaylist") state.widgetPlaylist = roleScale;
+      else if (id === "widgetPlayer") state.widgetPlayer = roleScale;
+      else state.widgetPages = roleScale;
       postPreview("");
     }
   } else if (id === "name") {

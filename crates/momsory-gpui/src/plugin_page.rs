@@ -2096,6 +2096,226 @@ onmessage = function (event) {
     }
 
     #[test]
+    fn theme_studio_widget_scale_sliders_preview_store_save_and_undo() {
+        let mut worker = PageWorker::spawn(include_str!("../../../plugins/theme-studio/main.js"))
+            .expect("spawn theme studio worker");
+        let theme = json!({
+            "momsory": "theme",
+            "version": 1,
+            "name": "Widget Test",
+            "author": "momsory",
+            "mode": "dark",
+            "style": { "widgetScales": { "sidebar": 1.1, "playlist": 0.9 } },
+            "colors": {
+                "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44"
+            }
+        });
+        let messages = worker
+            .request(&json!({ "type": "init", "theme": theme, "storage": {} }))
+            .expect("init messages");
+        let slider = |messages: &[Value], id: &str| -> (f64, f64, f64, f64) {
+            let ui = messages
+                .iter()
+                .rev()
+                .find(|message| message["type"] == "ui")
+                .expect("ui message");
+            let tree = parse_page_tree(&ui["tree"]).expect("widget tree");
+            page_children(&tree.root)
+                .into_iter()
+                .find_map(|node| match node {
+                    PageNode::Slider {
+                        id: slider_id,
+                        value,
+                        min,
+                        max,
+                        step,
+                        ..
+                    } if slider_id == id => Some((*value, *min, *max, *step)),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing slider {id}"))
+        };
+        let page_texts = |messages: &[Value]| -> Vec<String> {
+            let ui = messages
+                .iter()
+                .rev()
+                .find(|message| message["type"] == "ui")
+                .expect("ui message");
+            let tree = parse_page_tree(&ui["tree"]).expect("widget tree");
+            page_children(&tree.root)
+                .into_iter()
+                .filter_map(|node| match node {
+                    PageNode::Text { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        // Initial values come from style.widgetScales; missing keys are 1.0.
+        assert_eq!(slider(&messages, "widgetSidebar"), (1.1, 0.8, 1.3, 0.05));
+        assert_eq!(slider(&messages, "widgetPlaylist"), (0.9, 0.8, 1.3, 0.05));
+        assert_eq!(slider(&messages, "widgetPlayer"), (1.0, 0.8, 1.3, 0.05));
+        assert_eq!(slider(&messages, "widgetPages"), (1.0, 0.8, 1.3, 0.05));
+        let texts = page_texts(&messages);
+        assert!(
+            texts
+                .iter()
+                .any(|text| text.contains("위젯 사이드바 1.1× · 재생목록 0.9×")
+                    && !text.contains("플레이어")
+                    && !text.contains("페이지 ")),
+            "{texts:?}"
+        );
+
+        // Sidebar 1.1 -> 1.2: preview/style/draft update while playlist stays.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "widgetSidebar", "action": "change", "value": 1.2
+            }))
+            .expect("widgetSidebar change");
+        let preview = messages
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("widgetSidebar preview");
+        assert_eq!(preview["theme"]["style"]["widgetScales"]["sidebar"], 1.2);
+        assert_eq!(preview["theme"]["style"]["widgetScales"]["playlist"], 0.9);
+        assert!(
+            preview["theme"]["style"]["widgetScales"]
+                .get("player")
+                .is_none()
+        );
+        assert!(
+            preview["theme"]["style"]["widgetScales"]
+                .get("pages")
+                .is_none()
+        );
+        let storage = messages
+            .iter()
+            .find(|message| message["type"] == "storage-set")
+            .expect("widgetSidebar storage");
+        assert_eq!(storage["data"]["draft"]["widgetSidebar"], 1.2);
+        assert_eq!(storage["data"]["draft"]["widgetPlaylist"], 0.9);
+
+        // Pages 1.0 -> 0.8 and player 1.0 -> 1.3.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "widgetPages", "action": "change", "value": 0.8
+            }))
+            .expect("widgetPages change");
+        let preview = messages
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("widgetPages preview");
+        assert_eq!(preview["theme"]["style"]["widgetScales"]["pages"], 0.8);
+        assert_eq!(preview["theme"]["style"]["widgetScales"]["sidebar"], 1.2);
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "widgetPlayer", "action": "change", "value": 1.3
+            }))
+            .expect("widgetPlayer change");
+        let preview = messages
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("widgetPlayer preview");
+        assert_eq!(preview["theme"]["style"]["widgetScales"]["player"], 1.3);
+        assert_eq!(preview["theme"]["style"]["widgetScales"]["playlist"], 0.9);
+
+        // Playlist back to 1.0 omits the key from preview (theme default).
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "widgetPlaylist", "action": "change", "value": 1.0
+            }))
+            .expect("widgetPlaylist change");
+        let preview = messages
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("widgetPlaylist preview");
+        assert!(
+            preview["theme"]["style"]["widgetScales"]
+                .get("playlist")
+                .is_none()
+        );
+        assert_eq!(preview["theme"]["style"]["widgetScales"]["pages"], 0.8);
+        let storage = messages
+            .iter()
+            .find(|message| message["type"] == "storage-set")
+            .expect("widgetPlaylist storage");
+        assert_eq!(storage["data"]["draft"]["widgetPlaylist"], 1.0);
+
+        // Values are clamped to 0.8..1.3 and rounded to 0.01: playlist 1.0 -> 1.3.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "widgetPlaylist", "action": "change", "value": 5
+            }))
+            .expect("widgetPlaylist clamp");
+        let preview = messages
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("widgetPlaylist clamp preview");
+        assert_eq!(preview["theme"]["style"]["widgetScales"]["playlist"], 1.3);
+
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "save", "action": "click" }))
+            .expect("save click");
+        let save = messages
+            .iter()
+            .find(|message| message["type"] == "theme-save")
+            .expect("widget save");
+        let saved_widgets = save["theme"]["style"]["widgetScales"]
+            .as_object()
+            .expect("saved widgetScales");
+        assert_eq!(saved_widgets.len(), 4);
+        assert_eq!(saved_widgets["sidebar"], 1.2);
+        assert_eq!(saved_widgets["playlist"], 1.3);
+        assert_eq!(saved_widgets["player"], 1.3);
+        assert_eq!(saved_widgets["pages"], 0.8);
+
+        // Undo three times: clamp (playlist back to 1.0 = omitted), playlist
+        // change (0.9), then player change (1.0 = omitted).
+        let first_undo = worker
+            .request(&json!({ "type": "event", "id": "undo", "action": "click" }))
+            .expect("undo once");
+        let preview = first_undo
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("undo preview");
+        assert!(
+            preview["theme"]["style"]["widgetScales"]
+                .get("playlist")
+                .is_none()
+        );
+        assert_eq!(preview["theme"]["style"]["widgetScales"]["player"], 1.3);
+        let second_undo = worker
+            .request(&json!({ "type": "event", "id": "undo", "action": "click" }))
+            .expect("undo twice");
+        let preview = second_undo
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("undo preview 2");
+        assert_eq!(preview["theme"]["style"]["widgetScales"]["playlist"], 0.9);
+        assert_eq!(preview["theme"]["style"]["widgetScales"]["player"], 1.3);
+        let third_undo = worker
+            .request(&json!({ "type": "event", "id": "undo", "action": "click" }))
+            .expect("undo thrice");
+        let preview = third_undo
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("undo preview 3");
+        assert!(
+            preview["theme"]["style"]["widgetScales"]
+                .get("player")
+                .is_none()
+        );
+        assert_eq!(preview["theme"]["style"]["widgetScales"]["playlist"], 0.9);
+        assert_eq!(preview["theme"]["style"]["widgetScales"]["pages"], 0.8);
+        let texts = page_texts(&third_undo);
+        assert!(
+            texts
+                .iter()
+                .any(|text| text.contains("위젯 사이드바 1.2× · 재생목록 0.9× · 페이지 0.8×")),
+            "{texts:?}"
+        );
+    }
+
+    #[test]
     fn theme_studio_motion_choice_previews_and_saves() {
         let mut worker = PageWorker::spawn(include_str!("../../../plugins/theme-studio/main.js"))
             .expect("spawn theme studio worker");

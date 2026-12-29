@@ -1446,11 +1446,13 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     notifies `대비 보정: N개 색상 조정 (keys…)`), plus a summary line
     (`미리보기 N회 · 색상 14개 · 모서리 <corners> [· 줄무늬] [· 밀도 compact]
     [· 배경 gradient] [· 모션 reduced] [· 글자 <scale>×] [· 역할 제목 <h>× ·
-    본문 <b>× · 설명 <c>×] [· 마지막 저장 id: …]`).
+    본문 <b>× · 설명 <c>×] [· 위젯 <changed widgets: 사이드바 1.15× ·
+    재생목록 1.1× · 플레이어 1.05× · 페이지 1.05×>] [· 마지막 저장 id: …]`).
     The page groups its controls into five collapsible `section` cards:
     `프리셋` (id `presets`, expanded), `기본 정보` (`info`, expanded), `스타일`
-    (`style`, collapsed by default, with a `divider` between the layout
-    choices and the typography sliders/fonts), `색상` (`colors`, collapsed)
+    (`style`, collapsed by default, with dividers between the layout choices
+    and the typography sliders, between the role sliders and the widget
+    sliders, and before the font inputs), `색상` (`colors`, collapsed)
     and `미리보기 · 저장` (`actions`, expanded with the action row and summary
     line), so the initial view fits the presets, basic info and action buttons
     with far less scrolling. GUI-verified with a 2-track fixture and
@@ -1458,7 +1460,8 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     and `기본 정보` expanded, `스타일`/`색상` collapsed with `펼치기`, and
     `미리보기 · 저장` with `Try on`/`테마 저장`/`현재 테마 불러오기`/`대비
     보정` all visible; expanding `스타일` revealed corners, stripes, density,
-    backdrop, motion, the divider, the textScale/role sliders and font inputs;
+    backdrop, motion, the dividers, the textScale/role sliders, the
+    sidebar/playlist/player/pages widget sliders and font inputs;
     clicking `목록 줄무늬` switched it to `켜짐` (`draft.stripes: true`,
     summary `· 줄무늬`, `실행 취소 (1)`); expanding `색상` showed `대비 검사:
     통과 (7개 조합)` and the 14 swatch rows; stepping `색상 프리셋` ▶ to
@@ -2091,7 +2094,8 @@ cover-heavy libraries.
   remote `preview` colors do not show fonts.
   Typography scale (`style.textScale`) mixing is implemented through the Mix &
   Match `sizes` (`크기`) part (which also blends or pins the `style.typeRoles`
-  heading/body/caption multipliers).
+  heading/body/caption and `style.widgetScales` sidebar/playlist/player/pages
+  multipliers).
 - Remote plugin market extras: **published** at
   `https://zagk.github.io/momsory-plugins/index.json` (repo
   `zagk/momsory-plugins`: `coral-rings` and `sunset-bars` visualizer ZIPs with
@@ -2143,7 +2147,7 @@ separate layers so they do not compete for the same appearance settings:
 
 | Layer | Owned by | Edits | Published through |
 | --- | --- | --- | --- |
-| **App theme** | Theme Gallery core + **Theme Studio** plugin (Glint-style `tool` plugin with the `looks` capability) | Whole-window chrome: palette slots (`bg`, `panel`, `panelAlt`, `border`, `text`, `muted`, `dim`, `accent`, `accentAlt`, `control`, `onControl`, `coverBg`, `glow`), UI/mono font tokens & stacks, and theme-level style options (`style.corners`, `style.stripes`, `style.density`, `style.textScale`, `style.typeRoles`, `style.motion`, `style.backdrop`; future window/background style) in portable theme JSON | `momsory-themes` gallery / local `<themes>/*.json` |
+| **App theme** | Theme Gallery core + **Theme Studio** plugin (Glint-style `tool` plugin with the `looks` capability) | Whole-window chrome: palette slots (`bg`, `panel`, `panelAlt`, `border`, `text`, `muted`, `dim`, `accent`, `accentAlt`, `control`, `onControl`, `coverBg`, `glow`), UI/mono font tokens & stacks, and theme-level style options (`style.corners`, `style.stripes`, `style.density`, `style.textScale`, `style.typeRoles`, `style.widgetScales`, `style.motion`, `style.backdrop`; future window/background style) in portable theme JSON | `momsory-themes` gallery / local `<themes>/*.json` |
 | **Player skin** | **Skin Maker** (built-in full-window editor) | Player-stage composition only: declarative `skin.json` elements (cover, title, sliders, buttons, spectrum/VU slots, containers), rects/anchors, resources, custom container templates, and the skin's own player-local theme tokens | user `<config>/skins/<id>/skin.json` |
 
 Rules that keep the boundary stable:
@@ -2234,7 +2238,7 @@ array), and the theme parser accepts the round-tripped JSON.
 **Theme style** is an optional `style` object in the same theme file:
 
 ```json
-"style": { "corners": "square", "stripes": true, "density": "compact", "textScale": 1.1, "typeRoles": { "heading": 1.15, "caption": 0.9 }, "motion": "reduced", "backdrop": "gradient" }
+"style": { "corners": "square", "stripes": true, "density": "compact", "textScale": 1.1, "typeRoles": { "heading": 1.15, "caption": 0.9 }, "widgetScales": { "sidebar": 1.15, "playlist": 1.1, "player": 1.05, "pages": 0.95 }, "motion": "reduced", "backdrop": "gradient" }
 ```
 
 - `style.corners` (default `"default"`): `default` = 1.0× base corner radii,
@@ -2287,6 +2291,50 @@ array), and the theme parser accepts the round-tripped JSON.
   and emits the `style` object whenever any role is non-default; the Mix &
   Match `sizes` (`크기`) part blends these multipliers numerically with the
   ratio or pins them to Base/Accent, alongside the global `textScale`.
+- `style.widgetScales` (optional object; `sidebar` / `playlist` / `player` /
+  `pages`, each 0.8–1.3, default 1.0): per-widget typography multipliers
+  composed last in `Palette::widget_font_size(widget, base) = base ×
+  textScale × role × widgetScale` (clamped 1–400 px); `Palette::font_size`
+  remains the chrome-only path. Widget areas: `sidebar` — the library sidebar
+  header, search box, nav items (`nav_item`, `plugin_page_nav_items`), folder
+  rows, track rows and list/grid/thumbnail views (8 functions, 30 call sites);
+  `playlist` — queue panel header/search/sort controls, folder cards,
+  list/thumbnail rows and compact rows (7 functions, 23 call sites); `player`
+  — `player_card`, `eq_panel`/`eq_preset_chip`, `analog_vu_element` and
+  `skin_element` player-stage elements (5 functions, 18 call sites); `pages` —
+  Theme Gallery (`render_themes`, theme cards, remote gallery, Theme Mix
+  panel), Plugin Market (cards + remote market), plugin pages
+  (`render_plugin_page`, `plugin_page_*` nodes and sections), Skin Maker
+  (`render_editor`, `editor_*` panels) and the Options overlay
+  (`render_options`, `options_*`) (34 functions, 205 call sites). The remaining
+  41 `p.font_size(...)` call sites are window chrome — title bar, toast
+  notice, drag/scan overlays, confirm dialog and popover menus (layout/queue/
+  track/VU/smart/queue-sort) — and follow `textScale` × `typeRoles` only, so a
+  larger sidebar never inflates a menu. Unknown keys, non-numbers and values
+  outside 0.8–1.3 are rejected (`style.widgetScales.<name> must be a number
+  from 0.8 to 1.3 (got …)`); export writes only non-default widget keys
+  (rounded to two decimals) inside `widgetScales` and emits `style` whenever
+  any scale is non-default. The Mix & Match `sizes` part blends all four
+  multipliers numerically with the ratio and Base/Accent pins take that
+  theme's scales verbatim; corners, stripes, density, motion and backdrop
+  still follow Base. GUI-verified (2-track fixture, `actionPluginsEnabled:
+  ["theme-studio"]`, built-in `Theme Studio`): expanding `스타일` showed the
+  four sliders `사이드바 글자 배율 (sidebar)`, `재생목록 글자 배율 (playlist)`,
+  `플레이어 글자 배율 (player)` and `페이지 글자 배율 (pages)` at `1 ×`
+  between two new dividers; stepping sidebar ▶ ×3 to `1.15 ×` enlarged the
+  sidebar header/search/library rows/skin card/nav labels while the plugin
+  page text stayed unchanged; playlist ▶ ×2 (`1.1 ×`), player ▶ ×1 (`1.05 ×`)
+  and pages ▶ ×1 (`1.05 ×`, visibly enlarging the whole Theme Studio page)
+  persisted `draft {widgetSidebar:1.15, widgetPlaylist:1.1, widgetPlayer:1.05,
+  widgetPages:1.05}`, summary `미리보기 7회 · 색상 14개 · 모서리 default ·
+  위젯 사이드바 1.15× · 재생목록 1.1× · 플레이어 1.05× · 페이지 1.05×`;
+  `테마 저장` wrote `themes/midnight-studio-custom.json` with
+  `"style":{"corners":"default","widgetScales":{"sidebar":1.15,"playlist":
+  1.1,"player":1.05,"pages":1.05}}` and `activeTheme:
+  "midnight-studio-custom"`; the Player view then showed the larger sidebar,
+  player card and playlist while the title bar and toast stayed at base size;
+  after an app restart the custom theme stayed active with the same scaled
+  sidebar/player/playlist.
 - `style.motion` (default `"full"`): `"full"` enables two one-shot GPUI
   animations — the main view content fades in over 220 ms (ease-out opacity,
   keyed by `view_serial`, which increments at every Player / Editor / Plugins /
@@ -2311,17 +2359,19 @@ array), and the theme parser accepts the round-tripped JSON.
   writes `"backdrop":"gradient"` only when gradient (alongside `corners`), and
   `mix_palettes` keeps the Base theme's backdrop and end color.
 - Invalid corner names, non-boolean `stripes`, unknown `density` names,
-  out-of-range `textScale` / `typeRoles` values (or unknown role keys),
-  unknown `motion` / `backdrop` names and unknown fields inside
-  `style` are rejected by the parser; `style` is omitted
-  from the canonical export when all its options are default, and
-  `mix_palettes_custom` keeps the Base theme's corners, stripes, density,
-  motion and backdrop (typography scale and per-role multipliers follow the
-  `sizes` Mix part).
+  out-of-range `textScale` / `typeRoles` / `widgetScales` values (or unknown
+  role/widget keys), unknown `motion` / `backdrop` names and unknown fields
+  inside `style` are rejected by the parser; `style` is omitted from the
+  canonical export when all its options are default, and `mix_palettes_custom`
+  keeps the Base theme's corners, stripes, density, motion and backdrop
+  (typography scale, per-role multipliers and per-widget multipliers follow
+  the `sizes` Mix part).
 - Theme Studio's `모서리` choice, `목록 줄무늬 (stripes)` toggle, `배치 밀도
   (density)` choice, `배경 스타일 (backdrop)` choice, `모션 (motion)` choice,
-  `글자 배율 (textScale)` slider and role sliders (`제목 배율 (heading)` /
-  `본문 배율 (body)` / `설명 배율 (caption)`) edit this object with live
+  `글자 배율 (textScale)` slider, role sliders (`제목 배율 (heading)` /
+  `본문 배율 (body)` / `설명 배율 (caption)`) and widget sliders (`사이드바
+  글자 배율 (sidebar)` / `재생목록 글자 배율 (playlist)` / `플레이어 글자
+  배율 (player)` / `페이지 글자 배율 (pages)`) edit this object with live
   preview, and the Theme
   Gallery's preview cards, player previews and remote theme cards use the
   parsed palette (their own card radius, spacing, text and backdrop follow the
@@ -2399,10 +2449,10 @@ Minimal user theme (`<config dir>/themes/sunrise-clay.json` — works as-is):
   slots*: Base × Accent blend at 10–90% with contrast repair (Mix & Match
   panel), per-part sources (배경·표면 / 텍스트 / 포인트 / 폰트 / 크기) and
   per-slot color overrides applied last (14 keys, hex input), saved as a user
-  theme JSON. `크기` (`sizes`) blends the theme-wide `style.textScale` and the
-  per-role multipliers (`style.typeRoles` heading/body/caption) numerically
-  with the ratio or pins them to Base/Accent; finer per-widget font sizes are
-  still planned.
+  theme JSON. `크기` (`sizes`) blends the theme-wide `style.textScale`, the
+  per-role multipliers (`style.typeRoles` heading/body/caption) and the
+  per-widget multipliers (`style.widgetScales` sidebar/playlist/player/pages)
+  numerically with the ratio or pins them to Base/Accent.
 - **Import / Export** — *done as clipboard JSON*: `JSON` copies a card's
   portable theme JSON, `JSON 가져오기` validates pasted JSON (Momsory theme,
   VS Code color theme or Windows Terminal scheme — external ones are converted
@@ -2558,10 +2608,11 @@ permissions and screenshots before install.
 ## Next milestones
 
 1. Variable-font axis selection for bundled theme fonts (font stacks +
-   TTF/OTF/WOFF2/WOFF bundles, the theme-wide `style.textScale` and per-role
-   `style.typeRoles` heading/body/caption multipliers are implemented;
-   variable fonts register at their default instance) and finer per-widget
-   font-size control beyond the three role bands.
+   TTF/OTF/WOFF2/WOFF bundles, `style.textScale`, per-role `style.typeRoles`
+   heading/body/caption and per-widget `style.widgetScales`
+   sidebar/playlist/player/pages multipliers are implemented; variable fonts
+   register at their default instance, and GPUI 0.3's `Font` has no variation
+   axis API yet).
 2. Keep the published `momsory-themes` and `momsory-plugins` indexes updated
    (new themes/plugins are added by PR; signing key for publisher `zagk` stays
    offline, root key delegates it in the index).

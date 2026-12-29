@@ -59,6 +59,9 @@ pub struct Palette {
     /// Per-role typography multipliers from `style.typeRoles`
     /// (`heading` / `body` / `caption`, each 0.8–1.3, default 1.0).
     pub type_roles: TypeRoles,
+    /// Per-widget typography multipliers from `style.widgetScales`
+    /// (`sidebar` / `playlist` / `player` / `pages`, each 0.8–1.3, default 1.0).
+    pub widget_scales: WidgetScales,
     /// Motion style from `style.motion` (`full` animates view switches and
     /// notices; `reduced` renders them immediately).
     pub motion: Motion,
@@ -128,6 +131,69 @@ impl TypeRoles {
     }
 }
 
+/// Bounds for each `style.widgetScales` multiplier.
+pub const MIN_WIDGET_SCALE: f32 = 0.8;
+pub const MAX_WIDGET_SCALE: f32 = 1.3;
+
+/// Top-level app areas whose text can be scaled independently through
+/// `style.widgetScales`. Chrome outside these areas (title bar, floating
+/// menus, modal dialogs, toasts, drag overlays) follows `textScale` ×
+/// `typeRoles` only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Widget {
+    /// Library sidebar: header, search, nav items, folder rows, track rows,
+    /// grid/thumbnail views and sidebar plugin-page entries.
+    Sidebar,
+    /// Playlist / queue pane: header, search, folder cards, rows and views.
+    Playlist,
+    /// Player stage: now-playing card, transport labels, EQ panel and
+    /// skin-rendered elements.
+    Player,
+    /// Non-player main views: Theme Gallery, Plugin Market, plugin pages,
+    /// Skin Maker and the Options overlay.
+    Pages,
+}
+
+/// Per-widget typography multipliers from `style.widgetScales` (all 1.0).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WidgetScales {
+    pub sidebar: f32,
+    pub playlist: f32,
+    pub player: f32,
+    pub pages: f32,
+}
+
+impl Default for WidgetScales {
+    fn default() -> Self {
+        Self {
+            sidebar: 1.0,
+            playlist: 1.0,
+            player: 1.0,
+            pages: 1.0,
+        }
+    }
+}
+
+impl WidgetScales {
+    /// True when every widget multiplier is the default 1.0.
+    pub fn is_default(&self) -> bool {
+        (self.sidebar - 1.0).abs() <= 0.0005
+            && (self.playlist - 1.0).abs() <= 0.0005
+            && (self.player - 1.0).abs() <= 0.0005
+            && (self.pages - 1.0).abs() <= 0.0005
+    }
+
+    /// Multiplier for `widget`.
+    pub fn get(&self, widget: Widget) -> f32 {
+        match widget {
+            Widget::Sidebar => self.sidebar,
+            Widget::Playlist => self.playlist,
+            Widget::Player => self.player,
+            Widget::Pages => self.pages,
+        }
+    }
+}
+
 impl Palette {
     /// Scales a base corner radius by the theme's `style.corners` factor.
     pub fn corner_radius(&self, base: f32) -> f32 {
@@ -146,6 +212,14 @@ impl Palette {
             self.type_roles.body
         };
         (base * self.text_scale * role).clamp(1.0, 400.0)
+    }
+
+    /// Scales a base font size for text inside `widget`: `textScale`,
+    /// the matching `typeRoles` band and the widget's `style.widgetScales`
+    /// multiplier. Chrome (title bar, menus, dialogs, overlays) uses
+    /// [`Palette::font_size`] directly.
+    pub fn widget_font_size(&self, widget: Widget, base: f32) -> f32 {
+        (self.font_size(base) * self.widget_scales.get(widget)).clamp(1.0, 400.0)
     }
 
     /// Scales a base padding/gap by the theme's `style.density` factor
@@ -203,8 +277,9 @@ struct ThemeFile {
 /// `round`), `stripes` (alternating list-row backgrounds), `density`
 /// (`default`/`compact`), `textScale` (typography multiplier 0.85–1.2,
 /// default 1.0), `typeRoles` (`heading`/`body`/`caption` multipliers
-/// 0.8–1.3, default 1.0), `motion` (`full`/`reduced`) and `backdrop`
-/// (`solid`/`gradient`).
+/// 0.8–1.3, default 1.0), `widgetScales` (`sidebar`/`playlist`/`player`/
+/// `pages` multipliers 0.8–1.3, default 1.0), `motion` (`full`/`reduced`) and
+/// `backdrop` (`solid`/`gradient`).
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ThemeStyleFile {
@@ -218,10 +293,26 @@ struct ThemeStyleFile {
     text_scale: Option<f64>,
     #[serde(default, rename = "typeRoles")]
     type_roles: Option<ThemeTypeRolesFile>,
+    #[serde(default, rename = "widgetScales")]
+    widget_scales: Option<ThemeWidgetScalesFile>,
     #[serde(default)]
     motion: Option<String>,
     #[serde(default)]
     backdrop: Option<String>,
+}
+
+/// Optional per-widget typography multipliers under `style.widgetScales`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThemeWidgetScalesFile {
+    #[serde(default)]
+    sidebar: Option<f64>,
+    #[serde(default)]
+    playlist: Option<f64>,
+    #[serde(default)]
+    player: Option<f64>,
+    #[serde(default)]
+    pages: Option<f64>,
 }
 
 /// Optional per-role typography multipliers under `style.typeRoles`.
@@ -509,6 +600,29 @@ fn parse_theme(source: &str, id_hint: &str) -> Result<Palette, String> {
         },
         None => TypeRoles::default(),
     };
+    let widget_scale = |value: Option<f64>, name: &str| -> Result<f32, String> {
+        let Some(value) = value else {
+            return Ok(1.0);
+        };
+        // f64 tolerance like textScale so the inclusive 0.8 / 1.3 bounds pass.
+        let min = MIN_WIDGET_SCALE as f64 - 1.0e-6;
+        let max = MAX_WIDGET_SCALE as f64 + 1.0e-6;
+        if !value.is_finite() || !(min..=max).contains(&value) {
+            return Err(format!(
+                "`style.widgetScales.{name}` must be a number from {MIN_WIDGET_SCALE} to {MAX_WIDGET_SCALE} (got {value})"
+            ));
+        }
+        Ok(value as f32)
+    };
+    let widget_scales = match file.style.widget_scales.as_ref() {
+        Some(scales) => WidgetScales {
+            sidebar: widget_scale(scales.sidebar, "sidebar")?,
+            playlist: widget_scale(scales.playlist, "playlist")?,
+            player: widget_scale(scales.player, "player")?,
+            pages: widget_scale(scales.pages, "pages")?,
+        },
+        None => WidgetScales::default(),
+    };
 
     let colors = &file.colors;
     let required = |value: &Option<String>, name: &str| -> Result<u32, String> {
@@ -590,6 +704,7 @@ fn parse_theme(source: &str, id_hint: &str) -> Result<Palette, String> {
         density,
         text_scale,
         type_roles,
+        widget_scales,
         motion,
         backdrop,
         backdrop_end,
@@ -1307,8 +1422,9 @@ pub fn mix_palettes_custom(
         accent_alt: blend_color(base.accent_alt, accent.accent_alt, ta),
         glow: blend_color(base.glow, accent.glow, ta),
         // Corners, stripes, density and backdrop follow the Base theme; the
-        // typography scale and per-role multipliers use the `sizes` Mix part
-        // (numeric Blend with the ratio, or Base/Accent picks).
+        // typography scale, per-role multipliers and per-widget multipliers
+        // use the `sizes` Mix part (numeric Blend with the ratio, or
+        // Base/Accent picks).
         corner_scale: base.corner_scale,
         stripes: base.stripes,
         density: base.density,
@@ -1323,6 +1439,20 @@ pub fn mix_palettes_custom(
             caption: (base.type_roles.caption
                 + (accent.type_roles.caption - base.type_roles.caption) * tf)
                 .clamp(MIN_ROLE_SCALE, MAX_ROLE_SCALE),
+        },
+        widget_scales: WidgetScales {
+            sidebar: (base.widget_scales.sidebar
+                + (accent.widget_scales.sidebar - base.widget_scales.sidebar) * tf)
+                .clamp(MIN_WIDGET_SCALE, MAX_WIDGET_SCALE),
+            playlist: (base.widget_scales.playlist
+                + (accent.widget_scales.playlist - base.widget_scales.playlist) * tf)
+                .clamp(MIN_WIDGET_SCALE, MAX_WIDGET_SCALE),
+            player: (base.widget_scales.player
+                + (accent.widget_scales.player - base.widget_scales.player) * tf)
+                .clamp(MIN_WIDGET_SCALE, MAX_WIDGET_SCALE),
+            pages: (base.widget_scales.pages
+                + (accent.widget_scales.pages - base.widget_scales.pages) * tf)
+                .clamp(MIN_WIDGET_SCALE, MAX_WIDGET_SCALE),
         },
         motion: base.motion,
         backdrop: base.backdrop,
@@ -1371,6 +1501,7 @@ pub fn theme_to_json(palette: &Palette) -> String {
         || (palette.density - 1.0).abs() > 0.01
         || (palette.text_scale - 1.0).abs() > 0.005
         || !palette.type_roles.is_default()
+        || !palette.widget_scales.is_default()
         || palette.motion == Motion::Reduced
         || palette.backdrop == Backdrop::Gradient
     {
@@ -1414,6 +1545,24 @@ pub fn theme_to_json(palette: &Palette) -> String {
                 }
             }
             style.insert("typeRoles".to_string(), serde_json::Value::Object(roles));
+        }
+        if !palette.widget_scales.is_default() {
+            let mut widgets = serde_json::Map::new();
+            for (name, value) in [
+                ("sidebar", palette.widget_scales.sidebar),
+                ("playlist", palette.widget_scales.playlist),
+                ("player", palette.widget_scales.player),
+                ("pages", palette.widget_scales.pages),
+            ] {
+                if (value - 1.0).abs() > 0.0005 {
+                    let rounded = ((value as f64) * 100.0).round() / 100.0;
+                    widgets.insert(name.to_string(), serde_json::json!(rounded));
+                }
+            }
+            style.insert(
+                "widgetScales".to_string(),
+                serde_json::Value::Object(widgets),
+            );
         }
         if palette.motion == Motion::Reduced {
             style.insert(
@@ -3153,6 +3302,178 @@ mod tests {
         assert!((plain_blended.type_roles.heading - 1.1).abs() < 1.0e-5);
         assert!((plain_blended.type_roles.body - 1.025).abs() < 1.0e-5);
         assert!((plain_blended.type_roles.caption - 0.95).abs() < 1.0e-5);
+    }
+
+    #[test]
+    fn theme_style_widget_scales_parse_validate_export_and_mix() {
+        let plain_source = r##"{
+            "momsory": "theme", "version": 1, "name": "Plain Widgets", "mode": "dark",
+            "colors": { "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" }
+        }"##;
+        let plain = parse_theme(plain_source, "plain-widgets").expect("plain theme");
+        assert_eq!(plain.widget_scales, WidgetScales::default());
+        assert!(plain.widget_scales.is_default());
+        assert!((plain.widget_font_size(Widget::Sidebar, 12.0) - 12.0).abs() < 1.0e-6);
+        let plain_json: serde_json::Value =
+            serde_json::from_str(&theme_to_json(&plain)).expect("plain json");
+        assert!(plain_json.get("style").is_none());
+
+        let source = r##"{
+            "momsory": "theme", "version": 1, "name": "Widget Scales", "mode": "dark",
+            "colors": { "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" },
+            "style": {
+                "textScale": 1.1,
+                "typeRoles": { "caption": 1.2 },
+                "widgetScales": { "sidebar": 1.15, "playlist": 0.9, "player": 1.05, "pages": 0.8 }
+            }
+        }"##;
+        let theme = parse_theme(source, "widget-scales").expect("widget scales");
+        assert_eq!(
+            theme.widget_scales,
+            WidgetScales {
+                sidebar: 1.15,
+                playlist: 0.9,
+                player: 1.05,
+                pages: 0.8,
+            }
+        );
+        assert!(!theme.widget_scales.is_default());
+        assert_eq!(theme.widget_scales.get(Widget::Sidebar), 1.15);
+        assert_eq!(theme.widget_scales.get(Widget::Playlist), 0.9);
+        assert_eq!(theme.widget_scales.get(Widget::Player), 1.05);
+        assert_eq!(theme.widget_scales.get(Widget::Pages), 0.8);
+        // Base 10 is in the caption role band (<= 10.5): 10 * 1.1 * 1.2 = 13.2
+        // before the widget multiplier; sidebar 1.15 → 15.18, pages 0.8 → 10.56.
+        assert!((theme.font_size(10.0) - 13.2).abs() < 1.0e-3);
+        assert!((theme.widget_font_size(Widget::Sidebar, 10.0) - 15.18).abs() < 1.0e-3);
+        assert!((theme.widget_font_size(Widget::Pages, 10.0) - 10.56).abs() < 1.0e-3);
+        // Base 20 is in the body role band (default 1.0): 20 * 1.1 = 22;
+        // playlist 0.9 → 19.8, player 1.05 → 23.1.
+        assert!((theme.widget_font_size(Widget::Playlist, 20.0) - 19.8).abs() < 1.0e-3);
+        assert!((theme.widget_font_size(Widget::Player, 20.0) - 23.1).abs() < 1.0e-3);
+        // Chrome (`font_size`) never includes a widget multiplier.
+        assert!((theme.font_size(20.0) - 22.0).abs() < 1.0e-3);
+
+        // Export keeps only non-default widget keys, rounded to 2 decimals, and
+        // round-trips through parse_theme.
+        let exported = theme_to_json(&theme);
+        let json: serde_json::Value = serde_json::from_str(&exported).expect("exported json");
+        let widgets = json["style"]["widgetScales"]
+            .as_object()
+            .expect("widgetScales object");
+        assert_eq!(widgets.len(), 4);
+        assert_eq!(widgets["sidebar"].as_f64(), Some(1.15));
+        assert_eq!(widgets["playlist"].as_f64(), Some(0.9));
+        assert_eq!(widgets["player"].as_f64(), Some(1.05));
+        assert_eq!(widgets["pages"].as_f64(), Some(0.8));
+        let reimported = parse_theme(&exported, "widget-scales").expect("reimport widgets");
+        assert_eq!(reimported.widget_scales, theme.widget_scales);
+        let only_sidebar_source = r##"{
+            "momsory": "theme", "version": 1, "name": "Only Sidebar", "mode": "dark",
+            "colors": { "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" },
+            "style": { "widgetScales": { "sidebar": 1.1 } }
+        }"##;
+        let only_sidebar = parse_theme(only_sidebar_source, "only-sidebar").expect("only sidebar");
+        assert_eq!(
+            only_sidebar.widget_scales,
+            WidgetScales {
+                sidebar: 1.1,
+                ..WidgetScales::default()
+            }
+        );
+        let only_json: serde_json::Value =
+            serde_json::from_str(&theme_to_json(&only_sidebar)).expect("only sidebar json");
+        let only_widgets = only_json["style"]["widgetScales"]
+            .as_object()
+            .expect("only sidebar object");
+        assert_eq!(only_widgets.len(), 1);
+        assert_eq!(only_widgets["sidebar"].as_f64(), Some(1.1));
+        assert!(only_json["style"].get("typeRoles").is_none());
+        assert!(only_json["style"].get("textScale").is_none());
+
+        // Invalid shapes and bounds are rejected with the widget key name.
+        for (bad, needle) in [
+            (
+                source.replace("\"pages\": 0.8", "\"header\": 0.8"),
+                "header",
+            ),
+            (
+                source.replace("\"sidebar\": 1.15", "\"sidebar\": 0.79"),
+                "widgetScales.sidebar",
+            ),
+            (
+                source.replace("\"sidebar\": 1.15", "\"sidebar\": 1.31"),
+                "widgetScales.sidebar",
+            ),
+            (
+                source.replace("\"playlist\": 0.9", "\"playlist\": 1.4"),
+                "widgetScales.playlist",
+            ),
+            (
+                source.replace("\"player\": 1.05", "\"player\": \"1.05\""),
+                "invalid type",
+            ),
+            (
+                source.replace("\"pages\": 0.8", "\"pages\": true"),
+                "invalid type",
+            ),
+            (
+                source.replace(
+                    "{ \"sidebar\": 1.15, \"playlist\": 0.9, \"player\": 1.05, \"pages\": 0.8 }",
+                    "\"1.0\"",
+                ),
+                "invalid type",
+            ),
+        ] {
+            let error = parse_theme(&bad, "bad-widgets").expect_err(&bad);
+            assert!(error.contains(needle), "{needle}: {error}");
+        }
+
+        // The `sizes` Mix part blends widget scales numerically and Base/Accent
+        // pins pick that theme's scales verbatim.
+        let accent_source = r##"{
+            "momsory": "theme", "version": 1, "name": "Accent Widgets", "mode": "dark",
+            "colors": { "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" },
+            "style": { "widgetScales": { "sidebar": 0.85, "playlist": 1.25, "player": 0.9, "pages": 1.2 } }
+        }"##;
+        let accent = parse_theme(accent_source, "accent-widgets").expect("accent widgets");
+        let blended = mix_palettes(&theme, &accent, 0.5);
+        assert!((blended.widget_scales.sidebar - 1.0).abs() < 1.0e-5);
+        assert!((blended.widget_scales.playlist - 1.075).abs() < 1.0e-5);
+        assert!((blended.widget_scales.player - 0.975).abs() < 1.0e-5);
+        assert!((blended.widget_scales.pages - 1.0).abs() < 1.0e-5);
+        let blended_json: serde_json::Value =
+            serde_json::from_str(&theme_to_json(&blended)).expect("blended widgets json");
+        assert_eq!(
+            blended_json["style"]["widgetScales"]["playlist"].as_f64(),
+            Some(1.08)
+        );
+        // Blending with a plain theme moves toward 1.0.
+        let plain_blended = mix_palettes(&plain, &theme, 0.5);
+        assert!((plain_blended.widget_scales.sidebar - 1.075).abs() < 1.0e-5);
+        assert!((plain_blended.widget_scales.playlist - 0.95).abs() < 1.0e-5);
+        assert!((plain_blended.widget_scales.player - 1.025).abs() < 1.0e-5);
+        assert!((plain_blended.widget_scales.pages - 0.9).abs() < 1.0e-5);
+        let pinned_base = mix_palettes_with_parts(
+            &theme,
+            &accent,
+            0.5,
+            MixParts {
+                sizes: MixPartMode::Base,
+                ..MixParts::default()
+            },
+        );
+        assert_eq!(pinned_base.widget_scales, theme.widget_scales);
+        let pinned_accent = mix_palettes_with_parts(
+            &theme,
+            &accent,
+            0.5,
+            MixParts {
+                sizes: MixPartMode::Accent,
+                ..MixParts::default()
+            },
+        );
+        assert_eq!(pinned_accent.widget_scales, accent.widget_scales);
     }
 
     #[test]
