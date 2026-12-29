@@ -75,12 +75,15 @@ var CONTRAST_CHECKS = [
   { fg: "onControl", bg: "control", min: 4.5, label: "컨트롤 글자/컨트롤" }
 ];
 
+// Choice value shown when the current colors / font pair match no preset; it
+// is not one of the options, so the host renders the label verbatim and ◀/▶
+// jump straight to the first/last preset (choice_neighbor fallback).
+var CUSTOM_PRESET_LABEL = "사용자 지정";
+
 var state = null;
 var initial = null;
 var lastSavedId = "";
 var previews = 0;
-var presetIndex = 0;
-var fontPresetIndex = 0;
 var undoStack = [];
 var redoStack = [];
 var liveBase = null;
@@ -239,6 +242,34 @@ function applyPreset(preset) {
     state.colors[key] = colors[key].toLowerCase();
   }
   state.mode = preset.mode;
+}
+
+// Preset choices are derived from the current state instead of a remembered
+// index, so reopening the page on a saved draft (or undo/redo, reload, a raw
+// color/font edit) always shows the preset that actually matches.
+function currentPresetId() {
+  for (var i = 0; i < COLOR_PRESETS.length; i++) {
+    var colors = presetColors(COLOR_PRESETS[i]);
+    var matches = true;
+    for (var k = 0; k < COLOR_FIELDS.length; k++) {
+      var key = COLOR_FIELDS[k][0];
+      if (String(state.colors[key]).toLowerCase() !== String(colors[key]).toLowerCase()) {
+        matches = false;
+        break;
+      }
+    }
+    if (matches) return COLOR_PRESETS[i].id;
+  }
+  return CUSTOM_PRESET_LABEL;
+}
+
+function currentFontPresetId() {
+  for (var i = 0; i < FONT_PRESETS.length; i++) {
+    if (state.uiFont === FONT_PRESETS[i].ui && state.monoFont === FONT_PRESETS[i].mono) {
+      return FONT_PRESETS[i].id;
+    }
+  }
+  return CUSTOM_PRESET_LABEL;
 }
 
 function isValidHex(value) {
@@ -475,8 +506,8 @@ function tree() {
   }
   children.push(section("presets", "프리셋", false, [
     { type: "text", text: "선택하면 즉시 적용됩니다. 색상 프리셋은 14가지 색과 모드를, 글꼴 프리셋은 UI·고정폭 글꼴을 바꾸며 이름·설명·스타일은 유지합니다.", muted: true },
-    { type: "choice", id: "preset", label: "색상 프리셋", value: COLOR_PRESETS[presetIndex].id, options: PRESET_OPTIONS },
-    { type: "choice", id: "fontPreset", label: "글꼴 프리셋", value: FONT_PRESETS[fontPresetIndex].id, options: FONT_PRESET_OPTIONS },
+    { type: "choice", id: "preset", label: "색상 프리셋", value: currentPresetId(), options: PRESET_OPTIONS },
+    { type: "choice", id: "fontPreset", label: "글꼴 프리셋", value: currentFontPresetId(), options: FONT_PRESET_OPTIONS },
     { type: "row", children: [
       { type: "button", id: "undo", label: labelWithCount("실행 취소", undoStack.length) },
       { type: "button", id: "redo", label: labelWithCount("다시 실행", redoStack.length) }
@@ -711,7 +742,6 @@ onmessage = function (event) {
     for (var p = 0; p < COLOR_PRESETS.length; p++) {
       if (COLOR_PRESETS[p].id === String(msg.value)) {
         chosen = COLOR_PRESETS[p];
-        presetIndex = p;
         break;
       }
     }
@@ -733,7 +763,6 @@ onmessage = function (event) {
     for (var f = 0; f < FONT_PRESETS.length; f++) {
       if (FONT_PRESETS[f].id === String(msg.value)) {
         chosenFont = FONT_PRESETS[f];
-        fontPresetIndex = f;
         break;
       }
     }

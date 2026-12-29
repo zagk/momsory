@@ -1402,14 +1402,44 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     light Catppuccin Latte (selecting one immediately replaces all 14 colors
     and `mode` while keeping name/author/about/fonts/style, deriving the
     secondary tokens with `mixHex` like `palette.rs` and showing `프리셋 적용:
-    <name>`) and a `글꼴 프리셋` choice over `기본 글꼴 (비움)`, `Segoe UI +
+    <name>`). Both preset choices are **derived from the current state on
+    every render** — `currentPresetId()` compares all 14 colors with each
+    preset's `presetColors()` and `currentFontPresetId()` compares the UI/mono
+    pair with `FONT_PRESETS` — so reopening Theme Studio on a saved draft or
+    kept theme shows the preset that actually matches (previously the choices
+    fell back to index 0, showing `Nord` / `기본 글꼴 (비움)` for any custom
+    colors or saved draft) and undo/redo, reload and raw color/font edits
+    update them too. When nothing matches, the choice value is the sentinel
+    `사용자 지정`, which is deliberately not one of the 9 options: the host
+    renders it verbatim and ◀/▶ jump straight to the first/last preset through
+    `choice_neighbor`'s unknown-value fallback (a direct `change` with the
+    sentinel is ignored). The next choice is a `글꼴 프리셋` choice over `기본 글꼴 (비움)`, `Segoe UI +
     Cascadia Mono`, `Inter + JetBrains Mono`, `Georgia + Consolas`,
     `Bahnschrift + Cascadia Code`, `Malgun Gothic + Consolas`, `Trebuchet MS +
     Lucida Console`, `Verdana + Consolas` and `Arial + Courier New` (selecting
     one sets the UI/mono names immediately with notice `글꼴 프리셋 적용:
     <name>`; the first clears both so `fonts` is omitted from preview/save and
-    missing installed families fall through the normal font resolution), an
-    undo/redo button row (`실행 취소` / `다시 실행`, showing a count such as
+    missing installed families fall through the normal font resolution).
+    GUI-verified with a 2-track fixture (`actionPluginsEnabled:
+    ["theme-studio"]`, built-in `Midnight Studio` active): the first view
+    showed `사용자 지정` / `기본 글꼴 (비움)`; ▶ on the color preset wrapped
+    from `사용자 지정` to `Nord` (`프리셋 적용: Nord`, draft bg `#2e3440`,
+    accent `#88c0d0`), ▶ again applied `Dracula` (draft bg `#282a36`, accent
+    `#bd93f9`), and ▶×3 on the font preset reached `Georgia + Consolas`
+    (draft uiFont `Georgia`, monoFont `Consolas`, notice `글꼴 프리셋 적용:
+    Georgia + Consolas`); leaving to Player and reopening Theme Studio then
+    showed `Dracula` / `Georgia + Consolas` from the saved draft (not Nord /
+    default); expanding `색상` and changing `강조 (accent)` to `#123456` via
+    the inline editor persisted draft accent `#123456` (`실행 취소 (1)`) and
+    switched the color choice to `사용자 지정` while the font choice stayed
+    `Georgia + Consolas`; ▶ from that custom sentinel applied `Nord` again
+    (draft bg `#2e3440` / accent `#88c0d0`, badge `실행 취소 (2)`, notice
+    `프리셋 적용: Nord`). Unit test
+    `theme_studio_preset_choices_follow_current_colors_and_fonts` covers a
+    fresh session reopened with the Dracula + Georgia/Consolas preview theme,
+    the custom sentinel with `choice_neighbor` wraps (▶ Nord / ◀ Catppuccin
+    Latte), reapply/undo, and font pairs (default → partial edit custom → Inter
+    + JetBrains Mono). The undo/redo button row (`실행 취소` / `다시 실행`, showing a count such as
     `실행 취소 (2)` when non-empty, up to 30 snapshots: committed edits push
     the pre-edit state, a live `input` session followed by `change` is one
     entry, presets/font presets/stripes toggle/choice/slider changes and

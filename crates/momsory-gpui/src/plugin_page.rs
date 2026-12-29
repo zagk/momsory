@@ -1551,7 +1551,10 @@ onmessage = function (event) {
         let PageNode::Choice { value, options, .. } = preset else {
             unreachable!()
         };
-        assert_eq!(value, "nord");
+        // The fixture colors match no preset, so the choice shows the custom
+        // sentinel (not in the options) instead of defaulting to Nord.
+        assert_eq!(value, "사용자 지정");
+        assert!(options.iter().all(|option| option.value != "사용자 지정"));
         assert_eq!(options.len(), 9);
         assert_eq!(options[1].value, "dracula");
         assert_eq!(options[8].value, "catppuccin-latte");
@@ -1758,6 +1761,147 @@ onmessage = function (event) {
             .expect("default storage");
         assert_eq!(storage["data"]["draft"]["uiFont"], "");
         assert_eq!(storage["data"]["draft"]["monoFont"], "");
+    }
+
+    #[test]
+    fn theme_studio_preset_choices_follow_current_colors_and_fonts() {
+        fn choice(messages: &[Value], id: &str) -> (String, Vec<PageOption>) {
+            let ui = messages
+                .iter()
+                .rev()
+                .find(|message| message["type"] == "ui")
+                .expect("ui message");
+            let tree = parse_page_tree(&ui["tree"]).expect("choice tree");
+            page_children(&tree.root)
+                .into_iter()
+                .find_map(|node| match node {
+                    PageNode::Choice {
+                        id: choice_id,
+                        value,
+                        options,
+                        ..
+                    } if choice_id == id => Some((value.clone(), options.clone())),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing choice {id}"))
+        }
+        let source = include_str!("../../../plugins/theme-studio/main.js");
+        // First page session: apply Dracula + Georgia/Consolas and capture the
+        // exported theme JSON (what the host keeps after Try on / save).
+        let mut first = PageWorker::spawn(source).expect("spawn first worker");
+        let base = json!({
+            "momsory": "theme", "version": 1, "name": "Reopen Test", "author": "momsory", "mode": "dark",
+            "colors": { "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" }
+        });
+        let messages = first
+            .request(&json!({ "type": "init", "theme": base, "storage": {} }))
+            .expect("first init");
+        assert_eq!(choice(&messages, "preset").0, "사용자 지정");
+        assert_eq!(choice(&messages, "fontPreset").0, "default");
+        let messages = first
+            .request(&json!({
+                "type": "event", "id": "preset", "action": "change", "value": "dracula"
+            }))
+            .expect("apply dracula");
+        let dracula_theme = messages
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("dracula preview")["theme"]
+            .clone();
+        let messages = first
+            .request(&json!({
+                "type": "event", "id": "fontPreset", "action": "change", "value": "georgia"
+            }))
+            .expect("apply georgia");
+        let kept_theme = messages
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("georgia preview")["theme"]
+            .clone();
+        assert_eq!(kept_theme["colors"]["bg"], "#282a36");
+        assert_eq!(kept_theme["fonts"]["ui"], "Georgia");
+        assert_eq!(kept_theme["fonts"]["mono"], "Consolas");
+        assert_eq!(dracula_theme["colors"]["accent"], "#bd93f9");
+
+        // Reopening Theme Studio with that kept theme (fresh page/session, no
+        // draft) must show the presets that actually match, not index 0.
+        let mut worker = PageWorker::spawn(source).expect("spawn reopen worker");
+        let messages = worker
+            .request(&json!({ "type": "init", "theme": kept_theme, "storage": {} }))
+            .expect("reopen init");
+        assert_eq!(choice(&messages, "preset").0, "dracula");
+        assert_eq!(choice(&messages, "fontPreset").0, "georgia");
+
+        // Editing one color makes the color choice custom while the font
+        // pair still matches Georgia + Consolas.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "color-accent", "action": "change", "value": "#123456"
+            }))
+            .expect("edit accent");
+        let (value, options) = choice(&messages, "preset");
+        assert_eq!(value, "사용자 지정");
+        assert_eq!(options.len(), 9);
+        assert!(options.iter().all(|option| option.value != value));
+        // ◀/▶ from the custom sentinel jump straight to a real preset: the
+        // same fallback the host's choice_neighbor uses for unknown values.
+        assert_eq!(
+            choice_neighbor(&options, &value, true).as_deref(),
+            Some("nord")
+        );
+        assert_eq!(
+            choice_neighbor(&options, &value, false).as_deref(),
+            Some("catppuccin-latte")
+        );
+        assert_eq!(choice(&messages, "fontPreset").0, "georgia");
+
+        // Applying Dracula again restores the matching preset; undo returns to
+        // the edited custom color and the choice follows.
+        let applied = worker
+            .request(&json!({
+                "type": "event", "id": "preset", "action": "change", "value": "dracula"
+            }))
+            .expect("reapply dracula");
+        assert_eq!(
+            applied
+                .iter()
+                .find(|message| message["type"] == "theme-preview")
+                .expect("reapply preview")["theme"]["colors"]["accent"],
+            "#bd93f9"
+        );
+        assert_eq!(choice(&applied, "preset").0, "dracula");
+        let undone = worker
+            .request(&json!({ "type": "event", "id": "undo", "action": "click" }))
+            .expect("undo dracula");
+        assert_eq!(
+            undone
+                .iter()
+                .find(|message| message["type"] == "theme-preview")
+                .expect("undo preview")["theme"]["colors"]["accent"],
+            "#123456"
+        );
+        assert_eq!(choice(&undone, "preset").0, "사용자 지정");
+
+        // Font choices: default clears both, partial edits become custom, and
+        // completing the Inter + JetBrains Mono pair matches that preset.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "fontPreset", "action": "change", "value": "default"
+            }))
+            .expect("default fonts");
+        assert_eq!(choice(&messages, "fontPreset").0, "default");
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "uiFont", "action": "change", "value": "Inter"
+            }))
+            .expect("uiFont Inter");
+        assert_eq!(choice(&messages, "fontPreset").0, "사용자 지정");
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "monoFont", "action": "change", "value": "JetBrains Mono"
+            }))
+            .expect("monoFont JetBrains Mono");
+        assert_eq!(choice(&messages, "fontPreset").0, "inter");
     }
 
     #[test]
