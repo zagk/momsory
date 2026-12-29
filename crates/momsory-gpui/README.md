@@ -1353,7 +1353,12 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     draft and `theme-preview` with notices `실행 취소 (남은 N)` /
     `실행 취소됨`, `다시 실행 (남은 N)` / `다시 실행됨`, or `실행 취소할
     변경이 없습니다` / `다시 실행할 변경이 없습니다`), then `테마 정보`
-    (name, author, about, mode dark/light/system, corner
+    (name with a live `저장 id 미리보기: <slugFor(name)>` line right below it
+    — `(이름 필요)` while empty —, author, about, `태그 (쉼표 구분)` input for
+    up to 12 tags split on commas/newlines, trimmed, lowercased, deduplicated
+    and capped at 24 chars each; an explicit empty value is kept as `[]`,
+    while older drafts without `tags` default to `["studio"]`; mode
+    dark/light/system, corner
     style `기본`/`각짐 (square)`/`부드러움 (soft)`/`둥글게 (round)`, list
     stripes toggle, density choice `보통 (default)`/`촘촘히 (compact)`,
     backdrop style `단색 (solid)`/`그라데이션 (gradient)`, motion choice
@@ -1552,6 +1557,18 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `accent/accentAlt:#666666`, `onControl:#7c7c7c` (panel/control `#101010`
     unchanged, summary `미리보기 1회 · 색상 14개 · 모서리 default`), and the
     section heading updated to `대비 검사: 통과 (7개 조합)`.
+    Tags and the save-id preview were GUI-verified in a twelfth fixture (2
+    folders / 4 tracks, clean theme/storage dirs, built-in `midnight-studio`
+    active): `테마 정보` showed `이름` `Midnight Studio`, `저장 id 미리보기:
+    midnight-studio-custom` and `태그 (쉼표 구분)` `dark, modern, amber`;
+    editing the tags to `Aurora, Dark, aurora, studio` persisted draft tags
+    `["aurora","dark","studio"]`, re-rendered the row as `aurora, dark,
+    studio` and showed `실행 취소 (1)`; renaming to `Aurora Nights` persisted
+    draft `name:"Aurora Nights"`, changed the preview to `저장 id 미리보기:
+    aurora-nights` and showed `실행 취소 (2)`; `테마 저장` wrote
+    `themes/aurora-nights.json` with `name:"Aurora Nights"`, `tags:["aurora",
+    "dark","studio"]` and 14 colors (no `style` — all defaults), persisted
+    `lastSavedId`/`activeTheme: "aurora-nights"` and showed the save notice.
     Unit tests verify the built-in manifest parses as a `tool` with the
     `studio` place and both capabilities;
     `theme_studio_page_edits_style_and_avoids_builtin_theme_ids` drives the
@@ -1586,7 +1603,11 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `theme_studio_contrast_check_and_fix` checks the low-contrast warning
     listing, the `대비 보정` preview/draft/notice with all seven WCAG ratios
     passing afterward, the `대비 보정: 변경 없음` no-op (no preview/storage),
-    and undo restoring the original low-contrast colors and warning
+    and undo restoring the original low-contrast colors and warning; and
+    `theme_studio_tags_and_save_id_preview` checks normalized init tags, the
+    comma-list tags input re-render, the derived save-id preview updating on
+    rename, tags/name reaching `theme-preview` and `theme-save`, and clearing
+    tags to an explicit empty list
   - **Skin Maker**: the sidebar `Skin Maker` row opens a full-window editor
     (library sidebar hidden) that starts from the active skin (built-in /
     Modern skins open as an editable copy, user skins open in place so saving

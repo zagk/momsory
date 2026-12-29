@@ -2101,6 +2101,128 @@ onmessage = function (event) {
     }
 
     #[test]
+    fn theme_studio_tags_and_save_id_preview() {
+        fn ui_tree(messages: &[Value]) -> PageTree {
+            let ui = messages
+                .iter()
+                .rev()
+                .find(|message| message["type"] == "ui")
+                .expect("ui message");
+            parse_page_tree(&ui["tree"]).expect("tags tree")
+        }
+        fn tags_input(tree: &PageTree) -> String {
+            let PageNode::Column { children } = &tree.root else {
+                panic!("root column");
+            };
+            children
+                .iter()
+                .find_map(|node| match node {
+                    PageNode::Input { id, value, .. } if id == "tags" => Some(value.clone()),
+                    _ => None,
+                })
+                .expect("tags input")
+        }
+        fn save_id_preview(tree: &PageTree) -> String {
+            let PageNode::Column { children } = &tree.root else {
+                panic!("root column");
+            };
+            children
+                .iter()
+                .find_map(|node| match node {
+                    PageNode::Text { text, .. } if text.starts_with("저장 id 미리보기:") => {
+                        Some(text.clone())
+                    }
+                    _ => None,
+                })
+                .expect("save id preview")
+        }
+
+        let mut worker = PageWorker::spawn(include_str!("../../../plugins/theme-studio/main.js"))
+            .expect("spawn theme studio worker");
+        let theme = json!({
+            "momsory": "theme",
+            "version": 1,
+            "name": "Midnight Studio",
+            "author": "momsory",
+            "mode": "dark",
+            "tags": ["Dark", "amber", "dark"],
+            "colors": {
+                "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44"
+            }
+        });
+        let messages = worker
+            .request(&json!({ "type": "init", "theme": theme, "storage": {} }))
+            .expect("init messages");
+        let tree = ui_tree(&messages);
+        assert_eq!(tags_input(&tree), "dark, amber");
+        assert_eq!(
+            save_id_preview(&tree),
+            "저장 id 미리보기: midnight-studio-custom"
+        );
+
+        // Tags are trimmed, lowercased, deduplicated and stored in the draft;
+        // the tags input re-renders with the normalized comma list.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "tags", "action": "change",
+                "value": "Aurora, dark , aurora,  "
+            }))
+            .expect("tags change");
+        let storage = messages
+            .iter()
+            .find(|message| message["type"] == "storage-set")
+            .expect("tags storage");
+        assert_eq!(storage["data"]["draft"]["tags"], json!(["aurora", "dark"]));
+        assert_eq!(tags_input(&ui_tree(&messages)), "aurora, dark");
+
+        // Renaming updates the derived save-id preview; a later preview and the
+        // saved theme both carry the edited name and tags.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "name", "action": "change", "value": "Aurora Nights"
+            }))
+            .expect("name change");
+        assert_eq!(
+            save_id_preview(&ui_tree(&messages)),
+            "저장 id 미리보기: aurora-nights"
+        );
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "corners", "action": "change", "value": "round"
+            }))
+            .expect("corners change");
+        let preview = messages
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("preview");
+        assert_eq!(preview["theme"]["name"], "Aurora Nights");
+        assert_eq!(preview["theme"]["tags"], json!(["aurora", "dark"]));
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "save", "action": "click" }))
+            .expect("save click");
+        let save = messages
+            .iter()
+            .find(|message| message["type"] == "theme-save")
+            .expect("theme-save");
+        assert_eq!(save["id"], "aurora-nights");
+        assert_eq!(save["theme"]["name"], "Aurora Nights");
+        assert_eq!(save["theme"]["tags"], json!(["aurora", "dark"]));
+
+        // Clearing the tags input keeps an explicit empty tag list.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "tags", "action": "change", "value": "  ,  "
+            }))
+            .expect("empty tags");
+        let storage = messages
+            .iter()
+            .find(|message| message["type"] == "storage-set")
+            .expect("empty tags storage");
+        assert_eq!(storage["data"]["draft"]["tags"], json!([]));
+        assert_eq!(tags_input(&ui_tree(&messages)), "");
+    }
+
+    #[test]
     fn tick_interval_validation_accepts_zero_and_bounded_integers() {
         assert_eq!(
             parse_tick_interval(&json!({ "type": "tick", "intervalMs": 0 })),

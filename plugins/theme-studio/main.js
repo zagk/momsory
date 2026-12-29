@@ -254,6 +254,30 @@ function isHexColor(value) {
   return typeof value === "string" && /^#[0-9a-fA-F]{6}$/.test(value.trim());
 }
 
+function normalizeTags(items) {
+  var tags = [];
+  for (var i = 0; i < items.length && tags.length < 12; i++) {
+    if (typeof items[i] !== "string") continue;
+    var tag = items[i].trim().toLowerCase().slice(0, 24);
+    if (!tag) continue;
+    if (tags.indexOf(tag) === -1) tags.push(tag);
+  }
+  return tags;
+}
+
+function parseTags(text) {
+  return normalizeTags(String(text).split(/[,\n]/));
+}
+
+function sanitizeTags(value) {
+  // Older drafts without `tags` keep the historical default; an explicit
+  // empty list is preserved so a theme can have no tags.
+  if (value === undefined) return ["studio"];
+  if (typeof value === "string") return parseTags(value);
+  if (!Array.isArray(value)) return ["studio"];
+  return normalizeTags(value);
+}
+
 function sanitizeRoleScale(value) {
   var n = typeof value === "number" && isFinite(value) ? value : 1;
   return Math.round(Math.max(0.8, Math.min(1.3, n)) * 100) / 100;
@@ -279,6 +303,7 @@ function sanitizeState(source) {
     name: clampText(src.name, 40) || "My Studio Theme",
     author: clampText(src.author, 40) || "momsory",
     about: clampText(src.about, 160),
+    tags: sanitizeTags(src.tags),
     mode: mode,
     corners: corners,
     density: density,
@@ -308,6 +333,7 @@ function stateFromTheme(theme) {
     name: src.name,
     author: src.author,
     about: src.about,
+    tags: src.tags,
     mode: src.mode,
     corners: style.corners,
     density: style.density,
@@ -355,7 +381,7 @@ function themeFrom() {
     name: state.name,
     author: state.author,
     about: state.about || "Theme Studio에서 만든 테마",
-    tags: ["studio"],
+    tags: state.tags.slice(),
     mode: state.mode,
     colors: {}
   };
@@ -438,10 +464,12 @@ function tree() {
   ]});
   children.push({ type: "heading", text: "테마 정보" });
   children.push({ type: "input", id: "name", label: "이름", value: state.name, placeholder: "테마 이름 (최대 40자)", maxLength: 40 });
+  children.push({ type: "text", text: "저장 id 미리보기: " + (state.name ? slugFor(state.name) : "(이름 필요)"), muted: true });
   children.push({ type: "row", children: [
     { type: "input", id: "author", label: "작성자", value: state.author, placeholder: "작성자", maxLength: 40 },
     { type: "input", id: "about", label: "설명", value: state.about, placeholder: "짧은 설명 (최대 160자)", maxLength: 160 }
   ]});
+  children.push({ type: "input", id: "tags", label: "태그 (쉼표 구분)", value: state.tags.join(", "), placeholder: "예: dark, modern, amber (최대 12개)", maxLength: 120 });
   children.push({ type: "choice", id: "mode", label: "모드", value: state.mode, options: [
     { value: "dark", label: "다크" },
     { value: "light", label: "라이트" },
@@ -556,6 +584,8 @@ function onInput(id, value) {
     state.author = clampText(value, 40);
   } else if (id === "about") {
     state.about = clampText(value, 160);
+  } else if (id === "tags") {
+    state.tags = parseTags(value);
   } else if (id === "uiFont") {
     state.uiFont = clampText(value, 48);
     if (validFont(state.uiFont)) postPreview("");
