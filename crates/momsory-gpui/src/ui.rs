@@ -7702,7 +7702,8 @@ impl MomsoryApp {
                     .child(self.theme_mix_part_control("surfaces", "배경·표면", cx))
                     .child(self.theme_mix_part_control("text", "텍스트", cx))
                     .child(self.theme_mix_part_control("accents", "포인트", cx))
-                    .child(self.theme_mix_part_control("fonts", "폰트", cx)),
+                    .child(self.theme_mix_part_control("fonts", "폰트", cx))
+                    .child(self.theme_mix_part_control("sizes", "크기", cx)),
             )
             .child({
                 let slot_key = MIX_SLOT_KEYS[self.theme_mix_slot.min(MIX_SLOT_KEYS.len() - 1)];

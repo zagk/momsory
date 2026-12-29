@@ -752,7 +752,20 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
       window to Georgia; `Mix` + `폰트 Accent` switched to Comic Sans MS /
       Courier New and `Keep it` saved `mix-font-base-font-accent.json` with
       `fonts: {"ui":"Comic Sans MS","mono":"Courier New"}`, tags
-      `["mix","parts"]` and `… · 폰트 Accent` in `about`)
+      `["mix","parts"]` and `… · 폰트 Accent` in `about`). A **크기**
+      (`sizes`) control mixes the typography scale (`style.textScale`): `Mix`
+      interpolates the two themes' scales numerically with the blend ratio,
+      while `Base` / `Accent` pin that theme's scale verbatim (the result is
+      clamped to 0.85–1.2); a pinned choice is recorded in the description
+      (`… · 크기 Accent`) and the scale is exported as `style.textScale` when
+      non-default. GUI verified with Base `Midnight Studio` (1.0×) × Accent
+      `Large Type` (1.2× fixture theme): `Mix Try on` at 50% rendered 1.1×
+      type with `크기 Mix` active; clicking `크기 Accent` switched the whole
+      window to 1.2×, `크기 Base` back to 1.0×, and selecting `크기 Mix` then
+      `Keep it` saved `mix-midnight-studio-large-type.json` with
+      `"style":{"corners":"default","textScale":1.1}`, `about` `Midnight
+      Studio × Large Type · 50% Large Type`, tags `["mix"]` and
+      `activeTheme: "mix-midnight-studio-large-type"`
     - **단일 색상 덮어쓰기** row in the Mix panel: a slot cycler over all 14
       theme color keys (`bg`, `panel`, `panelAlt`, `border`, `borderSoft`,
       `text`, `muted`, `dim`, `accent`, `accentAlt`, `control`, `onControl`,
@@ -1801,7 +1814,8 @@ cover-heavy libraries.
   register at their default instance only — no axis controls), are registered
   process-wide (fonts of a deleted theme stay registered until restart), and
   remote `preview` colors do not show fonts.
-  Per-element font-size mixing is not implemented
+  Typography scale (`style.textScale`) mixing is implemented through the Mix &
+  Match `sizes` (`크기`) part; per-role font-size tokens are not implemented.
 - Remote plugin market extras: **published** at
   `https://zagk.github.io/momsory-plugins/index.json` (repo
   `zagk/momsory-plugins`: `coral-rings` and `sunset-bars` visualizer ZIPs with
@@ -1965,7 +1979,8 @@ array), and the theme parser accepts the round-tripped JSON.
   stays at 11 px. Values outside 0.85–1.2 and non-numbers are rejected
   (`style.textScale must be a number from 0.85 to 1.2 (got …)`); export rounds
   to two decimals and writes `textScale` only when it differs from 1.0 (along
-  with `corners`), and `mix_palettes` keeps the Base theme's scale. At the
+  with `corners`), and the Mix & Match `sizes` (`크기`) part blends the scale
+  numerically with the ratio or pins it to Base/Accent (see Mix parts). At the
   1.2× maximum some single-line captions truncate with their normal ellipsis
   and the scrollable library list shows fewer rows, by design.
 - `style.backdrop` (default `"solid"`): `"gradient"` paints the window root
@@ -1984,8 +1999,8 @@ array), and the theme parser accepts the round-tripped JSON.
   `backdrop` names and unknown fields inside
   `style` are rejected by the parser; `style` is omitted
   from the canonical export when all its options are default, and
-  `mix_palettes_custom` keeps the Base theme's style choices (no blend part
-  yet).
+  `mix_palettes_custom` keeps the Base theme's corners, stripes and backdrop
+  (the typography scale has its own `sizes` Mix part).
 - Theme Studio's `모서리` choice, `목록 줄무늬 (stripes)` toggle, `배경 스타일
   (backdrop)` choice and `글자 배율 (textScale)` slider edit this object with
   live preview, and the Theme
@@ -2046,12 +2061,13 @@ Minimal user theme (`<config dir>/themes/sunrise-clay.json` — works as-is):
   restores the last kept theme. Nothing is written until **Keep it**.
 - **Keep it** — saves `activeTheme` to `<config dir>/gpui-state.json`; the
   kept theme is applied on the next launch.
-- **Mix parts** — *done for color groups and single slots*: Base × Accent
-  blend at 10–90% with contrast repair (Mix & Match panel), per-part sources
-  (배경·표면 / 텍스트 / 포인트 → Mix · Base · Accent) and per-slot color
-  overrides applied last (14 keys, hex input), saved as a user theme JSON.
-  Font tokens/font part mixing are implemented (see above); per-element
-  font-size mixing is still planned.
+- **Mix parts** — *done for color groups, fonts, typography scale and single
+  slots*: Base × Accent blend at 10–90% with contrast repair (Mix & Match
+  panel), per-part sources (배경·표면 / 텍스트 / 포인트 / 폰트 / 크기) and
+  per-slot color overrides applied last (14 keys, hex input), saved as a user
+  theme JSON. `크기` (`sizes`) blends the theme-wide `style.textScale`
+  numerically with the ratio or pins it to Base/Accent; per-role font-size
+  tokens (separate heading/body/caption scales) are still planned.
 - **Import / Export** — *done as clipboard JSON*: `JSON` copies a card's
   portable theme JSON, `JSON 가져오기` validates pasted JSON (Momsory theme,
   VS Code color theme or Windows Terminal scheme — external ones are converted
@@ -2176,10 +2192,10 @@ permissions and screenshots before install.
 
 ## Next milestones
 
-1. Per-element font-size mixing in the Mix panel, and variable-font axis
-   selection for bundled theme fonts (font stacks + TTF/OTF/WOFF2/WOFF
-   bundles are implemented; variable fonts register at their default
-   instance).
+1. Per-role font-size tokens/mixing (beyond the theme-wide `style.textScale`
+   `sizes` Mix part) and variable-font axis selection for bundled theme fonts
+   (font stacks + TTF/OTF/WOFF2/WOFF bundles are implemented; variable fonts
+   register at their default instance).
 2. Keep the published `momsory-themes` and `momsory-plugins` indexes updated
    (new themes/plugins are added by PR; signing key for publisher `zagk` stays
    offline, root key delegates it in the index).

@@ -875,8 +875,9 @@ impl MixPartMode {
 }
 
 /// Per-part sources for a Mix & Match theme: surfaces (bg/panel/border/control
-/// /coverBg), text ramp (text/muted/dim/onControl) and accents
-/// (accent/accentAlt/glow). Defaults to blending every part.
+/// /coverBg), text ramp (text/muted/dim/onControl), accents
+/// (accent/accentAlt/glow), fonts and typography scale (`sizes`). Defaults to
+/// blending every part.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MixParts {
     pub surfaces: MixPartMode,
@@ -885,6 +886,9 @@ pub struct MixParts {
     /// Fonts cannot be blended: `Blend`/`Base` take the Base theme's fonts,
     /// `Accent` takes the Accent theme's fonts.
     pub fonts: MixPartMode,
+    /// Typography scale (`style.textScale`): `Blend` interpolates the two
+    /// scales numerically with the Mix ratio, `Base`/`Accent` pick that theme's.
+    pub sizes: MixPartMode,
 }
 
 impl Default for MixParts {
@@ -894,6 +898,7 @@ impl Default for MixParts {
             text: MixPartMode::Blend,
             accents: MixPartMode::Blend,
             fonts: MixPartMode::Blend,
+            sizes: MixPartMode::Blend,
         }
     }
 }
@@ -904,6 +909,7 @@ impl MixParts {
             && self.text == MixPartMode::Blend
             && self.accents == MixPartMode::Blend
             && self.fonts == MixPartMode::Blend
+            && self.sizes == MixPartMode::Blend
     }
 
     pub fn mode(&self, part: &str) -> MixPartMode {
@@ -912,6 +918,7 @@ impl MixParts {
             "text" => self.text,
             "accents" => self.accents,
             "fonts" => self.fonts,
+            "sizes" => self.sizes,
             _ => MixPartMode::Blend,
         }
     }
@@ -922,6 +929,7 @@ impl MixParts {
             "text" => self.text = mode,
             "accents" => self.accents = mode,
             "fonts" => self.fonts = mode,
+            "sizes" => self.sizes = mode,
             _ => {}
         }
     }
@@ -939,6 +947,9 @@ impl MixParts {
         ];
         if self.fonts != MixPartMode::Blend {
             groups.push(format!("폰트 {}", self.fonts.label()));
+        }
+        if self.sizes != MixPartMode::Blend {
+            groups.push(format!("크기 {}", self.sizes.label()));
         }
         format!(" · 파츠: {}", groups.join(" · "))
     }
@@ -1096,6 +1107,7 @@ pub fn mix_palettes_custom(
     let ts = parts.surfaces.factor(t);
     let tx = parts.text.factor(t);
     let ta = parts.accents.factor(t);
+    let tf = parts.sizes.factor(t);
     let short = |name: &str| -> String { name.chars().take(16).collect() };
     let base_name = short(base.name);
     let accent_name = short(accent.name);
@@ -1163,10 +1175,12 @@ pub fn mix_palettes_custom(
         accent: blend_color(base.accent, accent.accent, ta),
         accent_alt: blend_color(base.accent_alt, accent.accent_alt, ta),
         glow: blend_color(base.glow, accent.glow, ta),
-        // Theme style choices follow the Base theme (no blend part yet).
+        // Corners, stripes and backdrop follow the Base theme; the typography
+        // scale has its own `sizes` part (numeric Blend or Base/Accent pick).
         corner_scale: base.corner_scale,
         stripes: base.stripes,
-        text_scale: base.text_scale,
+        text_scale: (base.text_scale + (accent.text_scale - base.text_scale) * tf)
+            .clamp(MIN_TEXT_SCALE, MAX_TEXT_SCALE),
         backdrop: base.backdrop,
         backdrop_end: base.backdrop_end,
     };
@@ -2014,6 +2028,7 @@ mod tests {
             text: MixPartMode::Base,
             accents: MixPartMode::Base,
             fonts: MixPartMode::Blend,
+            sizes: MixPartMode::Blend,
         };
         let themed = mix_palettes_with_parts(&midnight, &odyssey, 0.5, parts);
         assert_eq!(themed.bg, odyssey.bg);
@@ -2045,6 +2060,7 @@ mod tests {
             text: MixPartMode::Accent,
             accents: MixPartMode::Accent,
             fonts: MixPartMode::Blend,
+            sizes: MixPartMode::Blend,
         };
         let dark = mix_palettes_with_parts(&midnight, &odyssey, 0.5, parts);
         assert_eq!(dark.bg, midnight.bg);
@@ -2119,6 +2135,7 @@ mod tests {
             text: MixPartMode::Base,
             accents: MixPartMode::Base,
             fonts: MixPartMode::Blend,
+            sizes: MixPartMode::Blend,
         };
         let repaired = mix_palettes_with_parts(&midnight, &odyssey, 0.5, parts);
         assert_ne!(repaired.text, 0xff00aa);
@@ -2634,10 +2651,30 @@ mod tests {
         }"##;
         let plain = parse_theme(plain_source, "plain-scale").expect("plain");
         assert_eq!(plain.text_scale, 1.0);
-        let scaled_base = mix_palettes(&theme, &plain, 0.5);
-        assert!((scaled_base.text_scale - 1.15).abs() < 1e-6);
-        let plain_base = mix_palettes(&plain, &theme, 0.5);
-        assert_eq!(plain_base.text_scale, 1.0);
+        // Default Mix parts blend the typography scale numerically; pinning
+        // the sizes part selects the Base or Accent scale verbatim.
+        let blended = mix_palettes(&theme, &plain, 0.5);
+        assert!((blended.text_scale - 1.075).abs() < 1.0e-5);
+        let pinned_base = mix_palettes_with_parts(
+            &plain,
+            &theme,
+            0.5,
+            MixParts {
+                sizes: MixPartMode::Base,
+                ..MixParts::default()
+            },
+        );
+        assert_eq!(pinned_base.text_scale, 1.0);
+        let pinned_accent = mix_palettes_with_parts(
+            &plain,
+            &theme,
+            0.5,
+            MixParts {
+                sizes: MixPartMode::Accent,
+                ..MixParts::default()
+            },
+        );
+        assert!((pinned_accent.text_scale - 1.15).abs() < 1.0e-6);
     }
 
     #[test]
@@ -2689,5 +2726,80 @@ mod tests {
         let mixed_base_plain = mix_palettes(&plain, &theme, 0.5);
         assert_eq!(mixed_base_plain.backdrop, Backdrop::Solid);
         assert_eq!(mixed_base_plain.backdrop_end, plain.bg);
+    }
+
+    #[test]
+    fn mix_sizes_part_blends_or_pins_text_scale() {
+        let theme_with_scale = |name: &str, scale: &str| {
+            format!(
+                r##"{{
+                    "momsory": "theme", "version": 1, "name": "{name}", "mode": "dark",
+                    "colors": {{ "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" }},
+                    "style": {{ "textScale": {scale} }}
+                }}"##
+            )
+        };
+        let base = parse_theme(&theme_with_scale("Base Scale", "0.9"), "base-scale").unwrap();
+        let accent = parse_theme(&theme_with_scale("Accent Scale", "1.2"), "accent-scale").unwrap();
+
+        // Default Mix part blends the two scales numerically with the ratio.
+        let blended = mix_palettes(&base, &accent, 0.5);
+        assert!((blended.text_scale - 1.05).abs() < 1.0e-5);
+        let exported: serde_json::Value =
+            serde_json::from_str(&theme_to_json(&blended)).expect("blend json");
+        assert_eq!(exported["style"]["textScale"].as_f64(), Some(1.05));
+        assert!(parse_theme(&theme_to_json(&blended), "blend-scale").is_ok());
+        let full_accent = mix_palettes(&base, &accent, 1.0);
+        assert!((full_accent.text_scale - 1.2).abs() < 1.0e-5);
+        let full_base = mix_palettes(&base, &accent, 0.0);
+        assert!((full_base.text_scale - 0.9).abs() < 1.0e-5);
+
+        // Pinning the sizes part takes the chosen theme's scale verbatim.
+        let pinned_base = mix_palettes_with_parts(
+            &base,
+            &accent,
+            0.5,
+            MixParts {
+                sizes: MixPartMode::Base,
+                ..MixParts::default()
+            },
+        );
+        assert!((pinned_base.text_scale - 0.9).abs() < 1.0e-6);
+        assert!(pinned_base.tags.contains(&"parts"));
+        assert!(
+            pinned_base.about.contains("크기 Base"),
+            "{}",
+            pinned_base.about
+        );
+        let pinned_accent = mix_palettes_with_parts(
+            &base,
+            &accent,
+            0.5,
+            MixParts {
+                sizes: MixPartMode::Accent,
+                ..MixParts::default()
+            },
+        );
+        assert!((pinned_accent.text_scale - 1.2).abs() < 1.0e-6);
+        assert!(
+            pinned_accent.about.contains("크기 Accent"),
+            "{}",
+            pinned_accent.about
+        );
+        assert!(pinned_accent.about.chars().count() <= 160);
+
+        // mode/set/summary cover the sizes part, and default stays all-blend.
+        let mut parts = MixParts::default();
+        assert_eq!(parts.mode("sizes"), MixPartMode::Blend);
+        assert!(parts.is_all_blend());
+        assert!(!parts.summary().contains("크기"));
+        parts.set("sizes", MixPartMode::Accent);
+        assert_eq!(parts.mode("sizes"), MixPartMode::Accent);
+        assert!(!parts.is_all_blend());
+        assert!(
+            parts.summary().contains("크기 Accent"),
+            "{}",
+            parts.summary()
+        );
     }
 }
