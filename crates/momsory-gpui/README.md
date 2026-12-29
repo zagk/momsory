@@ -1512,6 +1512,12 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     a fresh id clearing both, the built-in name still mapping to
     `midnight-studio-custom` (warning that custom id), saving a new id marking
     it as existing for the next save, and no warning without `userThemes`.
+    Unit test `theme_studio_non_ascii_name_uses_deterministic_save_id` covers
+    a Korean name (`봄날 테마`) deriving a `studio-theme-<base36>` id that stays
+    identical across tree renders, `theme-save`, a second save, and a fresh
+    session; after saving, the preview gains ` (기존 테마 덮어쓰기)` and the
+    button becomes `덮어쓰기 저장`; a different Korean name and single letters
+    (`A` vs `B`, `A` again stable) derive different/stable ids.
     GUI-verified with a 2-track fixture and a pre-existing
     `themes/midnight-studio-custom.json` (one captured frame): Theme Studio
     showed `저장 id 미리보기: midnight-studio-custom (기존 테마 덮어쓰기)` and the
@@ -1727,8 +1733,12 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     every edit persists the draft via `storage-set`
     (`<config>/plugin-storage/theme-studio.json`), valid color/font/mode/style
     edits and `Try on` send live `theme-preview` (`theme-studio-preview`), and
-    `테마 저장` derives a kebab id from the name (`slugFor`, Korean/non-ASCII
-    names fall back to `studio-theme-<base36 time>`, and the five embedded ids
+    `테마 저장` derives a kebab id from the name (`slugFor`; names whose ASCII
+    slug has fewer than 2 characters — Korean/non-ASCII names and single
+    letters — fall back to `studio-theme-<fnv1a-32 base36 of name>`, which is
+    deterministic per name, so re-renders/re-saves keep the same id and the
+    overwrite warning works instead of a time suffix minting a new file each
+    time; the five embedded ids
     `midnight-studio` / `odyssey-paper` / `matcha-grove` / `neon-harbor` /
     `ember-slate` are mapped to `<id>-custom` so a saved plugin theme never
     collides with a built-in), saves via `theme-save` and records

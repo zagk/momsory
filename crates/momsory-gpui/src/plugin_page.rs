@@ -4272,6 +4272,129 @@ onmessage = function (event) {
     }
 
     #[test]
+    fn theme_studio_non_ascii_name_uses_deterministic_save_id() {
+        fn ui_tree(messages: &[Value]) -> PageTree {
+            let ui = messages
+                .iter()
+                .rev()
+                .find(|message| message["type"] == "ui")
+                .expect("ui message");
+            parse_page_tree(&ui["tree"]).expect("slug tree")
+        }
+        fn preview_line(messages: &[Value]) -> String {
+            let tree = ui_tree(messages);
+            page_children(&tree.root)
+                .into_iter()
+                .find_map(|node| match node {
+                    PageNode::Text { text, .. } if text.starts_with("저장 id 미리보기:") => {
+                        Some(text.clone())
+                    }
+                    _ => None,
+                })
+                .expect("save id preview")
+        }
+        fn save_label(messages: &[Value]) -> String {
+            let tree = ui_tree(messages);
+            page_children(&tree.root)
+                .into_iter()
+                .find_map(|node| match node {
+                    PageNode::Button { id, label, .. } if id == "save" => Some(label.clone()),
+                    _ => None,
+                })
+                .expect("save button")
+        }
+        let source = include_str!("../../../plugins/theme-studio/main.js");
+        let korean = json!({
+            "momsory": "theme", "version": 1, "name": "봄날 테마", "author": "momsory", "mode": "dark",
+            "colors": { "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" }
+        });
+        let mut worker = PageWorker::spawn(source).expect("spawn slug worker");
+        let messages = worker
+            .request(&json!({ "type": "init", "theme": korean, "storage": {} }))
+            .expect("slug init");
+        let line = preview_line(&messages);
+        let slug = line
+            .strip_prefix("저장 id 미리보기: ")
+            .expect("preview prefix")
+            .to_string();
+        assert!(slug.starts_with("studio-theme-"), "{slug}");
+        assert!(
+            slug["studio-theme-".len()..]
+                .chars()
+                .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit()),
+            "{slug}"
+        );
+        assert!(!line.contains("기존 테마"), "{line}");
+        assert_eq!(save_label(&messages), "테마 저장");
+
+        // Saving uses that id; the post-save tree recomputes the same id and
+        // therefore shows the overwrite warning + label (a time-based suffix
+        // used to change the id on every render and hide both).
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "save", "action": "click" }))
+            .expect("slug save");
+        let save = messages
+            .iter()
+            .find(|message| message["type"] == "theme-save")
+            .expect("theme-save");
+        assert_eq!(save["id"], slug);
+        assert_eq!(save["theme"]["name"], "봄날 테마");
+        assert_eq!(
+            preview_line(&messages),
+            format!("저장 id 미리보기: {slug} (기존 테마 덮어쓰기)")
+        );
+        assert_eq!(save_label(&messages), "덮어쓰기 저장");
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "save", "action": "click" }))
+            .expect("slug save again");
+        let save = messages
+            .iter()
+            .find(|message| message["type"] == "theme-save")
+            .expect("second theme-save");
+        assert_eq!(save["id"], slug);
+
+        // A fresh session with the same Korean name derives the same id; a
+        // different name derives a different one. Single-letter names are
+        // deterministic too ("A" twice equals "A", differs from "B").
+        let mut other = PageWorker::spawn(source).expect("spawn other slug worker");
+        let messages = other
+            .request(&json!({ "type": "init", "theme": korean, "storage": {} }))
+            .expect("other init");
+        assert_eq!(preview_line(&messages), format!("저장 id 미리보기: {slug}"));
+        let messages = other
+            .request(&json!({
+                "type": "event", "id": "name", "action": "change", "value": "겨울 테마"
+            }))
+            .expect("winter name");
+        let winter = preview_line(&messages);
+        assert!(
+            winter.starts_with("저장 id 미리보기: studio-theme-"),
+            "{winter}"
+        );
+        assert_ne!(winter, format!("저장 id 미리보기: {slug}"));
+        let messages = other
+            .request(&json!({
+                "type": "event", "id": "name", "action": "change", "value": "A"
+            }))
+            .expect("name A");
+        let a_first = preview_line(&messages);
+        let messages = other
+            .request(&json!({
+                "type": "event", "id": "name", "action": "change", "value": "B"
+            }))
+            .expect("name B");
+        let b_line = preview_line(&messages);
+        let messages = other
+            .request(&json!({
+                "type": "event", "id": "name", "action": "change", "value": "A"
+            }))
+            .expect("name A again");
+        assert_eq!(a_first, preview_line(&messages));
+        assert_ne!(a_first, b_line);
+        assert!(a_first.starts_with("저장 id 미리보기: studio-theme-"));
+    }
+
+    #[test]
     fn theme_studio_existing_theme_ids_mark_overwrite() {
         fn ui_tree(messages: &[Value]) -> PageTree {
             let ui = messages

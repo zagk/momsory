@@ -687,9 +687,22 @@ var BUILTIN_THEME_IDS = {
   "ember-slate": true
 };
 
+// FNV-1a 32-bit hash written without Math.imul (simple 32-bit integer ops).
+function slugHash(text) {
+  var hash = 2166136261 >>> 0;
+  for (var i = 0; i < text.length; i++) {
+    hash = (hash ^ text.charCodeAt(i)) >>> 0;
+    hash = (hash + (hash << 1) + (hash << 4) + (hash << 7) + (hash << 8) + (hash << 24)) >>> 0;
+  }
+  return hash.toString(36);
+}
+
 function slugFor(name) {
   var slug = String(name).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
-  if (slug.length < 2) slug = "studio-theme-" + Date.now().toString(36);
+  // Non-ASCII (e.g. Korean) or one-letter names get an id derived
+  // deterministically from the name itself. A time-based suffix used to pick a
+  // new file every render/save and defeat the overwrite warning.
+  if (slug.length < 2) slug = "studio-theme-" + slugHash(String(name));
   slug = slug.slice(0, 48).replace(/-+$/g, "");
   // Saved plugin themes live in <themes>/<id>.json, while built-in ids always
   // win in load_themes(); keep the slug away from the five embedded ids.
