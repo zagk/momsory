@@ -5012,6 +5012,147 @@ onmessage = function (event) {
     }
 
     #[test]
+    fn theme_studio_prototype_named_save_ids_are_not_builtin() {
+        fn ui_tree(messages: &[Value]) -> PageTree {
+            let ui = messages
+                .iter()
+                .rev()
+                .find(|message| message["type"] == "ui")
+                .expect("ui message");
+            parse_page_tree(&ui["tree"]).expect("proto tree")
+        }
+        fn page_texts(messages: &[Value]) -> Vec<String> {
+            let tree = ui_tree(messages);
+            page_children(&tree.root)
+                .into_iter()
+                .filter_map(|node| match node {
+                    PageNode::Text { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        }
+        fn preview_line(messages: &[Value]) -> String {
+            page_texts(messages)
+                .into_iter()
+                .find(|text| text.starts_with("저장 id 미리보기:"))
+                .expect("save id preview")
+        }
+        fn save_label(messages: &[Value]) -> String {
+            let tree = ui_tree(messages);
+            page_children(&tree.root)
+                .into_iter()
+                .find_map(|node| match node {
+                    PageNode::Button { id, label, .. } if id == "save" => Some(label.clone()),
+                    _ => None,
+                })
+                .expect("save button")
+        }
+        fn notice_text(messages: &[Value]) -> String {
+            messages
+                .iter()
+                .find(|message| message["type"] == "notice")
+                .and_then(|message| message["text"].as_str())
+                .unwrap_or_default()
+                .to_string()
+        }
+        let source = include_str!("../../../plugins/theme-studio/main.js");
+        let theme = json!({
+            "momsory": "theme", "version": 1, "name": "Constructor", "author": "momsory", "mode": "dark",
+            "colors": { "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" }
+        });
+        let mut worker = PageWorker::spawn(source).expect("spawn proto worker");
+
+        // A name that slugs to "constructor" is a normal id, not a built-in
+        // theme: Object.prototype lookups used to see the inherited
+        // constructor function and rewrite the slug to "constructor-custom".
+        let messages = worker
+            .request(&json!({ "type": "init", "theme": theme, "storage": {} }))
+            .expect("proto init");
+        assert_eq!(preview_line(&messages), "저장 id 미리보기: constructor");
+        assert_eq!(save_label(&messages), "테마 저장");
+        assert!(
+            !page_texts(&messages)
+                .iter()
+                .any(|text| text.starts_with("⚠ ")),
+            "{:?}",
+            page_texts(&messages)
+        );
+
+        // A manual save id "constructor" passes validation (previously
+        // rejected as a built-in id) and a mixed-case prototype-like id is
+        // normalized to lowercase before lookup ("toString" -> "tostring",
+        // which is not an Object.prototype member anyway).
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "saveId", "action": "change", "value": "Constructor"
+            }))
+            .expect("proto manual id");
+        assert_eq!(preview_line(&messages), "저장 id 미리보기: constructor");
+        assert!(
+            !page_texts(&messages)
+                .iter()
+                .any(|text| text.starts_with("⚠ ")),
+            "{:?}",
+            page_texts(&messages)
+        );
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "save", "action": "click" }))
+            .expect("proto save");
+        let save = messages
+            .iter()
+            .find(|message| message["type"] == "theme-save")
+            .expect("constructor theme-save");
+        assert_eq!(save["id"], "constructor");
+        assert_eq!(
+            preview_line(&messages),
+            "저장 id 미리보기: constructor (기존 테마 덮어쓰기)"
+        );
+        assert_eq!(save_label(&messages), "덮어쓰기 저장");
+
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "saveId", "action": "change", "value": "toString"
+            }))
+            .expect("toString manual id");
+        assert_eq!(preview_line(&messages), "저장 id 미리보기: tostring");
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "save", "action": "click" }))
+            .expect("tostring save");
+        let save = messages
+            .iter()
+            .find(|message| message["type"] == "theme-save")
+            .expect("tostring theme-save");
+        assert_eq!(save["id"], "tostring");
+
+        // Real built-in ids are still blocked for manual save ids and save.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "saveId", "action": "change", "value": "Midnight-Studio"
+            }))
+            .expect("builtin manual id");
+        assert_eq!(preview_line(&messages), "저장 id 미리보기: midnight-studio");
+        assert!(
+            page_texts(&messages)
+                .iter()
+                .any(|text| text == "⚠ 저장 id로 내장 테마 id를 사용할 수 없습니다"),
+            "{:?}",
+            page_texts(&messages)
+        );
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "save", "action": "click" }))
+            .expect("builtin save blocked");
+        assert!(
+            messages
+                .iter()
+                .all(|message| message["type"] != "theme-save")
+        );
+        assert_eq!(
+            notice_text(&messages),
+            "저장 불가: 저장 id로 내장 테마 id를 사용할 수 없습니다"
+        );
+    }
+
+    #[test]
     fn theme_studio_existing_theme_ids_mark_overwrite() {
         fn ui_tree(messages: &[Value]) -> PageTree {
             let ui = messages

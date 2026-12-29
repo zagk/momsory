@@ -509,8 +509,14 @@ function customIdError(id) {
     id.charAt(id.length - 1) === "-" || id.indexOf("--") !== -1) {
     return "저장 id는 소문자·숫자·- 2~64자, 앞뒤/연속 - 불가";
   }
-  if (BUILTIN_THEME_IDS[id]) return "저장 id로 내장 테마 id를 사용할 수 없습니다";
+  if (hasOwnKey(BUILTIN_THEME_IDS, id)) return "저장 id로 내장 테마 id를 사용할 수 없습니다";
   return "";
+}
+
+// Own-property lookup for plain-object maps: a kebab id such as "constructor"
+// must not collide with Object.prototype members.
+function hasOwnKey(map, key) {
+  return Object.prototype.hasOwnProperty.call(map, key);
 }
 
 function saveIdForState() {
@@ -793,7 +799,7 @@ function slugFor(name) {
   slug = slug.slice(0, 48).replace(/-+$/g, "");
   // Saved plugin themes live in <themes>/<id>.json, while built-in ids always
   // win in load_themes(); keep the slug away from the five embedded ids.
-  if (BUILTIN_THEME_IDS[slug]) {
+  if (hasOwnKey(BUILTIN_THEME_IDS, slug)) {
     slug = slug.slice(0, 41).replace(/-+$/g, "") + "-custom";
   }
   return slug.length >= 2 ? slug : "studio-theme";
@@ -916,7 +922,7 @@ function tree() {
   ]});
   children.push(section("presets", "프리셋", false, presetChildren));
   var saveId = saveIdForState();
-  var overwriteExisting = !!saveId && existingThemeIds[saveId] === true;
+  var overwriteExisting = !!saveId && hasOwnKey(existingThemeIds, saveId) && existingThemeIds[saveId] === true;
   children.push(section("info", "기본 정보", false, [
     { type: "input", id: "name", label: "이름", value: state.name, placeholder: "테마 이름 (최대 40자)", maxLength: 40 },
     { type: "input", id: "saveId", label: "저장 id (선택 · 비우면 이름에서 자동)", value: state.saveId, placeholder: "예: my-theme (소문자·숫자·-)", maxLength: 64 },

@@ -1539,6 +1539,16 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     session; after saving, the preview gains ` (기존 테마 덮어쓰기)` and the
     button becomes `덮어쓰기 저장`; a different Korean name and single letters
     (`A` vs `B`, `A` again stable) derive different/stable ids. Unit test
+    `theme_studio_prototype_named_save_ids_are_not_builtin` covers the kebab id
+    `constructor`: `Object.prototype` lookups used to see the inherited
+    constructor function, rewriting the name-derived slug to
+    `constructor-custom` and rejecting the manual id as a built-in; now the
+    name `Constructor` previews `constructor` without an error, the manual id
+    `Constructor` normalizes to `constructor`, saves with that id and then
+    shows the overwrite preview/label, `toString` saves as `tostring`, and the
+    real built-in `Midnight-Studio` still shows
+    `⚠ 저장 id로 내장 테마 id를 사용할 수 없습니다` and blocks save with
+    `저장 불가: …`. Unit test
     `theme_studio_custom_save_id_overrides_slug_and_validates` covers the empty
     `saveId` input (`maxLength 64`), `" My Theme "` normalizing to `my-theme`
     with overwrite preview/label from `userThemes`, `theme-save` using
@@ -1633,7 +1643,8 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     right below it — `(이름 필요)` only while both are empty; an invalid manual
     id (`a`, `-bad`, `bad-`, `bad--id`, or a built-in id like
     `midnight-studio`) shows `⚠ 저장 id는 소문자·숫자·- 2~64자, 앞뒤/연속 - 불가`
-    or `⚠ 저장 id로 내장 테마 id를 사용할 수 없습니다` and blocks `테마 저장`
+    or `⚠ 저장 id로 내장 테마 id를 사용할 수 없습니다` (built-in id checks are
+    own-property lookups, so `constructor` is an ordinary user id) and blocks `테마 저장`
     with `저장 불가: …` (a manual id lets non-ASCII-named themes use a readable
     id; saving keeps it in the saved snapshot so `현재 테마 불러오기` restores
     it); when the effective id is in `init.userThemes`
