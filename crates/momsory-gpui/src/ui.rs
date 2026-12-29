@@ -3568,6 +3568,16 @@ impl MomsoryApp {
                         "테마 가져오기 완료: {name} ({id}) — Try on 중 · Keep it으로 유지"
                     ));
                 }
+                // A leftover remote-gallery install record for this id (its
+                // old file was removed outside the app) does not describe the
+                // imported theme: forget it so the gallery offers the remote
+                // copy again.
+                match remote_themes::forget_installed(&self.themes_dir, &id) {
+                    Ok(map) => self.remote_gallery.installed = map,
+                    Err(error) => {
+                        self.remote_gallery.error = Some(format!("설치 기록 정리 실패: {error}"));
+                    }
+                }
             }
             Err(error) => self.notice = Some(format!("테마 가져오기 실패: {error}")),
         }
@@ -3778,10 +3788,36 @@ impl MomsoryApp {
                 let count = entries.len();
                 self.remote_gallery.entries = entries;
                 self.remote_gallery.revoked = revoked;
-                self.remote_gallery.installed = remote_themes::load_installed(&self.themes_dir);
                 self.remote_gallery.loaded = true;
                 self.remote_gallery.from_cache = from_cache;
                 self.remote_gallery.error = None;
+                // Prune install records whose local theme no longer exists
+                // (e.g. deleted outside the app) so a later hand-made or
+                // imported theme with the same id is not mistaken for the
+                // installed remote package.
+                let local_theme_ids: BTreeSet<String> = self
+                    .themes
+                    .iter()
+                    .filter(|theme| {
+                        !is_builtin_theme(theme.id)
+                            && (self.themes_dir.join(format!("{}.json", theme.id)).is_file()
+                                || crate::palette::is_bundle_theme_dir(&self.themes_dir, theme.id))
+                    })
+                    .map(|theme| theme.id.to_string())
+                    .collect();
+                match remote_themes::prune_installed(&self.themes_dir, &local_theme_ids) {
+                    Ok((map, removed)) => {
+                        self.remote_gallery.installed = map;
+                        if removed > 0 {
+                            eprintln!("[themes] 설치 기록 정리: {removed}개");
+                        }
+                    }
+                    Err(error) => {
+                        self.remote_gallery.installed =
+                            remote_themes::load_installed(&self.themes_dir);
+                        self.remote_gallery.error = Some(format!("설치 기록 정리 실패: {error}"));
+                    }
+                }
                 self.remote_gallery.status = Some(if from_cache {
                     format!(
                         "오프라인 캐시 사용 · {count}개 테마{}",
@@ -4384,10 +4420,36 @@ impl MomsoryApp {
                 self.remote_plugins.revoked = revoked;
                 self.remote_plugins.delegations = delegations;
                 self.remote_plugins.entries = entries;
-                self.remote_plugins.installed = remote_plugins::load_installed(&self.plugins_dir());
                 self.remote_plugins.loaded = true;
                 self.remote_plugins.from_cache = from_cache;
                 self.remote_plugins.error = None;
+                // Prune install records whose plugin folder no longer exists
+                // (e.g. removed outside the app) so stale ids do not linger in
+                // plugin-gallery/installed.json.
+                let plugins_dir = self.plugins_dir();
+                let local_plugin_ids: BTreeSet<String> = self
+                    .state
+                    .plugins
+                    .iter()
+                    .filter(|plugin| {
+                        !plugin.built_in
+                            && plugins_dir.join(&plugin.id).join("plugin.json").is_file()
+                    })
+                    .map(|plugin| plugin.id.clone())
+                    .collect();
+                match remote_plugins::prune_installed(&plugins_dir, &local_plugin_ids) {
+                    Ok((map, removed)) => {
+                        self.remote_plugins.installed = map;
+                        if removed > 0 {
+                            eprintln!("[plugins] 설치 기록 정리: {removed}개");
+                        }
+                    }
+                    Err(error) => {
+                        self.remote_plugins.installed =
+                            remote_plugins::load_installed(&plugins_dir);
+                        self.remote_plugins.error = Some(format!("설치 기록 정리 실패: {error}"));
+                    }
+                }
                 self.remote_plugins.status = Some(if from_cache {
                     format!(
                         "오프라인 캐시 사용 · {count}개 플러그인{}",

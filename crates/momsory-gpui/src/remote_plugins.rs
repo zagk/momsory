@@ -1264,6 +1264,25 @@ pub fn forget_installed(
     Ok(map)
 }
 
+/// Drops install records whose plugin id is not in `keep` (user plugins that
+/// are still present locally) and rewrites `installed.json` only when
+/// something was removed. Returns the pruned map and how many records were
+/// dropped. Called on marketplace refresh so records left behind by plugin
+/// folders removed outside the app do not survive.
+pub fn prune_installed(
+    plugins_dir: &Path,
+    keep: &BTreeSet<String>,
+) -> Result<(BTreeMap<String, InstalledPluginMeta>, usize), String> {
+    let mut map = load_installed(plugins_dir);
+    let before = map.len();
+    map.retain(|id, _| keep.contains(id));
+    let removed = before - map.len();
+    if removed > 0 {
+        save_installed(plugins_dir, &map)?;
+    }
+    Ok((map, removed))
+}
+
 /// Decides what the Plugin Market should offer for `entry`.
 /// `installed_version` is the manifest version of the installed user plugin
 /// (`None` = not installed locally); `meta` is the recorded install metadata
@@ -1357,8 +1376,8 @@ mod tests {
         InstalledPluginMeta, MAX_PLUGIN_ZIP_BYTES, MAX_REVOKED_PLUGINS, PluginInstallState,
         RemotePluginEntry, cache_dir, extract_plugin_zip, fetch_index, fetch_plugin_package,
         forget_installed, installed_meta_path, load_cached_index, load_installed, parse_index,
-        plugin_install_state, record_installed, resolve_index_url, save_cached_index, sha256_hex,
-        valid_plugin_id,
+        plugin_install_state, prune_installed, record_installed, resolve_index_url,
+        save_cached_index, sha256_hex, valid_plugin_id,
     };
     use base64::Engine as _;
     use std::fs;
@@ -2815,6 +2834,24 @@ mod tests {
         let map = forget_installed(&plugins_dir, "missing-plugin").expect("forget missing");
         assert_eq!(map.len(), 1);
         assert_eq!(fs::read(installed_meta_path(&plugins_dir)).unwrap(), before);
+
+        // Pruning keeps only ids that still exist locally; an unchanged map
+        // leaves the file bytes alone.
+        let keep_one: std::collections::BTreeSet<String> =
+            ["night-bars"].iter().map(|id| id.to_string()).collect();
+        let bytes_before = fs::read(installed_meta_path(&plugins_dir)).unwrap();
+        let (map, removed) = prune_installed(&plugins_dir, &keep_one).expect("prune keep");
+        assert_eq!(removed, 0);
+        assert_eq!(map.len(), 1);
+        assert_eq!(
+            fs::read(installed_meta_path(&plugins_dir)).unwrap(),
+            bytes_before
+        );
+        let (map, removed) =
+            prune_installed(&plugins_dir, &std::collections::BTreeSet::new()).expect("prune all");
+        assert_eq!(removed, 1);
+        assert!(map.is_empty());
+        assert!(load_installed(&plugins_dir).is_empty());
 
         let entry = RemotePluginEntry {
             id: "pulse-lines".to_string(),

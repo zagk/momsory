@@ -969,7 +969,10 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     (N개).`. Successful installs record the manifest version and the actual
     ZIP SHA-256 in `<config>/plugin-gallery/installed.json`
     (`{ "<id>": { "version", "sha256" } }`; atomic save, a missing or corrupt
-    file reads as `{}`; removing the plugin forgets the record). Remote cards
+    file reads as `{}`; removing the plugin forgets the record, and a marketplace
+    refresh prunes records whose plugin folder (`plugins/<id>/plugin.json`) no
+    longer exists via `prune_installed`, rewriting `installed.json` only when
+    something was dropped). Remote cards
     compute `plugin_install_state` from the installed manifest version plus
     that record: a newer index version **or** a changed ZIP hash at the same
     version shows an `업데이트 가능` badge (accent-alt border) and an
@@ -3038,7 +3041,13 @@ Minimal user theme (`<config dir>/themes/sunrise-clay.json` — works as-is):
   stale ids. Saving a theme from a plugin page (`theme-save`, e.g. Theme
   Studio overwriting `<id>.json`) also forgets that id's record so the remote
   card offers the original remote copy again instead of reporting the locally
-  saved theme as the installed package. `revoked`
+  saved theme as the installed package. Importing a theme (`import_theme_text`)
+  forgets a leftover record for its id the same way, and every gallery refresh
+  prunes records whose user theme file (`<id>.json` or `<id>/theme.json`) no
+  longer exists via `prune_installed` (file rewritten only when something was
+  dropped; covered in `installed_meta_roundtrip_and_update_state` and
+  `installed_plugin_meta_roundtrip_and_update_state` with keep/no-op/prune-all
+  cases). `revoked`
   (≤ 256 kebab ids, deduplicated, no built-in ids) hides those entries from
   the remote cards and the active count; if a revoked theme is still installed
   locally, the section keeps the local copy but shows `⚠ 철회된 테마: <id> —

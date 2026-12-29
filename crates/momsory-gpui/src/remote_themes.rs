@@ -258,6 +258,26 @@ pub fn forget_installed(
     Ok(map)
 }
 
+/// Drops install records whose theme id is not in `keep` (the local user theme
+/// files that still exist) and rewrites `installed.json` only when something
+/// was removed. Returns the pruned map and how many records were dropped.
+/// Called on gallery refresh so records left behind by themes deleted outside
+/// the app do not survive (a later hand-made or imported theme with the same
+/// id would otherwise look like the installed remote package).
+pub fn prune_installed(
+    themes_dir: &Path,
+    keep: &BTreeSet<String>,
+) -> Result<(BTreeMap<String, InstalledThemeMeta>, usize), String> {
+    let mut map = load_installed(themes_dir);
+    let before = map.len();
+    map.retain(|id, _| keep.contains(id));
+    let removed = before - map.len();
+    if removed > 0 {
+        save_installed(themes_dir, &map)?;
+    }
+    Ok((map, removed))
+}
+
 /// Decides what the gallery should offer for `entry` given its local install
 /// metadata (`None` = not installed locally; callers pass `None` when the
 /// local theme file no longer exists).
@@ -1261,8 +1281,9 @@ mod tests {
         InstalledThemeMeta, MAX_INDEX_BYTES, MAX_REVOKED_THEMES, RemoteThemeEntry,
         ThemeInstallState, cache_dir, download_theme, fetch_index, forget_installed,
         install_theme_bytes, install_theme_bytes_with_fonts, installed_meta_path,
-        load_cached_index, load_installed, parse_index, record_installed, resolve_index_url,
-        resolve_theme_url, save_cached_index, sha256_hex, theme_install_state, valid_theme_id,
+        load_cached_index, load_installed, parse_index, prune_installed, record_installed,
+        resolve_index_url, resolve_theme_url, save_cached_index, sha256_hex, theme_install_state,
+        valid_theme_id,
     };
     use crate::palette::{is_builtin_theme, load_themes};
     use std::fs;
@@ -2188,6 +2209,24 @@ mod tests {
             theme_install_state(&forgotten, None),
             ThemeInstallState::NotInstalled
         );
+
+        // Pruning keeps only ids that still exist locally and leaves the file
+        // untouched when nothing is dropped.
+        let keep_one: std::collections::BTreeSet<String> =
+            ["night-owl"].iter().map(|id| id.to_string()).collect();
+        let bytes_before = fs::read(installed_meta_path(&themes_dir)).unwrap();
+        let (map, removed) = prune_installed(&themes_dir, &keep_one).expect("prune keep");
+        assert_eq!(removed, 0);
+        assert_eq!(map.len(), 1);
+        assert_eq!(
+            fs::read(installed_meta_path(&themes_dir)).unwrap(),
+            bytes_before
+        );
+        let (map, removed) =
+            prune_installed(&themes_dir, &std::collections::BTreeSet::new()).expect("prune all");
+        assert_eq!(removed, 1);
+        assert!(map.is_empty());
+        assert!(load_installed(&themes_dir).is_empty());
 
         // Corrupt metadata is ignored (advisory only).
         fs::write(installed_meta_path(&themes_dir), b"{ not json").unwrap();
