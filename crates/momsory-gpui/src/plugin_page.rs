@@ -4886,6 +4886,76 @@ onmessage = function (event) {
         assert_eq!(save["theme"]["name"], "Aurora Nights");
         assert_eq!(save["theme"]["tags"], json!(["aurora", "dark"]));
 
+        // Tag limits mirror the host theme schema (palette.rs parse_theme):
+        // at most 5 tags, 16 chars each, no "http"-prefixed (link) tags.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "tags", "action": "change",
+                "value": "One, two, three, four, five, six, seven"
+            }))
+            .expect("many tags");
+        let storage = messages
+            .iter()
+            .find(|message| message["type"] == "storage-set")
+            .expect("many tags storage");
+        assert_eq!(
+            storage["data"]["draft"]["tags"],
+            json!(["one", "two", "three", "four", "five"])
+        );
+        assert_eq!(
+            tags_input(&ui_tree(&messages)),
+            "one, two, three, four, five"
+        );
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "tags", "action": "change",
+                "value": " HTTP://evil.example , 12345678901234567890 , Dark , dark2 , extra1, extra2"
+            }))
+            .expect("long and link tags");
+        let storage = messages
+            .iter()
+            .find(|message| message["type"] == "storage-set")
+            .expect("long tags storage");
+        assert_eq!(
+            storage["data"]["draft"]["tags"],
+            json!(["1234567890123456", "dark", "dark2", "extra1", "extra2"])
+        );
+        // The saved theme passes the host's own validator, which used to
+        // reject the editor's tags (previously up to 12 tags of 24 chars and
+        // http-prefixed tags). Tags edits do not post a live preview by
+        // themselves, so the save result is what the host validates.
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "save", "action": "click" }))
+            .expect("save tags");
+        let save = messages
+            .iter()
+            .find(|message| message["type"] == "theme-save")
+            .expect("tags theme-save");
+        let parsed =
+            crate::palette::validate_theme_file(&save["theme"].to_string(), "aurora-nights")
+                .expect("host accepts the editor's tags");
+        assert_eq!(
+            parsed.tags,
+            ["1234567890123456", "dark", "dark2", "extra1", "extra2"]
+        );
+        // A pasted theme with over-limit tags is sanitized to the same rules.
+        let pasted = json!({
+            "momsory": "theme", "version": 1, "name": "Tag Paste", "author": "tester",
+            "tags": ["A", "B", "C", "D", "E", "F", "http://x", "0123456789abcdefghij"],
+            "colors": { "bg": "#101010", "panel": "#1a1a1a", "text": "#f5f5f5", "accent": "#ff8800" }
+        });
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "paste-json", "action": "clipboard",
+                "value": pasted.to_string()
+            }))
+            .expect("paste long tags");
+        let preview = messages
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("paste tags preview");
+        assert_eq!(preview["theme"]["tags"], json!(["a", "b", "c", "d", "e"]));
+
         // Clearing the tags input keeps an explicit empty tag list.
         let messages = worker
             .request(&json!({

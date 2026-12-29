@@ -1769,9 +1769,17 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     the line appends ` (기존 테마 덮어쓰기)` and the action button label
     switches from `테마 저장` to `덮어쓰기 저장`; saving a new id adds it to the
     in-session map so a second save shows the overwrite label —, author, about,
-    `태그 (쉼표 구분)` input for
-    up to 12 tags split on commas/newlines, trimmed, lowercased, deduplicated
-    and capped at 24 chars each; an explicit empty value is kept as `[]`,
+    `태그 (쉼표 구분)` input (placeholder `예: dark, modern, amber (최대 5개)`)
+    for up to 5 tags split on commas/newlines, trimmed, lowercased, deduplicated,
+    capped at 16 chars each, with `http`-prefixed (link-looking) tags dropped —
+    mirroring `palette.rs` `parse_theme` (≤ 5 tags, 1–16 chars, no `http…`
+    prefix) so the editor's output always passes the host's theme validation
+    (previously up to 12 tags / 24 chars and http tags were allowed, which the
+    host rejected on preview/save; covered in
+    `theme_studio_tags_and_save_id_preview` including
+    `crate::palette::validate_theme_file` on the saved theme and paste
+    sanitizing an over-limit tag list to `["a","b","c","d","e"]`); an explicit
+    empty value is kept as `[]`,
     while older drafts without `tags` default to `["studio"]`; mode
     dark/light/system, corner
     style `기본`/`각짐 (square)`/`부드러움 (soft)`/`둥글게 (round)`, list

@@ -429,12 +429,18 @@ function isHexColor(value) {
   return typeof value === "string" && /^#[0-9a-fA-F]{6}$/.test(value.trim());
 }
 
+// Mirrors palette.rs parse_theme: at most 5 tags, each 1..=16 characters and
+// no tag starting with "http" (link-looking tags). Longer tags are cut to 16
+// chars and http-prefixed tags are dropped, so everything the editor emits
+// passes the host's theme validation.
+var MAX_TAGS = 5;
+var MAX_TAG_CHARS = 16;
 function normalizeTags(items) {
   var tags = [];
-  for (var i = 0; i < items.length && tags.length < 12; i++) {
+  for (var i = 0; i < items.length && tags.length < MAX_TAGS; i++) {
     if (typeof items[i] !== "string") continue;
-    var tag = items[i].trim().toLowerCase().slice(0, 24);
-    if (!tag) continue;
+    var tag = items[i].trim().toLowerCase().slice(0, MAX_TAG_CHARS).trim();
+    if (!tag || tag.indexOf("http") === 0) continue;
     if (tags.indexOf(tag) === -1) tags.push(tag);
   }
   return tags;
@@ -973,7 +979,7 @@ function tree() {
       { type: "input", id: "author", label: "작성자", value: state.author, placeholder: "작성자", maxLength: 40 },
       { type: "input", id: "about", label: "설명", value: state.about, placeholder: "짧은 설명 (최대 160자)", maxLength: 160 }
     ]},
-    { type: "input", id: "tags", label: "태그 (쉼표 구분)", value: state.tags.join(", "), placeholder: "예: dark, modern, amber (최대 12개)", maxLength: 120 },
+    { type: "input", id: "tags", label: "태그 (쉼표 구분)", value: state.tags.join(", "), placeholder: "예: dark, modern, amber (최대 5개)", maxLength: 120 },
     { type: "choice", id: "mode", label: "모드", value: state.mode, options: [
       { value: "dark", label: "다크" },
       { value: "light", label: "라이트" },
