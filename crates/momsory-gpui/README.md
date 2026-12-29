@@ -817,6 +817,13 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
       parsing by `palette::strip_bom`, so BOM-prefixed theme files load, import
       and VS Code/Windows Terminal conversions work, and the imported copy is
       written without a BOM; the same BOM tolerance applies to remote
+      Theme import sources over `MAX_THEME_IMPORT_BYTES` (1 MiB) are rejected
+      before parsing (`테마 JSON이 너무 큽니다 (N바이트 > 최대 1024 KiB)`), and
+      picked files are size-checked via metadata before being read on the UI
+      thread (`테마 파일이 너무 큽니다 …`; unit test
+      `oversized_theme_import_sources_are_rejected` covers cap + 1 byte
+      rejection with nothing written and a source of exactly the cap importing).
+      The same BOM tolerance covers
       theme/plugin indexes, `gpui-state.json`, plugin storage files,
       `settings.json` itself (`AppCore` strips a leading BOM before parsing, so
       a hand-edited settings file no longer resets every setting to defaults),

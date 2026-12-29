@@ -3598,6 +3598,20 @@ impl MomsoryApp {
             let Some(path) = paths.first() else {
                 return;
             };
+            // Refuse absurdly large theme files before reading them into
+            // memory on the UI thread (real theme JSON is a few KiB).
+            if std::fs::metadata(path)
+                .map(|meta| meta.len() > crate::palette::MAX_THEME_IMPORT_BYTES as u64)
+                .unwrap_or(false)
+            {
+                app.notice = Some(format!(
+                    "테마 파일이 너무 큽니다 (최대 {} KiB): {}",
+                    crate::palette::MAX_THEME_IMPORT_BYTES / 1024,
+                    path.display()
+                ));
+                cx.notify();
+                return;
+            }
             match std::fs::read_to_string(path) {
                 Ok(text) => app.import_theme_text(&text, cx),
                 Err(error) => {

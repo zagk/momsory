@@ -1964,7 +1964,19 @@ fn convert_windows_terminal_scheme(value: &serde_json::Value) -> Option<String> 
 /// Normalizes pasted theme JSON: Momsory theme documents pass through as-is,
 /// VS Code color themes and Windows Terminal color schemes are converted into
 /// Momsory theme JSON.
+/// Largest theme JSON accepted from the clipboard or a picked file (1 MiB).
+/// Real themes (including VS Code color themes) are a few KiB; the cap keeps
+/// the UI-thread import from parsing unbounded input.
+pub const MAX_THEME_IMPORT_BYTES: usize = 1024 * 1024;
+
 fn convert_import_source(source: &str) -> Result<String, String> {
+    if source.len() > MAX_THEME_IMPORT_BYTES {
+        return Err(format!(
+            "테마 JSON이 너무 큽니다 ({}바이트 > 최대 {} KiB)",
+            source.len(),
+            MAX_THEME_IMPORT_BYTES / 1024
+        ));
+    }
     // A BOM from Notepad/PowerShell-saved files is dropped here, so a pasted
     // Momsory theme is also written back without one.
     let source = strip_bom(source);
@@ -2189,6 +2201,31 @@ mod tests {
         let vscode = "\u{feff}{ \"name\": \"BOM Code\", \"type\": \"dark\", \"colors\": { \"editor.background\": \"#101820\", \"editor.foreground\": \"#eef4fa\" } }";
         let converted = import_theme_json(vscode, &dir).expect("BOM vscode import");
         assert_eq!(converted.name, "BOM Code");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn oversized_theme_import_sources_are_rejected() {
+        let dir =
+            std::env::temp_dir().join(format!("momsory-import-size-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let valid = r##"{ "momsory": "theme", "version": 1, "name": "Huge", "colors": { "bg": "#101010", "panel": "#1a1a1a", "text": "#f5f5f5", "accent": "#ff8800" } }"##;
+        // One byte over the cap (padded with whitespace) is rejected before
+        // parsing and writes nothing.
+        let mut huge = valid.to_string();
+        huge.push_str(&" ".repeat(MAX_THEME_IMPORT_BYTES + 1 - huge.len()));
+        let error = import_theme_json(&huge, &dir).expect_err("oversized import");
+        assert!(
+            error.contains("너무 큽니다") && error.contains("1024 KiB"),
+            "{error}"
+        );
+        assert!(!dir.exists(), "oversized import must not create files");
+        // A source of exactly the cap is still accepted.
+        let mut exact = valid.to_string();
+        exact.push_str(&" ".repeat(MAX_THEME_IMPORT_BYTES - exact.len()));
+        assert_eq!(exact.len(), MAX_THEME_IMPORT_BYTES);
+        let imported = import_theme_json(&exact, &dir).expect("cap-sized import");
+        assert_eq!(imported.id, "huge");
         let _ = fs::remove_dir_all(&dir);
     }
 
