@@ -1543,7 +1543,11 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     each preset's `mode` / `presetColors()` (switching only the mode, e.g.
     Dracula colors in light mode, shows `사용자 지정` until a preset is applied
     again) and `currentFontPresetId()` compares the UI/mono pair with
-    `FONT_PRESETS` — so reopening Theme Studio on a saved draft or
+    `FONT_PRESETS` case-insensitively (`sameFontStack` lowercases both sides,
+    since font families resolve case-insensitively on Windows; the entered
+    spelling stays in the theme — e.g. `segoe ui` + `CASCADIA MONO` shows the
+    `segoe` preset, covered in
+    `theme_studio_preset_choices_follow_current_colors_and_fonts`) — so reopening Theme Studio on a saved draft or
     kept theme shows the preset that actually matches (previously the choices
     fell back to index 0, showing `Nord` / `기본 글꼴 (비움)` for any custom
     colors or saved draft) and undo/redo, reload and raw color/font edits

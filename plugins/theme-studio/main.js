@@ -297,7 +297,10 @@ function currentPresetId() {
 function sameFontStack(value, presetName) {
   var names = fontFamilyList(value);
   if (!presetName) return names.length === 0;
-  return names.length === 1 && names[0] === presetName;
+  // Font family names resolve case-insensitively on Windows (DirectWrite), so
+  // "segoe ui" still matches the "Segoe UI" preset while the entered spelling
+  // stays in the theme.
+  return names.length === 1 && names[0].toLowerCase() === presetName.toLowerCase();
 }
 
 function currentFontPresetId() {

@@ -3181,6 +3181,28 @@ onmessage = function (event) {
             }))
             .expect("monoFont JetBrains Mono");
         assert_eq!(choice(&messages, "fontPreset").0, "inter");
+
+        // Font preset matching is case-insensitive (font families resolve
+        // case-insensitively on Windows), so lowercase "segoe ui" +
+        // "CASCADIA MONO" still shows the Segoe preset; the entered spelling
+        // stays in the exported theme.
+        worker
+            .request(&json!({
+                "type": "event", "id": "uiFont", "action": "change", "value": "segoe ui"
+            }))
+            .expect("uiFont lowercase segoe ui");
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "monoFont", "action": "change", "value": "CASCADIA MONO"
+            }))
+            .expect("monoFont uppercase cascadia mono");
+        assert_eq!(choice(&messages, "fontPreset").0, "segoe");
+        let preview = messages
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("lowercase font preview");
+        assert_eq!(preview["theme"]["fonts"]["ui"], "segoe ui");
+        assert_eq!(preview["theme"]["fonts"]["mono"], "CASCADIA MONO");
     }
 
     #[test]
