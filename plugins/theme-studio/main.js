@@ -490,6 +490,32 @@ function validFontStack(value) {
   return true;
 }
 
+// Optional manual save id. Input is normalized live (lowercase ASCII kebab
+// characters only) while validation errors keep the save button blocked:
+// 2-64 chars, no leading/trailing hyphen, no double hyphen, no built-in id.
+function normalizeCustomId(value) {
+  var text = typeof value === "string" ? value.trim().toLowerCase() : "";
+  // Spaces, underscores and dots become hyphens; other symbols are dropped.
+  // Existing hyphens stay verbatim so leading/trailing/double ones still fail
+  // customIdError() instead of being silently repaired while typing.
+  return text.replace(/[\s_.]+/g, "-").replace(/[^a-z0-9-]/g, "").slice(0, 64);
+}
+
+function customIdError(id) {
+  if (!id) return "";
+  if (id.length < 2 || id.length > 64 || id.charAt(0) === "-" ||
+    id.charAt(id.length - 1) === "-" || id.indexOf("--") !== -1) {
+    return "저장 id는 소문자·숫자·- 2~64자, 앞뒤/연속 - 불가";
+  }
+  if (BUILTIN_THEME_IDS[id]) return "저장 id로 내장 테마 id를 사용할 수 없습니다";
+  return "";
+}
+
+function saveIdForState() {
+  if (state.saveId) return state.saveId;
+  return state.name ? slugFor(state.name) : "";
+}
+
 function sanitizeState(source) {
   var src = source && typeof source === "object" ? source : {};
   var colors = {};
@@ -508,6 +534,7 @@ function sanitizeState(source) {
     : 1;
   return {
     name: clampText(src.name, 40) || "My Studio Theme",
+    saveId: normalizeCustomId(src.saveId),
     author: clampText(src.author, 40) || "momsory",
     about: clampText(src.about, 160),
     tags: sanitizeTags(src.tags),
@@ -621,6 +648,8 @@ function errorText() {
   var bad = invalidColorKeys();
   var parts = [];
   if (bad.length > 0) parts.push("색상 형식 오류 (#rrggbb): " + bad.join(", "));
+  var customIdIssue = customIdError(state.saveId);
+  if (customIdIssue) parts.push(customIdIssue);
   if (!validFontStack(state.uiFont)) {
     parts.push("UI 글꼴 스택이 올바르지 않습니다 (쉼표로 구분, 각 1~48자, 최대 4개)");
   }
@@ -828,11 +857,12 @@ function tree() {
     { type: "button", id: "redo", label: labelWithCount("다시 실행", redoStack.length) }
   ]});
   children.push(section("presets", "프리셋", false, presetChildren));
-  var saveId = state.name ? slugFor(state.name) : "";
+  var saveId = saveIdForState();
   var overwriteExisting = !!saveId && existingThemeIds[saveId] === true;
   children.push(section("info", "기본 정보", false, [
     { type: "input", id: "name", label: "이름", value: state.name, placeholder: "테마 이름 (최대 40자)", maxLength: 40 },
-    { type: "text", text: "저장 id 미리보기: " + (state.name ? saveId + (overwriteExisting ? " (기존 테마 덮어쓰기)" : "") : "(이름 필요)"), muted: true },
+    { type: "input", id: "saveId", label: "저장 id (선택 · 비우면 이름에서 자동)", value: state.saveId, placeholder: "예: my-theme (소문자·숫자·-)", maxLength: 64 },
+    { type: "text", text: "저장 id 미리보기: " + (saveId ? saveId + (overwriteExisting ? " (기존 테마 덮어쓰기)" : "") : "(이름 필요)"), muted: true },
     { type: "row", children: [
       { type: "input", id: "author", label: "작성자", value: state.author, placeholder: "작성자", maxLength: 40 },
       { type: "input", id: "about", label: "설명", value: state.about, placeholder: "짧은 설명 (최대 160자)", maxLength: 160 }
@@ -975,6 +1005,8 @@ function onInput(id, value) {
       else state.widgetPages = roleScale;
       postPreview("");
     }
+  } else if (id === "saveId") {
+    state.saveId = normalizeCustomId(value);
   } else if (id === "name") {
     state.name = clampText(value, 40);
   } else if (id === "author") {
@@ -1210,9 +1242,10 @@ onmessage = function (event) {
       postUi();
       return;
     }
-    lastSavedId = slugFor(state.name);
+    lastSavedId = saveIdForState();
     existingThemeIds[lastSavedId] = true;
     initial = stateFromTheme(themeFrom());
+    initial.saveId = state.saveId;
     savedSnapshot = dirtySnapshot(initial);
     persist();
     postMessage({ type: "theme-save", id: lastSavedId, theme: themeFrom() });

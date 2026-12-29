@@ -1519,7 +1519,19 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     identical across tree renders, `theme-save`, a second save, and a fresh
     session; after saving, the preview gains ` (기존 테마 덮어쓰기)` and the
     button becomes `덮어쓰기 저장`; a different Korean name and single letters
-    (`A` vs `B`, `A` again stable) derive different/stable ids.
+    (`A` vs `B`, `A` again stable) derive different/stable ids. Unit test
+    `theme_studio_custom_save_id_overrides_slug_and_validates` covers the empty
+    `saveId` input (`maxLength 64`), `" My Theme "` normalizing to `my-theme`
+    with overwrite preview/label from `userThemes`, `theme-save` using
+    `my-theme`, keeping it through `현재 테마 불러오기` and clean status after
+    save, invalid ids `-bad` / `bad-` / `bad--id` / `a` / `midnight-studio`
+    showing the inline error and blocking save with `저장 불가: …`,
+    `" A_B.C! "` normalizing to `a-b-c`, and clearing the input returning to
+    `midnight-studio-custom`. GUI-verified with one captured frame on the
+    built binary: the `기본 정보` section showed the `저장 id (선택 · 비우면
+    이름에서 자동)` row (placeholder `예: my-theme (소문자·숫자·-)`, `편집`
+    hint, `maxLength 64` layout) above `저장 id 미리보기:
+    midnight-studio-custom` without clipping.
     GUI-verified with a 2-track fixture and a pre-existing
     `themes/midnight-studio-custom.json` (one captured frame): Theme Studio
     showed `저장 id 미리보기: midnight-studio-custom (기존 테마 덮어쓰기)` and the
@@ -1590,8 +1602,17 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     draft and `theme-preview` with notices `실행 취소 (남은 N)` /
     `실행 취소됨`, `다시 실행 (남은 N)` / `다시 실행됨`, or `실행 취소할
     변경이 없습니다` / `다시 실행할 변경이 없습니다`), then `테마 정보`
-    (name with a live `저장 id 미리보기: <slugFor(name)>` line right below it
-    — `(이름 필요)` while empty; when the derived id is in `init.userThemes`
+    (name, optional `저장 id (선택 · 비우면 이름에서 자동)` input (`saveId`,
+    maxLength 64; live normalization lowercases and turns spaces/underscores/
+    dots into `-`, dropping other symbols; blank means the name-derived
+    `slugFor`), with a live `저장 id 미리보기: <saveId or slugFor(name)>` line
+    right below it — `(이름 필요)` only while both are empty; an invalid manual
+    id (`a`, `-bad`, `bad-`, `bad--id`, or a built-in id like
+    `midnight-studio`) shows `⚠ 저장 id는 소문자·숫자·- 2~64자, 앞뒤/연속 - 불가`
+    or `⚠ 저장 id로 내장 테마 id를 사용할 수 없습니다` and blocks `테마 저장`
+    with `저장 불가: …` (a manual id lets non-ASCII-named themes use a readable
+    id; saving keeps it in the saved snapshot so `현재 테마 불러오기` restores
+    it); when the effective id is in `init.userThemes`
     the line appends ` (기존 테마 덮어쓰기)` and the action button label
     switches from `테마 저장` to `덮어쓰기 저장`; saving a new id adds it to the
     in-session map so a second save shows the overwrite label —, author, about,

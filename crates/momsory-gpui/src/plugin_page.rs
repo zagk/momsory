@@ -4317,6 +4317,201 @@ onmessage = function (event) {
     }
 
     #[test]
+    fn theme_studio_custom_save_id_overrides_slug_and_validates() {
+        fn ui_tree(messages: &[Value]) -> PageTree {
+            let ui = messages
+                .iter()
+                .rev()
+                .find(|message| message["type"] == "ui")
+                .expect("ui message");
+            parse_page_tree(&ui["tree"]).expect("custom id tree")
+        }
+        fn page_texts(messages: &[Value]) -> Vec<String> {
+            let tree = ui_tree(messages);
+            page_children(&tree.root)
+                .into_iter()
+                .filter_map(|node| match node {
+                    PageNode::Text { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        }
+        fn preview_line(messages: &[Value]) -> String {
+            page_texts(messages)
+                .into_iter()
+                .find(|text| text.starts_with("저장 id 미리보기:"))
+                .expect("save id preview")
+        }
+        fn save_label(messages: &[Value]) -> String {
+            let tree = ui_tree(messages);
+            page_children(&tree.root)
+                .into_iter()
+                .find_map(|node| match node {
+                    PageNode::Button { id, label, .. } if id == "save" => Some(label.clone()),
+                    _ => None,
+                })
+                .expect("save button")
+        }
+        fn save_id_input(messages: &[Value]) -> (String, Option<usize>) {
+            let tree = ui_tree(messages);
+            page_children(&tree.root)
+                .into_iter()
+                .find_map(|node| match node {
+                    PageNode::Input {
+                        id,
+                        value,
+                        max_length,
+                        ..
+                    } if id == "saveId" => Some((value.clone(), *max_length)),
+                    _ => None,
+                })
+                .expect("saveId input")
+        }
+        fn status(messages: &[Value]) -> String {
+            page_texts(messages)
+                .into_iter()
+                .find(|text| text.contains("저장되지 않은") || text.contains("변경 사항 없음"))
+                .expect("dirty status")
+        }
+        fn notice_text(messages: &[Value]) -> String {
+            messages
+                .iter()
+                .find(|message| message["type"] == "notice")
+                .and_then(|message| message["text"].as_str())
+                .unwrap_or_default()
+                .to_string()
+        }
+        let source = include_str!("../../../plugins/theme-studio/main.js");
+        let theme = json!({
+            "momsory": "theme", "version": 1, "name": "Midnight Studio", "author": "momsory", "mode": "dark",
+            "colors": { "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" }
+        });
+        let mut worker = PageWorker::spawn(source).expect("spawn custom id worker");
+        let messages = worker
+            .request(&json!({
+                "type": "init", "theme": theme, "storage": {},
+                "userThemes": ["my-theme"]
+            }))
+            .expect("custom id init");
+        assert_eq!(save_id_input(&messages), (String::new(), Some(64)));
+        assert_eq!(
+            preview_line(&messages),
+            "저장 id 미리보기: midnight-studio-custom"
+        );
+        assert_eq!(save_label(&messages), "테마 저장");
+        assert!(status(&messages).starts_with("변경 사항 없음"));
+
+        // " My Theme " normalizes to "my-theme", which already exists on disk
+        // (init.userThemes) so the overwrite preview/label switch on.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "saveId", "action": "change", "value": " My Theme "
+            }))
+            .expect("custom id change");
+        assert_eq!(save_id_input(&messages).0, "my-theme");
+        assert_eq!(
+            preview_line(&messages),
+            "저장 id 미리보기: my-theme (기존 테마 덮어쓰기)"
+        );
+        assert_eq!(save_label(&messages), "덮어쓰기 저장");
+        assert!(status(&messages).starts_with("● 저장되지 않은 변경 사항 있음"));
+
+        // Saving uses the manual id and keeps it in the saved snapshot.
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "save", "action": "click" }))
+            .expect("custom id save");
+        let save = messages
+            .iter()
+            .find(|message| message["type"] == "theme-save")
+            .expect("custom theme-save");
+        assert_eq!(save["id"], "my-theme");
+        assert_eq!(save["theme"]["name"], "Midnight Studio");
+        assert_eq!(
+            preview_line(&messages),
+            "저장 id 미리보기: my-theme (기존 테마 덮어쓰기)"
+        );
+        assert_eq!(save_label(&messages), "덮어쓰기 저장");
+        assert!(status(&messages).starts_with("변경 사항 없음"));
+
+        // 현재 테마 불러오기 restores the theme but keeps the saved manual id.
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "reload", "action": "click" }))
+            .expect("reload custom id");
+        let preview = messages
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("reload preview");
+        assert_eq!(preview["theme"]["name"], "Midnight Studio");
+        assert_eq!(save_id_input(&messages).0, "my-theme");
+        assert_eq!(
+            preview_line(&messages),
+            "저장 id 미리보기: my-theme (기존 테마 덮어쓰기)"
+        );
+        assert!(status(&messages).starts_with("변경 사항 없음"));
+
+        // Invalid manual ids show the inline error and block saving.
+        for (bad, needle) in [
+            ("-bad", "앞뒤/연속 - 불가"),
+            ("bad-", "앞뒤/연속 - 불가"),
+            ("bad--id", "앞뒤/연속 - 불가"),
+            ("a", "2~64자"),
+            ("midnight-studio", "내장 테마 id를 사용할 수 없습니다"),
+        ] {
+            let messages = worker
+                .request(&json!({
+                    "type": "event", "id": "saveId", "action": "change", "value": bad
+                }))
+                .expect("bad custom id");
+            assert!(
+                page_texts(&messages)
+                    .iter()
+                    .any(|text| text.starts_with("⚠ ") && text.contains(needle)),
+                "{bad}: {:?}",
+                page_texts(&messages)
+            );
+            let blocked = worker
+                .request(&json!({ "type": "event", "id": "save", "action": "click" }))
+                .expect("blocked save");
+            assert!(
+                !blocked
+                    .iter()
+                    .any(|message| message["type"] == "theme-save"),
+                "{bad} must not save"
+            );
+            let notice = notice_text(&blocked);
+            assert!(notice.starts_with("저장 불가: "), "{bad}: {notice}");
+            assert!(notice.contains(needle), "{bad}: {notice}");
+        }
+
+        // Unsupported characters are stripped live; clearing the field goes
+        // back to the derived slug.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "saveId", "action": "change", "value": " A_B.C! "
+            }))
+            .expect("normalized id");
+        assert_eq!(save_id_input(&messages).0, "a-b-c");
+        assert_eq!(preview_line(&messages), "저장 id 미리보기: a-b-c");
+        assert_eq!(save_label(&messages), "테마 저장");
+        assert!(
+            !page_texts(&messages)
+                .iter()
+                .any(|text| text.starts_with("⚠ "))
+        );
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "saveId", "action": "change", "value": ""
+            }))
+            .expect("cleared id");
+        assert_eq!(save_id_input(&messages).0, "");
+        assert_eq!(
+            preview_line(&messages),
+            "저장 id 미리보기: midnight-studio-custom"
+        );
+        assert_eq!(save_label(&messages), "테마 저장");
+    }
+
+    #[test]
     fn theme_studio_non_ascii_name_uses_deterministic_save_id() {
         fn ui_tree(messages: &[Value]) -> PageTree {
             let ui = messages
