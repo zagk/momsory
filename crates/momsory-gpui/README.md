@@ -2939,8 +2939,11 @@ Minimal user theme (`<config dir>/themes/sunrise-clay.json` — works as-is):
   back to the cache with `오프라인 캐시 사용 · N개 테마 (...)`. Each remote
   card shows name, id, author, about, tags, version/file and a `받기` button
   (`다시 받기` once installed). If the index entry carries an optional
-  `preview` color summary (`bg` + `accent` hex required; `panel`, `text`,
-  `accentAlt` derived when omitted) the card draws a compact mock window
+  `preview` color summary (`bg` + `accent` hex required; `panel`,
+  `accentAlt` are derived when omitted, and `text` falls back by background
+  luminance via `preview_text_fallback` — `#e9eef5` for dark backgrounds,
+  `#18202b` for light ones, with `#rgb` shorthand expanded first — covered in
+  `parse_index_normalizes_entries_and_rejects_invalid_ones`) the card draws a compact mock window
   (sidebar/card/bottom bar) with those colors **before** downloading; entries
   without a valid preview show text only. Clicking `받기` downloads on the
   background executor (the button shows a spinner / `받는 중…`; one install

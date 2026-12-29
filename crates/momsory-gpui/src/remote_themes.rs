@@ -536,12 +536,31 @@ fn normalize_preview(mut preview: RemoteThemePreview) -> Option<RemoteThemePrevi
         preview.panel = preview.bg.clone();
     }
     if !valid_hex_color(&preview.text) {
-        preview.text = "#e9eef5".to_string();
+        preview.text = preview_text_fallback(&preview.bg).to_string();
     }
     if !valid_hex_color(&preview.accent_alt) {
         preview.accent_alt = preview.accent.clone();
     }
     Some(preview)
+}
+
+/// Readable default preview text color for `bg` (a valid `#rgb` or `#rrggbb`
+/// color): near-white for dark backgrounds, dark slate for light ones, so a
+/// light theme preview without an explicit `text` does not put near-white text
+/// on a light card.
+fn preview_text_fallback(bg: &str) -> &'static str {
+    let hex = bg.trim_start_matches('#');
+    let expanded: String = if hex.len() == 3 {
+        hex.chars().flat_map(|ch| [ch, ch]).collect()
+    } else {
+        hex.to_string()
+    };
+    let rgb = u32::from_str_radix(&expanded, 16).unwrap_or(0);
+    if crate::palette::relative_luminance(rgb) < 0.4 {
+        "#e9eef5"
+    } else {
+        "#18202b"
+    }
 }
 
 /// Resolves an entry's `file` against the index URL: absolute `http(s)://`
@@ -1445,6 +1464,24 @@ mod tests {
         assert_eq!(preview.panel, "#161b22");
         assert_eq!(preview.text, "#e6edf3");
         assert_eq!(preview.accent_alt, "#2f81f7");
+        // A preview without `text` picks a readable fallback from the
+        // background luminance (dark slate on light backgrounds, near-white on
+        // dark ones; `#rgb` shorthand is expanded first).
+        for (bg, expected_text) in [
+            ("#F0EEE6", "#18202b"),
+            ("#101820", "#e9eef5"),
+            ("#eee", "#18202b"),
+            ("#123", "#e9eef5"),
+        ] {
+            let derived = parse_index(&format!(
+                r##"{{"themes":[{{"id":"glow-theme","file":"glow.json","preview":{{"bg":"{bg}","accent":"#8a4b2a"}}}}]}}"##
+            ))
+            .expect("derived preview index");
+            let preview = derived.themes[0].preview.clone().expect("preview");
+            assert_eq!(preview.text, expected_text, "bg {bg}");
+            assert_eq!(preview.panel, bg.to_ascii_lowercase(), "bg {bg}");
+            assert_eq!(preview.accent_alt, "#8a4b2a", "bg {bg}");
+        }
         // Invalid/missing required colors simply drop the preview (no error).
         let dropped = parse_index(
             r##"{"themes":[{"id":"no-preview","file":"a.json","preview":{"bg":"#101820","accent":"red"}}]}"##,
