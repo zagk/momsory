@@ -24631,7 +24631,10 @@ fn restored_window_geometry(
 fn load_prototype_state(path: &std::path::Path) -> PrototypeState {
     fs::read_to_string(path)
         .ok()
-        .and_then(|text| serde_json::from_str::<PrototypeState>(&text).ok())
+        .and_then(|text| {
+            // Tolerate a UTF-8 BOM from hand-edited state files.
+            serde_json::from_str::<PrototypeState>(crate::palette::strip_bom(&text)).ok()
+        })
         .unwrap_or_default()
 }
 
@@ -26740,6 +26743,23 @@ mod tests {
         assert_eq!(back.active_theme, "midnight-studio");
         assert!(back.library_grid_tracks);
         assert_eq!(back.plugin_page_sections, state.plugin_page_sections);
+
+        // A hand-edited gpui-state.json saved with a UTF-8 BOM still loads
+        // (previously the BOM made serde_json fail and the whole state fell
+        // back to defaults, losing activeTheme/grid mode/sections).
+        let bom_path = std::env::temp_dir().join(format!(
+            "momsory-prototype-bom-test-{}.json",
+            std::process::id()
+        ));
+        std::fs::write(
+            &bom_path,
+            "\u{feff}{\"activeTheme\":\"odyssey-paper\",\"libraryGridTracks\":true}",
+        )
+        .unwrap();
+        let bom = super::load_prototype_state(&bom_path);
+        assert_eq!(bom.active_theme, "odyssey-paper");
+        assert!(bom.library_grid_tracks);
+        let _ = std::fs::remove_file(&bom_path);
     }
 
     #[test]

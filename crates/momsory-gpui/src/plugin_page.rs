@@ -559,6 +559,9 @@ pub fn validate_plugin_storage(data: &Value) -> Result<String, String> {
 /// Reads a stored plugin storage file; corrupt or non-object contents fall
 /// back to an empty object so a broken file never prevents the page opening.
 pub fn parse_plugin_storage(bytes: &[u8]) -> Value {
+    // Tolerate a UTF-8 BOM (some Windows editors add one when the file is
+    // edited by hand); serde_json rejects it as a syntax error.
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(bytes);
     serde_json::from_slice::<Value>(bytes)
         .ok()
         .filter(Value::is_object)
@@ -1510,6 +1513,18 @@ mod tests {
         assert_eq!(
             parse_plugin_storage(b"{\"accent\":\"amber\"}"),
             serde_json::json!({ "accent": "amber" })
+        );
+        // A UTF-8 BOM (from hand-editing the storage file) is tolerated.
+        let mut with_bom = vec![0xEF, 0xBB, 0xBF];
+        with_bom.extend_from_slice(b"{\"accent\":\"amber\"}");
+        assert_eq!(
+            parse_plugin_storage(&with_bom),
+            serde_json::json!({ "accent": "amber" })
+        );
+        // A BOM-only or non-object payload still falls back to an empty object.
+        assert_eq!(
+            parse_plugin_storage(&[0xEF, 0xBB, 0xBF]),
+            serde_json::json!({})
         );
     }
 

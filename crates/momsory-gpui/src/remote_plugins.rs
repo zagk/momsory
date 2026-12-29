@@ -268,6 +268,7 @@ fn valid_permission(token: &str) -> bool {
 /// built-in-colliding ids, duplicate ids, unknown kinds, malformed permission
 /// tokens, missing `file` values and bad `sha256` digests.
 pub fn parse_index(raw: &str) -> Result<PluginIndex, String> {
+    let raw = crate::palette::strip_bom(raw);
     let mut index: PluginIndex = serde_json::from_str(raw)
         .map_err(|error| format!("원격 플러그인 인덱스 JSON 파싱 실패: {error}"))?;
     if index.version == 0 {
@@ -1517,6 +1518,11 @@ mod tests {
         let parsed = parse_index(&index_json(&"a".repeat(64))).expect("valid index");
         assert_eq!(parsed.version, 1);
         assert_eq!(parsed.plugins.len(), 3);
+        // A UTF-8 BOM (Notepad/PowerShell-saved index) is tolerated.
+        let bom = parse_index(&format!("\u{feff}{}", index_json(&"a".repeat(64))))
+            .expect("BOM plugin index");
+        assert_eq!(bom.plugins.len(), parsed.plugins.len());
+        assert_eq!(bom.name, parsed.name);
         let first = &parsed.plugins[0];
         assert_eq!(first.id, "pulse-lines");
         assert_eq!(first.kind, "visualizer");

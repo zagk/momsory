@@ -810,7 +810,17 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
       folder when loading, importing a same-named theme picks `<id>-2` instead
       of shadowing and hiding the bundle, covered by
       `mix_and_export_import_helpers_roundtrip`),
-      writes it to `<config dir>/themes/<id>.json` and starts a Try on;
+      writes it to `<config dir>/themes/<id>.json` and starts a Try on; a
+      leading UTF-8 BOM (Notepad/PowerShell-saved files) is stripped before
+      parsing by `palette::strip_bom`, so BOM-prefixed theme files load, import
+      and VS Code/Windows Terminal conversions work, and the imported copy is
+      written without a BOM; the same BOM tolerance applies to remote
+      theme/plugin indexes, `gpui-state.json` and plugin storage files (unit
+      test `bom_prefixed_theme_files_and_imports_are_accepted`, plus cases in
+      `parse_index_normalizes_entries_and_rejects_invalid_ones`,
+      `parse_index_validates_ids_kinds_permissions_and_hashes`,
+      `prototype_state_grid_mode_defaults_off_and_round_trips` and
+      `plugin_storage_validation_enforces_object_depth_size_and_fallback`);
       invalid JSON shows the parse error and creates nothing. External palettes
       are accepted too and converted into Momsory theme JSON before saving:
       - **VS Code color themes** (`{ "name", "type", "colors": { ... } }`):

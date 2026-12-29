@@ -482,8 +482,16 @@ pub(crate) fn is_kebab_id(id: &str) -> bool {
         && !id.contains("--")
 }
 
+/// Strips a leading UTF-8 byte-order mark (Windows Notepad / PowerShell
+/// `-Encoding UTF8` files often start with one); serde_json rejects a BOM as a
+/// syntax error even though the JSON after it is valid.
+pub(crate) fn strip_bom(source: &str) -> &str {
+    source.strip_prefix('\u{feff}').unwrap_or(source)
+}
+
 fn parse_theme(source: &str, id_hint: &str) -> Result<Palette, String> {
-    let file: ThemeFile = serde_json::from_str(source).map_err(|error| error.to_string())?;
+    let file: ThemeFile =
+        serde_json::from_str(strip_bom(source)).map_err(|error| error.to_string())?;
     if file.momsory != "theme" {
         return Err("`momsory` must be \"theme\"".to_string());
     }
@@ -1951,6 +1959,9 @@ fn convert_windows_terminal_scheme(value: &serde_json::Value) -> Option<String> 
 /// VS Code color themes and Windows Terminal color schemes are converted into
 /// Momsory theme JSON.
 fn convert_import_source(source: &str) -> Result<String, String> {
+    // A BOM from Notepad/PowerShell-saved files is dropped here, so a pasted
+    // Momsory theme is also written back without one.
+    let source = strip_bom(source);
     let value: serde_json::Value =
         serde_json::from_str(source).map_err(|error| format!("테마 JSON 파싱 실패: {error}"))?;
     if value.get("momsory").and_then(serde_json::Value::as_str) == Some("theme") {
@@ -2121,6 +2132,41 @@ mod tests {
         let missing = r##"{ "momsory": "nope", "version": 1, "name": "Bad" }"##;
         assert!(parse_theme(missing, "bad-theme").is_err());
     }
+    #[test]
+    fn bom_prefixed_theme_files_and_imports_are_accepted() {
+        let source = "\u{feff}{ \"momsory\": \"theme\", \"version\": 1, \"name\": \"BOM Theme\", \"author\": \"tester\", \"colors\": { \"bg\": \"#101010\", \"panel\": \"#1a1a1a\", \"text\": \"#f5f5f5\", \"accent\": \"#ff8800\" } }";
+        let parsed = parse_theme(source, "bom-theme").expect("BOM theme parses");
+        assert_eq!(parsed.name, "BOM Theme");
+        assert_eq!(parsed.bg, 0x101010);
+
+        let dir = std::env::temp_dir().join(format!("momsory-bom-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        // A user theme file saved with a BOM loads without a warning.
+        fs::write(dir.join("bom-user.json"), source).unwrap();
+        let library = load_themes(Some(&dir));
+        assert!(library.warnings.is_empty(), "{:?}", library.warnings);
+        assert!(
+            library
+                .themes
+                .iter()
+                .any(|theme| theme.id == "bom-user" && theme.name == "BOM Theme")
+        );
+
+        // Imported BOM-prefixed themes are written back without a BOM.
+        let imported = import_theme_json(source, &dir).expect("BOM import");
+        assert_eq!(imported.id, "bom-theme");
+        let written = fs::read_to_string(dir.join("bom-theme.json")).unwrap();
+        assert!(!written.starts_with('\u{feff}'), "imported file has no BOM");
+        assert!(parse_theme(&written, "bom-theme").is_ok());
+
+        // BOM-prefixed VS Code themes also convert.
+        let vscode = "\u{feff}{ \"name\": \"BOM Code\", \"type\": \"dark\", \"colors\": { \"editor.background\": \"#101820\", \"editor.foreground\": \"#eef4fa\" } }";
+        let converted = import_theme_json(vscode, &dir).expect("BOM vscode import");
+        assert_eq!(converted.name, "BOM Code");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn mix_and_export_import_helpers_roundtrip() {
         let library = load_themes(None);

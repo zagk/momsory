@@ -359,6 +359,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 /// built-in-colliding ids, duplicate ids, missing `file` values and malformed
 /// `sha256` digests, so the gallery UI can trust every listed entry.
 pub fn parse_index(raw: &str) -> Result<ThemeIndex, String> {
+    let raw = crate::palette::strip_bom(raw);
     let mut index: ThemeIndex = serde_json::from_str(raw)
         .map_err(|error| format!("원격 인덱스 JSON 파싱 실패: {error}"))?;
     if index.version == 0 {
@@ -1393,6 +1394,10 @@ mod tests {
     #[test]
     fn parse_index_normalizes_entries_and_rejects_invalid_ones() {
         let parsed = parse_index(&gallery_index_json()).expect("valid index");
+        // A UTF-8 BOM (Notepad/PowerShell-saved index) is tolerated.
+        let bom = parse_index(&format!("\u{feff}{}", gallery_index_json())).expect("BOM index");
+        assert_eq!(bom.themes.len(), parsed.themes.len());
+        assert_eq!(bom.name, parsed.name);
         assert_eq!(parsed.version, 1);
         assert_eq!(parsed.themes.len(), 3);
         assert_eq!(parsed.themes[0].id, "aurora-dusk");
