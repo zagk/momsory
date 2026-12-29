@@ -23,7 +23,7 @@
 //! render deterministically right after an event; Boa's loop/recursion/stack
 //! limits bound the script.
 
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 use std::time::Duration;
 
@@ -87,12 +87,14 @@ pub struct PageWorker {
 }
 
 impl PageWorker {
-    /// Starts the worker and evaluates the shim + plugin script, waiting up to
-    /// [`PAGE_TIMEOUT`] for the script to define `onmessage(obj)`.
+    /// Starts the worker thread immediately (never blocks the caller): the
+    /// shim + plugin script are evaluated on that thread, and any script or
+    /// `onmessage` error is returned by the first request. Use [`Self::send`] +
+    /// [`Self::try_recv`] for non-blocking host calls (the UI tick polls), or
+    /// [`Self::request`] for a blocking test/helper call.
     pub fn spawn(source: &str) -> Result<Self, String> {
         let (tx, msg_rx) = mpsc::channel::<Value>();
         let (reply_tx, reply_rx) = mpsc::channel::<Result<PageMessages, String>>();
-        let (init_tx, init_rx) = mpsc::channel::<Result<(), String>>();
         let script = source.to_string();
         thread::Builder::new()
             .name("momsory-plugin-page".to_string())
@@ -123,58 +125,56 @@ impl PageWorker {
                     }
                     Ok(())
                 })();
-                let failed_init = init.is_err();
-                let _ = init_tx.send(init);
-                if failed_init {
-                    return;
-                }
+                let init_error = init.err();
                 while let Ok(message) = msg_rx.recv() {
-                    let result = (|| -> Result<PageMessages, String> {
-                        let json = serde_json::to_string(&message)
-                            .map_err(|error| format!("page message not JSON: {error}"))?;
-                        let literal = serde_json::to_string(&json)
-                            .map_err(|error| format!("page message encode error: {error}"))?;
-                        let value = context
-                            .eval(Source::from_bytes(
-                                format!("__hostDeliver({literal})").as_bytes(),
-                            ))
-                            .map_err(|error| format!("page handler failed: {error}"))?;
-                        let text = value
-                            .as_string()
-                            .map(|text| text.to_std_string_escaped())
-                            .ok_or_else(|| "page handler returned no messages".to_string())?;
-                        let parsed: Value = serde_json::from_str(&text)
-                            .map_err(|error| format!("page messages not JSON: {error}"))?;
-                        let Value::Array(mut messages) = parsed else {
-                            return Err("page messages must be an array".to_string());
-                        };
-                        messages.truncate(MAX_OUTGOING_MESSAGES);
-                        Ok(messages)
-                    })();
+                    let result = if let Some(error) = init_error.as_ref() {
+                        Err(error.clone())
+                    } else {
+                        (|| -> Result<PageMessages, String> {
+                            let json = serde_json::to_string(&message)
+                                .map_err(|error| format!("page message not JSON: {error}"))?;
+                            let literal = serde_json::to_string(&json)
+                                .map_err(|error| format!("page message encode error: {error}"))?;
+                            let value = context
+                                .eval(Source::from_bytes(
+                                    format!("__hostDeliver({literal})").as_bytes(),
+                                ))
+                                .map_err(|error| format!("page handler failed: {error}"))?;
+                            let text = value
+                                .as_string()
+                                .map(|text| text.to_std_string_escaped())
+                                .ok_or_else(|| {
+                                "page handler returned no messages".to_string()
+                            })?;
+                            let parsed: Value = serde_json::from_str(&text)
+                                .map_err(|error| format!("page messages not JSON: {error}"))?;
+                            let Value::Array(mut messages) = parsed else {
+                                return Err("page messages must be an array".to_string());
+                            };
+                            messages.truncate(MAX_OUTGOING_MESSAGES);
+                            Ok(messages)
+                        })()
+                    };
                     if reply_tx.send(result).is_err() {
                         break;
                     }
                 }
             })
             .map_err(|error| format!("페이지 워커를 시작하지 못했습니다: {error}"))?;
-        match init_rx.recv_timeout(PAGE_TIMEOUT) {
-            Ok(Ok(())) => Ok(Self {
-                tx: Some(tx),
-                reply_rx,
-                failed: None,
-            }),
-            Ok(Err(error)) => Err(error),
-            Err(_) => Err("플러그인 페이지 스크립트 초기화 시간 초과".to_string()),
-        }
+        Ok(Self {
+            tx: Some(tx),
+            reply_rx,
+            failed: None,
+        })
     }
 
     pub fn is_failed(&self) -> bool {
         self.failed.is_some()
     }
 
-    /// Sends one host message and waits up to [`PAGE_TIMEOUT`] for the
-    /// messages the plugin posted while handling it.
-    pub fn request(&mut self, message: &Value) -> Result<PageMessages, String> {
+    /// Queues one host message without waiting for the worker. The matched
+    /// reply is collected later with [`Self::try_recv`].
+    pub fn send(&mut self, message: &Value) -> Result<(), String> {
         if let Some(error) = self.failed.as_ref() {
             return Err(error.clone());
         }
@@ -186,6 +186,40 @@ impl PageWorker {
             self.failed = Some(error.clone());
             return Err(error);
         }
+        Ok(())
+    }
+
+    /// Non-blocking poll for the reply of the outstanding [`Self::send`].
+    /// `None` means the worker is still evaluating.
+    pub fn try_recv(&mut self) -> Option<Result<PageMessages, String>> {
+        match self.reply_rx.try_recv() {
+            Ok(result) => {
+                if let Err(error) = &result {
+                    self.failed = Some(error.clone());
+                }
+                Some(result)
+            }
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => {
+                let error = "페이지 워커가 종료되었습니다".to_string();
+                self.failed = Some(error.clone());
+                Some(Err(error))
+            }
+        }
+    }
+
+    /// Gives up on the worker (host-side timeout): records the error and drops
+    /// the request channel so the thread exits once it yields.
+    pub fn mark_failed(&mut self, message: &str) {
+        self.failed = Some(message.to_string());
+        self.tx = None;
+    }
+
+    /// Blocking helper: sends one host message and waits up to
+    /// [`PAGE_TIMEOUT`] for the messages the plugin posted while handling it.
+    #[allow(dead_code)]
+    pub fn request(&mut self, message: &Value) -> Result<PageMessages, String> {
+        self.send(message)?;
         match self.reply_rx.recv_timeout(PAGE_TIMEOUT) {
             Ok(result) => {
                 if let Err(error) = &result {
@@ -196,6 +230,7 @@ impl PageWorker {
             Err(_) => {
                 let error = "플러그인 페이지 응답 시간 초과".to_string();
                 self.failed = Some(error.clone());
+                self.tx = None;
                 Err(error)
             }
         }
@@ -958,12 +993,32 @@ onmessage = function (event) {
             .request(&json!({ "type": "event", "id": "go", "action": "click" }))
             .expect("event messages");
         assert_eq!(messages[0]["text"], "go:click");
-        // A script without onmessage fails to spawn.
-        assert!(PageWorker::spawn("var x = 1;").is_err());
+        // A script without onmessage reports the script error on its first
+        // request (spawn itself no longer blocks on script evaluation).
+        let mut missing = PageWorker::spawn("var x = 1;").expect("thread spawn");
+        assert!(missing.request(&json!({ "type": "init" })).is_err());
         // A throwing handler marks the worker failed.
         let mut bad = PageWorker::spawn("onmessage = function () { throw new Error('boom'); };")
             .expect("spawn");
         assert!(bad.request(&json!({ "type": "init" })).is_err());
         assert!(bad.is_failed());
+        // Async send + try_recv (what the UI tick uses) round-trips too.
+        let mut async_worker = PageWorker::spawn(
+            "onmessage = function(e){ postMessage({ type: 'notice', text: e.data.kind }); };",
+        )
+        .expect("spawn");
+        async_worker
+            .send(&json!({ "kind": "ping" }))
+            .expect("send async");
+        let mut reply = None;
+        for _ in 0..200 {
+            if let Some(result) = async_worker.try_recv() {
+                reply = Some(result.expect("async reply"));
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let reply = reply.expect("async reply arrived");
+        assert_eq!(reply[0]["text"], "ping");
     }
 }

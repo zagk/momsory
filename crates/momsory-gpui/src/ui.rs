@@ -7,7 +7,7 @@
 //! Glint-style theme / plugin market surface.
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -39,8 +39,8 @@ use crate::palette::{
     mix_palettes_custom, mix_slot_get, relative_luminance, resolve_palette_fonts, theme_to_json,
 };
 use crate::plugin_page::{
-    PageNode, PageTree, PageWorker, choice_neighbor, format_page_number, parse_page_tree,
-    parse_plugin_storage, step_page_number, validate_plugin_storage,
+    PAGE_TIMEOUT, PageNode, PageTree, PageWorker, choice_neighbor, format_page_number,
+    parse_page_tree, parse_plugin_storage, step_page_number, validate_plugin_storage,
 };
 use crate::remote_plugins::{self, RemotePluginEntry};
 use crate::remote_themes::{self, RemoteThemeEntry, RemoteThemePreview, ThemeIndex};
@@ -66,6 +66,9 @@ use skin_core::{
 };
 
 const TICK_MS: u64 = 33;
+/// Maximum queued host→plugin page requests while one is in flight (oldest
+/// non-coalesced requests are dropped when a slow worker falls behind).
+const PLUGIN_PAGE_QUEUE_LIMIT: usize = 16;
 
 /// File-type filters for the native filtered dialogs (`file_dialog`): the
 /// theme JSON import/export, Skin Maker image pickers and M3U open/save
@@ -774,6 +777,10 @@ pub struct MomsoryApp {
     /// Suppresses the live `input` event while `plugin_page_begin_edit` seeds
     /// the shared input with the node's current value.
     plugin_page_syncing_input: bool,
+    /// Asynchronous page requests: queued host→plugin events and the time the
+    /// single in-flight request was sent (polled by the UI tick).
+    plugin_page_queue: VecDeque<Value>,
+    plugin_page_inflight: Option<Instant>,
     theme_confirm_delete: Option<String>,
     themes_dir: PathBuf,
     remote_gallery: RemoteGalleryState,
@@ -1475,6 +1482,8 @@ impl MomsoryApp {
             plugin_page_input,
             plugin_page_edit: None,
             plugin_page_syncing_input: false,
+            plugin_page_queue: VecDeque::new(),
+            plugin_page_inflight: None,
             theme_confirm_delete: None,
             themes_dir,
             state_path,
@@ -1740,6 +1749,9 @@ impl MomsoryApp {
             && (self.plugin_page.is_some() || self.plugin_theme_preview.is_some())
         {
             self.close_plugin_page(cx);
+            dirty = true;
+        }
+        if self.poll_plugin_page(cx) {
             dirty = true;
         }
         let tick = self.core.tick();
@@ -12369,6 +12381,8 @@ impl MomsoryApp {
     fn close_plugin_page(&mut self, cx: &mut Context<Self>) {
         self.plugin_page = None;
         self.plugin_page_edit = None;
+        self.plugin_page_queue.clear();
+        self.plugin_page_inflight = None;
         if self.plugin_theme_preview.take().is_some() {
             let active = self
                 .theme_mix_preview
@@ -12431,7 +12445,7 @@ impl MomsoryApp {
                 return;
             }
         };
-        let mut worker = match PageWorker::spawn(&script) {
+        let worker = match PageWorker::spawn(&script) {
             Ok(worker) => worker,
             Err(error) => {
                 self.notice = Some(format!(
@@ -12463,28 +12477,92 @@ impl MomsoryApp {
             "plugin": { "id": plugin.id, "name": plugin.name },
             "place": { "id": place.id, "label": place.label }
         });
-        let response = worker.request(&init_message);
         self.close_plugin_page(cx);
-        match response {
-            Ok(messages) => {
-                self.plugin_page = Some(PluginPageRuntime {
-                    plugin_id: plugin.id.clone(),
-                    place_id: place.id.clone(),
-                    plugin_name: plugin.name.clone(),
-                    place_label: place.label.clone(),
-                    may: plugin.may.clone(),
-                    worker,
-                    tree: None,
-                    error: None,
-                });
-                self.handle_plugin_page_messages(messages, cx);
-                self.view = MarketView::PluginPage;
-            }
+        self.plugin_page = Some(PluginPageRuntime {
+            plugin_id: plugin.id.clone(),
+            place_id: place.id.clone(),
+            plugin_name: plugin.name.clone(),
+            place_label: place.label.clone(),
+            may: plugin.may.clone(),
+            worker,
+            tree: None,
+            error: None,
+        });
+        self.plugin_page_queue.push_back(init_message);
+        self.view = MarketView::PluginPage;
+        self.pump_plugin_page(cx);
+        cx.notify();
+    }
+
+    /// Sends the next queued plugin page request when no request is in flight.
+    fn pump_plugin_page(&mut self, cx: &mut Context<Self>) {
+        if self.plugin_page_inflight.is_some() {
+            return;
+        }
+        let Some(message) = self.plugin_page_queue.pop_front() else {
+            return;
+        };
+        let Some(page) = self.plugin_page.as_mut() else {
+            self.plugin_page_queue.clear();
+            return;
+        };
+        match page.worker.send(&message) {
+            Ok(()) => self.plugin_page_inflight = Some(Instant::now()),
             Err(error) => {
-                self.notice = Some(format!("플러그인 페이지 오류: {} — {error}", plugin.name));
+                let text = format!("플러그인 페이지 오류: {error}");
+                page.error = Some(text.clone());
+                self.notice = Some(text);
+                self.plugin_page_queue.clear();
             }
         }
         cx.notify();
+    }
+
+    /// Non-blocking page worker poll run by the UI tick: applies the reply of
+    /// the in-flight request (or reports a timeout), then pumps the next queued
+    /// request. Returns true when the page state changed.
+    fn poll_plugin_page(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(page) = self.plugin_page.as_mut() else {
+            return false;
+        };
+        if let Some(result) = page.worker.try_recv() {
+            self.plugin_page_inflight = None;
+            match result {
+                Ok(messages) => {
+                    if let Some(page) = self.plugin_page.as_mut() {
+                        page.error = None;
+                    }
+                    self.handle_plugin_page_messages(messages, cx);
+                }
+                Err(error) => {
+                    let text = format!("플러그인 페이지 오류: {error}");
+                    if let Some(page) = self.plugin_page.as_mut() {
+                        page.error = Some(text.clone());
+                    }
+                    self.notice = Some(text);
+                    self.plugin_page_queue.clear();
+                }
+            }
+            if self.plugin_page.is_some() {
+                self.pump_plugin_page(cx);
+            }
+            return true;
+        }
+        if let Some(sent) = self.plugin_page_inflight {
+            if sent.elapsed() >= PAGE_TIMEOUT {
+                let text = "플러그인 페이지 응답 시간 초과".to_string();
+                if let Some(page) = self.plugin_page.as_mut() {
+                    page.worker.mark_failed(&text);
+                    page.error = Some(text.clone());
+                }
+                self.notice = Some(text);
+                self.plugin_page_inflight = None;
+                self.plugin_page_queue.clear();
+                cx.notify();
+                return true;
+            }
+        }
+        false
     }
 
     /// Handles the messages a plugin page worker posted: declarative UI trees,
@@ -12667,23 +12745,20 @@ impl MomsoryApp {
         if let Some(value) = value {
             event["value"] = value;
         }
-        let response = page.worker.request(&event);
-        match response {
-            Ok(messages) => {
-                if let Some(page) = self.plugin_page.as_mut() {
-                    page.error = None;
-                }
-                self.handle_plugin_page_messages(messages, cx);
-            }
-            Err(error) => {
-                let message = format!("플러그인 페이지 오류: {error}");
-                if let Some(page) = self.plugin_page.as_mut() {
-                    page.error = Some(message.clone());
-                }
-                self.notice = Some(message);
-                cx.notify();
-            }
+        // Coalesce queued live-input events for the same control so a slow
+        // worker only evaluates the latest text; other events keep FIFO order.
+        if action == "input" {
+            let id_value = event.get("id").cloned().unwrap_or(Value::Null);
+            self.plugin_page_queue.retain(|queued| {
+                !(queued.get("action").and_then(Value::as_str) == Some("input")
+                    && queued.get("id") == Some(&id_value))
+            });
         }
+        while self.plugin_page_queue.len() >= PLUGIN_PAGE_QUEUE_LIMIT {
+            self.plugin_page_queue.pop_front();
+        }
+        self.plugin_page_queue.push_back(event);
+        self.pump_plugin_page(cx);
     }
 
     /// Starts inline editing of an `input` node: stores the target node id,
@@ -12756,6 +12831,9 @@ impl MomsoryApp {
                 .text_color(c(p.muted))
                 .child("열려 있는 플러그인 페이지가 없습니다.");
         };
+        let pending_count =
+            self.plugin_page_queue.len() + usize::from(self.plugin_page_inflight.is_some());
+        let pending = pending_count > 0;
         let may_chips: Vec<AnyElement> = page
             .may
             .iter()
@@ -12847,7 +12925,16 @@ impl MomsoryApp {
                                                 "{} · {}",
                                                 page.plugin_name, page.plugin_id
                                             )),
-                                    ),
+                                    )
+                                    .when(pending, |el| {
+                                        el.child(div().flex_1()).child(
+                                            div()
+                                                .font(palette_mono_font(&p))
+                                                .text_size(px(9.5))
+                                                .text_color(c(p.accent))
+                                                .child(format!("처리 중… ({pending_count})")),
+                                        )
+                                    }),
                             )
                             .when(!may_chips.is_empty(), |el| {
                                 el.child(

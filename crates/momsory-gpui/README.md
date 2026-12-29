@@ -1157,20 +1157,29 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `AppCore::plugin_script` returns the installed tool's JS source. Enabled
     tool places appear as sidebar nav rows (icon mapped from `icon` with a
     puzzle fallback); clicking one starts a Boa worker thread
-    (`momsory-plugin-page`) with the visualizer runtime limits, a no-op
-    `console`, `self = globalThis`, required `onmessage(event)` and
-    `postMessage(message)` (JSON clone via stringify/parse), and sends
-    `{type:"init", theme, storage, plugin, place}` where `theme` is the current
-    palette as portable theme JSON and `storage` is the plugin's stored JSON
-    object (`{}` unless the plugin was granted `storage`). Host→plugin events
-    are `{type:"event", id, action, value?}` (`action` = `click`, `toggle`,
-    `change` for committed choices/sliders/inputs, or `input` for every live
-    edit of an inline input before commit); plugin→host messages (max 16 per
-    call) are `{type:"ui", tree}` (declarative page tree rendered natively with
-    GPUI — no DOM/Canvas), `theme-preview` / `theme-save` (gated by the `looks`
-    capability), `storage-set` (gated by the `storage` capability) and
-    `notice`; requests have a 1200 ms budget and a throwing/timed-out script
-    shows an error banner instead of crashing.
+    (`momsory-plugin-page`, spawned without waiting for script evaluation, so a
+    slow script never blocks opening the page) with the visualizer runtime
+    limits, a no-op `console`, `self = globalThis`, required
+    `onmessage(event)` and `postMessage(message)` (JSON clone via
+    stringify/parse), and sends `{type:"init", theme, storage, plugin, place}`
+    where `theme` is the current palette as portable theme JSON and `storage`
+    is the plugin's stored JSON object (`{}` unless the plugin was granted
+    `storage`). Host→plugin events are `{type:"event", id, action, value?}`
+    (`action` = `click`, `toggle`, `change` for committed choices/sliders/
+    inputs, or `input` for every live edit of an inline input before commit);
+    plugin→host messages (max 16 per call) are `{type:"ui", tree}` (declarative
+    page tree rendered natively with GPUI — no DOM/Canvas), `theme-preview` /
+    `theme-save` (gated by the `looks` capability), `storage-set` (gated by the
+    `storage` capability) and `notice`. Requests are **asynchronous**
+    (`PageWorker::send` + `try_recv`, polled by the UI tick): the page shows
+    `처리 중… (N)` in the header (queued + in-flight count) and
+    `플러그인의 화면을 기다리는 중…` until the first UI, keeps at most one
+    request in flight, queues up to 16 events FIFO (queued live `input` events
+    for the same control coalesce to the latest text; the oldest event is
+    dropped when full), and a 1200 ms timeout or a throwing script shows an
+    error banner instead of crashing or freezing the window; closing/leaving
+    the page drops the worker and discards late replies (`PageWorker::request`
+    remains as a blocking helper for tests/embedders).
     Declarative nodes: `heading`, `text` (`muted`), `row`, `column`, `button`
     (`primary`), `choice` (`value` + 1–32 string/`{value,label}` options, ◀/▶
     wrapping through `choice_neighbor`), `toggle`, `input` (`value`, optional
@@ -1242,16 +1251,26 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     editor, persisted `plugin-storage/theme-studio-demo.json` =
     `{accent:"violet", hex:"#00d0ff", opacity:90, auto:false}`, showed the
     cyan swatch/`#00d0ff` row, notice `적용됨: #00d0ff` and `미리보기 요청
-    2회`. Unit tests cover page tree
+    2회`. A fifth fixture pass (slow worker) proved the asynchronous path: a
+    script busy-computing 900k iterations before defining `onmessage` let the
+    page open immediately with `처리 중… (1)` in the header and
+    `플러그인의 화면을 기다리는 중…` in the body, then rendered once the reply
+    arrived; a slow `Try on` (900k iterations) showed `처리 중… (1)` while the
+    previous UI stayed visible and then applied its violet theme preview +
+    `느린 Try on 완료: violet`; clicking `Try on` and immediately navigating to
+    Player switched views right away, restored the saved theme and discarded
+    the late reply (no delayed preview or notice). Unit tests cover page tree
     parsing/limits (including input/slider validation), choice wrapping,
     slider stepping/formatting, storage object/size/depth validation and
-    corrupt-file fallback, worker init/event round-trip and failed
-    scripts. Limits: host calls are synchronous (a bad script can block the UI
-    up to the 1200 ms timeout), page scripts have no timers/fetch/file APIs
-    (only the `storage`-gated JSON store and `looks`-gated theme messages),
-    input controls edit one field at a time (no blur commit; each live
-    keystroke sends a synchronous `input` request), and one `looks`
-    capability covers both preview and save
+    corrupt-file fallback, worker init/event and async `send`/`try_recv`
+    round-trips, and failed scripts (reported on the first request, not at
+    spawn). Limits: requests run asynchronously on the worker thread and never
+    block the UI (a timed-out 1200 ms request or a runaway script shows an
+    error banner); page scripts have no timers/fetch/file APIs (only the
+    `storage`-gated JSON store and `looks`-gated theme messages); input
+    controls edit one field at a time (no blur commit; each live keystroke
+    queues an `input` request, coalesced while one is in flight), and one
+    `looks` capability covers both preview and save
   - **Skin Maker**: the sidebar `Skin Maker` row opens a full-window editor
     (library sidebar hidden) that starts from the active skin (built-in /
     Modern skins open as an editable copy, user skins open in place so saving
