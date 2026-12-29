@@ -666,8 +666,15 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
   duration). Verified by launch/play/pause logs: session created, button
   states pushed (`play=1 pause=0 stop=0 …` → `play=0 pause=1 stop=1 …`),
   fallback cover loaded and track changes (`01 - One` → `02 - Two`) pushed;
-  unit tests cover button state, WinRT verbatim-path stripping and thumbnail
-  identity. Note: the session's WinRT event handlers can only be triggered by
+  unit tests cover button state, WinRT verbatim-path stripping, thumbnail
+  identity, and the fallback cover temp file (`fallback_cover_is_written_and_
+  removed_only_when_ours`: written from the bundled icon, a different file at
+  the same path is left alone, the icon is removed on exit and a second remove
+  is a no-op). `remove_fallback_cover()` runs in `quit_app` and in
+  `on_window_should_close` when closing really exits (not close-to-tray), so
+  `%TEMP%` no longer keeps `momsory-gpui-smtc-cover.png` behind; verified with
+  a no-capture GUI smoke (`{"closeToTray":false}` fixture): cover present while
+  running, WM_CLOSE exited naturally and the file was gone. Note: the session's WinRT event handlers can only be triggered by
   the OS (media keys / overlay), so the action-queue → `AppCore` side is
   covered by code review/compile rather than automated key injection.
 - Glint-style market surfaces:

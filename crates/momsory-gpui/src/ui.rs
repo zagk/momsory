@@ -2053,6 +2053,9 @@ impl MomsoryApp {
                 || !flags.close_to_tray.load(Ordering::SeqCst)
                 || !flags.tray_active.load(Ordering::SeqCst)
             {
+                // Closing the window ends the app: drop the SMTC fallback cover
+                // temp file (a quit_app() call already did this; harmless again).
+                smtc::remove_fallback_cover();
                 return true;
             }
             let hwnd = flags.hwnd.load(Ordering::SeqCst);
@@ -2145,6 +2148,8 @@ impl MomsoryApp {
     /// Fully exits the app even when close-to-tray is enabled.
     fn quit_app(&mut self, cx: &mut Context<Self>) {
         self.flags.quitting.store(true, Ordering::SeqCst);
+        // Do not leave the SMTC fallback cover icon in %TEMP% after exit.
+        smtc::remove_fallback_cover();
         cx.quit();
     }
 

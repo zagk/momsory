@@ -62,6 +62,17 @@ mod imp {
         Some(path)
     }
 
+    /// Removes the fallback cover temp file written by [`prepare_fallback_cover`]
+    /// when it still holds our bundled icon bytes (called on quit so `%TEMP%`
+    /// does not keep the icon behind). A missing file or a different file at
+    /// the same path is left alone.
+    pub fn remove_fallback_cover() {
+        let path = std::env::temp_dir().join(FALLBACK_COVER_FILE);
+        if std::fs::read(&path).ok().as_deref() == Some(FALLBACK_COVER) {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+
     /// Creates and attaches the SMTC session for `hwnd`. Must be called on the
     /// main thread with the window's raw handle.
     pub fn create(hwnd: isize, fallback_cover: Option<PathBuf>) -> Option<SmtcBridge> {
@@ -609,11 +620,34 @@ mod imp {
             assert!(track_text_key(Some(&track)).unwrap().contains("A"));
             assert!(track_text_key(None).is_none());
         }
+
+        #[test]
+        fn fallback_cover_is_written_and_removed_only_when_ours() {
+            let path = prepare_fallback_cover().expect("fallback cover written");
+            assert!(path.ends_with(FALLBACK_COVER_FILE));
+            assert_eq!(std::fs::read(&path).unwrap(), FALLBACK_COVER);
+
+            // A different file at the same path is not ours: leave it alone.
+            std::fs::write(&path, b"someone else").unwrap();
+            remove_fallback_cover();
+            assert_eq!(std::fs::read(&path).unwrap(), b"someone else");
+            let _ = std::fs::remove_file(&path);
+
+            // Our icon is rewritten by prepare_fallback_cover and removed on
+            // quit; removing again is a harmless no-op.
+            let path = prepare_fallback_cover().expect("fallback cover rewritten");
+            remove_fallback_cover();
+            assert!(!path.exists());
+            remove_fallback_cover();
+            assert!(!path.exists());
+        }
     }
 }
 
 #[cfg(windows)]
-pub use imp::{SmtcAction, SmtcBridge, SmtcUpdate, create, prepare_fallback_cover};
+pub use imp::{
+    SmtcAction, SmtcBridge, SmtcUpdate, create, prepare_fallback_cover, remove_fallback_cover,
+};
 
 #[cfg(not(windows))]
 mod stub {
@@ -643,6 +677,7 @@ mod stub {
     pub fn prepare_fallback_cover() -> Option<std::path::PathBuf> {
         None
     }
+    pub fn remove_fallback_cover() {}
     pub fn create(_hwnd: isize, _fallback_cover: Option<std::path::PathBuf>) -> Option<SmtcBridge> {
         None
     }
@@ -651,4 +686,6 @@ mod stub {
 }
 
 #[cfg(not(windows))]
-pub use stub::{SmtcAction, SmtcBridge, SmtcUpdate, create, prepare_fallback_cover};
+pub use stub::{
+    SmtcAction, SmtcBridge, SmtcUpdate, create, prepare_fallback_cover, remove_fallback_cover,
+};
