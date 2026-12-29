@@ -44,11 +44,30 @@ for (var presetOptionIndex = 0; presetOptionIndex < COLOR_PRESETS.length; preset
   PRESET_OPTIONS.push({ value: COLOR_PRESETS[presetOptionIndex].id, label: COLOR_PRESETS[presetOptionIndex].name });
 }
 
+// Font-pair presets: the first clears both font overrides (app defaults);
+// missing families fall back through the host's normal font resolution.
+var FONT_PRESETS = [
+  { id: "default", name: "기본 글꼴 (비움)", ui: "", mono: "" },
+  { id: "segoe", name: "Segoe UI + Cascadia Mono", ui: "Segoe UI", mono: "Cascadia Mono" },
+  { id: "inter", name: "Inter + JetBrains Mono", ui: "Inter", mono: "JetBrains Mono" },
+  { id: "georgia", name: "Georgia + Consolas", ui: "Georgia", mono: "Consolas" },
+  { id: "bahnschrift", name: "Bahnschrift + Cascadia Code", ui: "Bahnschrift", mono: "Cascadia Code" },
+  { id: "malgun", name: "Malgun Gothic + Consolas", ui: "Malgun Gothic", mono: "Consolas" },
+  { id: "trebuchet", name: "Trebuchet MS + Lucida Console", ui: "Trebuchet MS", mono: "Lucida Console" },
+  { id: "verdana", name: "Verdana + Consolas", ui: "Verdana", mono: "Consolas" },
+  { id: "typewriter", name: "Arial + Courier New", ui: "Arial", mono: "Courier New" }
+];
+var FONT_PRESET_OPTIONS = [];
+for (var fontPresetOptionIndex = 0; fontPresetOptionIndex < FONT_PRESETS.length; fontPresetOptionIndex++) {
+  FONT_PRESET_OPTIONS.push({ value: FONT_PRESETS[fontPresetOptionIndex].id, label: FONT_PRESETS[fontPresetOptionIndex].name });
+}
+
 var state = null;
 var initial = null;
 var lastSavedId = "";
 var previews = 0;
 var presetIndex = 0;
+var fontPresetIndex = 0;
 
 function hexToRgb(value) {
   if (!isHexColor(value)) return null;
@@ -264,9 +283,10 @@ function tree() {
   if (error) {
     children.push({ type: "text", text: "⚠ " + error });
   }
-  children.push({ type: "heading", text: "색상 프리셋" });
-  children.push({ type: "text", text: "프리셋을 선택하면 14가지 색과 모드가 즉시 적용됩니다. 이름·폰트·스타일은 유지됩니다.", muted: true });
-  children.push({ type: "choice", id: "preset", label: "프리셋", value: COLOR_PRESETS[presetIndex].id, options: PRESET_OPTIONS });
+  children.push({ type: "heading", text: "프리셋" });
+  children.push({ type: "text", text: "선택하면 즉시 적용됩니다. 색상 프리셋은 14가지 색과 모드를, 글꼴 프리셋은 UI·고정폭 글꼴을 바꾸며 이름·설명·스타일은 유지합니다.", muted: true });
+  children.push({ type: "choice", id: "preset", label: "색상 프리셋", value: COLOR_PRESETS[presetIndex].id, options: PRESET_OPTIONS });
+  children.push({ type: "choice", id: "fontPreset", label: "글꼴 프리셋", value: FONT_PRESETS[fontPresetIndex].id, options: FONT_PRESET_OPTIONS });
   children.push({ type: "heading", text: "테마 정보" });
   children.push({ type: "input", id: "name", label: "이름", value: state.name, placeholder: "테마 이름 (최대 40자)", maxLength: 40 });
   children.push({ type: "row", children: [
@@ -393,6 +413,28 @@ onmessage = function (event) {
       postMessage({
         type: "notice",
         text: "프리셋 적용: " + chosen.name + (presetPreview ? "" : " — " + errorText())
+      });
+      postUi();
+    }
+    return;
+  }
+  if (msg.id === "fontPreset" && msg.action === "change") {
+    var chosenFont = null;
+    for (var f = 0; f < FONT_PRESETS.length; f++) {
+      if (FONT_PRESETS[f].id === String(msg.value)) {
+        chosenFont = FONT_PRESETS[f];
+        fontPresetIndex = f;
+        break;
+      }
+    }
+    if (chosenFont) {
+      state.uiFont = chosenFont.ui;
+      state.monoFont = chosenFont.mono;
+      persist();
+      var fontPreview = postPreview("");
+      postMessage({
+        type: "notice",
+        text: "글꼴 프리셋 적용: " + chosenFont.name + (fontPreview ? "" : " — " + errorText())
       });
       postUi();
     }

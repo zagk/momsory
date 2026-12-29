@@ -1383,6 +1383,118 @@ onmessage = function (event) {
     }
 
     #[test]
+    fn theme_studio_font_presets_apply_and_clear_fonts() {
+        let mut worker = PageWorker::spawn(include_str!("../../../plugins/theme-studio/main.js"))
+            .expect("spawn theme studio worker");
+        let theme = json!({
+            "momsory": "theme",
+            "version": 1,
+            "name": "Font Preset Test",
+            "author": "momsory",
+            "mode": "dark",
+            "colors": {
+                "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44"
+            }
+        });
+        let messages = worker
+            .request(&json!({ "type": "init", "theme": theme, "storage": {} }))
+            .expect("init messages");
+        let ui = messages
+            .iter()
+            .find(|message| message["type"] == "ui")
+            .expect("ui message");
+        let tree = parse_page_tree(&ui["tree"]).expect("font preset tree");
+        let PageNode::Column { children } = tree.root else {
+            panic!("root column");
+        };
+        let font_preset = children
+            .iter()
+            .find(|node| matches!(node, PageNode::Choice { id, .. } if id == "fontPreset"))
+            .expect("fontPreset choice");
+        let PageNode::Choice { value, options, .. } = font_preset else {
+            unreachable!()
+        };
+        assert_eq!(value, "default");
+        assert_eq!(options.len(), 9);
+        assert_eq!(options[0].label, "기본 글꼴 (비움)");
+        assert_eq!(options[3].value, "georgia");
+
+        // Selecting Georgia + Consolas previews, stores and reports the pair.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "fontPreset", "action": "change", "value": "georgia"
+            }))
+            .expect("georgia font preset");
+        let preview = messages
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("font preview");
+        assert_eq!(preview["theme"]["fonts"]["ui"], "Georgia");
+        assert_eq!(preview["theme"]["fonts"]["mono"], "Consolas");
+        let notice = messages
+            .iter()
+            .find(|message| message["type"] == "notice")
+            .expect("font notice");
+        assert_eq!(notice["text"], "글꼴 프리셋 적용: Georgia + Consolas");
+        let storage = messages
+            .iter()
+            .find(|message| message["type"] == "storage-set")
+            .expect("font storage");
+        assert_eq!(storage["data"]["draft"]["uiFont"], "Georgia");
+        assert_eq!(storage["data"]["draft"]["monoFont"], "Consolas");
+        let ui = messages
+            .iter()
+            .find(|message| message["type"] == "ui")
+            .expect("font ui");
+        let tree = parse_page_tree(&ui["tree"]).expect("updated font tree");
+        let PageNode::Column { children } = tree.root else {
+            panic!("root column");
+        };
+        assert!(children.iter().any(|node| matches!(
+            node,
+            PageNode::Choice { id, value, .. } if id == "fontPreset" && value == "georgia"
+        )));
+
+        // Saving carries the selected fonts into theme-save.
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "save", "action": "click" }))
+            .expect("save click");
+        let save = messages
+            .iter()
+            .find(|message| message["type"] == "theme-save")
+            .expect("font save");
+        assert_eq!(save["theme"]["fonts"]["ui"], "Georgia");
+        assert_eq!(save["theme"]["fonts"]["mono"], "Consolas");
+
+        // The default font preset clears both values so themeFrom omits fonts.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "fontPreset", "action": "change", "value": "default"
+            }))
+            .expect("default font preset");
+        let preview = messages
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("default preview");
+        assert!(
+            preview["theme"].get("fonts").is_none(),
+            "{}",
+            preview["theme"]
+        );
+        let notice = messages
+            .iter()
+            .find(|message| message["type"] == "notice")
+            .expect("default notice");
+        assert_eq!(notice["text"], "글꼴 프리셋 적용: 기본 글꼴 (비움)");
+        let storage = messages
+            .iter()
+            .find(|message| message["type"] == "storage-set")
+            .expect("default storage");
+        assert_eq!(storage["data"]["draft"]["uiFont"], "");
+        assert_eq!(storage["data"]["draft"]["monoFont"], "");
+    }
+
+    #[test]
     fn tick_interval_validation_accepts_zero_and_bounded_integers() {
         assert_eq!(
             parse_tick_interval(&json!({ "type": "tick", "intervalMs": 0 })),

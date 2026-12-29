@@ -1326,12 +1326,19 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `actionPluginsEnabled: ["theme-studio"]`): declares one place
     (`studio`, `Theme Studio`, `palette`) and capabilities `looks` +
     `storage`. Its page edits the whole app theme with the declarative
-    controls: `색상 프리셋` (a preset choice over Nord, Dracula, Catppuccin
+    controls: `프리셋` — a `색상 프리셋` choice over Nord, Dracula, Catppuccin
     Mocha, Gruvbox Dark, Tokyo Night, Solarized Dark, One Dark, Rosé Pine and
-    light Catppuccin Latte; selecting one immediately replaces all 14 colors
+    light Catppuccin Latte (selecting one immediately replaces all 14 colors
     and `mode` while keeping name/author/about/fonts/style, deriving the
     secondary tokens with `mixHex` like `palette.rs` and showing `프리셋 적용:
-    <name>`), `테마 정보` (name, author, about, mode dark/light/system, corner
+    <name>`) and a `글꼴 프리셋` choice over `기본 글꼴 (비움)`, `Segoe UI +
+    Cascadia Mono`, `Inter + JetBrains Mono`, `Georgia + Consolas`,
+    `Bahnschrift + Cascadia Code`, `Malgun Gothic + Consolas`, `Trebuchet MS +
+    Lucida Console`, `Verdana + Consolas` and `Arial + Courier New` (selecting
+    one sets the UI/mono names immediately with notice `글꼴 프리셋 적용:
+    <name>`; the first clears both so `fonts` is omitted from preview/save and
+    missing installed families fall through the normal font resolution) —
+    then `테마 정보` (name, author, about, mode dark/light/system, corner
     style `기본`/`각짐 (square)`/`부드러움 (soft)`/`둥글게 (round)`, list
     stripes toggle, backdrop style `단색 (solid)`/`그라데이션 (gradient)`,
     typography scale slider `글자 배율 (textScale)` over 0.85–1.2 × in 0.05
@@ -1440,6 +1447,15 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     saved theme showed the light chrome across the sidebar, queue panel and
     navigation with readable dark list text (the player stage itself keeps its
     own skin colors; see the scope boundary).
+    Font presets were GUI-verified in a sixth fixture (2 folders / 4 tracks,
+    clean theme/storage dirs): `프리셋` showed `색상 프리셋` = `Nord` and
+    `글꼴 프리셋` = `기본 글꼴 (비움)`; three ▶ clicks on `글꼴 프리셋`
+    selected `Georgia + Consolas`, switched the whole window's Latin UI text
+    to Georgia serif (Korean glyphs fell back to the system font), showed
+    toast `글꼴 프리셋 적용: Georgia + Consolas` and saved draft
+    `uiFont:"Georgia"`, `monoFont:"Consolas"`; three ◀ clicks returned to
+    `기본 글꼴 (비움)`, restored the Segoe UI look, showed `글꼴 프리셋 적용:
+    기본 글꼴 (비움)` and cleared draft `uiFont:""`, `monoFont:""`.
     Unit tests verify the built-in manifest parses as a `tool` with the
     `studio` place and both capabilities;
     `theme_studio_page_edits_style_and_avoids_builtin_theme_ids` drives the
@@ -1453,7 +1469,11 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     9-option preset choice (`nord` … `catppuccin-latte`), Dracula's 14
     colors/mode with preserved name/about/fonts/style, the notice/storage/UI
     updates, light Catppuccin Latte's mode switch and a save carrying the
-    light colors with the preserved fonts/style
+    light colors with the preserved fonts/style; and
+    `theme_studio_font_presets_apply_and_clear_fonts` checks the 9-option
+    `fontPreset` choice (default + 8 pairs), Georgia + Consolas preview/
+    storage/notice/save, and the default preset clearing both fonts so
+    `themeFrom` omits `fonts`
   - **Skin Maker**: the sidebar `Skin Maker` row opens a full-window editor
     (library sidebar hidden) that starts from the active skin (built-in /
     Modern skins open as an editable copy, user skins open in place so saving
