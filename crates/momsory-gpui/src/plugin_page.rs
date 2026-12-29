@@ -1021,4 +1021,119 @@ onmessage = function (event) {
         let reply = reply.expect("async reply arrived");
         assert_eq!(reply[0]["text"], "ping");
     }
+
+    #[test]
+    fn theme_studio_page_edits_style_and_avoids_builtin_theme_ids() {
+        let mut worker = PageWorker::spawn(include_str!("../../../plugins/theme-studio/main.js"))
+            .expect("spawn theme studio worker");
+        let theme = json!({
+            "momsory": "theme",
+            "version": 1,
+            "name": "Midnight Studio",
+            "author": "momsory",
+            "mode": "dark",
+            "style": { "corners": "square", "stripes": true },
+            "colors": {
+                "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44"
+            }
+        });
+        let messages = worker
+            .request(&json!({ "type": "init", "theme": theme, "storage": {} }))
+            .expect("init messages");
+        let ui = messages
+            .iter()
+            .find(|message| message["type"] == "ui")
+            .expect("ui message");
+        let tree = parse_page_tree(&ui["tree"]).expect("theme studio tree");
+        let PageNode::Column { children } = tree.root else {
+            panic!("root column");
+        };
+        let corners = children
+            .iter()
+            .find(|node| matches!(node, PageNode::Choice { id, .. } if id == "corners"))
+            .expect("corners choice");
+        let PageNode::Choice { value, .. } = corners else {
+            unreachable!()
+        };
+        assert_eq!(value, "square");
+        assert!(children.iter().any(
+            |node| matches!(node, PageNode::Toggle { id, value, .. } if id == "stripes" && *value)
+        ));
+
+        // Changing the corner choice previews the style and persists the draft.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "corners", "action": "change", "value": "round"
+            }))
+            .expect("corners change");
+        let preview = messages
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("preview message");
+        assert_eq!(preview["theme"]["style"]["corners"], "round");
+        assert_eq!(preview["theme"]["style"]["stripes"], true);
+        assert_eq!(
+            preview["theme"]["colors"].as_object().map(|c| c.len()),
+            Some(14)
+        );
+        let storage = messages
+            .iter()
+            .find(|message| message["type"] == "storage-set")
+            .expect("storage message");
+        assert_eq!(storage["data"]["draft"]["corners"], "round");
+
+        // Toggling stripes off previews false and stores it.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "stripes", "action": "toggle", "value": false
+            }))
+            .expect("stripes toggle");
+        let preview = messages
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("preview message");
+        assert_eq!(preview["theme"]["style"]["stripes"], false);
+        assert_eq!(preview["theme"]["style"]["corners"], "round");
+
+        // Saving with the built-in theme's own name must not collide with the
+        // embedded `midnight-studio` id.
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "save", "action": "click" }))
+            .expect("save click");
+        let save = messages
+            .iter()
+            .find(|message| message["type"] == "theme-save")
+            .expect("theme-save message");
+        assert_eq!(save["id"], "midnight-studio-custom");
+        assert_eq!(save["theme"]["style"]["corners"], "round");
+        assert_eq!(save["theme"]["style"]["stripes"], false);
+        let storage = messages
+            .iter()
+            .find(|message| message["type"] == "storage-set")
+            .expect("storage message");
+        assert_eq!(storage["data"]["lastSavedId"], "midnight-studio-custom");
+
+        // Reload restores the last saved snapshot (round, stripes off) and
+        // re-sends its preview even after further edits.
+        let _ = worker
+            .request(&json!({
+                "type": "event", "id": "corners", "action": "change", "value": "default"
+            }))
+            .expect("corners change 2");
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "reload", "action": "click" }))
+            .expect("reload click");
+        let preview = messages
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("reload preview");
+        assert_eq!(preview["theme"]["style"]["corners"], "round");
+        assert_eq!(preview["theme"]["style"]["stripes"], false);
+        assert!(messages.iter().any(|message| message["type"] == "notice"));
+        let storage = messages
+            .iter()
+            .find(|message| message["type"] == "storage-set")
+            .expect("reload storage");
+        assert_eq!(storage["data"]["draft"]["corners"], "round");
+    }
 }

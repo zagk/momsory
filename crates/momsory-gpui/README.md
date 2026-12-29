@@ -1278,31 +1278,65 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `actionPluginsEnabled: ["theme-studio"]`): declares one place
     (`studio`, `Theme Studio`, `palette`) and capabilities `looks` +
     `storage`. Its page edits the whole app theme with the declarative
-    controls: `테마 정보` (name, author, about, mode dark/light/system, UI and
-    monospace font names; invalid font names or missing name/author block
-    preview/save with an inline `⚠` message and notice), `색상` with all 14
-    theme colors (each an `input color:true` swatch/hex row), `Try on`,
-    `테마 저장`, `현재 테마 불러오기`, plus a summary line (`미리보기 N회 ·
-    색상 14개 · 마지막 저장 id: …`). It starts from `init.theme` (current
-    palette exported as theme JSON) unless a saved draft exists in
-    `init.storage`; every edit persists the draft via `storage-set`
-    (`<config>/plugin-storage/theme-studio.json`), valid color/font/mode edits
-    and `Try on` send live `theme-preview` (`theme-studio-preview`), and
+    controls: `테마 정보` (name, author, about, mode dark/light/system, corner
+    style `기본`/`각짐 (square)`/`부드러움 (soft)`/`둥글게 (round)`, list
+    stripes toggle, UI and monospace font names; invalid font names or missing
+    name/author block preview/save with an inline `⚠` message and notice),
+    `색상` with all 14 theme colors (each an `input color:true` swatch/hex row),
+    `Try on`, `테마 저장`, `현재 테마 불러오기`, plus a summary line (`미리보기
+    N회 · 색상 14개 · 모서리 <corners> [· 줄무늬] [· 마지막 저장 id: …]`). It
+    starts from `init.theme` (current palette exported as theme JSON, including
+    `style` when non-default) unless a saved draft exists in `init.storage`;
+    every edit persists the draft via `storage-set`
+    (`<config>/plugin-storage/theme-studio.json`), valid color/font/mode/style
+    edits and `Try on` send live `theme-preview` (`theme-studio-preview`), and
     `테마 저장` derives a kebab id from the name (`slugFor`, Korean/non-ASCII
-    names fall back to `studio-theme-<base36 time>`), saves via `theme-save`
-    and records `lastSavedId`. GUI verified with fixture config pre-enabling
-    the built-in: sidebar gained `Theme Studio`; the page header showed
-    `PLUGIN PAGE · Theme Studio · Theme Studio · theme-studio` with `looks` +
-    `storage` chips, name `Midnight Studio`, author `momsory`, mode `다크`, 14
-    color rows starting `#0c1117`…; renaming to `Studio Test` and changing
-    `배경` to `#1a1030` updated the draft file with
+    names fall back to `studio-theme-<base36 time>`, and the five embedded ids
+    `midnight-studio` / `odyssey-paper` / `matcha-grove` / `neon-harbor` /
+    `ember-slate` are mapped to `<id>-custom` so a saved plugin theme never
+    collides with a built-in), saves via `theme-save` and records
+    `lastSavedId` (the saved snapshot becomes `initial`, so `현재 테마
+    불러오기` restores the last saved theme and re-previews it). The host
+    separately rejects any `theme-save` whose id is a built-in theme
+    (`내장 테마 id에는 저장할 수 없습니다: <id> (다른 이름을 사용하세요)`)
+    because built-in ids win in `load_themes` and would silently shadow the
+    plugin's `<themes>/<id>.json`. GUI verified with fixture config
+    pre-enabling the built-in: sidebar gained `Theme Studio`; the page header
+    showed `PLUGIN PAGE · Theme Studio · Theme Studio · theme-studio` with
+    `looks` + `storage` chips, name `Midnight Studio`, author `momsory`, mode
+    `다크`, 14 color rows starting `#0c1117`…; renaming to `Studio Test` and
+    changing `배경` to `#1a1030` updated the draft file with
     `{draft:{name:"Studio Test", colors:{bg:"#1a1030", …}}, lastSavedId:""}`
     and live-previewed the new background (`미리보기 2회 · 색상 14개`);
     `테마 저장` wrote `themes/studio-test.json` (`name: "Studio Test"`,
     `author: "momsory"`, `mode: "dark"`, 14 colors, `tags:["studio"]`),
     showed `플러그인 테마 저장: Studio Test (studio-test) → …` and persisted
-    `lastSavedId: "studio-test"`. Unit test verifies the built-in manifest
-    parses as a `tool` with the `studio` place and both capabilities
+    `lastSavedId: "studio-test"`. Style controls were GUI-verified in a second
+    fixture (2 folders / 4 tracks, clean theme/storage dirs, built-in `midnight-studio`
+    active): `모서리` → `각짐 (square)` and `목록 줄무늬 (stripes)` → `켜짐`
+    produced summary `미리보기 2회 · 색상 14개 · 모서리 square · 줄무늬`, saved
+    the draft (`corners:"square"`, `stripes:true`) and visibly changed the
+    live preview (square sidebar search box / skin card / buttons, alternating
+    banded library rows); keeping the name `Midnight Studio` derived
+    `midnight-studio-custom`, `테마 저장` wrote
+    `themes/midnight-studio-custom.json` (`"style":{"corners":"square",
+    "stripes":true}`, 14 colors), showed `플러그인 테마 저장: Midnight Studio
+    (midnight-studio-custom) → …`, recorded `lastSavedId:
+    "midnight-studio-custom"`, set `gpui-state.json` `activeTheme:
+    "midnight-studio-custom"`, and Theme Gallery showed `저장된 테마: Midnight
+    Studio (midnight-studio-custom) — …`; after an app restart the custom theme
+    stayed active (square corners, striped library and playlist rows) and
+    Theme Studio reopened with `각짐 (square)` / `켜짐`, changing to
+    `부드러움 (soft)` saved draft `corners:"soft"`, then `현재 테마 불러오기`
+    restored draft `corners:"square"`, `stripes:true`, previewed it again
+    (`미리보기 2회 · 색상 14개 · 모서리 square · 줄무늬 · 마지막 저장 id:
+    midnight-studio-custom`) and showed `현재 테마를 다시 불러왔습니다`.
+    Unit tests verify the built-in manifest parses as a `tool` with the
+    `studio` place and both capabilities, and
+    `theme_studio_page_edits_style_and_avoids_builtin_theme_ids` drives the
+    real `plugins/theme-studio/main.js` in a `PageWorker` (init from a styled
+    theme, corner change → preview/storage, stripes toggle, save id
+    `midnight-studio-custom`, reload restoring the last saved snapshot)
   - **Skin Maker**: the sidebar `Skin Maker` row opens a full-window editor
     (library sidebar hidden) that starts from the active skin (built-in /
     Modern skins open as an editable copy, user skins open in place so saving
@@ -1743,7 +1777,7 @@ separate layers so they do not compete for the same appearance settings:
 
 | Layer | Owned by | Edits | Published through |
 | --- | --- | --- | --- |
-| **App theme** | Theme Gallery core + **Theme Studio** plugin (Glint-style `tool` plugin with the `looks` capability) | Whole-window chrome: palette slots (`bg`, `panel`, `panelAlt`, `border`, `text`, `muted`, `dim`, `accent`, `accentAlt`, `control`, `onControl`, `coverBg`, `glow`), UI/mono font tokens & stacks, and future theme-level options (corners, density, window/background/motion style) in portable theme JSON | `momsory-themes` gallery / local `<themes>/*.json` |
+| **App theme** | Theme Gallery core + **Theme Studio** plugin (Glint-style `tool` plugin with the `looks` capability) | Whole-window chrome: palette slots (`bg`, `panel`, `panelAlt`, `border`, `text`, `muted`, `dim`, `accent`, `accentAlt`, `control`, `onControl`, `coverBg`, `glow`), UI/mono font tokens & stacks, and theme-level style options (`style.corners`, `style.stripes`; future density, window/background/motion style) in portable theme JSON | `momsory-themes` gallery / local `<themes>/*.json` |
 | **Player skin** | **Skin Maker** (built-in full-window editor) | Player-stage composition only: declarative `skin.json` elements (cover, title, sliders, buttons, spectrum/VU slots, containers), rects/anchors, resources, custom container templates, and the skin's own player-local theme tokens | user `<config>/skins/<id>/skin.json` |
 
 Rules that keep the boundary stable:
@@ -1829,6 +1863,31 @@ failed font download or hash mismatch leaves the installed theme untouched.
 `theme_to_json` (JSON button / 파일 저장 / Mix Keep it) writes `fonts` only
 for keys that were specified (a single family as a string, a stack as an
 array), and the theme parser accepts the round-tripped JSON.
+
+**Theme style** is an optional `style` object in the same theme file:
+
+```json
+"style": { "corners": "square", "stripes": true }
+```
+
+- `style.corners` (default `"default"`): `default` = 1.0× base corner radii,
+  `square` = 0 (all `rounded(...)` app-chrome radii become 0), `soft` = 0.55×,
+  `round` = 1.45×. Every app-chrome `.rounded(...)` in `crates/momsory-gpui/
+  src/ui.rs` goes through `Palette::corner_radius(base)`, so buttons, cards,
+  inputs, badges, popovers, the player card and theme/mix preview cards follow
+  the theme together; only the drag-preview chip keeps a fixed radius.
+- `style.stripes` (default `false`): alternating list-row bands — even library
+  track rows and odd playlist rows (list, card and thumbnail views) get
+  `panelAlt` at 0.35 opacity when they are neither active nor custom-colored;
+  hover and active/custom backgrounds still win.
+- Invalid corner names, non-boolean `stripes` and unknown fields inside
+  `style` are rejected by the parser; `style` is omitted from the canonical
+  export when it is default, and `mix_palettes_custom` keeps the Base theme's
+  style choices (no blend part yet).
+- Theme Studio's `모서리` choice and `목록 줄무늬 (stripes)` toggle edit this
+  object with live preview, and the Theme Gallery's preview cards, player
+  previews and remote theme cards use the parsed palette (their own card
+  radius follows the selected/current theme palette).
 
 Built-ins live in `crates/momsory-gpui/themes/*.json`; user themes go in
 `<config dir>/themes/<id>.json` (the file name is the theme id). The full

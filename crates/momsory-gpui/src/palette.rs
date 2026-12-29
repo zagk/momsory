@@ -47,6 +47,18 @@ pub struct Palette {
     pub on_control: u32,
     pub cover_bg: u32,
     pub glow: u32,
+    /// Corner-radius multiplier from `style.corners` (`0.0` square, `0.55`
+    /// soft, `1.0` default, `1.45` round).
+    pub corner_scale: f32,
+    /// Alternating list-row stripes (`style.stripes`).
+    pub stripes: bool,
+}
+
+impl Palette {
+    /// Scales a base corner radius by the theme's `style.corners` factor.
+    pub fn corner_radius(&self, base: f32) -> f32 {
+        (base * self.corner_scale).clamp(0.0, 4000.0)
+    }
 }
 
 const BUILTIN_THEMES: &[(&str, &str)] = &[
@@ -89,6 +101,19 @@ struct ThemeFile {
     fonts: ThemeFontsFile,
     #[serde(default)]
     colors: ThemeColorsFile,
+    #[serde(default)]
+    style: ThemeStyleFile,
+}
+
+/// Optional theme-level style choices: `corners` (`default`/`square`/`soft`/
+/// `round`) and `stripes` (alternating list-row backgrounds).
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThemeStyleFile {
+    #[serde(default)]
+    corners: Option<String>,
+    #[serde(default)]
+    stripes: Option<bool>,
 }
 
 /// Optional font tokens: `{ "ui": "Inter", "mono": "JetBrains Mono" }`, or a
@@ -288,6 +313,19 @@ fn parse_theme(source: &str, id_hint: &str) -> Result<Palette, String> {
         }
     };
 
+    let corner_scale = match file.style.corners.as_deref().unwrap_or("default") {
+        "default" => 1.0,
+        "square" => 0.0,
+        "soft" => 0.55,
+        "round" => 1.45,
+        other => {
+            return Err(format!(
+                "`style.corners` must be default, square, soft or round (got '{other}')"
+            ));
+        }
+    };
+    let stripes = file.style.stripes.unwrap_or(false);
+
     let colors = &file.colors;
     let required = |value: &Option<String>, name: &str| -> Result<u32, String> {
         let raw = value
@@ -358,6 +396,8 @@ fn parse_theme(source: &str, id_hint: &str) -> Result<Palette, String> {
         on_control,
         cover_bg,
         glow,
+        corner_scale,
+        stripes,
     })
 }
 
@@ -1059,6 +1099,9 @@ pub fn mix_palettes_custom(
         accent: blend_color(base.accent, accent.accent, ta),
         accent_alt: blend_color(base.accent_alt, accent.accent_alt, ta),
         glow: blend_color(base.glow, accent.glow, ta),
+        // Theme style choices follow the Base theme (no blend part yet).
+        corner_scale: base.corner_scale,
+        stripes: base.stripes,
     };
     if parts.is_all_blend() {
         ensure_legible(&mut palette);
@@ -1098,6 +1141,26 @@ pub fn theme_to_json(palette: &Palette) -> String {
             "glow": color_hex(palette.glow)
         }
     });
+    if palette.stripes || (palette.corner_scale - 1.0).abs() > 0.01 {
+        let mut style = serde_json::Map::new();
+        let corners = if palette.corner_scale <= 0.01 {
+            "square"
+        } else if (palette.corner_scale - 0.55).abs() < 0.02 {
+            "soft"
+        } else if (palette.corner_scale - 1.45).abs() < 0.05 {
+            "round"
+        } else {
+            "default"
+        };
+        style.insert(
+            "corners".to_string(),
+            serde_json::Value::String(corners.to_string()),
+        );
+        if palette.stripes {
+            style.insert("stripes".to_string(), serde_json::Value::Bool(true));
+        }
+        json["style"] = serde_json::Value::Object(style);
+    }
     // Export the requested stacks (not the machine-resolved families): a
     // single family stays a string, a fallback stack becomes an array.
     let stack_json = |stack: &[&str]| -> serde_json::Value {
@@ -2384,5 +2447,63 @@ mod tests {
             library.warnings
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn theme_style_corners_and_stripes_parse_export_and_mix() {
+        let source = r##"{
+            "momsory": "theme", "version": 1, "name": "Style Test", "mode": "dark",
+            "colors": { "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" },
+            "style": { "corners": "round", "stripes": true }
+        }"##;
+        let theme = parse_theme(source, "style-test").expect("style theme");
+        assert!((theme.corner_scale - 1.45).abs() < 1e-6);
+        assert!(theme.stripes);
+        assert!((theme.corner_radius(10.0) - 14.5).abs() < 1e-4);
+        let exported = theme_to_json(&theme);
+        let json: serde_json::Value = serde_json::from_str(&exported).expect("json");
+        assert_eq!(json["style"]["corners"], "round");
+        assert_eq!(json["style"]["stripes"], true);
+        let reimported = parse_theme(&exported, "style-test").expect("reimport style");
+        assert!(reimported.stripes);
+        assert!((reimported.corner_scale - 1.45).abs() < 1e-6);
+
+        // Square corners clamp every radius to zero; soft scales by 0.55.
+        let square_source = source.replace("round", "square");
+        let square = parse_theme(&square_source, "style-square").expect("square");
+        assert_eq!(square.corner_radius(14.0), 0.0);
+        assert!(square.stripes);
+        let soft = parse_theme(&source.replace("round", "soft"), "style-soft").expect("soft");
+        assert!((soft.corner_radius(10.0) - 5.5).abs() < 1e-4);
+
+        // Default style has no `style` key in the canonical export.
+        let default_source = r##"{
+            "momsory": "theme", "version": 1, "name": "Plain", "mode": "dark",
+            "colors": { "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" }
+        }"##;
+        let plain = parse_theme(default_source, "plain-theme").expect("plain");
+        assert_eq!(plain.corner_scale, 1.0);
+        assert!(!plain.stripes);
+        let plain_json: serde_json::Value =
+            serde_json::from_str(&theme_to_json(&plain)).expect("plain json");
+        assert!(plain_json.get("style").is_none());
+
+        // Invalid corner names and unknown style fields are rejected.
+        assert!(parse_theme(&source.replace("round", "blob"), "bad-corners").is_err());
+        assert!(
+            parse_theme(
+                &source.replace("\"stripes\": true", "\"stripes\": true, \"shadow\": 1"),
+                "bad-style-field"
+            )
+            .is_err()
+        );
+
+        // Mixing keeps the Base theme's style choices.
+        let mixed_base_plain = mix_palettes(&plain, &square, 0.5);
+        assert_eq!(mixed_base_plain.corner_scale, 1.0);
+        assert!(!mixed_base_plain.stripes);
+        let mixed_base_square = mix_palettes(&square, &plain, 0.5);
+        assert_eq!(mixed_base_square.corner_scale, 0.0);
+        assert!(mixed_base_square.stripes);
     }
 }

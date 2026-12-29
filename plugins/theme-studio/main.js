@@ -1,5 +1,5 @@
 // Theme Studio — built-in momsory tool plugin (declarative page + looks/storage).
-// Edits every app-theme color, UI/mono font, mode and metadata with live preview.
+// Edits every app-theme color, UI/mono font, mode, metadata and style with live preview.
 
 var COLOR_FIELDS = [
   ["bg", "배경"],
@@ -53,11 +53,14 @@ function sanitizeState(source) {
     colors[key] = isHexColor(value) ? value.trim().toLowerCase() : DEFAULT_COLORS[key];
   }
   var mode = src.mode === "light" || src.mode === "system" ? src.mode : "dark";
+  var corners = src.corners === "square" || src.corners === "soft" || src.corners === "round" ? src.corners : "default";
   return {
     name: clampText(src.name, 40) || "My Studio Theme",
     author: clampText(src.author, 40) || "momsory",
     about: clampText(src.about, 160),
     mode: mode,
+    corners: corners,
+    stripes: src.stripes === true,
     uiFont: clampText(src.uiFont, 48),
     monoFont: clampText(src.monoFont, 48),
     colors: colors
@@ -67,6 +70,7 @@ function sanitizeState(source) {
 function stateFromTheme(theme) {
   var src = theme && typeof theme === "object" ? theme : {};
   var fonts = src.fonts && typeof src.fonts === "object" ? src.fonts : {};
+  var style = src.style && typeof src.style === "object" ? src.style : {};
   var fontName = function (value) {
     if (Array.isArray(value)) return typeof value[0] === "string" ? value[0] : "";
     return typeof value === "string" ? value : "";
@@ -76,6 +80,8 @@ function stateFromTheme(theme) {
     author: src.author,
     about: src.about,
     mode: src.mode,
+    corners: style.corners,
+    stripes: style.stripes === true,
     uiFont: fontName(fonts.ui),
     monoFont: fontName(fonts.mono),
     colors: src.colors
@@ -125,6 +131,7 @@ function themeFrom() {
   if (state.uiFont) fonts.ui = state.uiFont;
   if (state.monoFont) fonts.mono = state.monoFont;
   if (fonts.ui || fonts.mono) theme.fonts = fonts;
+  theme.style = { corners: state.corners, stripes: state.stripes };
   return theme;
 }
 
@@ -132,10 +139,23 @@ function persist() {
   postMessage({ type: "storage-set", data: { draft: state, lastSavedId: lastSavedId } });
 }
 
+var BUILTIN_THEME_IDS = {
+  "midnight-studio": true,
+  "odyssey-paper": true,
+  "matcha-grove": true,
+  "neon-harbor": true,
+  "ember-slate": true
+};
+
 function slugFor(name) {
   var slug = String(name).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
   if (slug.length < 2) slug = "studio-theme-" + Date.now().toString(36);
   slug = slug.slice(0, 48).replace(/-+$/g, "");
+  // Saved plugin themes live in <themes>/<id>.json, while built-in ids always
+  // win in load_themes(); keep the slug away from the five embedded ids.
+  if (BUILTIN_THEME_IDS[slug]) {
+    slug = slug.slice(0, 41).replace(/-+$/g, "") + "-custom";
+  }
   return slug.length >= 2 ? slug : "studio-theme";
 }
 
@@ -154,7 +174,7 @@ function postPreview(note) {
 function tree() {
   var children = [
     { type: "heading", text: "Theme Studio" },
-    { type: "text", text: "앱 테마의 14가지 색·폰트·모드를 편집하고 라이브로 미리 본 뒤 저장합니다. 입력 중에는 자동 미리보기, Enter/적용 시 저장 초안에 반영됩니다.", muted: true }
+    { type: "text", text: "앱 테마의 14가지 색·폰트·모드·모서리·줄무늬를 편집하고 라이브로 미리 본 뒤 저장합니다. 입력 중에는 자동 미리보기, Enter/적용 시 저장 초안에 반영됩니다.", muted: true }
   ];
   var error = errorText();
   if (error) {
@@ -171,6 +191,13 @@ function tree() {
     { value: "light", label: "라이트" },
     { value: "system", label: "시스템" }
   ]});
+  children.push({ type: "choice", id: "corners", label: "모서리", value: state.corners, options: [
+    { value: "default", label: "기본" },
+    { value: "square", label: "각짐 (square)" },
+    { value: "soft", label: "부드러움 (soft)" },
+    { value: "round", label: "둥글게 (round)" }
+  ]});
+  children.push({ type: "toggle", id: "stripes", label: "목록 줄무늬 (stripes)", value: state.stripes });
   children.push({ type: "row", children: [
     { type: "input", id: "uiFont", label: "UI 글꼴", value: state.uiFont, placeholder: "비우면 기본 글꼴", maxLength: 48 },
     { type: "input", id: "monoFont", label: "고정폭 글꼴", value: state.monoFont, placeholder: "비우면 기본 글꼴", maxLength: 48 }
@@ -193,7 +220,8 @@ function tree() {
     { type: "button", id: "save", label: "테마 저장" },
     { type: "button", id: "reload", label: "현재 테마 불러오기" }
   ]});
-  var summary = "미리보기 " + previews + "회 · 색상 " + COLOR_FIELDS.length + "개";
+  var summary = "미리보기 " + previews + "회 · 색상 " + COLOR_FIELDS.length +
+    "개 · 모서리 " + state.corners + (state.stripes ? " · 줄무늬" : "");
   if (lastSavedId) summary += " · 마지막 저장 id: " + lastSavedId;
   children.push({ type: "text", text: summary, muted: true });
   return { type: "page", title: "Theme Studio", children: children };
@@ -206,6 +234,15 @@ function onInput(id, value) {
       state.colors[key] = value;
       postPreview("");
     }
+  } else if (id === "mode") {
+    state.mode = value === "light" || value === "system" ? value : "dark";
+    postPreview("");
+  } else if (id === "corners") {
+    state.corners = value === "square" || value === "soft" || value === "round" ? value : "default";
+    postPreview("");
+  } else if (id === "stripes") {
+    state.stripes = value === true || value === "true";
+    postPreview("");
   } else if (id === "name") {
     state.name = clampText(value, 40);
   } else if (id === "author") {
@@ -237,6 +274,13 @@ onmessage = function (event) {
     return;
   }
   if (msg.type !== "event") return;
+  if (msg.id === "stripes" && msg.action === "toggle") {
+    state.stripes = !!msg.value;
+    persist();
+    postPreview("");
+    postUi();
+    return;
+  }
   if (msg.action === "input") {
     onInput(msg.id, msg.value === undefined ? "" : String(msg.value));
     postUi();
@@ -244,10 +288,6 @@ onmessage = function (event) {
   }
   if (msg.action === "change") {
     onInput(msg.id, msg.value === undefined ? "" : String(msg.value));
-    if (msg.id === "mode") {
-      state.mode = msg.value === "light" || msg.value === "system" ? msg.value : "dark";
-      if (!errorText()) postPreview("");
-    }
     persist();
     postUi();
     return;
@@ -267,13 +307,19 @@ onmessage = function (event) {
       return;
     }
     lastSavedId = slugFor(state.name);
+    initial = stateFromTheme(themeFrom());
     persist();
     postMessage({ type: "theme-save", id: lastSavedId, theme: themeFrom() });
     postUi();
   } else if (msg.id === "reload" && msg.action === "click") {
     state = sanitizeState(initial);
     persist();
-    postMessage({ type: "notice", text: "현재 테마를 다시 불러왔습니다" });
+    if (errorText()) {
+      postMessage({ type: "notice", text: "현재 테마를 불러왔지만 미리보기는 갱신되지 않았습니다: " + errorText() });
+    } else {
+      postPreview("");
+      postMessage({ type: "notice", text: "현재 테마를 다시 불러왔습니다" });
+    }
     postUi();
   }
 };
