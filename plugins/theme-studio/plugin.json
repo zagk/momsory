@@ -1,0 +1,27 @@
+{
+  "abiVersion": 1,
+  "id": "theme-studio",
+  "name": "Theme Studio",
+  "version": "1.0.0",
+  "author": "momsory",
+  "description": "테마의 모든 색·폰트·모드를 라이브 미리보기와 함께 편집하고 저장합니다",
+  "kind": "tool",
+  "entry": "main.js",
+  "places": [
+    {
+      "id": "studio",
+      "label": "Theme Studio",
+      "icon": "palette"
+    }
+  ],
+  "may": [
+    {
+      "capability": "looks",
+      "why": "편집 중인 테마를 창에 바로 미리 보여주고 새 테마로 저장합니다"
+    },
+    {
+      "capability": "storage",
+      "why": "편집 중인 테마 초안을 기억해 다음에 이어서 편집합니다"
+    }
+  ]
+}

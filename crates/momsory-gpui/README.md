@@ -1271,6 +1271,38 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     controls edit one field at a time (no blur commit; each live keystroke
     queues an `input` request, coalesced while one is in flight), and one
     `looks` capability covers both preview and save
+  - **Built-in Theme Studio plugin** (`plugins/theme-studio/plugin.json` +
+    `main.js`, embedded in `app-core` via `BUILTIN_THEME_STUDIO_MANIFEST` /
+    `BUILTIN_THEME_STUDIO_JS` as built-in `tool` plugin **Theme Studio**
+    1.0.0, disabled by default; enable it with Plugin Market `사용` or
+    `actionPluginsEnabled: ["theme-studio"]`): declares one place
+    (`studio`, `Theme Studio`, `palette`) and capabilities `looks` +
+    `storage`. Its page edits the whole app theme with the declarative
+    controls: `테마 정보` (name, author, about, mode dark/light/system, UI and
+    monospace font names; invalid font names or missing name/author block
+    preview/save with an inline `⚠` message and notice), `색상` with all 14
+    theme colors (each an `input color:true` swatch/hex row), `Try on`,
+    `테마 저장`, `현재 테마 불러오기`, plus a summary line (`미리보기 N회 ·
+    색상 14개 · 마지막 저장 id: …`). It starts from `init.theme` (current
+    palette exported as theme JSON) unless a saved draft exists in
+    `init.storage`; every edit persists the draft via `storage-set`
+    (`<config>/plugin-storage/theme-studio.json`), valid color/font/mode edits
+    and `Try on` send live `theme-preview` (`theme-studio-preview`), and
+    `테마 저장` derives a kebab id from the name (`slugFor`, Korean/non-ASCII
+    names fall back to `studio-theme-<base36 time>`), saves via `theme-save`
+    and records `lastSavedId`. GUI verified with fixture config pre-enabling
+    the built-in: sidebar gained `Theme Studio`; the page header showed
+    `PLUGIN PAGE · Theme Studio · Theme Studio · theme-studio` with `looks` +
+    `storage` chips, name `Midnight Studio`, author `momsory`, mode `다크`, 14
+    color rows starting `#0c1117`…; renaming to `Studio Test` and changing
+    `배경` to `#1a1030` updated the draft file with
+    `{draft:{name:"Studio Test", colors:{bg:"#1a1030", …}}, lastSavedId:""}`
+    and live-previewed the new background (`미리보기 2회 · 색상 14개`);
+    `테마 저장` wrote `themes/studio-test.json` (`name: "Studio Test"`,
+    `author: "momsory"`, `mode: "dark"`, 14 colors, `tags:["studio"]`),
+    showed `플러그인 테마 저장: Studio Test (studio-test) → …` and persisted
+    `lastSavedId: "studio-test"`. Unit test verifies the built-in manifest
+    parses as a `tool` with the `studio` place and both capabilities
   - **Skin Maker**: the sidebar `Skin Maker` row opens a full-window editor
     (library sidebar hidden) that starts from the active skin (built-in /
     Modern skins open as an editable copy, user skins open in place so saving
@@ -1746,12 +1778,12 @@ Rules that keep the boundary stable:
    Theme Studio / theme JSON. **One-way bridge (optional, future):** Theme
    Studio may start a theme from the active skin's palette snapshot passed as
    plain data; Skin Maker never edits or overrides the app theme.
-6. **Current status.** The goal of this section is to record the boundary
-   before a real Theme Studio plugin ships: GPUI already enforces rules 1–3
-   (app chrome and `palette()` follow the app theme / `plugin_theme_preview`;
-   `tool` pages have no skin APIs), `skin.chrome` is not read by the GPUI
-   renderer, and future theme-schema extensions should be placed on the
-   app-theme side only unless they are player-internal.
+6. **Current status.** GPUI enforces rules 1–3 (app chrome and `palette()`
+   follow the app theme / `plugin_theme_preview`; `tool` pages have no skin
+   APIs), `skin.chrome` is not read by the GPUI renderer, and the built-in
+   **Theme Studio** plugin edits only theme JSON through `looks` plus its own
+   `storage` draft (never `skin.json`). Future theme-schema extensions should
+   be placed on the app-theme side only unless they are player-internal.
 
 ### Themes
 

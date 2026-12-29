@@ -28,6 +28,9 @@ pub const BUILTIN_COVER_FINDER_MANIFEST: &str =
     include_str!("../../../plugins/album-cover-finder/plugin.json");
 pub const BUILTIN_VUMETER_MANIFEST: &str =
     include_str!("../../../plugins/vumeter/plugin.json");
+pub const BUILTIN_THEME_STUDIO_MANIFEST: &str =
+    include_str!("../../../plugins/theme-studio/plugin.json");
+pub const BUILTIN_THEME_STUDIO_JS: &str = include_str!("../../../plugins/theme-studio/main.js");
 pub const ACTION_COVER_FINDER: &str = "cover-finder";
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -132,6 +135,13 @@ pub fn discover_plugins(plugins_dir: Option<&Path>) -> Vec<DiscoveredPlugin> {
             source: Source::Declarative,
         });
     }
+    if let Ok(manifest) = PluginManifest::parse(BUILTIN_THEME_STUDIO_MANIFEST) {
+        plugins.push(DiscoveredPlugin {
+            manifest,
+            built_in: true,
+            source: Source::JsBuiltin(BUILTIN_THEME_STUDIO_JS),
+        });
+    }
 
     if let Some(dir) = plugins_dir {
         if let Ok(entries) = fs::read_dir(dir) {
@@ -204,6 +214,7 @@ pub fn builtin_plugin_ids() -> Vec<String> {
         BUILTIN_VISUALIZER_MANIFEST,
         BUILTIN_COVER_FINDER_MANIFEST,
         BUILTIN_VUMETER_MANIFEST,
+        BUILTIN_THEME_STUDIO_MANIFEST,
     ]
     .iter()
     .filter_map(|source| PluginManifest::parse(source).ok())

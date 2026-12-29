@@ -704,6 +704,16 @@ mod tests {
     }
 
     #[test]
+    fn theme_studio_manifest_is_valid() {
+        let source = include_str!("../../../plugins/theme-studio/plugin.json");
+        let manifest = PluginManifest::parse(source).expect("theme studio manifest");
+        assert_eq!(manifest.id, "theme-studio");
+        assert_eq!(manifest.kind, "tool");
+        assert_eq!(manifest.places[0].id, "studio");
+        assert_eq!(manifest.may.len(), 2);
+    }
+
+    #[test]
     fn params_drive_processing_and_missing_export_is_reported() {
         let host = PluginHost::new().expect("engine");
         let mut plugin = host
