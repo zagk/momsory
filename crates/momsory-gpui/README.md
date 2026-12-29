@@ -1655,7 +1655,10 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `⚠ 낮은 대비: label ratio/min · …` for text/panel ≥4.5, text/bg ≥4.5,
     muted/panel ≥3.0, dim/panel ≥2.2, accent/panel ≥3.0, accentAlt/panel ≥3.0
     and onControl/control ≥4.5) plus all 14 theme colors (each an
-    `input color:true` swatch/hex row), `Try on`, `테마 저장`, `현재 테마
+    `input color:true` swatch/hex row; typed hex is trimmed and lowercased on
+    every edit so preview, draft and saved snapshot stay consistent — e.g.
+    `#AABBCC` is stored as `#aabbcc` and stays clean right after saving),
+    `Try on`, `테마 저장`, `현재 테마
     불러오기`, `대비 보정` (dry-runs a repair of only failing foreground
     colors toward white/black in 5% steps over two passes; when nothing needs
     fixing it posts `대비 보정: 변경 없음` with no preview/draft/history,
@@ -1724,7 +1727,13 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     bg` banner) all switch the line to `● 저장되지 않은 변경 사항 있음`, while
     undo restores `변경 사항 없음` (and a valid bg edit behaves the same).
     This is a logic-only change in the embedded JS, covered by the Boa worker
-    tests above (no GUI run/captures for this fix).
+    tests above (no GUI run/captures for this fix). Unit test
+    `theme_studio_uppercase_color_input_normalizes_and_saves_clean` covers
+    `#AABBCC` / ` #112233 ` / `#ABCDEF` inputs storing lowercase in input,
+    preview and draft, saving that state clean (previously the uppercase state
+    differed from the lowercased saved snapshot and stayed dirty), reloading
+    clean, and invalid `#GGGGGG` showing the lowercase error banner with no
+    preview (logic-only, no GUI run).
     Opening the page with a saved draft that differs from the active theme
     also restores the draft preview: after `postUi()` the init handler sends a
     `theme-preview` (id `theme-studio-preview`) carrying `themeFrom()` without

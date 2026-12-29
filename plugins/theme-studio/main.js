@@ -988,7 +988,9 @@ function onInput(id, value) {
   if (id.indexOf("color-") === 0) {
     var key = id.slice(6);
     if (Object.prototype.hasOwnProperty.call(state.colors, key)) {
-      state.colors[key] = value;
+      // Normalize hex input (trim + lowercase) so it matches themeFrom()/host
+      // output; otherwise "#AABBCC" would look dirty right after saving.
+      state.colors[key] = typeof value === "string" ? value.trim().toLowerCase() : "";
       postPreview("");
     }
   } else if (id === "mode") {

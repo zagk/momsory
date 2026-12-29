@@ -3118,6 +3118,131 @@ onmessage = function (event) {
     }
 
     #[test]
+    fn theme_studio_uppercase_color_input_normalizes_and_saves_clean() {
+        fn ui_tree(messages: &[Value]) -> PageTree {
+            let ui = messages
+                .iter()
+                .rev()
+                .find(|message| message["type"] == "ui")
+                .expect("ui message");
+            parse_page_tree(&ui["tree"]).expect("uppercase tree")
+        }
+        fn input_value(messages: &[Value], id: &str) -> String {
+            let tree = ui_tree(messages);
+            page_children(&tree.root)
+                .into_iter()
+                .find_map(|node| match node {
+                    PageNode::Input {
+                        id: input_id,
+                        value,
+                        ..
+                    } if input_id == id => Some(value.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing input {id}"))
+        }
+        fn page_texts(messages: &[Value]) -> Vec<String> {
+            let tree = ui_tree(messages);
+            page_children(&tree.root)
+                .into_iter()
+                .filter_map(|node| match node {
+                    PageNode::Text { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        }
+        fn status(messages: &[Value]) -> String {
+            page_texts(messages)
+                .into_iter()
+                .find(|text| text.contains("저장되지 않은") || text.contains("변경 사항 없음"))
+                .expect("dirty status")
+        }
+        fn preview_of(messages: &[Value]) -> Option<Value> {
+            messages
+                .iter()
+                .find(|message| message["type"] == "theme-preview")
+                .map(|message| message["theme"].clone())
+        }
+        let source = include_str!("../../../plugins/theme-studio/main.js");
+        let base = json!({ "momsory": "theme", "version": 1, "colors": {} });
+        let mut worker = PageWorker::spawn(source).expect("spawn uppercase worker");
+        let messages = worker
+            .request(&json!({ "type": "init", "theme": base, "storage": {} }))
+            .expect("uppercase init");
+        assert!(status(&messages).starts_with("변경 사항 없음"));
+
+        // Uppercase / padded hex input is trimmed and lowercased in state,
+        // preview and draft.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "color-bg", "action": "change", "value": "#AABBCC"
+            }))
+            .expect("uppercase bg");
+        assert_eq!(input_value(&messages, "color-bg"), "#aabbcc");
+        let preview = preview_of(&messages).expect("uppercase bg preview");
+        assert_eq!(preview["colors"]["bg"], "#aabbcc");
+        let storage = messages
+            .iter()
+            .find(|message| message["type"] == "storage-set")
+            .expect("uppercase bg storage");
+        assert_eq!(storage["data"]["draft"]["colors"]["bg"], "#aabbcc");
+        assert!(status(&messages).starts_with("● 저장되지 않은 변경 사항 있음"));
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "color-panel", "action": "change", "value": " #112233 "
+            }))
+            .expect("padded panel");
+        assert_eq!(input_value(&messages, "color-panel"), "#112233");
+        let preview = preview_of(&messages).expect("padded panel preview");
+        assert_eq!(preview["colors"]["panel"], "#112233");
+        worker
+            .request(&json!({
+                "type": "event", "id": "color-accent", "action": "change", "value": "#ABCDEF"
+            }))
+            .expect("uppercase accent");
+
+        // Saving keeps the state clean (uppercase state used to differ from
+        // the lowercased saved snapshot and stay dirty until reload).
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "save", "action": "click" }))
+            .expect("uppercase save");
+        let save = messages
+            .iter()
+            .find(|message| message["type"] == "theme-save")
+            .expect("uppercase theme-save");
+        assert_eq!(save["theme"]["colors"]["bg"], "#aabbcc");
+        assert_eq!(save["theme"]["colors"]["panel"], "#112233");
+        assert_eq!(save["theme"]["colors"]["accent"], "#abcdef");
+        assert!(
+            status(&messages).starts_with("변경 사항 없음"),
+            "{}",
+            status(&messages)
+        );
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "reload", "action": "click" }))
+            .expect("uppercase reload");
+        assert!(status(&messages).starts_with("변경 사항 없음"));
+        assert_eq!(input_value(&messages, "color-bg"), "#aabbcc");
+
+        // Invalid hex is also normalized to lowercase for the error message
+        // and still blocks the preview.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "color-bg", "action": "change", "value": "#GGGGGG"
+            }))
+            .expect("invalid uppercase");
+        assert_eq!(input_value(&messages, "color-bg"), "#gggggg");
+        assert!(preview_of(&messages).is_none());
+        assert!(
+            page_texts(&messages)
+                .iter()
+                .any(|text| text.starts_with("⚠ ") && text.contains("색상 형식 오류 (#rrggbb): bg")),
+            "{:?}",
+            page_texts(&messages)
+        );
+    }
+
+    #[test]
     fn theme_studio_imports_active_skin_palette() {
         fn ui_tree(messages: &[Value]) -> PageTree {
             let ui = messages
