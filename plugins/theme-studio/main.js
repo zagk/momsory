@@ -326,7 +326,7 @@ function sanitizeSkinSnapshot(value) {
   var keys = Object.keys(rawColors).slice(0, 64);
   for (var i = 0; i < keys.length; i++) {
     var hex = normalizeSkinHex(rawColors[keys[i]]);
-    if (hex) colors[String(keys[i]).slice(0, 48)] = hex;
+    if (hex) colors[takeChars(String(keys[i]), 48)] = hex;
   }
   var chrome = {};
   var rawChrome = value.chromePalette && typeof value.chromePalette === "object" ? value.chromePalette : null;
@@ -343,8 +343,8 @@ function sanitizeSkinSnapshot(value) {
   var skinId = typeof value.id === "string" ? value.id.trim() : "";
   var skinName = typeof value.name === "string" ? value.name.trim() : "";
   return {
-    id: skinId.slice(0, 64),
-    name: (skinName || skinId || "스킨").slice(0, 80),
+    id: takeChars(skinId, 64),
+    name: takeChars(skinName || skinId || "스킨", 80),
     colors: colors,
     chromePalette: chrome
   };
@@ -420,9 +420,19 @@ function isValidHex(value) {
   return typeof value === "string" && /^#[0-9a-fA-F]{6}$/.test(value.trim());
 }
 
+// Truncates to at most `max` Unicode code points: Array.from() keeps astral
+// characters (emoji) as one element, so a surrogate pair is never cut in half
+// (a lone surrogate would be emitted as a `\ud83d` escape that the host's JSON
+// parser rejects). Rust's chars().count() counts the same way, so emoji names
+// and tags also match the host's 40/16 character limits.
+function takeChars(value, max) {
+  var chars = Array.from(String(value));
+  return chars.length > max ? chars.slice(0, max).join("") : String(value);
+}
+
 function clampText(value, max) {
   var text = typeof value === "string" ? value.trim() : "";
-  return text.length > max ? text.slice(0, max) : text;
+  return takeChars(text, max).trim();
 }
 
 function isHexColor(value) {
@@ -439,7 +449,7 @@ function normalizeTags(items) {
   var tags = [];
   for (var i = 0; i < items.length && tags.length < MAX_TAGS; i++) {
     if (typeof items[i] !== "string") continue;
-    var tag = items[i].trim().toLowerCase().slice(0, MAX_TAG_CHARS).trim();
+    var tag = takeChars(items[i].trim().toLowerCase(), MAX_TAG_CHARS).trim();
     if (!tag || tag.indexOf("http") === 0) continue;
     if (tags.indexOf(tag) === -1) tags.push(tag);
   }
@@ -468,7 +478,7 @@ function sanitizeRoleScale(value) {
 // families, exported as a JSON array like theme JSON `fonts.ui`/`fonts.mono`).
 function clampFontText(value) {
   var text = typeof value === "string" ? value.trim() : "";
-  return text.length > 200 ? text.slice(0, 200).trim() : text;
+  return takeChars(text, 200).trim();
 }
 
 function fontFamilyList(value) {
@@ -694,7 +704,7 @@ function isFontLetter(ch) {
 
 function validFont(value) {
   if (!value) return true;
-  if (value.length > 48) return false;
+  if (Array.from(value).length > 48) return false;
   if (/^[.\-]/.test(value) || /[.\-]$/.test(value)) return false;
   for (var i = 0; i < value.length; i++) {
     var ch = value.charAt(i);

@@ -1778,7 +1778,14 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     host rejected on preview/save; covered in
     `theme_studio_tags_and_save_id_preview` including
     `crate::palette::validate_theme_file` on the saved theme and paste
-    sanitizing an over-limit tag list to `["a","b","c","d","e"]`); an explicit
+    sanitizing an over-limit tag list to `["a","b","c","d","e"]`). All text
+    clamps count Unicode code points (`takeChars` via `Array.from`, matching
+    Rust's `chars()`), so emoji names/tags/font text are cut as whole
+    characters: a 22-code-point `a` + 21 emoji name pasted intact (old
+    `.slice(0, 40)` cut an emoji in half, left a lone surrogate and made the
+    worker's message JSON unparseable on the host), 45 emoji cut to 40 and a
+    20-emoji tag to 16 — unit test `theme_studio_emoji_text_uses_code_point_limits`
+    validates the saved theme through the host parser. An explicit
     empty value is kept as `[]`,
     while older drafts without `tags` default to `["studio"]`; mode
     dark/light/system, corner

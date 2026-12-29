@@ -5009,6 +5009,124 @@ onmessage = function (event) {
     }
 
     #[test]
+    fn theme_studio_emoji_text_uses_code_point_limits() {
+        fn ui_tree(messages: &[Value]) -> PageTree {
+            let ui = messages
+                .iter()
+                .rev()
+                .find(|message| message["type"] == "ui")
+                .expect("ui message");
+            parse_page_tree(&ui["tree"]).expect("emoji tree")
+        }
+        fn input_value(messages: &[Value], id: &str) -> String {
+            let tree = ui_tree(messages);
+            page_children(&tree.root)
+                .into_iter()
+                .find_map(|node| match node {
+                    PageNode::Input {
+                        id: input_id,
+                        value,
+                        ..
+                    } if input_id == id => Some(value.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing input {id}"))
+        }
+        fn page_texts(messages: &[Value]) -> Vec<String> {
+            let tree = ui_tree(messages);
+            page_children(&tree.root)
+                .into_iter()
+                .filter_map(|node| match node {
+                    PageNode::Text { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        }
+        fn status(messages: &[Value]) -> String {
+            page_texts(messages)
+                .into_iter()
+                .find(|text| text.contains("저장되지 않은") || text.contains("변경 사항 없음"))
+                .expect("dirty status")
+        }
+        fn notice_text(messages: &[Value]) -> String {
+            messages
+                .iter()
+                .find(|message| message["type"] == "notice")
+                .and_then(|message| message["text"].as_str())
+                .unwrap_or_default()
+                .to_string()
+        }
+        let source = include_str!("../../../plugins/theme-studio/main.js");
+        let base = json!({
+            "momsory": "theme", "version": 1, "name": "Base", "author": "tester", "mode": "dark",
+            "colors": { "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" }
+        });
+        let mut worker = PageWorker::spawn(source).expect("spawn emoji worker");
+        worker
+            .request(&json!({ "type": "init", "theme": base, "storage": {} }))
+            .expect("emoji init");
+
+        // "a" + 21 emoji is 22 code points but 43 UTF-16 units: the old
+        // .slice(0, 40) cut an emoji in half, produced a lone surrogate and
+        // made the whole worker message batch unparseable JSON on the host.
+        let emoji_name = format!("a{}", "😀".repeat(21));
+        let emoji_tag = "🌙".repeat(20);
+        let pasted = json!({
+            "momsory": "theme", "version": 1, "name": emoji_name, "author": "tester",
+            "tags": [emoji_tag],
+            "colors": { "bg": "#101010", "panel": "#1a1a1a", "text": "#f5f5f5", "accent": "#ff8800" }
+        });
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "paste-json", "action": "clipboard",
+                "value": pasted.to_string()
+            }))
+            .expect("emoji paste must produce valid JSON messages");
+        let preview = messages
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("emoji preview");
+        assert_eq!(preview["theme"]["name"].as_str(), Some(emoji_name.as_str()));
+        assert_eq!(
+            preview["theme"]["name"].as_str().unwrap().chars().count(),
+            22
+        );
+        // Tags count code points too: 20 emoji are cut to 16 whole emoji, not 8.
+        assert_eq!(preview["theme"]["tags"], json!(["🌙".repeat(16)]));
+        assert_eq!(
+            notice_text(&messages),
+            format!("JSON 붙여넣기: {emoji_name}")
+        );
+
+        // 45 emoji are cut to 40 whole emoji (80 UTF-16 units, 40 chars), which
+        // is exactly the host's 40-character name limit.
+        let long_emoji_name = "😀".repeat(45);
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "name", "action": "change", "value": long_emoji_name
+            }))
+            .expect("emoji name change");
+        assert_eq!(input_value(&messages, "name"), "😀".repeat(40));
+        assert!(status(&messages).starts_with("● 저장되지 않은 변경 사항 있음"));
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "save", "action": "click" }))
+            .expect("emoji save");
+        let save = messages
+            .iter()
+            .find(|message| message["type"] == "theme-save")
+            .expect("emoji theme-save");
+        assert_eq!(
+            save["theme"]["name"].as_str(),
+            Some("😀".repeat(40).as_str())
+        );
+        let save_id = save["id"].as_str().expect("save id");
+        let parsed = crate::palette::validate_theme_file(&save["theme"].to_string(), save_id)
+            .expect("host accepts 40-emoji name and 16-emoji tag");
+        assert_eq!(parsed.name.chars().count(), 40);
+        assert_eq!(parsed.tags, ["🌙".repeat(16).as_str()]);
+    }
+
+    #[test]
     fn theme_studio_custom_save_id_overrides_slug_and_validates() {
         fn ui_tree(messages: &[Value]) -> PageTree {
             let ui = messages
