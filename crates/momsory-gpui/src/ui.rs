@@ -4499,6 +4499,32 @@ impl MomsoryApp {
             Ok((plugin_id, name, version, kind, signed, zip_sha256)) => {
                 self.remote_plugins.error = None;
                 self.state = self.core.state();
+                // An updated plugin that is already running must restart from
+                // the new files: the visualizer / analog VU runtimes still hold
+                // the old script / skin data, so drop them (and any failure
+                // marker for this id) and let sync_visualizer rebuild on the
+                // next tick.
+                if self
+                    .visualizer
+                    .as_ref()
+                    .is_some_and(|runtime| runtime.id == plugin_id)
+                {
+                    self.visualizer = None;
+                }
+                if self.visualizer_failed_id.as_deref() == Some(plugin_id.as_str()) {
+                    self.visualizer_failed_id = None;
+                }
+                if self
+                    .vu_analog
+                    .as_ref()
+                    .is_some_and(|runtime| runtime.plugin_id == plugin_id)
+                {
+                    self.vu_analog = None;
+                    self.vu_menu = None;
+                }
+                if self.vu_analog_failed_id.as_deref() == Some(plugin_id.as_str()) {
+                    self.vu_analog_failed_id = None;
+                }
                 match remote_plugins::record_installed(
                     &self.plugins_dir(),
                     &plugin_id,

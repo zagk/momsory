@@ -946,7 +946,16 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `업데이트` primary button; otherwise installed cards keep `설치됨` /
     `재설치`; a newer local manifest than the index never offers a downgrade,
     and a missing record or missing index hash falls back to version
-    comparison only. GUI-verified end-to-end with a local Node server
+    comparison only. Updating a plugin that is already running restarts it from
+    the new files: `AppCore::install_user_plugin` takes `&mut self` and rebuilds
+    the DSP chain when the plugin is enabled in `pluginsEnabled` (rebuild
+    errors go to `state.error`; covered by app-core test
+    `updating_an_enabled_dsp_plugin_rebuilds_the_dsp_chain` — valid update
+    keeps `error` `None`, a corrupt replacement module surfaces the rebuild
+    error immediately, and disabled plugins are not rebuilt until enabled), and
+    the GPUI install handler drops the active visualizer / analog VU runtime
+    (plus their failure markers) for that id so `sync_visualizer` reloads the
+    new script / skin on the next tick. GUI-verified end-to-end with a local Node server
     (`http://127.0.0.1:8770/index.json`, fixture `Pulse Lines` visualizer
     ZIP): v1.0.0 refresh showed `Plugin Flow Fixture · 1개 플러그인` and the
     `Pulse Lines` card with `설치` → install wrote

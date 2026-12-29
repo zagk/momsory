@@ -1303,14 +1303,27 @@ impl AppCore {
     /// same id. Requires `expected_id` (the gallery index id) to match the
     /// package's `plugin.json` id; built-in ids and unsafe paths are rejected.
     pub fn install_user_plugin(
-        &self,
+        &mut self,
         expected_id: &str,
         files: &BTreeMap<String, Vec<u8>>,
     ) -> Result<PluginManifest, String> {
         let dir = self
             .plugins_dir()
             .ok_or_else(|| "플러그인 폴더를 찾을 수 없습니다".to_string())?;
-        plugins::install_user_plugin_files(&dir, expected_id, files)
+        let manifest = plugins::install_user_plugin_files(&dir, expected_id, files)?;
+        // An updated DSP plugin may already be enabled: rebuild the chain so
+        // the engine runs the new module instead of the replaced bytes.
+        if self
+            .settings
+            .plugins_enabled
+            .iter()
+            .any(|id| id == &manifest.id)
+        {
+            if let Err(error) = self.rebuild_plugins() {
+                self.error = Some(error);
+            }
+        }
+        Ok(manifest)
     }
 
     /// Removes an installed user plugin folder and prunes its persisted state

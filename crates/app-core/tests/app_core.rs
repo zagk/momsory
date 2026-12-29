@@ -4456,3 +4456,89 @@ fn user_plugin_package_install_update_and_remove() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn updating_an_enabled_dsp_plugin_rebuilds_the_dsp_chain() {
+    use std::collections::BTreeMap;
+    let root = std::env::temp_dir().join(format!(
+        "momsory-plugin-update-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    ));
+    let config = root.join("config").join("settings.json");
+    let manifest = |version: &str| -> String {
+        format!(
+            r#"{{
+              "abiVersion": 1,
+              "id": "my-dsp",
+              "name": "My DSP",
+              "version": "{version}",
+              "author": "tester",
+              "description": "user dsp fixture",
+              "kind": "dsp",
+              "wasm": "plugin.wasm"
+            }}"#
+        )
+    };
+    let package = |manifest: &str, wasm: &[u8]| -> BTreeMap<String, Vec<u8>> {
+        let mut files = BTreeMap::new();
+        files.insert("plugin.json".to_string(), manifest.as_bytes().to_vec());
+        files.insert("plugin.wasm".to_string(), wasm.to_vec());
+        files
+    };
+
+    let mut core =
+        AppCore::new(Some(config.clone())).expect("audio device is required for this test");
+    core.install_user_plugin(
+        "my-dsp",
+        &package(&manifest("1.0.0"), plugin_host::BUILTIN_EXAMPLE_WASM),
+    )
+    .expect("install dsp");
+    core.set_plugin_enabled("my-dsp", true).expect("enable dsp");
+    assert!(core
+        .state()
+        .plugins
+        .iter()
+        .any(|plugin| plugin.id == "my-dsp" && plugin.enabled));
+    assert!(core.state().error.is_none(), "{:?}", core.state().error);
+
+    // Updating an enabled DSP plugin rebuilds the chain with the new module.
+    let updated = core
+        .install_user_plugin(
+            "my-dsp",
+            &package(&manifest("1.1.0"), plugin_host::BUILTIN_EXAMPLE_WASM),
+        )
+        .expect("update dsp");
+    assert_eq!(updated.version, "1.1.0");
+    let state = core.state();
+    assert!(state.error.is_none(), "{:?}", state.error);
+    assert!(state
+        .plugins
+        .iter()
+        .any(|plugin| plugin.id == "my-dsp" && plugin.enabled && plugin.version == "1.1.0"));
+
+    // The rebuild really runs during install: a corrupt replacement module
+    // makes the enabled plugin fail to load and surfaces the build error right
+    // away instead of silently keeping the old instance.
+    core.install_user_plugin("my-dsp", &package(&manifest("1.2.0"), b"not wasm"))
+        .expect("corrupt update still replaces files");
+    let state = core.state();
+    assert!(state.error.is_some(), "rebuild error must be surfaced");
+    assert!(state
+        .plugins
+        .iter()
+        .any(|plugin| plugin.id == "my-dsp" && plugin.version == "1.2.0"));
+
+    // Disabled plugins are not rebuilt on update (no error for a corrupt
+    // module while disabled; enabling it later still validates and fails).
+    core.set_plugin_enabled("my-dsp", false).expect("disable dsp");
+    core.install_user_plugin("my-dsp", &package(&manifest("1.3.0"), b"not wasm"))
+        .expect("disabled corrupt update installs");
+    assert!(core.set_plugin_enabled("my-dsp", true).is_err());
+
+    core.remove_user_plugin("my-dsp").expect("remove dsp");
+    let _ = fs::remove_dir_all(&root);
+}
