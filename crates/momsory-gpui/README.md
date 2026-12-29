@@ -786,8 +786,13 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
       JSON (all 14 colors) to the clipboard; header **파일 가져오기** opens the
       filtered native file picker (`*.json`), reads the chosen file and runs
       the exact same import/validation path; **JSON 저장** opens the filtered
-      native save dialog (suggested `<theme-id>.json`, `.json` appended when
-      missing) and writes
+      native save dialog (suggested `<theme-id>.json` via
+      `export_theme_suggestion`, or `<theme-id>-export.json` when the active id
+      is a built-in or owns a bundle folder `<id>/theme.json`, since the
+      default themes-folder path would otherwise be skipped as a built-in
+      duplicate with a warning or shadow the bundle folder; `.json` appended
+      when missing; unit test
+      `export_theme_suggestion_avoids_builtin_and_bundle_folder_ids`) and writes
       the currently shown theme — including a Mix Try-on preview — as theme
       JSON (verified: exported `midnight-studio` JSON with 14 colors, file
       import created `file-imported-theme.json` and started Try on);

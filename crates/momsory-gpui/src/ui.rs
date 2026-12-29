@@ -872,6 +872,19 @@ fn view_change_disarms_delete(previous: MarketView, next: MarketView) -> bool {
     previous != next
 }
 
+/// Suggested file name for Theme Gallery "JSON 저장" of the active theme.
+/// Built-in ids and bundle folder ids cannot be plain `<themes>/<id>.json`
+/// files: a built-in id wins on load (the file is skipped with a duplicate-id
+/// warning) and a bundle folder's `<id>.json` would shadow `<id>/theme.json`,
+/// so those get `<id>-export.json` instead.
+fn export_theme_suggestion(id: &str, themes_dir: &std::path::Path) -> String {
+    if is_builtin_theme(id) || crate::palette::is_bundle_theme_dir(themes_dir, id) {
+        format!("{id}-export.json")
+    } else {
+        format!("{id}.json")
+    }
+}
+
 impl MomsoryApp {
     pub fn new(
         mut core: AppCore,
@@ -3589,7 +3602,7 @@ impl MomsoryApp {
         let active = *self.palette();
         let json = theme_to_json(&active);
         let directory = self.themes_dir.clone();
-        let suggested = format!("{}.json", active.id);
+        let suggested = export_theme_suggestion(active.id, &self.themes_dir);
         let outcome = file_dialog::save_file(
             window_hwnd(window),
             "테마 JSON 파일 저장",
@@ -24769,19 +24782,19 @@ mod tests {
         contains_animator, cover_finder_menu_label, create_default_element,
         custom_track_color_luminance, cycle_name, duplicate_element, editor_parent_size,
         element_ancestor_ids, element_color_slot_value, element_color_slots, element_type_name,
-        eq_preset_for, explorer_select_arg, find_element, find_element_mut,
-        flatten_editor_elements, format_appearance_size, format_control_tooltip, format_gain,
-        format_param_value, global_shortcut_for, group_reorder_swaps, layout_for_preset,
-        layout_library_on_right, layout_player_full_width, layout_preset_label, move_element_in_z,
-        next_color_token_name, non_player_sidebar_on_right, normalize_element_color,
-        normalize_hex_input, palette_fallbacks, palette_mono_font, palette_ui_font,
-        parse_css_color, pending_plugin_page_requests, remove_element, rename_color_token_refs,
-        rename_element, rename_resource_refs, reorder_folder_order, reorder_path_order,
-        replacement_asset_src, resource_key_slug, resource_usage_count, scale_skin_preview,
-        selected_root_ids, set_element_color_slot, tray_tooltip_text, unique_element_id,
-        unique_resource_key, unique_skin_copy_id, unique_skin_copy_name, valid_element_id,
-        valid_skin_asset_path, valid_skin_color, view_change_disarms_delete, visualizer_host_state,
-        watch_sources,
+        eq_preset_for, explorer_select_arg, export_theme_suggestion, find_element,
+        find_element_mut, flatten_editor_elements, format_appearance_size, format_control_tooltip,
+        format_gain, format_param_value, global_shortcut_for, group_reorder_swaps,
+        layout_for_preset, layout_library_on_right, layout_player_full_width, layout_preset_label,
+        move_element_in_z, next_color_token_name, non_player_sidebar_on_right,
+        normalize_element_color, normalize_hex_input, palette_fallbacks, palette_mono_font,
+        palette_ui_font, parse_css_color, pending_plugin_page_requests, remove_element,
+        rename_color_token_refs, rename_element, rename_resource_refs, reorder_folder_order,
+        reorder_path_order, replacement_asset_src, resource_key_slug, resource_usage_count,
+        scale_skin_preview, selected_root_ids, set_element_color_slot, tray_tooltip_text,
+        unique_element_id, unique_resource_key, unique_skin_copy_id, unique_skin_copy_name,
+        valid_element_id, valid_skin_asset_path, valid_skin_color, view_change_disarms_delete,
+        visualizer_host_state, watch_sources,
     };
     use skin_core::{Element, Skin as SkinModel};
 
@@ -27484,5 +27497,49 @@ mod tests {
                 "{view:?} -> itself must stay armed"
             );
         }
+    }
+
+    #[test]
+    fn export_theme_suggestion_avoids_builtin_and_bundle_folder_ids() {
+        let root =
+            std::env::temp_dir().join(format!("momsory-export-name-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let themes = root.join("themes");
+        std::fs::create_dir_all(themes.join("hand-bundle")).unwrap();
+        std::fs::write(
+            themes.join("hand-bundle").join("theme.json"),
+            b"{\"momsory\":\"theme\"}",
+        )
+        .unwrap();
+
+        // Built-in and bundle folder ids get an `-export` suffix: a built-in
+        // `<id>.json` is skipped with a warning on load, and `<bundle>.json`
+        // would shadow `<bundle>/theme.json`.
+        assert_eq!(
+            export_theme_suggestion("midnight-studio", &themes),
+            "midnight-studio-export.json"
+        );
+        assert_eq!(
+            export_theme_suggestion("hand-bundle", &themes),
+            "hand-bundle-export.json"
+        );
+        // Normal user themes, remote-installed themes and mix previews keep
+        // `<id>.json` (their own file / a fresh file).
+        assert_eq!(
+            export_theme_suggestion("my-theme", &themes),
+            "my-theme.json"
+        );
+        assert_eq!(
+            export_theme_suggestion("mix-midnight-studio-ember-slate", &themes),
+            "mix-midnight-studio-ember-slate.json"
+        );
+        // A folder without theme.json (e.g. only a fonts sidecar) is not a
+        // bundle folder.
+        std::fs::create_dir_all(themes.join("fonts-only").join("fonts")).unwrap();
+        assert_eq!(
+            export_theme_suggestion("fonts-only", &themes),
+            "fonts-only.json"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
