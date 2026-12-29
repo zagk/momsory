@@ -1220,14 +1220,17 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     limits, a no-op `console`, `self = globalThis`, required
     `onmessage(event)` and `postMessage(message)` (JSON clone via
     stringify/parse), and sends `{type:"init", theme, storage, plugin, place,
-    skin}` where `theme` is the current palette as portable theme JSON,
-    `storage` is the plugin's stored JSON object (`{}` unless the plugin was
-    granted `storage`), and `skin` is a read-only plain-data snapshot of the
+    skin, userThemes}` where `theme` is the current palette as portable theme
+    JSON, `storage` is the plugin's stored JSON object (`{}` unless the plugin
+    was granted `storage`), `skin` is a read-only plain-data snapshot of the
     active player skin (`{id, name, colors: {"<token>": "#rrggbb"},
     chromePalette: {panel, panelAlt, text, muted, border, control, onControl,
     accent, accentAlt} | null}`, or `null` when no skin is loaded) for the
     one-way theme ← skin bridge — colors only, never elements/resources/fonts,
-    and tool pages still have no skin APIs and can never write `skin.json`.
+    and tool pages still have no skin APIs and can never write `skin.json` —
+    and `userThemes` lists non-built-in theme ids currently on disk
+    (`<themes>/*.json`, built-ins excluded) so pages can warn before
+    overwriting an existing theme.
     Host→plugin events are `{type:"event", id, action, value?}`
     (`action` = `click`, `toggle`, `change` for committed choices/sliders/
     inputs, `input` for every live edit of an inline input before commit, or
@@ -1465,6 +1468,18 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     on the built-in `Midnight Studio` put 910 bytes of 2-space-indented JSON on
     the Windows clipboard (`name: "Midnight Studio"`, `accent: "#ffa42b"`,
     `mode: "dark"`), read back with `Get-Clipboard -Raw`.
+    Unit test `theme_studio_existing_theme_ids_mark_overwrite` covers
+    `init.userThemes` filtering (`overwrite-test` / `midnight-studio-custom`
+    kept; uppercase, too short, non-string and null entries ignored), the
+    ` (기존 테마 덮어쓰기)` preview suffix and `덮어쓰기 저장` label, renaming to
+    a fresh id clearing both, the built-in name still mapping to
+    `midnight-studio-custom` (warning that custom id), saving a new id marking
+    it as existing for the next save, and no warning without `userThemes`.
+    GUI-verified with a 2-track fixture and a pre-existing
+    `themes/midnight-studio-custom.json` (one captured frame): Theme Studio
+    showed `저장 id 미리보기: midnight-studio-custom (기존 테마 덮어쓰기)` and the
+    action button `덮어쓰기 저장` next to `Try on` / `현재 테마 불러오기` /
+    `대비 보정` / `JSON 복사`.
     The `프리셋` section also shows the active skin snapshot from `init.skin`:
     `활성 스킨: <name> (<id>) — 색상 N개` plus a `활성 스킨 색상 가져오기`
     button (or `활성 스킨 없음 — 스킨을 선택하면 색상 팔레트를 가져올 수
@@ -1531,7 +1546,11 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `실행 취소됨`, `다시 실행 (남은 N)` / `다시 실행됨`, or `실행 취소할
     변경이 없습니다` / `다시 실행할 변경이 없습니다`), then `테마 정보`
     (name with a live `저장 id 미리보기: <slugFor(name)>` line right below it
-    — `(이름 필요)` while empty —, author, about, `태그 (쉼표 구분)` input for
+    — `(이름 필요)` while empty; when the derived id is in `init.userThemes`
+    the line appends ` (기존 테마 덮어쓰기)` and the action button label
+    switches from `테마 저장` to `덮어쓰기 저장`; saving a new id adds it to the
+    in-session map so a second save shows the overwrite label —, author, about,
+    `태그 (쉼표 구분)` input for
     up to 12 tags split on commas/newlines, trimmed, lowercased, deduplicated
     and capped at 24 chars each; an explicit empty value is kept as `[]`,
     while older drafts without `tags` default to `["studio"]`; mode

@@ -12600,6 +12600,15 @@ impl MomsoryApp {
                 "chromePalette": skin.chrome_palette,
             })
         });
+        // User-authored theme ids currently on disk (`<themes>/*.json`), so a
+        // tool page can warn when saving would overwrite an existing theme.
+        // Built-in ids are excluded (theme-save rejects those anyway).
+        let user_theme_ids: Vec<&str> = self
+            .themes
+            .iter()
+            .filter(|theme| !is_builtin_theme(theme.id))
+            .map(|theme| theme.id)
+            .collect();
         let init_message = serde_json::json!({
             "type": "init",
             "theme": theme,
@@ -12607,6 +12616,7 @@ impl MomsoryApp {
             "plugin": { "id": plugin.id, "name": plugin.name },
             "place": { "id": place.id, "label": place.label },
             "skin": skin_snapshot,
+            "userThemes": user_theme_ids,
         });
         let now = Instant::now();
         self.close_plugin_page(cx);

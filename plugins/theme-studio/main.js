@@ -86,6 +86,9 @@ var lastSavedId = "";
 var previews = 0;
 // Snapshot of the saved/active theme state (`initial`) used by `isDirty()`.
 var savedSnapshot = "";
+// User-authored theme ids on disk from init.userThemes (not built-ins), used
+// to warn when saving would overwrite an existing theme file.
+var existingThemeIds = {};
 // Read-only palette snapshot of the active player skin from init.skin (plain
 // data for the one-way theme ← skin bridge; never touches skin.json).
 var skinSnapshot = null;
@@ -460,6 +463,18 @@ function normalizeFontText(value) {
   return fontFamilyList(clampFontText(value)).join(", ");
 }
 
+function sanitizeThemeIds(value) {
+  var map = {};
+  if (!Array.isArray(value)) return map;
+  for (var i = 0; i < value.length && i < 256; i++) {
+    var id = typeof value[i] === "string" ? value[i].trim() : "";
+    if (id.length >= 2 && id.length <= 64 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id)) {
+      map[id] = true;
+    }
+  }
+  return map;
+}
+
 function validFontStack(value) {
   var names = fontFamilyList(value);
   if (names.length > 4) return false;
@@ -687,9 +702,11 @@ function tree() {
     { type: "button", id: "redo", label: labelWithCount("다시 실행", redoStack.length) }
   ]});
   children.push(section("presets", "프리셋", false, presetChildren));
+  var saveId = state.name ? slugFor(state.name) : "";
+  var overwriteExisting = !!saveId && existingThemeIds[saveId] === true;
   children.push(section("info", "기본 정보", false, [
     { type: "input", id: "name", label: "이름", value: state.name, placeholder: "테마 이름 (최대 40자)", maxLength: 40 },
-    { type: "text", text: "저장 id 미리보기: " + (state.name ? slugFor(state.name) : "(이름 필요)"), muted: true },
+    { type: "text", text: "저장 id 미리보기: " + (state.name ? saveId + (overwriteExisting ? " (기존 테마 덮어쓰기)" : "") : "(이름 필요)"), muted: true },
     { type: "row", children: [
       { type: "input", id: "author", label: "작성자", value: state.author, placeholder: "작성자", maxLength: 40 },
       { type: "input", id: "about", label: "설명", value: state.about, placeholder: "짧은 설명 (최대 160자)", maxLength: 160 }
@@ -775,7 +792,7 @@ function tree() {
   children.push(section("actions", "미리보기 · 저장", false, [
     { type: "row", children: [
       { type: "button", id: "try-on", label: "Try on", primary: true },
-      { type: "button", id: "save", label: "테마 저장" },
+      { type: "button", id: "save", label: overwriteExisting ? "덮어쓰기 저장" : "테마 저장" },
       { type: "button", id: "reload", label: "현재 테마 불러오기" },
       { type: "button", id: "fix-contrast", label: "대비 보정" },
       { type: "button", id: "copy-json", label: "JSON 복사" }
@@ -864,6 +881,7 @@ onmessage = function (event) {
     var hasSavedDraft = !!(saved.draft && typeof saved.draft === "object");
     var restoreDraftPreview = hasSavedDraft && dirtySnapshot(state) !== savedSnapshot;
     skinSnapshot = sanitizeSkinSnapshot(msg.skin);
+    existingThemeIds = sanitizeThemeIds(msg.userThemes);
     undoStack = [];
     redoStack = [];
     liveBase = null;
@@ -1059,6 +1077,7 @@ onmessage = function (event) {
       return;
     }
     lastSavedId = slugFor(state.name);
+    existingThemeIds[lastSavedId] = true;
     initial = stateFromTheme(themeFrom());
     savedSnapshot = dirtySnapshot(initial);
     persist();

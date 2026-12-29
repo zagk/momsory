@@ -7,9 +7,11 @@
 //! * Host → plugin: `{ "type": "init", "theme": { … }, "storage": { … },
 //!   "plugin": { "id", "name" }, "place": { "id", "label" }, "skin": { "id",
 //!   "name", "colors": { token: "#rrggbb" }, "chromePalette": { … } | null }
-//!   | null }` once when the page opens (`skin` is a read-only color snapshot
-//!   of the active player skin for the one-way theme ← skin bridge; tool pages
-//!   never get skin write APIs), `{ "type": "event", "id", "action", "value"? }` for
+//!   | null, "userThemes": ["<user theme id>", …] }` once when the page opens
+//!   (`skin` is a read-only color snapshot of the active player skin for the
+//!   one-way theme ← skin bridge; `userThemes` lists non-built-in theme ids on
+//!   disk so a page can warn before overwriting one; tool pages never get skin
+//!   write APIs), `{ "type": "event", "id", "action", "value"? }` for
 //!   each control interaction (`action` = `click`, `toggle`, `change`, or
 //!   `cancel` when an inline input editor is dismissed without committing),
 //!   and — after the plugin opts in with a `tick`
@@ -3816,6 +3818,132 @@ onmessage = function (event) {
             .expect("empty tags storage");
         assert_eq!(storage["data"]["draft"]["tags"], json!([]));
         assert_eq!(tags_input(&ui_tree(&messages)), "");
+    }
+
+    #[test]
+    fn theme_studio_existing_theme_ids_mark_overwrite() {
+        fn ui_tree(messages: &[Value]) -> PageTree {
+            let ui = messages
+                .iter()
+                .rev()
+                .find(|message| message["type"] == "ui")
+                .expect("ui message");
+            parse_page_tree(&ui["tree"]).expect("overwrite tree")
+        }
+        fn text_with_prefix(messages: &[Value], prefix: &str) -> String {
+            let tree = ui_tree(messages);
+            page_children(&tree.root)
+                .into_iter()
+                .find_map(|node| match node {
+                    PageNode::Text { text, .. } if text.starts_with(prefix) => Some(text.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing text {prefix}"))
+        }
+        fn save_label(messages: &[Value]) -> String {
+            let tree = ui_tree(messages);
+            page_children(&tree.root)
+                .into_iter()
+                .find_map(|node| match node {
+                    PageNode::Button { id, label, .. } if id == "save" => Some(label.clone()),
+                    _ => None,
+                })
+                .expect("save button")
+        }
+        fn preview_line(messages: &[Value]) -> String {
+            text_with_prefix(messages, "저장 id 미리보기:")
+        }
+        let source = include_str!("../../../plugins/theme-studio/main.js");
+        let theme = json!({
+            "momsory": "theme", "version": 1, "name": "Overwrite Test", "author": "momsory", "mode": "dark",
+            "colors": { "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" }
+        });
+        let mut worker = PageWorker::spawn(source).expect("spawn overwrite worker");
+        // Invalid ids (uppercase, too short, non-string) are ignored.
+        let messages = worker
+            .request(&json!({
+                "type": "init", "theme": theme, "storage": {},
+                "userThemes": ["overwrite-test", "midnight-studio-custom", "Bad_ID", "x", 5, null]
+            }))
+            .expect("overwrite init");
+        assert_eq!(
+            preview_line(&messages),
+            "저장 id 미리보기: overwrite-test (기존 테마 덮어쓰기)"
+        );
+        assert_eq!(save_label(&messages), "덮어쓰기 저장");
+
+        // Renaming to a fresh id removes the warning and restores the plain
+        // save label; renaming back brings both back.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "name", "action": "change", "value": "Fresh Theme"
+            }))
+            .expect("fresh name");
+        assert_eq!(preview_line(&messages), "저장 id 미리보기: fresh-theme");
+        assert_eq!(save_label(&messages), "테마 저장");
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "name", "action": "change", "value": "Overwrite Test"
+            }))
+            .expect("overwrite name again");
+        assert_eq!(
+            preview_line(&messages),
+            "저장 id 미리보기: overwrite-test (기존 테마 덮어쓰기)"
+        );
+        assert_eq!(save_label(&messages), "덮어쓰기 저장");
+
+        // A built-in name still derives the `-custom` id; when that custom id
+        // already exists the warning shows for it instead of the built-in.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "name", "action": "change", "value": "Midnight Studio"
+            }))
+            .expect("builtin-like name");
+        assert_eq!(
+            preview_line(&messages),
+            "저장 id 미리보기: midnight-studio-custom (기존 테마 덮어쓰기)"
+        );
+        assert_eq!(save_label(&messages), "덮어쓰기 저장");
+
+        // Saving a brand-new id marks it as existing for the rest of the
+        // session (label/preview switch to overwrite), and saving again still
+        // sends theme-save for the same id.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "name", "action": "change", "value": "New Theme"
+            }))
+            .expect("new name");
+        assert_eq!(preview_line(&messages), "저장 id 미리보기: new-theme");
+        assert_eq!(save_label(&messages), "테마 저장");
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "save", "action": "click" }))
+            .expect("save new theme");
+        let save = messages
+            .iter()
+            .find(|message| message["type"] == "theme-save")
+            .expect("new theme-save");
+        assert_eq!(save["id"], "new-theme");
+        assert_eq!(
+            preview_line(&messages),
+            "저장 id 미리보기: new-theme (기존 테마 덮어쓰기)"
+        );
+        assert_eq!(save_label(&messages), "덮어쓰기 저장");
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "save", "action": "click" }))
+            .expect("save again");
+        let save = messages
+            .iter()
+            .find(|message| message["type"] == "theme-save")
+            .expect("second theme-save");
+        assert_eq!(save["id"], "new-theme");
+
+        // Without `userThemes` (older host / fresh disk) there is no warning.
+        let mut plain_worker = PageWorker::spawn(source).expect("spawn plain worker");
+        let messages = plain_worker
+            .request(&json!({ "type": "init", "theme": theme, "storage": {} }))
+            .expect("plain init");
+        assert_eq!(preview_line(&messages), "저장 id 미리보기: overwrite-test");
+        assert_eq!(save_label(&messages), "테마 저장");
     }
 
     #[test]
