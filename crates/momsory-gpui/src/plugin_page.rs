@@ -2804,6 +2804,39 @@ onmessage = function (event) {
             );
         }
 
+        // A pasted theme whose font stack is invalid (here 5 families) is
+        // rejected before any draft/preview/undo side effect instead of being
+        // applied with a "failure" notice.
+        let mut bad_ui_fonts = base_theme.clone();
+        bad_ui_fonts["fonts"] = json!({ "ui": ["A", "B", "C", "D", "E"] });
+        let mut bad_mono_fonts = base_theme.clone();
+        bad_mono_fonts["fonts"] = json!({ "mono": "Consolas, Menlo, Monaco, Hack, Courier New" });
+        for (bad_theme, expected) in [
+            (
+                bad_ui_fonts,
+                "JSON 붙여넣기 실패: UI 글꼴 스택이 올바르지 않습니다 (쉼표로 구분, 각 1~48자, 최대 4개)",
+            ),
+            (
+                bad_mono_fonts,
+                "JSON 붙여넣기 실패: 고정폭 글꼴 스택이 올바르지 않습니다 (쉼표로 구분, 각 1~48자, 최대 4개)",
+            ),
+        ] {
+            let messages = worker
+                .request(&json!({
+                    "type": "event", "id": "paste-json", "action": "clipboard",
+                    "value": bad_theme.to_string()
+                }))
+                .expect("bad pasted font stack");
+            assert_eq!(notice_text(&messages), expected);
+            assert!(preview_of(&messages).is_none());
+            assert!(
+                !messages
+                    .iter()
+                    .any(|message| message["type"] == "storage-set"),
+                "rejected paste must not persist a draft"
+            );
+        }
+
         // No invalid paste produced a preview, storage write, or undo entry:
         // the undo stack is still empty after the earlier undo.
         let undone = worker

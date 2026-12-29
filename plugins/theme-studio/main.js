@@ -901,8 +901,21 @@ function importClipboardTheme(raw) {
     postUi();
     return;
   }
+  // Reject an invalid font stack before applying anything: otherwise the
+  // pasted theme would replace the draft and push an undo entry while the
+  // notice still said the paste failed.
+  var candidate = stateFromTheme(parsed);
+  var candidateFontIssue = !validFontStack(candidate.uiFont) ?
+    "UI 글꼴 스택이 올바르지 않습니다 (쉼표로 구분, 각 1~48자, 최대 4개)" :
+    (!validFontStack(candidate.monoFont) ?
+      "고정폭 글꼴 스택이 올바르지 않습니다 (쉼표로 구분, 각 1~48자, 최대 4개)" : "");
+  if (candidateFontIssue) {
+    postMessage({ type: "notice", text: "JSON 붙여넣기 실패: " + candidateFontIssue });
+    postUi();
+    return;
+  }
   beginAction();
-  state = stateFromTheme(parsed);
+  state = candidate;
   persist();
   var pastedPreview = postPreview("");
   postMessage({

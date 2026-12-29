@@ -1794,7 +1794,14 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `style.widgetScales`) are rejected with `JSON 붙여넣기 실패: 지원하지 않는
     필드: <path>` (e.g. `foo`, `colors.accent2`, `fonts.display`,
     `style.shadow`, `style.typeRoles.title`, `style.widgetScales.header`),
-    mirroring the host's `deny_unknown_fields` before any side effect. A valid
+    mirroring the host's `deny_unknown_fields` before any side effect. A
+    pasted theme whose font stack is invalid (e.g. 5 families or a disallowed
+    character) is also rejected before any side effect with `JSON 붙여넣기 실패:
+    UI 글꼴 스택이 올바르지 않습니다 (쉼표로 구분, 각 1~48자, 최대 4개)` / `…
+    고정폭 글꼴 스택이 올바르지 않습니다 (…)` (previously the state was
+    replaced and an undo entry pushed while the notice still said the paste
+    failed; covered in
+    `theme_studio_paste_json_from_clipboard_imports_theme`). A valid
     theme loads through
     `stateFromTheme(parsed)` as one undoable edit (`beginAction`), persists
     the draft, previews it, notifies `JSON 붙여넣기: <name>` and marks the
