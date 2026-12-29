@@ -777,7 +777,8 @@ function tree() {
       { type: "button", id: "try-on", label: "Try on", primary: true },
       { type: "button", id: "save", label: "테마 저장" },
       { type: "button", id: "reload", label: "현재 테마 불러오기" },
-      { type: "button", id: "fix-contrast", label: "대비 보정" }
+      { type: "button", id: "fix-contrast", label: "대비 보정" },
+      { type: "button", id: "copy-json", label: "JSON 복사" }
     ]},
     { type: "text", text: summary, muted: true },
     { type: "text", text: dirty ? "● 저장되지 않은 변경 사항 있음" : "변경 사항 없음 (현재 테마와 같음)", muted: !dirty }
@@ -1016,6 +1017,16 @@ onmessage = function (event) {
       type: "notice",
       text: "스킨 팔레트 적용: " + skinSnapshot.name + " (" + skinPalette.mode + ")" + (skinPreview ? "" : " — " + errorText())
     });
+    postUi();
+  } else if (msg.id === "copy-json" && msg.action === "click") {
+    var copyIssue = errorText();
+    if (copyIssue) {
+      postMessage({ type: "notice", text: "JSON 복사 불가: " + copyIssue });
+      postUi();
+      return;
+    }
+    postMessage({ type: "copy", text: JSON.stringify(themeFrom(), null, 2) });
+    postMessage({ type: "notice", text: "현재 테마 JSON을 클립보드에 복사했습니다" });
     postUi();
   } else if (msg.id === "fix-contrast" && msg.action === "click") {
     // Dry-run the repair on a copy so a passing theme adds no history entry.

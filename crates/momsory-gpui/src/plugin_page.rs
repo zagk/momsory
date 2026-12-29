@@ -32,6 +32,10 @@
 //!     reschedules / turns off with `0`) host-driven tick messages; ticks need
 //!     no capability and carry only clock values — the page stays script-only
 //!     (no JS timers, fetch or file APIs);
+//!   - `{ "type": "copy", "text": "…" }`: copies plain text (1 byte up to
+//!     [`MAX_PLUGIN_COPY_BYTES`]) to the system clipboard; needs no capability
+//!     and the host does not post its own notice (plugins usually pair it
+//!     with a `notice`);
 //!   - `{ "type": "notice", "text" }`: short status notice.
 //!
 //! Requests are run asynchronously by the UI (one in flight, queued events,
@@ -64,6 +68,8 @@ pub const MAX_PAGE_VALUE_CHARS: usize = 80;
 pub const MAX_PAGE_INPUT_VALUE_CHARS: usize = 200;
 pub const MAX_PAGE_PLACEHOLDER_CHARS: usize = 80;
 pub const MAX_PAGE_UNIT_CHARS: usize = 12;
+/// Maximum clipboard text size accepted in a `copy` message (64 KiB).
+pub const MAX_PLUGIN_COPY_BYTES: usize = 64 * 1024;
 /// Per-plugin persistent storage limits (`storage` capability): JSON object,
 /// pretty-serialized size and nesting depth.
 pub const MAX_PLUGIN_STORAGE_BYTES: usize = 64 * 1024;
@@ -441,6 +447,25 @@ fn bounded_text(value: &Value, key: &str, max_chars: usize, what: &str) -> Resul
         return Err(format!("{what}: `{key}`은 1~{max_chars}자여야 합니다"));
     }
     Ok(text)
+}
+
+/// Validates a plugin's `copy` message: `text` must be a non-empty string of
+/// at most [`MAX_PLUGIN_COPY_BYTES`] UTF-8 bytes (pretty JSON of a theme is a
+/// few KiB). Returns the text to place on the clipboard.
+pub fn validate_plugin_copy(message: &Value) -> Result<String, String> {
+    let Some(text) = message.get("text").and_then(Value::as_str) else {
+        return Err("copy 메시지에 text 문자열이 필요합니다".to_string());
+    };
+    if text.is_empty() {
+        return Err("복사할 텍스트가 비어 있습니다".to_string());
+    }
+    if text.len() > MAX_PLUGIN_COPY_BYTES {
+        return Err(format!(
+            "복사할 텍스트가 너무 큽니다 (최대 {} KiB)",
+            MAX_PLUGIN_COPY_BYTES / 1024
+        ));
+    }
+    Ok(text.to_string())
 }
 
 /// Validates and pretty-prints a plugin's `storage-set` payload: must be a
@@ -1214,6 +1239,45 @@ mod tests {
             SectionCollapseState::from_overrides(many).overrides().len(),
             MAX_SECTION_OVERRIDES
         );
+    }
+
+    #[test]
+    fn plugin_copy_message_validates_text_bounds() {
+        let valid = json!({ "type": "copy", "text": "{\n  \"hello\": \"세계\"\n}" });
+        assert_eq!(
+            validate_plugin_copy(&valid).expect("valid copy"),
+            "{\n  \"hello\": \"세계\"\n}"
+        );
+        // Even a tiny message is accepted (no capability check here).
+        assert_eq!(
+            validate_plugin_copy(&json!({ "type": "copy", "text": "x" })).unwrap(),
+            "x"
+        );
+        // Missing, non-string or empty text is rejected.
+        for (bad, needle) in [
+            (json!({ "type": "copy" }), "text"),
+            (json!({ "type": "copy", "text": 5 }), "text"),
+            (json!({ "type": "copy", "text": null }), "text"),
+            (json!({ "type": "copy", "text": "" }), "비어"),
+        ] {
+            let error = validate_plugin_copy(&bad).expect_err(&bad.to_string());
+            assert!(error.contains(needle), "{bad}: {error}");
+        }
+        // Exactly 64 KiB passes; one byte more fails.
+        let at_limit = "a".repeat(MAX_PLUGIN_COPY_BYTES);
+        assert_eq!(
+            validate_plugin_copy(&json!({ "text": at_limit }))
+                .unwrap()
+                .len(),
+            MAX_PLUGIN_COPY_BYTES
+        );
+        let over_limit = "a".repeat(MAX_PLUGIN_COPY_BYTES + 1);
+        let error = validate_plugin_copy(&json!({ "text": over_limit })).expect_err("too large");
+        assert!(error.contains("64 KiB"), "{error}");
+        // Multi-byte UTF-8 is limited by bytes, not characters.
+        let multibyte = "가".repeat(MAX_PLUGIN_COPY_BYTES / 3 + 1);
+        let error = validate_plugin_copy(&json!({ "text": multibyte })).expect_err("utf8 bytes");
+        assert!(error.contains("너무 큽니다"), "{error}");
     }
 
     #[test]
@@ -2044,6 +2108,122 @@ onmessage = function (event) {
         assert_eq!(input(&messages, "uiFont").0, "");
         assert_eq!(input(&messages, "monoFont").0, "");
         assert_eq!(font_preset(&messages), "default");
+    }
+
+    #[test]
+    fn theme_studio_copy_json_copies_current_draft_without_changing_history() {
+        fn page_texts(messages: &[Value]) -> Vec<String> {
+            let ui = messages
+                .iter()
+                .rev()
+                .find(|message| message["type"] == "ui")
+                .expect("ui message");
+            let tree = parse_page_tree(&ui["tree"]).expect("copy tree");
+            page_children(&tree.root)
+                .into_iter()
+                .filter_map(|node| match node {
+                    PageNode::Text { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        }
+        fn notice_text(messages: &[Value]) -> String {
+            messages
+                .iter()
+                .find(|message| message["type"] == "notice")
+                .and_then(|message| message["text"].as_str())
+                .unwrap_or_default()
+                .to_string()
+        }
+        let source = include_str!("../../../plugins/theme-studio/main.js");
+        let theme = json!({
+            "momsory": "theme", "version": 1, "name": "Copy Test", "author": "momsory",
+            "about": "copy pill", "mode": "dark", "tags": ["copy", "test"],
+            "colors": { "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" }
+        });
+        let mut worker = PageWorker::spawn(source).expect("spawn copy worker");
+        worker
+            .request(&json!({ "type": "init", "theme": theme, "storage": {} }))
+            .expect("copy init");
+        worker
+            .request(&json!({
+                "type": "event", "id": "widgetSidebar", "action": "change", "value": 1.1
+            }))
+            .expect("copy edit");
+
+        // JSON 복사 copies the current draft theme as pretty JSON.
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "copy-json", "action": "click" }))
+            .expect("copy click");
+        let copy = messages
+            .iter()
+            .find(|message| message["type"] == "copy")
+            .expect("copy message");
+        let text = copy["text"].as_str().expect("copy text");
+        let parsed: Value = serde_json::from_str(text).expect("copied JSON parses");
+        assert_eq!(parsed["momsory"], "theme");
+        assert_eq!(parsed["name"], "Copy Test");
+        assert_eq!(parsed["author"], "momsory");
+        assert_eq!(parsed["about"], "copy pill");
+        assert_eq!(parsed["tags"], json!(["copy", "test"]));
+        assert_eq!(parsed["colors"]["accent"], "#ffaa44");
+        assert_eq!(parsed["style"]["widgetScales"]["sidebar"], 1.1);
+        assert!(text.contains("\n  \"momsory\""), "pretty printed: {text}");
+        assert_eq!(
+            notice_text(&messages),
+            "현재 테마 JSON을 클립보드에 복사했습니다"
+        );
+        // Copy is read-only: no preview/save/storage messages and the dirty
+        // indicator stays on.
+        for kind in ["theme-preview", "theme-save", "storage-set"] {
+            assert!(
+                !messages.iter().any(|message| message["type"] == kind),
+                "unexpected {kind}"
+            );
+        }
+        assert!(
+            page_texts(&messages)
+                .iter()
+                .any(|text| text == "● 저장되지 않은 변경 사항 있음")
+        );
+        // Copy did not push an undo entry: one undo reverts the only edit.
+        let undone = worker
+            .request(&json!({ "type": "event", "id": "undo", "action": "click" }))
+            .expect("undo after copy");
+        let preview = undone
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("undo preview");
+        assert!(
+            preview["theme"]["style"]["widgetScales"]
+                .get("sidebar")
+                .is_none()
+        );
+        assert!(
+            page_texts(&undone)
+                .iter()
+                .any(|text| text.contains("변경 사항 없음"))
+        );
+
+        // An invalid color blocks copying (no copy message, notice explains
+        // why) and leaves the state flagged as dirty.
+        let messages = worker
+            .request(&json!({
+                "type": "event", "id": "color-bg", "action": "change", "value": "zzz"
+            }))
+            .expect("invalid color edit");
+        assert!(
+            !messages
+                .iter()
+                .any(|message| message["type"] == "theme-preview")
+        );
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "copy-json", "action": "click" }))
+            .expect("copy invalid");
+        assert!(!messages.iter().any(|message| message["type"] == "copy"));
+        let notice = notice_text(&messages);
+        assert!(notice.starts_with("JSON 복사 불가: "), "{notice}");
+        assert!(notice.contains("색상 형식 오류 (#rrggbb): bg"), "{notice}");
     }
 
     #[test]

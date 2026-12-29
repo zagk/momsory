@@ -43,7 +43,7 @@ use crate::palette::{
 use crate::plugin_page::{
     PAGE_TIMEOUT, PageNode, PageTree, PageWorker, SectionCollapseState, choice_neighbor,
     format_page_number, is_tick_message, parse_page_tree, parse_plugin_storage,
-    parse_tick_interval, step_page_number, validate_plugin_storage,
+    parse_tick_interval, step_page_number, validate_plugin_copy, validate_plugin_storage,
 };
 use crate::remote_plugins::{self, RemotePluginEntry};
 use crate::remote_themes::{self, RemoteThemeEntry, RemoteThemePreview, ThemeIndex};
@@ -12909,6 +12909,12 @@ impl MomsoryApp {
                         Err(error) => errors.push(error),
                     }
                 }
+                "copy" => match validate_plugin_copy(&message) {
+                    Ok(text) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    }
+                    Err(error) => errors.push(error),
+                },
                 "tick" => {
                     let now = Instant::now();
                     match parse_tick_interval(&message) {

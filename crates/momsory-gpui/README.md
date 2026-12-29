@@ -1236,9 +1236,15 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     plugin→host messages (max 16 per call) are `{type:"ui", tree}` (declarative
     page tree rendered natively with GPUI — no DOM/Canvas), `theme-preview` /
     `theme-save` (gated by the `looks` capability), `storage-set` (gated by the
-    `storage` capability), `tick` (`{type:"tick", intervalMs}`: `0` turns
-    ticking off, an integer `100–5000` opts in or reschedules; needs no
-    capability) and `notice`. Requests are **asynchronous**
+    `storage` capability), `copy` (`{type:"copy", text}`: non-empty UTF-8 text
+    up to 64 KiB is written to the system clipboard with
+    `cx.write_to_clipboard(ClipboardItem::new_string(..))`; needs no capability,
+    the host posts no notice itself, and a missing/empty/oversized `text`
+    shows the page error `copy 메시지에 text 문자열이 필요합니다` /
+    `복사할 텍스트가 비어 있습니다` / `복사할 텍스트가 너무 큽니다 (최대 64
+    KiB)`), `tick` (`{type:"tick", intervalMs}`: `0` turns ticking off, an
+    integer `100–5000` opts in or reschedules; needs no capability) and
+    `notice`. Requests are **asynchronous**
     (`PageWorker::send` + `try_recv`, polled by the UI tick): the page shows
     `처리 중… (N)` in the header (queued + in-flight **user** request count;
     ticks are excluded) and `플러그인의 화면을 기다리는 중…` until the first UI,
@@ -1448,6 +1454,17 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     theme, and the `기본 글꼴 (비움)` preset clearing both stacks; a GUI launch
     smoke (no captures) opened Theme Studio on the built binary with the
     process alive and no stderr errors.
+    Unit tests `plugin_copy_message_validates_text_bounds` (missing/non-string
+    or empty `text`, exact 64 KiB accepted, 64 KiB + 1 byte and multi-byte
+    UTF-8 overflow rejected) and
+    `theme_studio_copy_json_copies_current_draft_without_changing_history`
+    (pretty JSON of the edited draft with widget scales, notice, no
+    preview/save/storage side effects, dirty line kept, undo still reverts the
+    edit, invalid color blocks with `JSON 복사 불가: …`) cover the clipboard
+    action. GUI-verified without captures: clicking `JSON 복사` in Theme Studio
+    on the built-in `Midnight Studio` put 910 bytes of 2-space-indented JSON on
+    the Windows clipboard (`name: "Midnight Studio"`, `accent: "#ffa42b"`,
+    `mode: "dark"`), read back with `Get-Clipboard -Raw`.
     The `프리셋` section also shows the active skin snapshot from `init.skin`:
     `활성 스킨: <name> (<id>) — 색상 N개` plus a `활성 스킨 색상 가져오기`
     button (or `활성 스킨 없음 — 스킨을 선택하면 색상 팔레트를 가져올 수
@@ -1542,7 +1559,11 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     colors toward white/black in 5% steps over two passes; when nothing needs
     fixing it posts `대비 보정: 변경 없음` with no preview/draft/history,
     otherwise it pushes one undo entry, persists the draft, previews live and
-    notifies `대비 보정: N개 색상 조정 (keys…)`), plus a summary line
+    notifies `대비 보정: N개 색상 조정 (keys…)`), `JSON 복사` (read-only:
+    validates via `errorText()`, posts `{type:"copy", text:
+    JSON.stringify(themeFrom(), null, 2)}` and the notice `현재 테마 JSON을
+    클립보드에 복사했습니다`; an invalid state blocks it with `JSON 복사 불가:
+    …`; no preview/persist/save and no undo entry), plus a summary line
     (`미리보기 N회 · 색상 14개 · 모서리 <corners> [· 줄무늬] [· 밀도 compact]
     [· 배경 gradient] [· 모션 reduced] [· 글자 <scale>×] [· 역할 제목 <h>× ·
     본문 <b>× · 설명 <c>×] [· 위젯 <changed widgets: 사이드바 1.15× ·
