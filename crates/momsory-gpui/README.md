@@ -1011,7 +1011,17 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     error immediately, and disabled plugins are not rebuilt until enabled), and
     the GPUI install handler drops the active visualizer / analog VU runtime
     (plus their failure markers) for that id so `sync_visualizer` reloads the
-    new script / skin on the next tick. GUI-verified end-to-end with a local Node server
+    new script / skin on the next tick. **Overwrite guard**: installing a remote
+    plugin whose `<plugins>/<id>/plugin.json` already exists locally without a
+    gallery install record (a manually installed plugin folder) does not
+    overwrite on the first click — the button arms `덮어쓰기 확인` with notice
+    `같은 id의 로컬 플러그인이 이미 있습니다: <id> — 덮어쓰려면 '덮어쓰기 확인'을
+    한 번 더 누르세요`, and a second click installs. Gallery-managed plugins
+    keep the `업데이트`/`재설치` flow, and leaving the view clears the armed
+    button via `set_view`
+    (`remote_plugin_needs_overwrite_confirm`, unit test
+    `remote_installs_confirm_before_overwriting_unmanaged_local_copies`).
+    GUI-verified end-to-end with a local Node server
     (`http://127.0.0.1:8770/index.json`, fixture `Pulse Lines` visualizer
     ZIP): v1.0.0 refresh showed `Plugin Flow Fixture · 1개 플러그인` and the
     `Pulse Lines` card with `설치` → install wrote
@@ -3093,6 +3103,17 @@ Minimal user theme (`<config dir>/themes/sunrise-clay.json` — works as-is):
   the remote cards and the active count; if a revoked theme is still installed
   locally, the section keeps the local copy but shows `⚠ 철회된 테마: <id> —
   로컬 사본이 남아 있습니다. 테마 카드에서 삭제하는 것을 권장합니다.`.
+  **Overwrite guard**: when `<themes>/<id>.json` already exists locally and the
+  gallery has no install record for `id` (a user-authored/imported theme that
+  happens to use the remote id), the first `받기` click does not download — it
+  arms `덮어쓰기 확인` with notice `같은 id의 로컬 테마 파일이 이미 있습니다: <id>
+  — 덮어쓰려면 '덮어쓰기 확인'을 한 번 더 누르세요`, and only the second click
+  downloads and overwrites. Gallery-managed themes keep the explicit
+  `다시 받기`/`업데이트` flow without the extra confirm, bundle-folder ids are
+  still refused by the downloader, and leaving the view (or starting another
+  install) clears the armed button (`set_view`). Unit test
+  `remote_installs_confirm_before_overwriting_unmanaged_local_copies` covers
+  `remote_theme_needs_overwrite_confirm`.
   GUI-verified end-to-end with a local Node HTTP server at
   `http://127.0.0.1:8765/index.json`: v1.0.0 index → `원격 새로고침` showed
   `Flow Fixture Gallery · 1개 테마` and the `Aurora Dusk` card (#39d353

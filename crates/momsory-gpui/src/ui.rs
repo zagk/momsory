@@ -343,6 +343,10 @@ struct RemoteGalleryState {
     from_cache: bool,
     loading: bool,
     installing: Option<String>,
+    /// Remote theme install armed for a second click because
+    /// `<themes>/<id>.json` already exists locally without a gallery install
+    /// record (a user-authored file that `받기` must not overwrite silently).
+    overwrite_confirm: Option<String>,
     /// Cancel flag of the in-flight index fetch or theme download (set by the
     /// `취소` buttons; checked between WinHTTP reads).
     cancel: Option<Arc<AtomicBool>>,
@@ -385,6 +389,10 @@ struct PluginGalleryState {
     from_cache: bool,
     loading: bool,
     installing: Option<String>,
+    /// Remote plugin install armed for a second click because
+    /// `<plugins>/<id>/plugin.json` already exists locally without a gallery
+    /// install record (a manually installed plugin folder).
+    overwrite_confirm: Option<String>,
     /// Cancel flag of the in-flight index fetch or package download.
     cancel: Option<Arc<AtomicBool>>,
     status: Option<String>,
@@ -872,6 +880,30 @@ fn view_change_disarms_delete(previous: MarketView, next: MarketView) -> bool {
     previous != next
 }
 
+/// Whether installing remote theme `id` must ask for a second click because
+/// `<themes>/<id>.json` already exists locally and the gallery has no install
+/// record for it (a user-authored/imported file would be overwritten by the
+/// first `받기`). Gallery-managed themes use the explicit 다시 받기/업데이트
+/// flow, whose tooltip already says it overwrites.
+fn remote_theme_needs_overwrite_confirm(
+    themes_dir: &std::path::Path,
+    id: &str,
+    installed: &BTreeMap<String, remote_themes::InstalledThemeMeta>,
+) -> bool {
+    !installed.contains_key(id) && themes_dir.join(format!("{id}.json")).is_file()
+}
+
+/// Same guard for the remote plugin market: an existing local
+/// `<plugins>/<id>/plugin.json` without a gallery install record (e.g. a
+/// manually installed plugin folder) is not overwritten by the first click.
+fn remote_plugin_needs_overwrite_confirm(
+    plugins_dir: &std::path::Path,
+    id: &str,
+    installed: &BTreeMap<String, remote_plugins::InstalledPluginMeta>,
+) -> bool {
+    !installed.contains_key(id) && plugins_dir.join(id).join("plugin.json").is_file()
+}
+
 /// Suggested file name for Theme Gallery "JSON 저장" of the active theme.
 /// Built-in ids and bundle folder ids cannot be plain `<themes>/<id>.json`
 /// files: a built-in id wins on load (the file is skipped with a duplicate-id
@@ -952,6 +984,7 @@ impl MomsoryApp {
                 from_cache: false,
                 loading: false,
                 installing: None,
+                overwrite_confirm: None,
                 cancel: None,
                 status: None,
                 error: None,
@@ -985,6 +1018,7 @@ impl MomsoryApp {
                 from_cache: false,
                 loading: false,
                 installing: None,
+                overwrite_confirm: None,
                 cancel: None,
                 status: None,
                 error: None,
@@ -3871,6 +3905,23 @@ impl MomsoryApp {
         else {
             return;
         };
+        if remote_theme_needs_overwrite_confirm(
+            &self.themes_dir,
+            &entry.id,
+            &self.remote_gallery.installed,
+        ) {
+            if self.remote_gallery.overwrite_confirm.as_deref() != Some(entry.id.as_str()) {
+                self.remote_gallery.overwrite_confirm = Some(entry.id.clone());
+                self.remote_gallery.error = None;
+                self.notice = Some(format!(
+                    "같은 id의 로컬 테마 파일이 이미 있습니다: {} — 덮어쓰려면 '덮어쓰기 확인'을 한 번 더 누르세요",
+                    entry.id
+                ));
+                cx.notify();
+                return;
+            }
+        }
+        self.remote_gallery.overwrite_confirm = None;
         let index_url = self.remote_gallery.index_url.clone();
         let themes_dir = self.themes_dir.clone();
         let id_owned = entry.id.clone();
@@ -4515,6 +4566,23 @@ impl MomsoryApp {
             cx.notify();
             return;
         }
+        if remote_plugin_needs_overwrite_confirm(
+            &self.plugins_dir(),
+            &entry.id,
+            &self.remote_plugins.installed,
+        ) {
+            if self.remote_plugins.overwrite_confirm.as_deref() != Some(entry.id.as_str()) {
+                self.remote_plugins.overwrite_confirm = Some(entry.id.clone());
+                self.remote_plugins.error = None;
+                self.notice = Some(format!(
+                    "같은 id의 로컬 플러그인이 이미 있습니다: {} — 덮어쓰려면 '덮어쓰기 확인'을 한 번 더 누르세요",
+                    entry.id
+                ));
+                cx.notify();
+                return;
+            }
+        }
+        self.remote_plugins.overwrite_confirm = None;
         let index_url = self.remote_plugins.index_url.clone();
         let revoked = self.remote_plugins.revoked_keys.clone();
         let delegations = self.remote_plugins.delegations.clone();
@@ -12654,13 +12722,16 @@ impl MomsoryApp {
     }
 
     /// Switches the active view. Leaving the current view disarms any pending
-    /// two-step delete confirmation (Theme Gallery `theme_confirm_delete`,
-    /// Plugin Market `plugin_confirm_delete`), so an armed `삭제 확인` button
-    /// never survives navigating away and back to the list.
+    /// two-step confirmations (Theme Gallery `theme_confirm_delete`, Plugin
+    /// Market `plugin_confirm_delete`, and the remote install
+    /// `overwrite_confirm` of either gallery), so an armed `삭제 확인` /
+    /// `덮어쓰기 확인` button never survives navigating away and back.
     fn set_view(&mut self, view: MarketView) {
         if view_change_disarms_delete(self.view, view) {
             self.theme_confirm_delete = None;
             self.plugin_confirm_delete = None;
+            self.remote_gallery.overwrite_confirm = None;
+            self.remote_plugins.overwrite_confirm = None;
         }
         self.view = view;
     }
@@ -20402,6 +20473,8 @@ impl MomsoryApp {
         let update = state == remote_themes::ThemeInstallState::UpdateAvailable;
         let id_click = entry.id.clone();
         let installing = self.remote_gallery.installing.as_deref() == Some(entry.id.as_str());
+        let overwrite_armed =
+            self.remote_gallery.overwrite_confirm.as_deref() == Some(entry.id.as_str());
         let preview = entry
             .preview
             .as_ref()
@@ -20525,6 +20598,8 @@ impl MomsoryApp {
                                 .when(!installed || update, |button| button.primary())
                                 .label(if installing {
                                     "받는 중…"
+                                } else if overwrite_armed {
+                                    "덮어쓰기 확인"
                                 } else if update {
                                     "업데이트"
                                 } else if installed {
@@ -20532,7 +20607,9 @@ impl MomsoryApp {
                                 } else {
                                     "받기"
                                 })
-                                .tooltip(if update {
+                                .tooltip(if overwrite_armed {
+                                    "한 번 더 누르면 같은 id의 기존 로컬 테마 파일을 덮어쓰고 받습니다"
+                                } else if update {
                                     "새 버전을 받아 덮어쓰고 Try on 합니다"
                                 } else if installed {
                                     "테마 파일을 다시 받아 덮어쓰고 Try on 합니다"
@@ -21186,9 +21263,13 @@ impl MomsoryApp {
         let installed = install_state != remote_plugins::PluginInstallState::NotInstalled;
         let update = install_state == remote_plugins::PluginInstallState::UpdateAvailable;
         let installing = self.remote_plugins.installing.as_deref() == Some(entry.id.as_str());
+        let overwrite_armed =
+            self.remote_plugins.overwrite_confirm.as_deref() == Some(entry.id.as_str());
         let id_install = entry.id.clone();
         let id_remove = entry.id.clone();
-        let (action_label, action_primary) = if update {
+        let (action_label, action_primary) = if overwrite_armed {
+            ("덮어쓰기 확인", true)
+        } else if update {
             ("업데이트", true)
         } else if installed {
             ("재설치", false)
@@ -21381,9 +21462,11 @@ impl MomsoryApp {
                                 .when(action_primary, |button| button.primary())
                                 .when(!action_primary, |button| button.secondary())
                                 .label(if installing { "받는 중…" } else { action_label })
-                                .tooltip(
-                                    "플러그인 ZIP을 받아 SHA-256·경로·manifest·id 일치를 검증한 뒤 <config>/plugins/<id>/에 설치합니다",
-                                )
+                                .tooltip(if overwrite_armed {
+                                    "한 번 더 누르면 같은 id의 기존 로컬 플러그인 폴더를 덮어쓰고 설치합니다"
+                                } else {
+                                    "플러그인 ZIP을 받아 SHA-256·경로·manifest·id 일치를 검증한 뒤 <config>/plugins/<id>/에 설치합니다"
+                                })
                                 .on_click(cx.listener(
                                     move |this, _: &ClickEvent, _window, cx| {
                                         this.install_remote_plugin(&id_install, cx);
@@ -24919,13 +25002,14 @@ mod tests {
         layout_for_preset, layout_library_on_right, layout_player_full_width, layout_preset_label,
         move_element_in_z, next_color_token_name, non_player_sidebar_on_right,
         normalize_element_color, normalize_hex_input, palette_fallbacks, palette_mono_font,
-        palette_ui_font, parse_css_color, pending_plugin_page_requests, remove_element,
-        rename_color_token_refs, rename_element, rename_resource_refs, reorder_folder_order,
-        reorder_path_order, replacement_asset_src, resource_key_slug, resource_usage_count,
-        scale_skin_preview, selected_root_ids, set_element_color_slot, tray_tooltip_text,
-        unique_element_id, unique_resource_key, unique_skin_copy_id, unique_skin_copy_name,
-        valid_element_id, valid_skin_asset_path, valid_skin_color, view_change_disarms_delete,
-        visualizer_host_state, watch_sources,
+        palette_ui_font, parse_css_color, pending_plugin_page_requests,
+        remote_plugin_needs_overwrite_confirm, remote_theme_needs_overwrite_confirm,
+        remove_element, rename_color_token_refs, rename_element, rename_resource_refs,
+        reorder_folder_order, reorder_path_order, replacement_asset_src, resource_key_slug,
+        resource_usage_count, scale_skin_preview, selected_root_ids, set_element_color_slot,
+        tray_tooltip_text, unique_element_id, unique_resource_key, unique_skin_copy_id,
+        unique_skin_copy_name, valid_element_id, valid_skin_asset_path, valid_skin_color,
+        view_change_disarms_delete, visualizer_host_state, watch_sources,
     };
     use skin_core::{Element, Skin as SkinModel};
 
@@ -27649,6 +27733,90 @@ mod tests {
                 "{view:?} -> itself must stay armed"
             );
         }
+    }
+
+    #[test]
+    fn remote_installs_confirm_before_overwriting_unmanaged_local_copies() {
+        use crate::{remote_plugins, remote_themes};
+        use std::collections::BTreeMap;
+
+        let root = std::env::temp_dir().join(format!(
+            "momsory-overwrite-confirm-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let themes = root.join("themes");
+        let plugins = root.join("plugins");
+        std::fs::create_dir_all(&themes).unwrap();
+        std::fs::create_dir_all(plugins.join("hand-made")).unwrap();
+
+        // A local theme file with no gallery install record asks on the first click.
+        std::fs::write(themes.join("my-theme.json"), "{}").unwrap();
+        let no_themes: BTreeMap<String, remote_themes::InstalledThemeMeta> = BTreeMap::new();
+        assert!(remote_theme_needs_overwrite_confirm(
+            &themes, "my-theme", &no_themes
+        ));
+        assert!(!remote_theme_needs_overwrite_confirm(
+            &themes,
+            "other-theme",
+            &no_themes
+        ));
+        // Bundle-folder ids (no <id>.json) are refused by the downloader instead.
+        std::fs::create_dir_all(themes.join("bundle-theme")).unwrap();
+        std::fs::write(themes.join("bundle-theme").join("theme.json"), "{}").unwrap();
+        assert!(!remote_theme_needs_overwrite_confirm(
+            &themes,
+            "bundle-theme",
+            &no_themes
+        ));
+        // Gallery-managed themes use the 다시 받기/업데이트 flow without a second confirm.
+        let mut managed = no_themes.clone();
+        managed.insert(
+            "my-theme".to_string(),
+            remote_themes::InstalledThemeMeta {
+                version: "1.0.0".to_string(),
+                sha256: "ab".to_string(),
+            },
+        );
+        assert!(!remote_theme_needs_overwrite_confirm(
+            &themes, "my-theme", &managed
+        ));
+
+        // A local plugin folder with plugin.json and no gallery record asks;
+        // partial folders (no plugin.json) and gallery-managed plugins do not.
+        std::fs::write(plugins.join("hand-made").join("plugin.json"), "{}").unwrap();
+        std::fs::create_dir_all(plugins.join("partial")).unwrap();
+        let no_plugins: BTreeMap<String, remote_plugins::InstalledPluginMeta> = BTreeMap::new();
+        assert!(remote_plugin_needs_overwrite_confirm(
+            &plugins,
+            "hand-made",
+            &no_plugins
+        ));
+        assert!(!remote_plugin_needs_overwrite_confirm(
+            &plugins,
+            "partial",
+            &no_plugins
+        ));
+        assert!(!remote_plugin_needs_overwrite_confirm(
+            &plugins,
+            "absent",
+            &no_plugins
+        ));
+        let mut managed_plugins = no_plugins.clone();
+        managed_plugins.insert(
+            "hand-made".to_string(),
+            remote_plugins::InstalledPluginMeta {
+                version: "1.0.0".to_string(),
+                sha256: "ab".to_string(),
+            },
+        );
+        assert!(!remote_plugin_needs_overwrite_confirm(
+            &plugins,
+            "hand-made",
+            &managed_plugins
+        ));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
