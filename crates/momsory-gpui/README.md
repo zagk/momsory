@@ -1523,30 +1523,47 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     paste change it. Theme Studio now uses this protocol with **horizontal tabs**
     `프리셋 / 기본 정보 / 스타일 / 색상 / 미리보기 · 저장` (`tabs` id `studio`)
     replacing its five vertical sections (section nodes stay supported for
-    other pages), a **margin slider** `바깥 여백 (margin · 0 = 그리드)` (0–32 px,
-    step 1, unit px, default 14) in the 스타일 tab, and **ColorSelect pickers**
-    for the 14 color fields in the 색상 tab. GUI-verified (2-track fixture,
-    1196×768): tabs rendered with 프리셋 active, the 스타일 tab showed
-    `바깥 여백 (margin · 0 = 그리드)` at `14 px`, stepping ◀ to `0 px` turned
-    the plugin page flush and square (grid mode; draft `margin: 0`; later
-    restricted to the Player view: the Theme Studio, Plugin Market and Theme
-    Gallery pages now keep the same fixed `p.space(18)` outer padding, while
-    the playing bar and playlist follow `style.margin`), the 색상
-    tab showed 14 framed ColorSelect fields, clicking `배경 (bg)` opened the
-    Palette/HSLA popover with swatch grid and hex field, and selecting a green
-    swatch changed bg to `#16a34a`, updated the draft and previewed live; the
-    sidebar brand showed `momsory` + `v0.1.7` and the title bar
-    `momsory v0.1.7 · GPUI native prototype`. Unit tests
-    `page_tabs_parse_and_control_lookup_crosses_tabs`,
+    other pages), a **margin slider** `재생 바·재생목록 여백 (margin · 0 = 그리드)`
+    (0–32 px, step 1, unit px, default 14) in the 스타일 tab, and **ColorSelect
+    pickers** for the 14 color fields in the 색상 tab. The plugin page frame
+    matches Theme Gallery and Plugin Market (2026-12-30): flat on `panel_alt`
+    with the same `p.space(18)` page padding and `gap(12)`, a 22 px bold page
+    title (`page.place_label`, i.e. `Theme Studio`) with a 12 px muted subtitle
+    (`plugin_name · plugin_id · 플러그인 페이지`), optional permission chips,
+    and one scroll area directly below; the earlier rounded inner card
+    (`PLUGIN PAGE` header + 16 px inner padding) was removed, and Theme Studio
+    no longer emits its own `heading` node (the frame supplies the title).
+    **Live preview reaches the Player view** (2026-12-30): leaving a plugin
+    page for Player keeps the live `plugin_theme_preview` applied while
+    dropping the page worker (`close_plugin_page_keeping_preview`), so Theme
+    Studio edits show on the playing bar and playlist before saving (reopening
+    Theme Studio restores the preview from the stored draft). Leaving for
+    Theme Gallery, Plugin Market or Skin Maker clears the preview and restores
+    the kept/mixed palette (`view_keeps_plugin_theme_preview`), as do opening
+    another plugin page, `theme-save`, Try on/Take it off, Mix Try on and theme
+    reloads. GUI-verified (2-track fixture, 1196×768): the Theme Studio page
+    rendered flat with its 22 px title at the same left/top padding as the
+    other pages; stepping margin 14 → 0 in the 스타일 tab wrote draft
+    `margin: 0` and, after clicking Player **without saving**
+    (`themes/midnight-studio-custom.json` absent), the playing bar and playlist
+    showed the flush square grid preview. Earlier frames also verified tabs
+    with 프리셋 active, the 색상 tab's 14 framed ColorSelect fields, clicking
+    `배경 (bg)` opening the Palette/HSLA popover, and selecting a green swatch
+    changing bg to `#16a34a` in the draft; the sidebar brand showed `momsory` +
+    `v0.1.7` and the title bar `momsory v0.1.7 · GPUI native prototype`. Unit
+    tests `page_tabs_parse_and_control_lookup_crosses_tabs`,
     `theme_studio_tabs_and_margin_style_preview_save`,
     `theme_style_margin_parse_grid_export_and_mix`,
-    `hsla_to_hex_roundtrips_theme_colors_opaquely` and the updated
+    `hsla_to_hex_roundtrips_theme_colors_opaquely`,
+    `plugin_theme_preview_stays_only_on_player_and_plugin_page` and the updated
     `prototype_state_grid_mode_defaults_off_and_round_trips` cover the node,
-    Theme Studio tabs/margin/copy/save/reopen, margin grid semantics and
-    `pluginPageTabs` persistence. With `looks`, the host validates `theme-preview`
+    Theme Studio tabs/margin/copy/save/reopen, margin grid semantics,
+    `pluginPageTabs` persistence and the preview-retention policy. With `looks`,
+    the host validates `theme-preview`
     themes with `palette::validate_theme_file` for a kebab id, resolves fonts,
     applies the palette live as `plugin_theme_preview` (taking precedence in
-    `palette()` and applied to gpui-kit), and `theme-save` writes canonical
+    `palette()` and applied to gpui-kit; kept when leaving for Player, cleared
+    by the actions listed above), and `theme-save` writes canonical
     `theme_to_json` to `<themes>/<id>.json`, reloads/keeps it as active and
     persists `activeTheme` (notice `플러그인 테마 저장: name (id) → path`);
     the saved id's remote-gallery install record is forgotten via
@@ -1582,8 +1599,12 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `removing_plugin_storage_deletes_only_that_plugins_file` covers deleting
     one id while leaving other files, repeat/missing ids, invalid/traversal
     ids and a missing storage directory.
-    Leaving the page, disabling the plugin or another view tick drops the
-    worker and clears the preview back to the kept/mixed theme. GUI verified
+    Leaving the page or disabling the plugin drops the worker; entering Theme
+    Gallery, Plugin Market or Skin Maker also clears the preview back to the
+    kept/mixed theme. Since 2026-12-30 a live preview from a plugin page is
+    kept when walking to the Player view (Theme Studio edits show on the
+    playing bar/playlist before saving; reopening the page re-previews the
+    stored draft). GUI verified
     with fixture `theme-studio-demo` (enabled in settings): sidebar showed
     `Theme Studio`, the page header showed `PLUGIN PAGE · Theme Studio ·
     Theme Studio (fixture) · theme-studio-demo` and the `looks · 테마
@@ -1595,7 +1616,8 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     page; the Plugin Market card showed `TOOL`, `요청 권한: looks — 테마
     미리보기와 저장`, `페이지 1개`, `사용 중` (`1 / 5 사용 중`); a later Try on
     of Violet previewed purple and clicking Player restored the saved amber
-    theme, proving previews are discarded on leave. A second fixture pass with
+    theme (the earlier fixture left its preview only after a save; since
+    2026-12-30 an unsaved live preview survives into Player). A second fixture pass with
     `input` + `slider` nodes (also camelCase control id `accentHex`): the page
     showed the `강조 색 HEX (#rrggbb)` row with a `#b388ff` swatch/value and the
     `패널 불투명도 (%)` slider at `90 %`; clicking the input opened the inline

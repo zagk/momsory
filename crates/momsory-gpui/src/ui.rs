@@ -211,6 +211,14 @@ struct PluginPageInflight {
     tick: bool,
 }
 
+/// Whether a live `looks` theme preview from a plugin page (Theme Studio)
+/// survives entering `view`. It stays on the Player view so editors can be
+/// checked on the real playing bar/playlist; Theme Gallery, Plugin Market and
+/// Skin Maker restore the kept/mixed palette.
+fn view_keeps_plugin_theme_preview(view: MarketView) -> bool {
+    matches!(view, MarketView::Player | MarketView::PluginPage)
+}
+
 /// Number of user-visible page requests waiting or in flight (ticks excluded).
 fn pending_plugin_page_requests(
     queue: &VecDeque<Value>,
@@ -1940,12 +1948,21 @@ impl MomsoryApp {
             self.file_drag_shown = drag_state;
             dirty = true;
         }
-        // Leaving a plugin page drops its worker and any live `looks` theme
-        // preview (restoring the kept/mixed palette).
-        if self.view != MarketView::PluginPage
-            && (self.plugin_page.is_some() || self.plugin_theme_preview.is_some())
-        {
-            self.close_plugin_page(cx);
+        // Leaving a plugin page drops its worker. A live `looks` theme preview
+        // is kept when walking to the Player view so Theme Studio edits show
+        // on the playing bar/playlist without saving first; any other view
+        // (Theme Gallery, Plugin Market, Skin Maker) restores the kept/mixed
+        // palette so their banners and actions stay truthful.
+        if self.view != MarketView::PluginPage && self.plugin_page.is_some() {
+            if view_keeps_plugin_theme_preview(self.view) {
+                self.close_plugin_page_keeping_preview();
+            } else {
+                self.close_plugin_page(cx);
+            }
+            dirty = true;
+        }
+        if self.plugin_theme_preview.is_some() && !view_keeps_plugin_theme_preview(self.view) {
+            self.clear_plugin_theme_preview(cx);
             dirty = true;
         }
         if self.poll_plugin_page(cx) {
@@ -3240,6 +3257,7 @@ impl MomsoryApp {
 
     fn apply_theme_index(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(theme) = self.themes.get(index).copied() {
+            self.plugin_theme_preview = None;
             self.theme_idx = index;
             apply_to_gpui_kit(cx, &theme);
         }
@@ -3426,6 +3444,7 @@ impl MomsoryApp {
         let current_id = keep_id
             .map(str::to_string)
             .unwrap_or_else(|| self.palette().id.to_string());
+        self.plugin_theme_preview = None;
         let mut library = load_themes(Some(&self.themes_dir));
         let mut warnings = std::mem::take(&mut library.warnings);
         let mut themes = std::mem::take(&mut library.themes);
@@ -3531,6 +3550,9 @@ impl MomsoryApp {
             self.theme_mix_parts,
             &self.theme_mix_overrides,
         );
+        // A Mix Try on is an explicit theme action; drop any lingering plugin
+        // page preview so palette() shows the mix.
+        self.plugin_theme_preview = None;
         apply_to_gpui_kit(cx, &mixed);
         let override_note = if self.theme_mix_overrides.is_empty() {
             String::new()
@@ -12858,15 +12880,20 @@ impl MomsoryApp {
         self.view = view;
     }
 
-    /// Clears the active plugin page and any live theme it previewed,
-    /// restoring the kept theme palette.
-    fn close_plugin_page(&mut self, cx: &mut Context<Self>) {
+    /// Drops the active plugin page runtime without touching the live theme
+    /// preview it may have applied.
+    fn clear_plugin_page_state(&mut self) {
         self.plugin_page = None;
         self.plugin_page_edit = None;
         self.plugin_page_queue.clear();
         self.plugin_page_inflight = None;
         self.plugin_page_color_pickers.borrow_mut().clear();
         self.plugin_page_color_subs.borrow_mut().clear();
+    }
+
+    /// Clears the live `looks` preview from a plugin page and restores the
+    /// kept theme (or the current Mix Try on) on gpui-kit.
+    fn clear_plugin_theme_preview(&mut self, cx: &mut Context<Self>) {
         if self.plugin_theme_preview.take().is_some() {
             let active = self
                 .theme_mix_preview
@@ -12876,6 +12903,20 @@ impl MomsoryApp {
                 apply_to_gpui_kit(cx, &palette);
             }
         }
+    }
+
+    /// Clears the active plugin page and any live theme it previewed,
+    /// restoring the kept theme palette.
+    fn close_plugin_page(&mut self, cx: &mut Context<Self>) {
+        self.clear_plugin_page_state();
+        self.clear_plugin_theme_preview(cx);
+    }
+
+    /// Drops the page worker when navigating to Player while keeping its live
+    /// theme preview applied (reopening the page restores the preview from the
+    /// stored draft).
+    fn close_plugin_page_keeping_preview(&mut self) {
+        self.clear_plugin_page_state();
     }
 
     /// `<config>/plugin-storage/` derived from `<config>/themes` (same parent
@@ -13609,94 +13650,75 @@ impl MomsoryApp {
                 .child("플러그인의 화면을 기다리는 중…")
                 .into_any_element(),
         };
+        // Plugin pages share the Theme Gallery / Plugin Market layout: flat on
+        // `panel_alt` with the same 18px page padding, a 22px bold title with a
+        // muted subtitle, and one scroll area directly below (no inner card or
+        // extra padding, so Theme Studio lines up with the other pages).
         v_flex()
             .flex_1()
             .min_w(px(0.))
-            .min_h(px(0.))
+            .h_full()
+            .bg(c(p.panel_alt))
             .p(px(p.space(18.)))
+            .gap(px(p.space(12.)))
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .rounded(px(p.corner_radius(14.)))
-                    .bg(c(p.panel))
-                    .border_1()
-                    .border_color(c(p.border))
+                h_flex()
+                    .items_center()
+                    .justify_between()
                     .child(
                         v_flex()
-                            .flex_none()
-                            .gap(px(p.space(4.)))
-                            .px(px(p.space(16.)))
-                            .py(px(p.space(12.)))
-                            .border_b_1()
-                            .border_color(c(p.border_soft))
-                            .child(
-                                h_flex()
-                                    .gap(px(p.space(8.)))
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(c(p.accent))
-                                            .child("PLUGIN PAGE"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(p.widget_font_size(Widget::Pages, 13.)))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(c(p.text))
-                                            .child(page.place_label.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .font(palette_mono_font(&p))
-                                            .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
-                                            .text_color(c(p.dim))
-                                            .child(format!(
-                                                "{} · {}",
-                                                page.plugin_name, page.plugin_id
-                                            )),
-                                    )
-                                    .when(pending, |el| {
-                                        el.child(div().flex_1()).child(
-                                            div()
-                                                .font(palette_mono_font(&p))
-                                                .text_size(px(
-                                                    p.widget_font_size(Widget::Pages, 9.5)
-                                                ))
-                                                .text_color(c(p.accent))
-                                                .child(format!("처리 중… ({pending_count})")),
-                                        )
-                                    }),
-                            )
-                            .when(!may_chips.is_empty(), |el| {
-                                el.child(
-                                    h_flex()
-                                        .gap(px(p.space(5.)))
-                                        .flex_wrap()
-                                        .items_center()
-                                        .child(
-                                            div()
-                                                .text_size(px(
-                                                    p.widget_font_size(Widget::Pages, 9.5)
-                                                ))
-                                                .text_color(c(p.muted))
-                                                .child("권한:"),
-                                        )
-                                        .children(may_chips),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .id("plugin-page-scroll")
                             .flex_1()
-                            .min_h(px(0.))
-                            .overflow_y_scroll()
-                            .p(px(p.space(16.)))
-                            .child(body),
-                    ),
+                            .min_w(px(0.))
+                            .gap(px(p.space(3.)))
+                            .child(
+                                div()
+                                    .text_size(px(p.widget_font_size(Widget::Pages, 22.)))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(c(p.text))
+                                    .child(page.place_label.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(p.widget_font_size(Widget::Pages, 12.)))
+                                    .text_color(c(p.muted))
+                                    .child(format!(
+                                        "{} · {} · 플러그인 페이지",
+                                        page.plugin_name, page.plugin_id
+                                    )),
+                            ),
+                    )
+                    .when(pending, |el| {
+                        el.child(
+                            div()
+                                .font(palette_mono_font(&p))
+                                .text_size(px(p.widget_font_size(Widget::Pages, 10.)))
+                                .text_color(c(p.accent))
+                                .child(format!("처리 중… ({pending_count})")),
+                        )
+                    }),
+            )
+            .when(!may_chips.is_empty(), |el| {
+                el.child(
+                    h_flex()
+                        .gap(px(p.space(5.)))
+                        .flex_wrap()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
+                                .text_color(c(p.muted))
+                                .child("권한:"),
+                        )
+                        .children(may_chips),
+                )
+            })
+            .child(
+                div()
+                    .id("plugin-page-scroll")
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .child(body),
             )
     }
 
@@ -28110,6 +28132,22 @@ mod tests {
             assert!(
                 !view_change_disarms_delete(view, view),
                 "{view:?} -> itself must stay armed"
+            );
+        }
+    }
+
+    #[test]
+    fn plugin_theme_preview_stays_only_on_player_and_plugin_page() {
+        // Theme Studio edits are previewed live; leaving for the Player view
+        // keeps that palette so the playing bar/playlist show it before save.
+        assert!(super::view_keeps_plugin_theme_preview(MarketView::Player));
+        assert!(super::view_keeps_plugin_theme_preview(
+            MarketView::PluginPage
+        ));
+        for view in [MarketView::Themes, MarketView::Plugins, MarketView::Editor] {
+            assert!(
+                !super::view_keeps_plugin_theme_preview(view),
+                "{view:?} must restore the kept/mixed palette"
             );
         }
     }

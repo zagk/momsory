@@ -979,8 +979,7 @@ function importClipboardTheme(raw) {
 
 function tree() {
   var children = [
-    { type: "heading", text: "Theme Studio" },
-    { type: "text", text: "앱 테마의 14가지 색·폰트·모드·모서리·배경·줄무늬·배치 밀도·여백·모션·글자 배율·역할별 배율을 편집하고 라이브로 미리 본 뒤 저장합니다. 위 탭에서 항목을 골라 편집합니다. 입력 중에는 자동 미리보기, Enter/적용 시 저장 초안에 반영됩니다.", muted: true }
+    { type: "text", text: "앱 테마의 14가지 색·폰트·모드·모서리·배경·줄무늬·배치 밀도·재생 바/재생목록 여백·모션·글자 배율·역할별 배율을 편집하고 라이브로 미리 본 뒤 저장합니다. 위 탭에서 항목을 골라 편집합니다. 입력 중에는 자동 미리보기(Player 탭에서도 유지), Enter/적용 시 저장 초안에 반영됩니다.", muted: true }
   ];
   var error = errorText();
   if (error) {
@@ -1034,8 +1033,8 @@ function tree() {
       { value: "default", label: "보통 (default)" },
       { value: "compact", label: "촘촘히 (compact)" }
     ]},
-    { type: "slider", id: "margin", label: "바깥 여백 (margin · 0 = 그리드)", value: state.margin, min: 0, max: 32, step: 1, unit: "px" },
-    { type: "text", text: "여백은 콘텐츠 영역 둘레(사이드바·창 가장자리와의 간격)입니다. 0으로 두면 여백과 패널 간격이 사라지고 모서리가 각진 그리드로 표시됩니다.", muted: true },
+    { type: "slider", id: "margin", label: "재생 바·재생목록 여백 (margin · 0 = 그리드)", value: state.margin, min: 0, max: 32, step: 1, unit: "px" },
+    { type: "text", text: "Player 탭의 재생 바와 재생목록 둘레/사이 간격입니다 (Theme Studio·Theme Gallery·Plugin Market 페이지 여백과는 별개). 0으로 두면 재생 바·재생목록 여백과 간격이 사라지고 모서리가 각진 그리드로 표시됩니다.", muted: true },
     { type: "choice", id: "backdrop", label: "배경 스타일 (backdrop)", value: state.backdrop, options: [
       { value: "solid", label: "단색 (solid)" },
       { value: "gradient", label: "그라데이션 (gradient)" }
@@ -1220,8 +1219,9 @@ onmessage = function (event) {
     if (restoreDraftPreview) {
       // Reopening with an unsaved draft that differs from the active theme
       // previews the draft immediately so the window matches the controls
-      // (and the dirty indicator). Leaving without saving still discards this
-      // preview like any other Try on.
+      // (and the dirty indicator). The host keeps this preview when walking to
+      // the Player view; leaving for Theme Gallery/Plugin Market/Skin Maker
+      // discards it like any other Try on.
       postMessage({ type: "theme-preview", id: "theme-studio-preview", theme: themeFrom() });
     }
     return;
