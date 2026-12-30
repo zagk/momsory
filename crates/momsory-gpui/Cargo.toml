@@ -27,6 +27,9 @@ woff2-rs = "=0.1.0"
 image = { version = "0.25", default-features = false }
 notify = "9"
 
+[build-dependencies]
+embed-resource = "3"
+
 [dev-dependencies]
 ttf-parser = "0.25"
 

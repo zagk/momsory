@@ -1024,10 +1024,15 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     while the ZIP downloads is not replaced either. Gallery-managed plugins,
     absent folders and empty folders keep the `업데이트`/`재설치`/`설치` flow
     without a confirm; leaving the view (`set_view`), starting another install or
-    completing a refresh clears the armed button. Unit tests
-    `remote_overwrite_gate_arms_once_and_clears_on_proceed_or_switch` and
-    `unmanaged_local_themes_and_plugins_are_detected` cover the gate and the
-    conflict checks.
+    completing a refresh clears the armed button. Entries that would hit an
+    unmanaged local folder show a `로컬 파일 있음` badge on the card before any
+    click: `PluginGalleryState::overwrite_conflicts` caches the ids (computed
+    from `unmanaged_plugin_conflict`, never filesystem reads during render) and
+    is refreshed at startup, after index refreshes and after install/removal.
+    Unit tests `remote_overwrite_gate_arms_once_and_clears_on_proceed_or_switch`,
+    `unmanaged_local_themes_and_plugins_are_detected` and
+    `remote_conflict_sets_cover_only_unmanaged_local_copies` cover the gate,
+    conflict checks and cached conflict sets.
     GUI-verified end-to-end with a local Node server
     (`http://127.0.0.1:8770/index.json`, fixture `Pulse Lines` visualizer
     ZIP): v1.0.0 refresh showed `Plugin Flow Fixture · 1개 플러그인` and the
@@ -2615,7 +2620,11 @@ cover-heavy libraries.
   commands from `onFrame`). Timed-out workers are
   abandoned rather than killed: a pathological script that never yields to
   Boa's loop limit keeps its thread alive until the process exits (it no
-  longer blocks the UI or the built-in bars)
+  longer blocks the UI or the built-in bars). Re-checked 2026-12-30:
+  `superui_boa_engine 0.3.3`'s `RuntimeLimits` exposes only
+  `loop_iteration_limit`, `recursion_limit`, `backtrace_limit` and
+  `stack_size_limit` and the crate has no interrupt/cancel hook, so killing a
+  stuck worker would need an upstream Boa API or process isolation
 - Updater extras: the real NSIS install → `/P /UPDATE` → uninstall E2E and
   the GUI-driven GPUI `설치 시작` flow were verified against the published
   v0.1.4 → v0.1.5 release assets, and the published v0.1.6 manifest/installer
@@ -2668,7 +2677,9 @@ cover-heavy libraries.
   font bundles accept TTF/OTF/WOFF2/
   WOFF (WOFF2 decoded with `woff2-rs`, WOFF 1.0 rebuilt into SFNT, decoded
   output capped at 32 MiB; TTC/OTC collections are rejected; variable fonts
-  register at their default instance only — no axis controls), are registered
+  register at their default instance only — re-checked 2026-12-30: `gpui 0.3.0`
+  `Font` has only `family`/`features`/`fallbacks`/`weight`/`style`, no
+  variation-axis field, so axis selection waits for an upstream GPUI API), are registered
   process-wide (fonts of a deleted theme stay registered until restart), and
   remote `preview` colors do not show fonts.
   Typography scale (`style.textScale`) mixing is implemented through the Mix &
@@ -2709,7 +2720,15 @@ cover-heavy libraries.
   revocation only applies to the last fetched/cached index (no
   separate signed revocation feed is fetched before the index is loaded),
   unsigned packages are still accepted by default, and signing tooling
-  (producing `.sig` files from the maintainer key) is external to the app.
+  (producing `.sig` files from the maintainer key) is external to the app:
+  `scripts/sign-plugin.ps1 -ZipPath <zip> -Version <ver> [-KeyPath <key>]
+  [-Password <pw>]` wraps the Tauri CLI `signer sign --app-version` output
+  (one base64 line, trusted comment carries `version:<ver>`) and prints the
+  SHA-256 + index signature. Verified with a throwaway key that
+  `verify_plugin_signature` accepts the produced `.sig` and
+  `verify_plugin_signed_version` accepts the matching version and rejects a
+  different one. Creating *new* signed packages still needs the encrypted
+  offline publisher key passphrase (`keys/momsory-publisher.key`).
   Search, kind chips, 정렬 (기본/이름/작성자) and "더 보기" paging are
   client-side only (no server-side query or download counts; sorting is
   client-side only), one install runs at a time (both the index
@@ -3125,11 +3144,16 @@ Minimal user theme (`<config dir>/themes/sunrise-clay.json` — works as-is):
   Gallery-managed themes keep the explicit `다시 받기`/`업데이트` flow without
   the extra confirm, bundle-folder ids are still refused by the downloader, and
   leaving the view (`set_view`), starting another install or completing a
-  refresh clears the armed button. Unit tests
+  refresh clears the armed button. Conflicting cards carry a `로컬 파일 있음`
+  badge before any click (`RemoteGalleryState::overwrite_conflicts`, computed
+  from the on-disk install record via `remote_theme_conflicts` and refreshed on
+  startup, refresh and local theme reloads; never read per frame in render).
+  Unit tests
   `remote_overwrite_gate_arms_once_and_clears_on_proceed_or_switch`,
+  `remote_conflict_sets_cover_only_unmanaged_local_copies`,
   `unmanaged_local_themes_and_plugins_are_detected` and
   `remote_download_refuses_unmanaged_local_overwrite_until_allowed` cover the
-  gate, conflict detection and the write-path check.
+  gate, cached badge sets, conflict detection and the write-path check.
   GUI-verified end-to-end with a local Node HTTP server at
   `http://127.0.0.1:8765/index.json`: v1.0.0 index → `원격 새로고침` showed
   `Flow Fixture Gallery · 1개 테마` and the `Aurora Dusk` card (#39d353
@@ -3251,5 +3275,9 @@ permissions and screenshots before install.
    `momsory-plugins` `8c64628` (`revoked: []` + docs for `tool` kind and
    revocation; packages/signatures unchanged), both verified live against the
    default GitHub Pages URLs. New plugin packages still need the offline
-   publisher key (the local `keys/momsory-publisher.key` is encrypted), so new
-   plugins wait for a signed PR/package.
+   publisher key passphrase (the local `keys/momsory-publisher.key` is
+   encrypted); `scripts/sign-plugin.ps1` is ready to sign ZIPs once the
+   passphrase/key is available (tested with a throwaway key against
+   `verify_plugin_signature` + `verify_plugin_signed_version`). `momsory-themes`
+   `43373ac` (2026-12-30) adds the light `linen-grove` theme — 7 themes live,
+   SHA-256 verified.

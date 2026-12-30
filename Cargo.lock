@@ -5655,6 +5655,7 @@ dependencies = [
  "app-core",
  "audio-core",
  "base64 0.21.7",
+ "embed-resource",
  "flate2",
  "gpui-kit",
  "image",
