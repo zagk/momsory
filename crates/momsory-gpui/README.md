@@ -620,7 +620,23 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `/P /UPDATE` installer updated the temp v0.1.4 install in place to 0.1.5
     (exe + `DisplayVersion` 0.1.5, install path preserved); cleanup uninstall
     removed the temp install and registry key, and the real app-data settings
-    stayed byte-identical.
+    stayed byte-identical. **v0.1.6 release (2026-12-30, tag `v0.1.6` = commit
+    `fdea50f`)**: Release workflow run `52669383772` succeeded (20m25s) and
+    published `latest.json` (1,540B, `pub_date` 2026-12-30T03:35:08Z),
+    `momsory_0.1.6_x64-setup.exe` (13,143,677B ≈ 12.53 MiB), `.exe.sig`
+    (436B) and `momsory_0.1.6_portable_x64.zip` (16,968,882B ≈ 16.18 MiB;
+    `momsory.exe` 39,672,320B with FileVersion/ProductVersion `0.1.6`, default
+    `settings.json` `{\n}\n`, `README.txt`, `skins/README.txt`,
+    `plugins/README.txt`). `latest.json`'s signature equals `.exe.sig`, passes
+    `verify_update_signature` with the embedded updater key and strict
+    signed-version binding for `0.1.6` (rejected for `0.1.7`), and
+    `releases/latest/download/latest.json` serves the identical manifest. The
+    portable zip was extracted and launched: the `momsory` window opened, the
+    extraction folder became the portable data source (`settings.json`
+    populated in place, `library-index.sqlite3` 12,288B created next to the
+    exe), and the real `%APPDATA%\com.momsory.desktop\settings.json` stayed
+    untouched (SHA-256 `592A…E90B`); the extraction folder was removed after
+    closing. `cargo test --workspace` passed 315 tests at the tag commit.
   - **Resumable downloads**: the `.part` file is kept together with a
     `.<installer>.part.json` marker naming its source URL. When a transfer is
     interrupted (connection error, early EOF before `Content-Length`, or the
@@ -2585,7 +2601,9 @@ cover-heavy libraries.
   longer blocks the UI or the built-in bars)
 - Updater extras: the real NSIS install → `/P /UPDATE` → uninstall E2E and
   the GUI-driven GPUI `설치 시작` flow were verified against the published
-  v0.1.4 → v0.1.5 release assets (see above); resume requires servers to
+  v0.1.4 → v0.1.5 release assets, and the published v0.1.6 manifest/installer
+  signature, signed-version binding and portable zip launch were verified
+  (see above); resume requires servers to
   honour `Range`/`Content-Range`. Signed-version
   binding is implemented, but `MOMSORY_UPDATER_REQUIRE_SIGNED_VERSION`
   defaults to off for older signatures. SMTC hardware-key handling is
