@@ -637,6 +637,41 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     exe), and the real `%APPDATA%\com.momsory.desktop\settings.json` stayed
     untouched (SHA-256 `592A…E90B`); the extraction folder was removed after
     closing. `cargo test --workspace` passed 315 tests at the tag commit.
+    **v0.1.7 release (2026-12-30, tag `v0.1.7` = commit `b3a1e46`)**: the first
+    release built from the native GPUI app. Release workflow run `52686212599`
+    succeeded (23m45s): `cargo build --release -p momsory-gpui` (with
+    `build.rs` embedding `src-tauri/icons/icon.ico` and a VERSIONINFO resource
+    generated from the workspace version) → `scripts/package-portable-gpui.ps1`
+    → NSIS (`scripts/build-gpui-installer.ps1` + `scripts/gpui-installer.nsi`)
+    → `tauri signer sign --app-version 0.1.7` → `scripts/make-latest-json.ps1`
+    → `gh release create`. Assets: `latest.json` 1,679B (`pub_date`
+    2026-12-30T05:44:55Z), `momsory_0.1.7_x64-setup.exe` 20,578,713B
+    (≈19.63 MiB; ProductVersion `0.1.7`, SHA-256
+    `49089ddadba92d391a703da5b23e58b787b9acf4a6f395bc3416180c9a713207`),
+    `.exe.sig` 436B and `momsory_0.1.7_portable_x64.zip` 28,600,299B
+    (≈27.27 MiB; `momsory-gpui.exe` 72,524,800B with 0.1.7 version resource,
+    `settings.json` `{\n}\n`, `README.txt`). The live
+    `releases/latest/download/latest.json` returns the identical manifest
+    (`version: 0.1.7`, URL `…/download/v0.1.7/momsory_0.1.7_x64-setup.exe`),
+    its signature equals `.exe.sig` and passes `verify_update_signature` with
+    the embedded `DEFAULT_PUBKEY_B64` and strict signed-version binding for
+    `0.1.7` (rejected for `0.1.8`, strict and non-strict). Downloaded release
+    assets were exercised: the installer installed silently to a temp dir
+    (`/S /D=…`, exe/uninstaller/registry entries/Start Menu + Desktop
+    shortcuts, HKCU `momsory-gpui` Version `0.1.7`), the installed exe launched
+    (`momsory` window, non-portable data in an isolated `LOCALAPPDATA`), the
+    uninstaller removed files, shortcuts and registry keys, and the portable zip
+    launched in portable mode (`library-index.sqlite3`, populated `settings.json`
+    and `themes/` next to the exe, no `LOCALAPPDATA` settings). The installer
+    script itself was also verified locally for `/S /UPDATE` (silent, no
+    relaunch, in-place via the registered `InstallDir`) and `/P /UPDATE`
+    (passive update across a 0.1.6 → 0.1.7 installer with shortcut preservation
+    and app relaunch) with isolated `LOCALAPPDATA`; the real user data folder
+    stayed untouched. `cargo test --workspace` passed 319 tests at the tag
+    commit. Packaging commands: local release builds use
+    `scripts/build-gpui-installer.ps1` + `scripts/package-portable-gpui.ps1`
+    (`makensis.exe` from PATH, `%LOCALAPPDATA%\tauri\NSIS-*`, or Program Files
+    NSIS; CI installs NSIS with Chocolatey when missing).
   - **Resumable downloads**: the `.part` file is kept together with a
     `.<installer>.part.json` marker naming its source URL. When a transfer is
     interrupted (connection error, early EOF before `Content-Length`, or the
