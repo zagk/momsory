@@ -355,80 +355,87 @@ momsory/
 │     ├─ PluginPanel.svelte    # 플러그인 관리 모달(파라미터 슬라이더·시각화 선택)
 │     ├─ UpdateDialog.svelte   # 자동 업데이트 확인·다운로드 진행률·설치 모달
 │     └─ skin/{SkinRenderer,SkinImage,SkinButton,SkinSlider,SkinKnob,SkinSpectrum,SkinVuMeter,SkinAnimator,SkinEditor}.svelte
-├─ .github/workflows/release.yml  # v* 태그 → 서명 빌드·latest.json 생성·GitHub Release 게시
+├─ .github/workflows/release.yml  # v* 태그 → GPUI 릴리스 빌드·설치본/포터블 zip·서명·latest.json 생성·GitHub Release 게시
 ├─ scripts/gen-icons.mjs       # 의존성 없이 PNG/ICO 아이콘 생성
-├─ scripts/build-release.ps1   # 서명 키(keys\momsory.key)로 릴리스 + 업데이터 아티팩트 빌드
-├─ scripts/make-latest-json.ps1 # 릴리스 산출물 + .sig로 latest.json 매니페스트 생성
+├─ scripts/build-release.ps1   # GPUI 로컬 릴리스 빌드 (설치본·포터블 zip, 키가 있으면 서명·latest.json까지)
+├─ scripts/build-gpui-installer.ps1 + gpui-installer.nsi # GPUI NSIS 설치본 빌드
+├─ scripts/package-portable-gpui.ps1 # GPUI 포터블 zip 패키징
+├─ scripts/sign-plugin.ps1     # 플러그인 ZIP minisign 서명 (마켓 게시용, 버전 바인딩)
+├─ scripts/make-latest-json.ps1 # 설치본 + .sig로 latest.json 매니페스트 생성
 ├─ keys/                       # (gitignore) minisign 서명 키 쌍 — 배포 시 안전하게 보관
-└─ src-tauri/icons/
+└─ src-tauri/icons/            # (GPUI exe·설치본 아이콘으로도 사용)
 ```
 
 ## 실행 / 검증
 
+v0.1.7부터 공개 릴리스는 **네이티브 GPUI 앱**(`crates/momsory-gpui`, 실행 파일 `momsory-gpui.exe`)입니다. (Tauri 앱 소스와 문서는 레거시로 남아 있습니다.)
+
 ```powershell
 cd "G:\Default Project\momsory"
-npm install
-npm run tauri dev
+cargo run -p momsory-gpui                          # 개발 실행
+cargo build -p momsory-gpui                        # target\debug\momsory-gpui.exe
+cargo test --workspace                             # 전체 테스트
 ```
 
-릴리스 빌드 + NSIS 설치 프로그램:
+릴리스 빌드 (GPUI exe → NSIS 설치본 + 포터블 zip, 서명 키가 있으면 `.sig` + `latest.json`까지):
 
 ```powershell
-# 서명 키(keys\momsory.key)를 읽어 업데이터 아티팩트까지 서명 빌드:
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-release.ps1
-# 같은 명령을 직접 실행하려면:
-#   $env:TAURI_SIGNING_PRIVATE_KEY = Get-Content keys\momsory.key -Raw
-#   $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
-#   npm.cmd run tauri build
-# 결과물:
-#   target\release\momsory.exe                              (포터블 실행 파일, 약 31 MB)
-#   target\release\momsory_0.1.4_portable_x64.zip           (포터블 릴리스: exe + 휴대용 settings.json + README.txt + skins/·plugins/ 안내)
-#   target\release\bundle\nsis\momsory_0.1.4_x64-setup.exe   (설치 프로그램, 약 12.5 MiB)
-#   target\release\bundle\nsis\momsory_0.1.4_x64-setup.exe.sig (업데이터 서명, 약 436바이트)
+# 서명 없이 설치본 + 포터블 zip만:
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-release.ps1 -SkipSign
+# 서명까지 (키: -KeyPath 또는 keys\momsory.key, 암호: -Password 또는 $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD):
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-release.ps1 -Password "<키 암호>"
+# 결과물 (target\release\):
+#   momsory-gpui.exe                            (GPUI 실행 파일, 아이콘·버전 리소스 포함)
+#   momsory_0.1.7_portable_x64.zip              (exe + 빈 settings.json + README.txt)
+#   momsory_0.1.7_x64-setup.exe                 (NSIS 설치본)
+#   momsory_0.1.7_x64-setup.exe.sig             (서명 시)
+#   latest.json                                 (서명 시)
 ```
 
-- **포터블 릴리스**(`scripts\package-portable.ps1`): `momsory.exe` 옆에 빈 `settings.json`을 두면 앱이 자동으로 실행 파일 폴더 저장 모드로 시작합니다(`settings.json`·`library-index.sqlite3`·`skins/`가 실행 파일과 같은 폴더에 저장, 일반 사용자 플러그인만 `%APPDATA%\com.momsory.desktop\plugins` 유지). 포터블 zip에는 `settings.json`·`README.txt`와 함께 사용자 스킨/보조 리소스용 `skins\`·`plugins\` 폴더(각 `README.txt` 포함)가 들어가며, `plugins\vumeter\*.zip`에 추가 VU 미터 스킨을 둘 수 있습니다. `build-release.ps1`은 릴리스 빌드 후 `target\release\momsory_<버전>_portable_x64.zip`도 자동 생성하며, GitHub Actions 릴리스에도 같은 zip을 첨부합니다.
+- **포터블 릴리스**(`scripts\package-portable-gpui.ps1`): `momsory-gpui.exe` 옆에 빈 `settings.json`을 두면 앱이 자동으로 실행 파일 폴더 저장 모드로 시작합니다(`settings.json`·`library-index.sqlite3`·`themes/`가 실행 파일과 같은 폴더에 저장, 플러그인·스킨 기본 폴더는 `%LOCALAPPDATA%\momsory-gpui` 유지). zip에는 `settings.json`·`README.txt`가 함께 들어갑니다.
+- **설치본**(`scripts\build-gpui-installer.ps1` + `scripts\gpui-installer.nsi`): 사용자별 설치 `%LOCALAPPDATA%\Programs\momsory-gpui`, `/S`(무음)·`/D=<폴더>`·`/P`(패시브=무음)·`/UPDATE`(등록된 설치 폴더에 덮어쓰기, 바로가기 유지, `/P /UPDATE` 시 앱 재실행). 시작메뉴·바탕화면 바로가기, 언인스톨러·제거 레지스트리 등록. `makensis.exe`가 필요하며 PATH·`%LOCALAPPDATA%\tauri\NSIS-*`·`Program Files\NSIS`에서 찾습니다. GPUI exe는 `crates/momsory-gpui/build.rs`가 `src-tauri/icons/icon.ico`와 workspace 버전 기반 VERSIONINFO를 심습니다.
 
 > 기본값(`종료 시 트레이` 켜짐)에서는 트레이 상주 앱이라 창을 닫아도 프로세스가 남습니다. 완전히 종료하려면 트레이 아이콘 우클릭 → **종료** 또는 `Ctrl+Q`. 옵션에서 `종료 시 트레이`를 끄면 트레이 아이콘이 사라지고 창 닫기 시 바로 종료됩니다.
 
 ### 자동 업데이터 배포
 
-- **서명 키**: `keys\momsory.key`(비밀, `.gitignore` 처리) + `keys\momsory.key.pub`. 공개 키는 `src-tauri/tauri.conf.json`의 `plugins.updater.pubkey`에 이미 들어 있습니다. 키를 잃으면 새 버전을 서명할 수 없고(기존 설치본은 새 키를 신뢰하지 않음), 키가 유출되면 누구나 업데이트를 서명할 수 있으니 배포 시 키 파일은 안전한 곳에 보관하세요. 키를 교체하려면 `npm.cmd run tauri -- signer generate --ci -w <새 키>` 후 `.key.pub` 내용을 `pubkey`에 넣고 앱을 다시 배포해야 합니다(기존 설치본은 자동 업데이트 불가 → 재설치).
-- **버전 올리기**: `src-tauri/tauri.conf.json`의 `version`(앱 버전·비교 기준)과 `Cargo.toml` 워크스페이스 버전을 함께 올립니다(예: `0.1.4`).
-- **빌드**: `scripts\build-release.ps1` → `target\release\bundle\nsis\` 아래 `momsory_<버전>_x64-setup.exe` 와 서명 `momsory_<버전>_x64-setup.exe.sig` 생성. (Tauri 2.14 NSIS 업데이터는 설치 `.exe`를 직접 서명·배포합니다 — zip 불필요, 업데이터가 raw PE `.exe`도 설치기로 인식)
+- **서명 키**: `keys\momsory.key`(비밀, `.gitignore` 처리) + `keys\momsory.key.pub`. 공개 키는 GPUI 업데이터(`crates/momsory-gpui/src/updater.rs`의 `DEFAULT_PUBKEY_B64`)와 `src-tauri/tauri.conf.json`의 `plugins.updater.pubkey`에 함께 들어 있습니다. 키를 잃으면 새 버전을 서명할 수 없고(기존 설치본은 새 키를 신뢰하지 않음), 키가 유출되면 누구나 업데이트를 서명할 수 있으니 배포 시 키 파일은 안전한 곳에 보관하세요. 키를 교체하려면 `npm.cmd run tauri -- signer generate --ci -w <새 키>` 후 `.key.pub` 내용을 `DEFAULT_PUBKEY_B64`(base64)와 `pubkey`에 넣고 앱을 다시 배포해야 합니다(기존 설치본은 자동 업데이트 불가 → 재설치).
+- **버전 올리기**: `Cargo.toml` 워크스페이스 버전(GPUI exe 버전 리소스·업데이터 `CURRENT_VERSION`), `src-tauri/tauri.conf.json`의 `version`(워크플로 태그 검증용), `package.json`/`package-lock.json`을 함께 올립니다(예: `0.1.7`).
+- **빌드**: `scripts\build-release.ps1` → `target\release\momsory_<버전>_x64-setup.exe` + `.exe.sig` + `latest.json`(+ 포터블 zip) 생성. 서명은 `tauri signer sign --app-version <버전>`으로 수행되어 trusted comment에 `version:<버전>`이 들어가고(업데이터의 서명 버전 바인딩과 일치), 설치본은 표준 NSIS 설치기(`/P /UPDATE` 패시브 업데이트 지원)입니다.
 - **매니페스트**(`latest.json`) 예:
 
 ```json
 {
-  "version": "0.1.4",
-  "notes": "버그 수정\n- 폴더 감시 안정화",
-  "pub_date": "2026-12-22T00:00:00Z",
+  "version": "0.1.7",
+  "notes": "release: v0.1.7\n…",
+  "pub_date": "2026-12-30T05:44:55Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "<momsory_0.1.4_x64-setup.exe.sig 파일의 내용 전체>",
-      "url": "https://github.com/zagk/momsory/releases/download/v0.1.4/momsory_0.1.4_x64-setup.exe"
+      "signature": "<momsory_0.1.7_x64-setup.exe.sig 파일의 내용 전체>",
+      "url": "https://github.com/zagk/momsory/releases/download/v0.1.7/momsory_0.1.7_x64-setup.exe"
     }
   }
 }
 ```
 
-  `signature`에는 `.exe.sig` 파일 내용(한 줄 base64 문자열)을 그대로 넣습니다. 플랫폼 키는 `windows-x86_64`(우선 조회: `windows-x86_64-nsis`).
-- **호스팅**: 설치 `.exe`(서명 대상)와 `latest.json`을 HTTPS 정적 서버/GitHub Releases 등에 업로드하고, `src-tauri/tauri.conf.json`의 `plugins.updater.endpoints`를 실제 `latest.json` URL로 설정합니다. 기본값은 이 저장소의 `https://github.com/zagk/momsory/releases/latest/download/latest.json`이며, 엔드포인트는 공개 키와 함께 앱에 내장되므로 다른 저장소/포크에서는 반드시 교체해야 합니다(워크플로가 현재 저장소 주소로 자동 치환).
-- **테스트/사내 미러**: `MOMSORY_UPDATER_ENDPOINT` 환경 변수(쉼표 구분 URL 목록)로 실행 시 엔드포인트를 덮어쓸 수 있습니다. 릴리스 빌드는 https만 허용하며 로컬 HTTP 테스트는 디버그 빌드에서 가능합니다.
-- **앱에서**: 사이드바 하단 **업데이트** → 확인 → 새 버전이면 `지금 설치` → 다운로드·서명 검증 후 NSIS 설치기가 실행되고 앱이 종료되며, 설치 완료 후 새 버전이 시작됩니다.
+  `signature`에는 `.exe.sig` 파일 내용(한 줄 base64 문자열)을 그대로 넣습니다. 플랫폼 키는 `windows-x86_64`이며, 서명 trusted comment의 `version:`이 매니페스트 `version`과 다르면 업데이터가 거부합니다.
+- **호스팅**: 설치 `.exe`(서명 대상)와 `latest.json`을 GitHub Releases에 업로드합니다. GPUI 업데이터의 기본 엔드포인트는 `https://github.com/zagk/momsory/releases/latest/download/latest.json`(`crates/momsory-gpui/src/updater.rs`의 `DEFAULT_ENDPOINT`)이며, 다른 저장소/포크에서는 상수와 서명 키를 함께 교체해야 합니다.
+- **테스트/사내 미러**: `MOMSORY_UPDATER_ENDPOINT` 환경 변수(쉼표 구분 URL 목록)로 엔드포인트를 덮어쓸 수 있고, `MOMSORY_UPDATER_PUBKEY`로 공개 키를, `MOMSORY_UPDATER_REQUIRE_SIGNED_VERSION=1`로 서명의 `version:` 필수 여부를 바꿀 수 있습니다. GPUI 업데이터는 http/https를 모두 허용합니다(로컬 HTTP 테스트 가능).
+- **앱에서**: **옵션 → 업데이트** → 확인 → 새 버전이면 `다운로드 & 검증` → 서명 검증 후 `설치 시작` → NSIS 설치기가 `/P /UPDATE`로 GPUI를 제자리 업데이트하고 앱을 재실행합니다.
 - **GitHub Actions 자동 릴리스** (`.github/workflows/release.yml`): `v*` 태그 푸시(또는 수동 `workflow_dispatch`) 시 Windows 러너에서
   1. 태그와 `src-tauri/tauri.conf.json`의 `version` 일치 검증,
-  2. `plugins.updater.endpoints`를 이 저장소의 `.../releases/latest/download/latest.json`으로 자동 치환,
-  3. `TAURI_SIGNING_PRIVATE_KEY`(+`_PASSWORD`) Secret으로 서명 빌드,
-  4. `scripts/make-latest-json.ps1`로 `latest.json` 생성(커밋 메시지를 릴리스 노트로 사용),
-  5. `scripts/package-portable.ps1`로 포터블 zip(`momsory_<버전>_portable_x64.zip`) 생성,
-  6. `gh release create`로 설치 exe·`.exe.sig`·`latest.json`·포터블 zip을 정식 릴리스로 게시(→ `latest` 대상).
-  - 저장소 Settings → Secrets and variables → Actions에 `TAURI_SIGNING_PRIVATE_KEY`(키 파일 내용)와 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`를 등록해야 합니다. (이 저장소에는 `TAURI_SIGNING_PRIVATE_KEY` 등록 완료, 비밀 키 파일 `keys/`는 저장소에 커밋되지 않음)
-  - **공개 릴리스 현황**: <https://github.com/zagk/momsory> 공개 저장소, `v0.1.4` 태그 푸시로 GitHub Actions가 서명 빌드·릴리스 게시 완료 — 자산 `latest.json`(1,203B)·`momsory_0.1.4_x64-setup.exe`(13,126,132B ≈ 12.52MiB)·`momsory_0.1.4_x64-setup.exe.sig`(436B)·`momsory_0.1.4_portable_x64.zip`(16,965,499B ≈ 16.18MiB, `momsory.exe`(39,492,096B ≈ 37.66MiB)+빈 `settings.json`+`README.txt`+`skins\README.txt`+`plugins\README.txt`). `latest.json`의 `signature`가 게시된 `.exe.sig` 내용과 일치하고 `version`은 `0.1.4`입니다. 포터블 zip을 내려받아 풀어 실행하면 자동으로 포터블 저장소(`portable=true`, `storageDir`=압축을 푼 폴더의 `settings.json`·`library-index.sqlite3`)로 시작하고 `app_version`은 `0.1.4`, 업데이트 확인은 최신(`null`)으로 응답하며 하단 라이브러리 검색창과 Modern 스킨 우측 상단 옵션 버튼이 표시됩니다. `https://github.com/zagk/momsory/releases/latest/download/latest.json`이 HTTPS로 `version: 0.1.4`를 제공하며, 이 엔드포인트를 내장한 릴리스 실행 파일에서 **업데이트 확인 → `최신 버전을 사용 중입니다` · `현재 버전 v0.1.4`** 응답을 확인할 수 있습니다. 새 버전 배포는 `version`을 올리고 `v<버전>` 태그를 푸시하면 됩니다.
-  - 수동 배포(로컬): `powershell -File scripts\build-release.ps1` → `powershell -File scripts\make-latest-json.ps1 -Version 0.1.4 -Repo <owner>/<repo> -ArtifactPath target\release\bundle\nsis\momsory_0.1.4_x64-setup.exe -NotesFile notes.md` → `gh release create v0.1.4 <exe> <exe.sig> <latest.json> target\release\momsory_0.1.4_portable_x64.zip --title "momsory 0.1.4" --notes-file notes.md`
+  2. `cargo build --release -p momsory-gpui` (아이콘·버전 리소스가 심긴 GPUI exe 빌드),
+  3. `scripts/package-portable-gpui.ps1`로 포터블 zip(`momsory_<버전>_portable_x64.zip`) 생성,
+  4. NSIS 확보(없으면 Chocolatey로 설치) 후 `scripts/build-gpui-installer.ps1`로 설치본(`momsory_<버전>_x64-setup.exe`) 생성,
+  5. `npm ci`의 Tauri CLI `signer sign --app-version <버전>`으로 설치본을 minisign 서명(`.exe.sig`),
+  6. `scripts/make-latest-json.ps1`로 `latest.json` 생성(커밋 메시지를 릴리스 노트로 사용),
+  7. `gh release create`로 설치 exe·`.exe.sig`·`latest.json`·포터블 zip을 정식 릴리스로 게시(→ `latest` 대상).
+  - 저장소 Settings → Secrets and variables → Actions에 `TAURI_SIGNING_PRIVATE_KEY`(키 파일 내용)와 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`를 등록해야 합니다. (이 저장소에는 `TAURI_SIGNING_PRIVATE_KEY` 등록 완료, 비밀 키 파일 `keys/`는 저장소에 커밋되지 않음. `@tauri-apps/cli`는 서명기로만 사용)
+  - **공개 릴리스 현황**: <https://github.com/zagk/momsory> 공개 저장소, **v0.1.7**(2026-12-30, 태그 `v0.1.7` = 커밋 `b3a1e46`, Release 워크플로 실행 `52686212599` 성공 23m45s)이 첫 GPUI 릴리스입니다. 자산: `latest.json`(1,679B)·`momsory_0.1.7_x64-setup.exe`(20,578,713B ≈ 19.63MiB, ProductVersion 0.1.7)·`momsory_0.1.7_x64-setup.exe.sig`(436B)·`momsory_0.1.7_portable_x64.zip`(28,600,299B ≈ 27.27MiB, `momsory-gpui.exe` 72,524,800B + 빈 `settings.json` + `README.txt`). `latest.json`의 `signature`가 게시된 `.exe.sig`와 일치하고, 내장 업데이터 공개 키로 0.1.7 서명·버전 바인딩 검증을 통과(0.1.8 거부)했습니다. 다운로드한 설치본의 무음 설치→앱 실행(`momsory` 창)→언인스톨 정리와 포터블 zip 실행(포터블 모드로 `settings.json`·`library-index.sqlite3`·`themes/` 생성)을 확인했습니다. v0.1.6 이하와 Tauri 소스는 레거시로 남아 있으며, 새 버전 배포는 버전을 올리고 `v<버전>` 태그를 푸시하면 됩니다. 상세 기록은 `crates/momsory-gpui/README.md`.
+  - 수동 배포(로컬): `powershell -File scripts\build-release.ps1 -Password "<키 암호>"` → `powershell -File scripts\make-latest-json.ps1 -Version 0.1.7 -Repo <owner>/<repo> -ArtifactPath target\release\momsory_0.1.7_x64-setup.exe -NotesFile notes.md` → `gh release create v0.1.7 target\release\momsory_0.1.7_x64-setup.exe target\release\momsory_0.1.7_x64-setup.exe.sig target\release\latest.json target\release\momsory_0.1.7_portable_x64.zip --title "momsory 0.1.7" --notes-file notes.md`
   - `make-latest-json.ps1`는 `-BaseUrl <HTTPS 정적 호스트 기준 URL>`도 지원합니다(`<BaseUrl>/<tag>/<파일명>`).
 
-프론트엔드를 내장한 독립 실행용 디버그 빌드(개발 서버 없이 실행):
+Tauri 앱(레거시) 디버그 빌드 — 프론트엔드를 내장한 독립 실행(개발 서버 없이 실행). GPUI 개발 실행은 위의 `cargo build -p momsory-gpui` → `target\debug\momsory-gpui.exe`를 사용합니다.
 
 ```powershell
 npm.cmd run build
