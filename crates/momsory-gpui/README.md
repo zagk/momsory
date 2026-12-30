@@ -2592,14 +2592,26 @@ cover-heavy libraries.
   exercised by the OS only (see the SMTC section)
 - GitHub Pages remote theme gallery: **published** at
   `https://zagk.github.io/momsory-themes/index.json` (repo
-  `zagk/momsory-themes`: 5 themes `aurora-dusk`, `paper-day`, `rose-quartz`,
-  `nord-frost`, `abel-editorial` — the last bundles Abel WOFF2 — with
-  `preview` colors and SHA-256, plus a static gallery page); local tests use
+  `zagk/momsory-themes`: 6 themes `aurora-dusk`, `paper-day`, `rose-quartz`,
+  `nord-frost`, `abel-editorial` — bundles Abel WOFF2 — and `pine-ledger`
+  (added 2026-12-30, commit `48a0318`), which exercises the theme `style`
+  schema — soft corners, row stripes, compact density, `textScale` 1.05,
+  heading 1.1/caption 0.95 role scales, sidebar 1.05/playlist 0.95 widget
+  scales, reduced motion and a gradient backdrop — plus UI/mono fallback stacks
+  (`Segoe UI, Malgun Gothic` / `Cascadia Mono, Consolas`); index carries
+  `revoked: []` and `updated: 2026-12-30`, with `preview` colors and SHA-256,
+  plus a static gallery page); local tests use
   `MOMSORY_GPUI_THEME_INDEX`. The live Pages index, theme files and font were
   fetched and matched every `sha256`, and those exact bytes passed the app's
   `parse_index` / `validate_theme_file` checks. Live GUI E2E against the
-  default URL: `원격 새로고침` showed `Momsory Themes · 5개 테마` with preview
-  cards, and installing `Abel Editorial` wrote
+  default URL: `원격 새로고침` showed `Momsory Themes · 6개 테마` with preview
+  cards (incl. Pine Ledger `dark · pine · brass · compact`, `v1.0.0 ·
+  themes/pine-ledger.json`); installing `Pine Ledger` wrote `themes/pine-ledger.json`
+  (SHA-256 `b5f11e3f…` matching the index) and `theme-gallery/installed.json`
+  `{ "pine-ledger": { "version": "1.0.0", "sha256": "b5f11e3f…" } }`, showed
+  the `Try on 중: Pine Ledger` bar and notice `원격 테마 받음: Pine Ledger
+  (pine-ledger) — Try on 중 · Keep it으로 유지`. Earlier E2E: `원격 새로고침`
+  showed `Momsory Themes · 5개 테마`, and installing `Abel Editorial` wrote
   `themes/abel-editorial.json` + `themes/abel-editorial/fonts/Abel-Regular.woff2`,
   showed the `설치됨` badge and Try-on'd the cream theme with the Abel font
   (notice `… 번들 폰트 1개 등록 — Try on 중 · Keep it으로 유지`). The remote
@@ -2633,7 +2645,11 @@ cover-heavy libraries.
   `zagk/momsory-plugins`: `coral-rings` and `sunset-bars` visualizer ZIPs with
   SHA-256 and minisign signatures by the delegated publisher key `zagk`, plus
   the root-signed `delegations` record; local tests use
-  `MOMSORY_GPUI_PLUGIN_INDEX`). The live Pages index, ZIPs and `.sig` files
+  `MOMSORY_GPUI_PLUGIN_INDEX`). The index was refreshed on 2026-12-30 (commit
+  `8c64628`) to carry `revoked: []` (plugin-id revocation list) and
+  `updated: 2026-12-30`; entries, ZIPs, `.sig` files and signatures are
+  unchanged, and the repo README now documents the `tool` kind and revocation
+  fields. The live Pages index, ZIPs and `.sig` files
   matched the index SHA-256/signature fields, and those exact bytes passed
   strict `verify_plugin_package_with_delegations` (root delegation + delegated
   publisher key, version-bound `1.0.0`, `require_signature` and
@@ -3175,4 +3191,10 @@ permissions and screenshots before install.
    axis API yet).
 2. Keep the published `momsory-themes` and `momsory-plugins` indexes updated
    (new themes/plugins are added by PR; signing key for publisher `zagk` stays
-   offline, root key delegates it in the index).
+   offline, root key delegates it in the index). Refreshed 2026-12-30:
+   `momsory-themes` `48a0318` (adds `pine-ledger` + `revoked: []`),
+   `momsory-plugins` `8c64628` (`revoked: []` + docs for `tool` kind and
+   revocation; packages/signatures unchanged), both verified live against the
+   default GitHub Pages URLs. New plugin packages still need the offline
+   publisher key (the local `keys/momsory-publisher.key` is encrypted), so new
+   plugins wait for a signed PR/package.
