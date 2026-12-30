@@ -305,6 +305,52 @@ pub fn theme_install_state(
     }
 }
 
+/// Whether a remote theme download may replace local files the gallery does
+/// not manage (`<themes>/<id>.json` or a non-bundle `<themes>/<id>/` folder
+/// without an `installed.json` record for `id`, e.g. a user-authored or
+/// imported theme that uses the same id as a remote entry).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverwritePolicy {
+    /// Refuse the install (checked before the download and again right before
+    /// writing). The default for callers without a user confirmation.
+    Refuse,
+    /// The user confirmed `덮어쓰기 확인`; replace the unmanaged local copy.
+    Allow,
+}
+
+/// True when installing theme `id` would replace local files the gallery does
+/// not manage: `<themes>/<id>.json`, or a `<themes>/<id>/` folder without
+/// `theme.json`. A bundle folder (`theme.json` inside) owns its id and is
+/// refused by [`install_theme_bytes_with_fonts`] instead. An install record
+/// for `id` marks the local copy as gallery-managed (`다시 받기`/`업데이트`).
+pub fn has_unmanaged_local_theme(
+    themes_dir: &Path,
+    id: &str,
+    installed: &BTreeMap<String, InstalledThemeMeta>,
+) -> bool {
+    if installed.contains_key(id) {
+        return false;
+    }
+    themes_dir.join(format!("{id}.json")).is_file()
+        || (themes_dir.join(id).is_dir() && !crate::palette::is_bundle_theme_dir(themes_dir, id))
+}
+
+/// [`has_unmanaged_local_theme`] against the on-disk install record
+/// (`theme-gallery/installed.json`), used both by the UI overwrite gate and
+/// the write path so they cannot disagree about a stale in-memory map.
+pub fn unmanaged_theme_conflict(themes_dir: &Path, id: &str) -> bool {
+    has_unmanaged_local_theme(themes_dir, id, &load_installed(themes_dir))
+}
+
+fn refuse_unmanaged_theme_overwrite(themes_dir: &Path, id: &str) -> Result<(), String> {
+    if unmanaged_theme_conflict(themes_dir, id) {
+        return Err(format!(
+            "같은 id의 로컬 테마 파일 또는 폴더가 이미 있습니다: {id} — 덮어쓰려면 '덮어쓰기 확인'을 한 번 더 누르세요"
+        ));
+    }
+    Ok(())
+}
+
 /// Result of a successful theme install.
 #[derive(Clone, Debug)]
 #[allow(dead_code)]
@@ -760,18 +806,25 @@ pub fn download_theme(
     entry: &RemoteThemeEntry,
     themes_dir: &Path,
 ) -> Result<InstalledTheme, String> {
-    download_theme_cancellable(index_url, entry, themes_dir, None)
+    download_theme_cancellable(index_url, entry, themes_dir, None, OverwritePolicy::Refuse)
 }
 
 /// Like [`download_theme`], but abortable: `cancel` is checked before and
 /// during each transfer and nothing is written when cancelled (the error
-/// starts with [`CANCELLED_ERROR`]).
+/// starts with [`CANCELLED_ERROR`]). With [`OverwritePolicy::Refuse`] an
+/// existing unmanaged local copy (`unmanaged_theme_conflict`) aborts before
+/// any transfer and is checked again just before writing, so a file created
+/// while the download was in flight is not replaced either.
 pub fn download_theme_cancellable(
     index_url: &str,
     entry: &RemoteThemeEntry,
     themes_dir: &Path,
     cancel: Option<&AtomicBool>,
+    overwrite: OverwritePolicy,
 ) -> Result<InstalledTheme, String> {
+    if overwrite == OverwritePolicy::Refuse {
+        refuse_unmanaged_theme_overwrite(themes_dir, &entry.id)?;
+    }
     let url = resolve_theme_url(index_url, &entry.file)?;
     let bytes = http_get_cancellable(&url, MAX_THEME_BYTES, cancel)?;
     // Fail fast on an invalid theme before spending bandwidth on its fonts.
@@ -779,6 +832,9 @@ pub fn download_theme_cancellable(
     let fonts = download_theme_fonts(index_url, entry, cancel)?;
     if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
         return Err(CANCELLED_ERROR.to_string());
+    }
+    if overwrite == OverwritePolicy::Refuse {
+        refuse_unmanaged_theme_overwrite(themes_dir, &entry.id)?;
     }
     install_theme_bytes_with_fonts(&entry.id, &entry.sha256, &bytes, &fonts, themes_dir)
 }
@@ -1667,6 +1723,78 @@ mod tests {
     }
 
     #[test]
+    fn remote_download_refuses_unmanaged_local_overwrite_until_allowed() {
+        let root = temp_dir("overwrite");
+        let themes = root.join("themes");
+        fs::create_dir_all(&themes).unwrap();
+        let index_url = spawn_gallery_server(gallery_index_json());
+        let fetched = fetch_index(&index_url, &themes).expect("index fetch");
+        let entry = &fetched.index.themes[0];
+        assert_eq!(entry.id, "aurora-dusk");
+
+        // An unmanaged `<id>.json` is refused before any download and stays intact.
+        fs::write(themes.join("aurora-dusk.json"), b"local copy").unwrap();
+        let error = download_theme(&index_url, entry, &themes).unwrap_err();
+        assert!(error.contains("이미 있습니다"), "unexpected error: {error}");
+        assert_eq!(
+            fs::read(themes.join("aurora-dusk.json")).unwrap(),
+            b"local copy"
+        );
+
+        // A confirmed overwrite (Allow) replaces it.
+        let installed = super::download_theme_cancellable(
+            &index_url,
+            entry,
+            &themes,
+            None,
+            super::OverwritePolicy::Allow,
+        )
+        .expect("confirmed overwrite");
+        assert_eq!(installed.id, "aurora-dusk");
+        assert_ne!(
+            fs::read(themes.join("aurora-dusk.json")).unwrap(),
+            b"local copy"
+        );
+
+        // A gallery-managed theme (install record present) updates without a confirm.
+        record_installed(&themes, "aurora-dusk", "1.0.0", "abc").unwrap();
+        assert!(!super::unmanaged_theme_conflict(&themes, "aurora-dusk"));
+        download_theme(&index_url, entry, &themes).expect("managed update");
+
+        // A non-bundle folder `<id>/` (no theme.json) is unmanaged local data too:
+        // Refuse keeps it, Allow replaces the theme and drops the stale folder.
+        forget_installed(&themes, "aurora-dusk").unwrap();
+        fs::remove_file(themes.join("aurora-dusk.json")).unwrap();
+        fs::create_dir_all(themes.join("aurora-dusk").join("fonts")).unwrap();
+        fs::write(
+            themes.join("aurora-dusk").join("fonts").join("Mine.ttf"),
+            b"mine",
+        )
+        .unwrap();
+        let error = download_theme(&index_url, entry, &themes).unwrap_err();
+        assert!(error.contains("이미 있습니다"), "unexpected error: {error}");
+        assert!(
+            themes
+                .join("aurora-dusk")
+                .join("fonts")
+                .join("Mine.ttf")
+                .is_file()
+        );
+        let installed = super::download_theme_cancellable(
+            &index_url,
+            entry,
+            &themes,
+            None,
+            super::OverwritePolicy::Allow,
+        )
+        .expect("confirmed folder overwrite");
+        assert_eq!(installed.fonts, 0);
+        assert!(!themes.join("aurora-dusk").exists());
+        assert!(themes.join("aurora-dusk.json").is_file());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn remote_theme_font_bundles_validate_download_install_and_clean_up() {
         let font_theme = serde_json::json!({
             "momsory": "theme",
@@ -2106,7 +2234,13 @@ mod tests {
         let worker_dir = themes.clone();
         let index_url = format!("http://{addr}/index.json");
         let handle = thread::spawn(move || {
-            download_theme_cancellable(&index_url, &entry, &worker_dir, Some(&worker_cancel))
+            download_theme_cancellable(
+                &index_url,
+                &entry,
+                &worker_dir,
+                Some(&worker_cancel),
+                super::OverwritePolicy::Refuse,
+            )
         });
         thread::sleep(Duration::from_millis(260));
         cancel.store(true, Ordering::SeqCst);

@@ -880,28 +880,25 @@ fn view_change_disarms_delete(previous: MarketView, next: MarketView) -> bool {
     previous != next
 }
 
-/// Whether installing remote theme `id` must ask for a second click because
-/// `<themes>/<id>.json` already exists locally and the gallery has no install
-/// record for it (a user-authored/imported file would be overwritten by the
-/// first `받기`). Gallery-managed themes use the explicit 다시 받기/업데이트
-/// flow, whose tooltip already says it overwrites.
-fn remote_theme_needs_overwrite_confirm(
-    themes_dir: &std::path::Path,
+/// Applies the two-click overwrite gate for a remote install of `id`.
+/// `needs_confirm` is true when an unmanaged local copy exists (see
+/// `remote_themes::unmanaged_theme_conflict` /
+/// `remote_plugins::unmanaged_plugin_conflict`). The first click only arms
+/// `armed` and returns `None`; any other call clears `armed` and returns
+/// `Some(confirmed)`, where `confirmed` is true only when the user just
+/// confirmed replacing that unmanaged local copy.
+fn remote_overwrite_gate(
+    armed: &mut Option<String>,
     id: &str,
-    installed: &BTreeMap<String, remote_themes::InstalledThemeMeta>,
-) -> bool {
-    !installed.contains_key(id) && themes_dir.join(format!("{id}.json")).is_file()
-}
-
-/// Same guard for the remote plugin market: an existing local
-/// `<plugins>/<id>/plugin.json` without a gallery install record (e.g. a
-/// manually installed plugin folder) is not overwritten by the first click.
-fn remote_plugin_needs_overwrite_confirm(
-    plugins_dir: &std::path::Path,
-    id: &str,
-    installed: &BTreeMap<String, remote_plugins::InstalledPluginMeta>,
-) -> bool {
-    !installed.contains_key(id) && plugins_dir.join(id).join("plugin.json").is_file()
+    needs_confirm: bool,
+) -> Option<bool> {
+    if needs_confirm && armed.as_deref() != Some(id) {
+        *armed = Some(id.to_string());
+        return None;
+    }
+    let confirmed = needs_confirm;
+    *armed = None;
+    Some(confirmed)
 }
 
 /// Suggested file name for Theme Gallery "JSON 저장" of the active theme.
@@ -3836,6 +3833,9 @@ impl MomsoryApp {
                 let count = entries.len();
                 self.remote_gallery.entries = entries;
                 self.remote_gallery.revoked = revoked;
+                // A refresh replaces the card list; never leave an armed
+                // `덮어쓰기 확인` behind across it.
+                self.remote_gallery.overwrite_confirm = None;
                 self.remote_gallery.loaded = true;
                 self.remote_gallery.from_cache = from_cache;
                 self.remote_gallery.error = None;
@@ -3905,23 +3905,28 @@ impl MomsoryApp {
         else {
             return;
         };
-        if remote_theme_needs_overwrite_confirm(
-            &self.themes_dir,
+        // Read the install record from disk: `download_theme_cancellable`
+        // re-checks the same conflict before writing, so the gate and the write
+        // path cannot disagree about a stale in-memory map.
+        let needs_confirm = remote_themes::unmanaged_theme_conflict(&self.themes_dir, &entry.id);
+        let Some(confirmed) = remote_overwrite_gate(
+            &mut self.remote_gallery.overwrite_confirm,
             &entry.id,
-            &self.remote_gallery.installed,
-        ) {
-            if self.remote_gallery.overwrite_confirm.as_deref() != Some(entry.id.as_str()) {
-                self.remote_gallery.overwrite_confirm = Some(entry.id.clone());
-                self.remote_gallery.error = None;
-                self.notice = Some(format!(
-                    "같은 id의 로컬 테마 파일이 이미 있습니다: {} — 덮어쓰려면 '덮어쓰기 확인'을 한 번 더 누르세요",
-                    entry.id
-                ));
-                cx.notify();
-                return;
-            }
-        }
-        self.remote_gallery.overwrite_confirm = None;
+            needs_confirm,
+        ) else {
+            self.remote_gallery.error = None;
+            self.notice = Some(format!(
+                "같은 id의 로컬 테마 파일 또는 폴더가 이미 있습니다: {} — 덮어쓰려면 '덮어쓰기 확인'을 한 번 더 누르세요",
+                entry.id
+            ));
+            cx.notify();
+            return;
+        };
+        let overwrite = if confirmed {
+            remote_themes::OverwritePolicy::Allow
+        } else {
+            remote_themes::OverwritePolicy::Refuse
+        };
         let index_url = self.remote_gallery.index_url.clone();
         let themes_dir = self.themes_dir.clone();
         let id_owned = entry.id.clone();
@@ -3935,6 +3940,7 @@ impl MomsoryApp {
                 &entry,
                 &themes_dir,
                 Some(&cancel),
+                overwrite,
             )
         });
         cx.spawn(async move |this, cx| {
@@ -4485,6 +4491,9 @@ impl MomsoryApp {
                 self.remote_plugins.revoked = revoked;
                 self.remote_plugins.delegations = delegations;
                 self.remote_plugins.entries = entries;
+                // A refresh replaces the card list; never leave an armed
+                // `덮어쓰기 확인` behind across it.
+                self.remote_plugins.overwrite_confirm = None;
                 self.remote_plugins.loaded = true;
                 self.remote_plugins.from_cache = from_cache;
                 self.remote_plugins.error = None;
@@ -4566,23 +4575,21 @@ impl MomsoryApp {
             cx.notify();
             return;
         }
-        if remote_plugin_needs_overwrite_confirm(
+        let needs_confirm = remote_plugins::unmanaged_plugin_conflict(
             &self.plugins_dir(),
             &entry.id,
             &self.remote_plugins.installed,
-        ) {
-            if self.remote_plugins.overwrite_confirm.as_deref() != Some(entry.id.as_str()) {
-                self.remote_plugins.overwrite_confirm = Some(entry.id.clone());
-                self.remote_plugins.error = None;
-                self.notice = Some(format!(
-                    "같은 id의 로컬 플러그인이 이미 있습니다: {} — 덮어쓰려면 '덮어쓰기 확인'을 한 번 더 누르세요",
-                    entry.id
-                ));
-                cx.notify();
-                return;
-            }
-        }
-        self.remote_plugins.overwrite_confirm = None;
+        );
+        let Some(allow_overwrite) = remote_overwrite_gate(
+            &mut self.remote_plugins.overwrite_confirm,
+            &entry.id,
+            needs_confirm,
+        ) else {
+            self.remote_plugins.error = None;
+            self.notice = Some(remote_plugins::unmanaged_plugin_overwrite_error(&entry.id));
+            cx.notify();
+            return;
+        };
         let index_url = self.remote_plugins.index_url.clone();
         let revoked = self.remote_plugins.revoked_keys.clone();
         let delegations = self.remote_plugins.delegations.clone();
@@ -4603,7 +4610,7 @@ impl MomsoryApp {
         cx.spawn(async move |this, cx| {
             let outcome = task.await;
             let _ = this.update(cx, |app, cx| {
-                app.finish_install_remote_plugin(id_owned, outcome, cx)
+                app.finish_install_remote_plugin(id_owned, allow_overwrite, outcome, cx)
             });
         })
         .detach();
@@ -4613,6 +4620,7 @@ impl MomsoryApp {
     fn finish_install_remote_plugin(
         &mut self,
         id: String,
+        allow_overwrite: bool,
         outcome: Result<remote_plugins::PluginPackage, String>,
         cx: &mut Context<Self>,
     ) {
@@ -4634,6 +4642,18 @@ impl MomsoryApp {
             .map(|entry| entry.publisher.clone())
             .unwrap_or_default();
         let result = outcome.and_then(|package| {
+            // Write-path re-check: a folder that appeared while the ZIP was
+            // downloading is not replaced unless the user confirmed it.
+            let plugins_dir = self.plugins_dir();
+            if !allow_overwrite
+                && remote_plugins::unmanaged_plugin_conflict(
+                    &plugins_dir,
+                    &id,
+                    &self.remote_plugins.installed,
+                )
+            {
+                return Err(remote_plugins::unmanaged_plugin_overwrite_error(&id));
+            }
             let manifest = self.core.install_user_plugin(&id, &package.files)?;
             Ok((
                 manifest.id,
@@ -25002,8 +25022,7 @@ mod tests {
         layout_for_preset, layout_library_on_right, layout_player_full_width, layout_preset_label,
         move_element_in_z, next_color_token_name, non_player_sidebar_on_right,
         normalize_element_color, normalize_hex_input, palette_fallbacks, palette_mono_font,
-        palette_ui_font, parse_css_color, pending_plugin_page_requests,
-        remote_plugin_needs_overwrite_confirm, remote_theme_needs_overwrite_confirm,
+        palette_ui_font, parse_css_color, pending_plugin_page_requests, remote_overwrite_gate,
         remove_element, rename_color_token_refs, rename_element, rename_resource_refs,
         reorder_folder_order, reorder_path_order, replacement_asset_src, resource_key_slug,
         resource_usage_count, scale_skin_preview, selected_root_ids, set_element_color_slot,
@@ -27736,7 +27755,41 @@ mod tests {
     }
 
     #[test]
-    fn remote_installs_confirm_before_overwriting_unmanaged_local_copies() {
+    fn remote_overwrite_gate_arms_once_and_clears_on_proceed_or_switch() {
+        let mut armed = None;
+        // No unmanaged local copy: proceed at once, nothing armed.
+        assert_eq!(
+            remote_overwrite_gate(&mut armed, "fresh", false),
+            Some(false)
+        );
+        assert_eq!(armed, None);
+        // Unmanaged conflict: the first click only arms the id.
+        assert_eq!(remote_overwrite_gate(&mut armed, "mine", true), None);
+        assert_eq!(armed.as_deref(), Some("mine"));
+        // The second click on the same id proceeds with overwrite allowed.
+        assert_eq!(remote_overwrite_gate(&mut armed, "mine", true), Some(true));
+        assert_eq!(armed, None);
+        // Clicking another conflicting id moves the arm to that id.
+        assert_eq!(remote_overwrite_gate(&mut armed, "mine", true), None);
+        assert_eq!(remote_overwrite_gate(&mut armed, "theirs", true), None);
+        assert_eq!(armed.as_deref(), Some("theirs"));
+        // A non-conflicting install proceeds (no overwrite) and disarms it.
+        assert_eq!(
+            remote_overwrite_gate(&mut armed, "fresh", false),
+            Some(false)
+        );
+        assert_eq!(armed, None);
+        // An armed id whose local copy vanished must not inherit confirmation.
+        assert_eq!(remote_overwrite_gate(&mut armed, "mine", true), None);
+        assert_eq!(
+            remote_overwrite_gate(&mut armed, "mine", false),
+            Some(false)
+        );
+        assert_eq!(armed, None);
+    }
+
+    #[test]
+    fn unmanaged_local_themes_and_plugins_are_detected() {
         use crate::{remote_plugins, remote_themes};
         use std::collections::BTreeMap;
 
@@ -27750,26 +27803,34 @@ mod tests {
         std::fs::create_dir_all(&themes).unwrap();
         std::fs::create_dir_all(plugins.join("hand-made")).unwrap();
 
-        // A local theme file with no gallery install record asks on the first click.
+        // A local theme file with no gallery record is a conflict.
         std::fs::write(themes.join("my-theme.json"), "{}").unwrap();
         let no_themes: BTreeMap<String, remote_themes::InstalledThemeMeta> = BTreeMap::new();
-        assert!(remote_theme_needs_overwrite_confirm(
+        assert!(remote_themes::has_unmanaged_local_theme(
             &themes, "my-theme", &no_themes
         ));
-        assert!(!remote_theme_needs_overwrite_confirm(
+        assert!(remote_themes::unmanaged_theme_conflict(&themes, "my-theme"));
+        assert!(!remote_themes::has_unmanaged_local_theme(
             &themes,
             "other-theme",
             &no_themes
         ));
-        // Bundle-folder ids (no <id>.json) are refused by the downloader instead.
+        // A non-bundle `<id>/` folder (no theme.json, e.g. hand-made fonts) is
+        // unmanaged local data too; bundle folders are refused by the installer.
+        std::fs::create_dir_all(themes.join("hand-dir").join("fonts")).unwrap();
+        std::fs::write(themes.join("hand-dir").join("fonts").join("Mine.ttf"), "x").unwrap();
+        assert!(remote_themes::has_unmanaged_local_theme(
+            &themes, "hand-dir", &no_themes
+        ));
         std::fs::create_dir_all(themes.join("bundle-theme")).unwrap();
         std::fs::write(themes.join("bundle-theme").join("theme.json"), "{}").unwrap();
-        assert!(!remote_theme_needs_overwrite_confirm(
+        assert!(!remote_themes::has_unmanaged_local_theme(
             &themes,
             "bundle-theme",
             &no_themes
         ));
-        // Gallery-managed themes use the 다시 받기/업데이트 flow without a second confirm.
+        // Gallery-managed themes (install record present) are not conflicts;
+        // the disk-record check matches the injected map once recorded.
         let mut managed = no_themes.clone();
         managed.insert(
             "my-theme".to_string(),
@@ -27778,28 +27839,40 @@ mod tests {
                 sha256: "ab".to_string(),
             },
         );
-        assert!(!remote_theme_needs_overwrite_confirm(
+        assert!(!remote_themes::has_unmanaged_local_theme(
             &themes, "my-theme", &managed
         ));
+        assert!(remote_themes::unmanaged_theme_conflict(&themes, "my-theme"));
+        remote_themes::record_installed(&themes, "my-theme", "1.0.0", "ab").unwrap();
+        assert!(!remote_themes::unmanaged_theme_conflict(
+            &themes, "my-theme"
+        ));
 
-        // A local plugin folder with plugin.json and no gallery record asks;
-        // partial folders (no plugin.json) and gallery-managed plugins do not.
-        std::fs::write(plugins.join("hand-made").join("plugin.json"), "{}").unwrap();
-        std::fs::create_dir_all(plugins.join("partial")).unwrap();
+        // Local plugin folders: any files (even without plugin.json) or a
+        // non-folder path conflict; empty folders, absent folders and
+        // gallery-managed plugins do not.
         let no_plugins: BTreeMap<String, remote_plugins::InstalledPluginMeta> = BTreeMap::new();
-        assert!(remote_plugin_needs_overwrite_confirm(
+        std::fs::write(plugins.join("hand-made").join("main.js"), "// x").unwrap();
+        assert!(remote_plugins::unmanaged_plugin_conflict(
             &plugins,
             "hand-made",
             &no_plugins
         ));
-        assert!(!remote_plugin_needs_overwrite_confirm(
+        std::fs::create_dir_all(plugins.join("empty")).unwrap();
+        assert!(!remote_plugins::unmanaged_plugin_conflict(
             &plugins,
-            "partial",
+            "empty",
             &no_plugins
         ));
-        assert!(!remote_plugin_needs_overwrite_confirm(
+        assert!(!remote_plugins::unmanaged_plugin_conflict(
             &plugins,
             "absent",
+            &no_plugins
+        ));
+        std::fs::write(plugins.join("stray-file"), "x").unwrap();
+        assert!(remote_plugins::unmanaged_plugin_conflict(
+            &plugins,
+            "stray-file",
             &no_plugins
         ));
         let mut managed_plugins = no_plugins.clone();
@@ -27810,7 +27883,7 @@ mod tests {
                 sha256: "ab".to_string(),
             },
         );
-        assert!(!remote_plugin_needs_overwrite_confirm(
+        assert!(!remote_plugins::unmanaged_plugin_conflict(
             &plugins,
             "hand-made",
             &managed_plugins

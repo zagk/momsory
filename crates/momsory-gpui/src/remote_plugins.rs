@@ -1314,6 +1314,40 @@ pub fn plugin_install_state(
     }
 }
 
+/// True when `<plugins_dir>/<id>/` already holds files but the gallery has no
+/// install record for `id`: a manually installed / foreign plugin folder that
+/// `install_user_plugin_files` would move aside and delete. A missing folder,
+/// an empty folder and a gallery-managed folder (install record present) are
+/// not conflicts; a non-folder path at `<plugins_dir>/<id>` counts as one.
+pub fn unmanaged_plugin_conflict(
+    plugins_dir: &Path,
+    id: &str,
+    installed: &BTreeMap<String, InstalledPluginMeta>,
+) -> bool {
+    if installed.contains_key(id) {
+        return false;
+    }
+    let dir = plugins_dir.join(id);
+    if !dir.exists() {
+        return false;
+    }
+    if !dir.is_dir() {
+        return true;
+    }
+    match fs::read_dir(&dir) {
+        Ok(mut entries) => entries.next().is_some(),
+        Err(_) => true,
+    }
+}
+
+/// Error returned by the remote plugin install write path when an unmanaged
+/// local folder appeared between the UI overwrite gate and the install.
+pub fn unmanaged_plugin_overwrite_error(id: &str) -> String {
+    format!(
+        "같은 id의 로컬 플러그인 폴더가 이미 있습니다: {id} — 덮어쓰려면 '덮어쓰기 확인'을 한 번 더 누르세요"
+    )
+}
+
 /// A verified remote plugin package: the unpacked files, the ZIP SHA-256 and
 /// whether the ZIP carried a minisign signature that verified against the
 /// configured key.
