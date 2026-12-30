@@ -1528,7 +1528,10 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     for the 14 color fields in the 색상 tab. GUI-verified (2-track fixture,
     1196×768): tabs rendered with 프리셋 active, the 스타일 tab showed
     `바깥 여백 (margin · 0 = 그리드)` at `14 px`, stepping ◀ to `0 px` turned
-    the plugin page flush and square (grid mode; draft `margin: 0`), the 색상
+    the plugin page flush and square (grid mode; draft `margin: 0`; later
+    restricted to the Player view: the Theme Studio, Plugin Market and Theme
+    Gallery pages now keep the same fixed `p.space(18)` outer padding, while
+    the playing bar and playlist follow `style.margin`), the 색상
     tab showed 14 framed ColorSelect fields, clicking `배경 (bg)` opened the
     Palette/HSLA popover with swatch grid and hex field, and selecting a green
     swatch changed bg to `#16a34a`, updated the draft and previewed live; the
@@ -2952,21 +2955,22 @@ array), and the theme parser accepts the round-tripped JSON.
   and `compact` are accepted (`style.density must be default or compact (got
   '…')`); export writes `"density":"compact"` (alongside `corners`) when
   compact, and Mix keeps the Base theme's density.
-- `style.margin` (default `14`, range `0–32` px): outer content margin around
-  the main area (`Palette::margin`, exposed in Theme Studio's 스타일 tab as
-  `바깥 여백 (margin · 0 = 그리드)`). It is used for the player panel
-  (left/right/top), playlist panel (left/right/bottom), the player↔playlist
-  column gap, and the outer padding of Theme Gallery, Plugin Market and plugin
-  pages, so it matches the gutters the rest of the app already uses. **`0` is
-  grid mode**: all of those margins/gaps become 0 and `Palette::corner_radius`
-  returns 0, so panels sit flush against the sidebar and window edges with
-  square corners (buttons, badges and cards square off with them). Values
-  outside 0–32 and non-numbers are rejected (`style.margin must be a number
-  from 0 to 32 (got …)`; JSON `null` behaves like an omitted field); export
-  writes `"margin"` (rounded to two decimals) only when it differs from 14
-  (alongside `corners`), and the Mix & Match `sizes` part blends it numerically
-  with the ratio or pins it to Base/Accent like the other size multipliers.
-  Theme Studio's clean JSON copy omits `margin` at the default 14 and keeps
+- `style.margin` (default `14`, range `0–32` px): margin of the **playing bar
+  (player panel) and playlist** in the Player view (`Palette::margin`, exposed
+  in Theme Studio's 스타일 tab as `바깥 여백 (margin · 0 = 그리드)`). It is used
+  for the player panel (left/right/top), playlist panel (left/right/bottom) and
+  the player↔playlist column gap only; Theme Gallery, Plugin Market and plugin
+  pages (Theme Studio) keep their fixed `p.space(18)` outer padding so all three
+  pages display identically regardless of the theme margin. **`0` is grid
+  mode**: the player/playlist margins and gap become 0 and
+  `Palette::corner_radius` returns 0, so the playing bar and playlist sit flush
+  against the sidebar and window edges with square corners. Values outside
+  0–32 and non-numbers are rejected (`style.margin must be a number from 0 to
+  32 (got …)`; JSON `null` behaves like an omitted field); export writes
+  `"margin"` (rounded to two decimals) only when it differs from 14 (alongside
+  `corners`), and the Mix & Match `sizes` part blends it numerically with the
+  ratio or pins it to Base/Accent like the other size multipliers. Theme
+  Studio's clean JSON copy omits `margin` at the default 14 and keeps
   `margin: 0`.
 - `style.textScale` (default `1.0`, range `0.85–1.2`): typography multiplier
   applied by `Palette::font_size(base)` to all 316 `.text_size(px(...))` call

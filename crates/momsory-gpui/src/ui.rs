@@ -13613,7 +13613,7 @@ impl MomsoryApp {
             .flex_1()
             .min_w(px(0.))
             .min_h(px(0.))
-            .p(px(p.margin))
+            .p(px(p.space(18.)))
             .child(
                 v_flex()
                     .flex_1()
@@ -20262,7 +20262,7 @@ impl MomsoryApp {
             .min_w(px(0.))
             .h_full()
             .bg(c(p.panel_alt))
-            .p(px(p.margin))
+            .p(px(p.space(18.)))
             .gap(px(p.space(12.)))
             .child(
                 h_flex()
@@ -21192,7 +21192,7 @@ impl MomsoryApp {
             .min_w(px(0.))
             .h_full()
             .bg(c(p.panel_alt))
-            .p(px(p.margin))
+            .p(px(p.space(18.)))
             .gap(px(p.space(12.)))
             .child(
                 h_flex()
