@@ -6,7 +6,7 @@
 //! controls, seek/volume sliders, live spectrum, cover thumbnails, and a
 //! Glint-style theme / plugin market surface.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs;
 use std::path::PathBuf;
@@ -25,7 +25,9 @@ use app_core::{
     Track, read_cover_thumb_bytes,
 };
 use gpui_kit::assets::{AllAssets, IconName};
+use gpui_kit::base::{ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::button::*;
+use gpui_kit::component::color_picker::ColorSelect;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
 use gpui_kit::component::*;
@@ -131,6 +133,10 @@ struct PrototypeState {
     /// by `<plugin-id>::id:<id>` / `::title:<title>` (host-local overrides of
     /// the plugin's `collapsed` hints; toggling persists them here).
     plugin_page_sections: BTreeMap<String, bool>,
+    /// Active tab of each plugin page `tabs` node, keyed by
+    /// `<plugin-id>::id:<id>` / `::tabs` (host-local; a missing or unknown id
+    /// falls back to the first tab).
+    plugin_page_tabs: BTreeMap<String, String>,
 }
 
 /// Window geometry persisted to `gpui-state.json` (`window: { x, y, width,
@@ -845,6 +851,14 @@ pub struct MomsoryApp {
     /// Host-local expand/collapse choices for `section` nodes on plugin pages
     /// (never sent to the plugin, kept for the session).
     plugin_page_sections: SectionCollapseState,
+    /// Active tab per plugin page `tabs` node key (persisted in gpui-state).
+    plugin_page_tabs: BTreeMap<String, String>,
+    /// Color picker states for `input` nodes with `color: true`, keyed by
+    /// `<plugin-id>::<control id>`. Created lazily on first render and cleared
+    /// when the page closes or its worker dies.
+    plugin_page_color_pickers: RefCell<HashMap<String, Entity<ColorPickerState>>>,
+    /// Subscriptions forwarding `ColorPickerEvent::Change` to the plugin page.
+    plugin_page_color_subs: RefCell<Vec<Subscription>>,
     theme_confirm_delete: Option<String>,
     themes_dir: PathBuf,
     remote_gallery: RemoteGalleryState,
@@ -935,6 +949,18 @@ fn remote_plugin_conflicts(
         })
         .map(|entry| entry.id.clone())
         .collect()
+}
+
+/// `#rrggbb` for an opaque color picker value (alpha is ignored: momsory
+/// themes are hex-only).
+fn hsla_to_hex(color: Hsla) -> String {
+    let rgb = Hsla { a: 1.0, ..color }.to_rgb();
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        (rgb.r.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (rgb.g.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (rgb.b.clamp(0.0, 1.0) * 255.0).round() as u8
+    )
 }
 
 /// Suggested file name for Theme Gallery "JSON 저장" of the active theme.
@@ -1631,6 +1657,9 @@ impl MomsoryApp {
             plugin_page_queue: VecDeque::new(),
             plugin_page_inflight: None,
             plugin_page_sections: SectionCollapseState::from_overrides(saved.plugin_page_sections),
+            plugin_page_tabs: saved.plugin_page_tabs,
+            plugin_page_color_pickers: RefCell::new(HashMap::new()),
+            plugin_page_color_subs: RefCell::new(Vec::new()),
             theme_confirm_delete: None,
             themes_dir,
             state_path,
@@ -3231,6 +3260,7 @@ impl MomsoryApp {
             library_grid_tracks: self.library_grid_tracks,
             window: self.window_bounds_saved,
             plugin_page_sections: self.plugin_page_sections.overrides().clone(),
+            plugin_page_tabs: self.plugin_page_tabs.clone(),
         };
         let json = serde_json::to_string_pretty(&state).map_err(|error| error.to_string())?;
         fs::write(&self.state_path, json).map_err(|error| error.to_string())
@@ -4818,6 +4848,15 @@ impl MomsoryApp {
                 if self.plugin_page_sections.remove_plugin(id) > 0 {
                     if let Err(error) = self.persist_theme_state() {
                         eprintln!("[plugin-page] 섹션 상태 저장 실패: {error}");
+                    }
+                }
+                let tab_prefix = format!("{id}::");
+                let tabs_before = self.plugin_page_tabs.len();
+                self.plugin_page_tabs
+                    .retain(|key, _| !key.starts_with(&tab_prefix));
+                if self.plugin_page_tabs.len() != tabs_before {
+                    if let Err(error) = self.persist_theme_state() {
+                        eprintln!("[plugin-page] 탭 상태 저장 실패: {error}");
                     }
                 }
                 // Drop the plugin's stored page data so uninstalling leaves no
@@ -12826,6 +12865,8 @@ impl MomsoryApp {
         self.plugin_page_edit = None;
         self.plugin_page_queue.clear();
         self.plugin_page_inflight = None;
+        self.plugin_page_color_pickers.borrow_mut().clear();
+        self.plugin_page_color_subs.borrow_mut().clear();
         if self.plugin_theme_preview.take().is_some() {
             let active = self
                 .theme_mix_preview
@@ -13486,7 +13527,11 @@ impl MomsoryApp {
 
     /// Renders the active plugin page: header (plugin/place + declared
     /// capabilities), optional error banner and the scrollable declarative UI.
-    fn render_plugin_page(&self, cx: &mut Context<Self>) -> impl IntoElement + 'static {
+    fn render_plugin_page(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + 'static {
         let p = *self.palette();
         let Some(page) = self.plugin_page.as_ref() else {
             return v_flex()
@@ -13525,9 +13570,9 @@ impl MomsoryApp {
         let nodes: Option<Vec<AnyElement>> = page.tree.as_ref().map(|tree| match &tree.root {
             PageNode::Column { children } => children
                 .iter()
-                .map(|node| self.plugin_page_node(node, cx))
+                .map(|node| self.plugin_page_node(node, window, cx))
                 .collect(),
-            other => vec![self.plugin_page_node(other, cx)],
+            other => vec![self.plugin_page_node(other, window, cx)],
         });
         let body: AnyElement = match (page.error.as_ref(), nodes) {
             (Some(error), Some(nodes)) => v_flex()
@@ -13568,7 +13613,7 @@ impl MomsoryApp {
             .flex_1()
             .min_w(px(0.))
             .min_h(px(0.))
-            .p(px(p.space(14.)))
+            .p(px(p.margin))
             .child(
                 v_flex()
                     .flex_1()
@@ -13659,7 +13704,12 @@ impl MomsoryApp {
     /// rendered in its own `#[inline(never)]` helper: in unoptimized builds the
     /// combined match used a ~440 KiB stack frame per call, so nested
     /// sections/rows overflowed the main thread stack after two levels.
-    fn plugin_page_node(&self, node: &PageNode, cx: &mut Context<Self>) -> AnyElement {
+    fn plugin_page_node(
+        &self,
+        node: &PageNode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = *self.palette();
         match node {
             PageNode::Heading { text } => div()
@@ -13673,12 +13723,12 @@ impl MomsoryApp {
                 .text_color(c(if *muted { p.muted } else { p.text }))
                 .child(text.clone())
                 .into_any_element(),
-            PageNode::Row { .. } => self.plugin_page_row(node, cx),
-            PageNode::Column { .. } => self.plugin_page_column(node, cx),
+            PageNode::Row { .. } => self.plugin_page_row(node, window, cx),
+            PageNode::Column { .. } => self.plugin_page_column(node, window, cx),
             PageNode::Button { .. } => self.plugin_page_button(node, cx),
             PageNode::Toggle { .. } => self.plugin_page_toggle(node, cx),
             PageNode::Choice { .. } => self.plugin_page_choice(node, cx),
-            PageNode::Input { .. } => self.plugin_page_input(node, cx),
+            PageNode::Input { .. } => self.plugin_page_input(node, window, cx),
             PageNode::Slider { .. } => self.plugin_page_slider(node, cx),
             PageNode::Divider => div()
                 .w_full()
@@ -13686,19 +13736,25 @@ impl MomsoryApp {
                 .flex_none()
                 .bg(c(p.border_soft))
                 .into_any_element(),
-            PageNode::Section { .. } => self.plugin_page_section(node, cx),
+            PageNode::Section { .. } => self.plugin_page_section(node, window, cx),
+            PageNode::Tabs { .. } => self.plugin_page_tabs(node, window, cx),
         }
     }
 
     #[inline(never)]
-    fn plugin_page_row(&self, node: &PageNode, cx: &mut Context<Self>) -> AnyElement {
+    fn plugin_page_row(
+        &self,
+        node: &PageNode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = *self.palette();
         let PageNode::Row { children } = node else {
             unreachable!("plugin_page_row");
         };
         let nodes: Vec<AnyElement> = children
             .iter()
-            .map(|child| self.plugin_page_node(child, cx))
+            .map(|child| self.plugin_page_node(child, window, cx))
             .collect();
         h_flex()
             .gap(px(p.space(6.)))
@@ -13709,14 +13765,19 @@ impl MomsoryApp {
     }
 
     #[inline(never)]
-    fn plugin_page_column(&self, node: &PageNode, cx: &mut Context<Self>) -> AnyElement {
+    fn plugin_page_column(
+        &self,
+        node: &PageNode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = *self.palette();
         let PageNode::Column { children } = node else {
             unreachable!("plugin_page_column");
         };
         let nodes: Vec<AnyElement> = children
             .iter()
-            .map(|child| self.plugin_page_node(child, cx))
+            .map(|child| self.plugin_page_node(child, window, cx))
             .collect();
         v_flex()
             .gap(px(p.space(8.)))
@@ -13857,7 +13918,12 @@ impl MomsoryApp {
     }
 
     #[inline(never)]
-    fn plugin_page_input(&self, node: &PageNode, cx: &mut Context<Self>) -> AnyElement {
+    fn plugin_page_input(
+        &self,
+        node: &PageNode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = *self.palette();
         let PageNode::Input {
             id,
@@ -13870,6 +13936,9 @@ impl MomsoryApp {
         else {
             unreachable!("plugin_page_input");
         };
+        if *color {
+            return self.plugin_page_color_input(id, label, value, window, cx);
+        }
         let editing = self
             .plugin_page_edit
             .as_ref()
@@ -13914,17 +13983,6 @@ impl MomsoryApp {
                 )
                 .into_any_element()
         } else {
-            let swatch = color.then(|| {
-                let swatch_color = parse_css_color(value).unwrap_or(c(p.border));
-                div()
-                    .size(px(16.))
-                    .flex_none()
-                    .rounded(px(p.corner_radius(4.)))
-                    .bg(swatch_color)
-                    .border_1()
-                    .border_color(c(p.border_soft))
-                    .into_any_element()
-            });
             let empty = value.is_empty();
             let display = if empty {
                 placeholder
@@ -13958,7 +14016,6 @@ impl MomsoryApp {
                         .border_color(c(p.border_soft))
                         .cursor_pointer()
                         .hover(|style| style.border_color(c(p.accent)))
-                        .when_some(swatch, |el, swatch| el.child(swatch))
                         .child(
                             div()
                                 .flex_1()
@@ -13983,6 +14040,95 @@ impl MomsoryApp {
                 )
                 .into_any_element()
         }
+    }
+
+    /// `input` node with `color: true`: a framed [`ColorSelect`] swatch that
+    /// opens the gpui-component color picker (palette, HSLA sliders, hex
+    /// field). Committed picks send a `change` event with a `#rrggbb` string.
+    #[inline(never)]
+    fn plugin_page_color_input(
+        &self,
+        id: &str,
+        label: &str,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = *self.palette();
+        let plugin_id = self
+            .plugin_page
+            .as_ref()
+            .map(|page| page.plugin_id.clone())
+            .unwrap_or_default();
+        let key = format!("{plugin_id}::{id}");
+        let existing = self.plugin_page_color_pickers.borrow().get(&key).cloned();
+        let picker = match existing {
+            Some(picker) => picker,
+            None => {
+                let hsla = parse_css_color(value).unwrap_or_else(|| c(p.panel));
+                let picker = cx.new(|cx| {
+                    let mut state = ColorPickerState::new(window, cx);
+                    state.set_value(hsla, window, cx);
+                    state
+                });
+                let event_id = id.to_string();
+                let subscription = cx.subscribe(
+                    &picker,
+                    move |this, picker, event: &ColorPickerEvent, cx| {
+                        if let ColorPickerEvent::Change(Some(color)) = event {
+                            // While the picker popover is open (slider drags)
+                            // send coalesced live `input` events; a committed
+                            // pick (palette / hex, which closes the popover)
+                            // sends `change` so the draft and undo history see
+                            // one final value instead of every drag step.
+                            let action = if picker.read(cx).is_open() {
+                                "input"
+                            } else {
+                                "change"
+                            };
+                            this.plugin_page_event(
+                                &event_id,
+                                action,
+                                Some(Value::String(hsla_to_hex(*color))),
+                                cx,
+                            );
+                        }
+                    },
+                );
+                self.plugin_page_color_subs.borrow_mut().push(subscription);
+                self.plugin_page_color_pickers
+                    .borrow_mut()
+                    .insert(key, picker.clone());
+                picker
+            }
+        };
+        // Keep the picker in sync when the node value changes elsewhere (preset
+        // applied, undo/redo, JSON paste/reload). Compare hex strings so the
+        // rounded value echoed back from the plugin never rewrites the sliders
+        // while a drag is in progress.
+        let wanted_hex = value.trim().to_ascii_lowercase();
+        let current_hex = picker.read(cx).value().map(hsla_to_hex).unwrap_or_default();
+        if current_hex != wanted_hex {
+            match parse_css_color(value) {
+                Some(hsla) => picker.update(cx, |state, cx| state.set_value(hsla, window, cx)),
+                None => picker.update(cx, |state, cx| state.clear_value(window, cx)),
+            }
+        }
+        v_flex()
+            .gap(px(p.space(3.)))
+            .child(
+                div()
+                    .text_size(px(p.widget_font_size(Widget::Pages, 9.5)))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c(p.muted))
+                    .child(label.to_string()),
+            )
+            .child(
+                ColorSelect::new(&picker)
+                    .placeholder("#rrggbb")
+                    .accessibility_label(label.to_string()),
+            )
+            .into_any_element()
     }
 
     #[inline(never)]
@@ -14056,7 +14202,12 @@ impl MomsoryApp {
     }
 
     #[inline(never)]
-    fn plugin_page_section(&self, node: &PageNode, cx: &mut Context<Self>) -> AnyElement {
+    fn plugin_page_section(
+        &self,
+        node: &PageNode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = *self.palette();
         let PageNode::Section {
             id,
@@ -14134,7 +14285,7 @@ impl MomsoryApp {
         } else {
             children
                 .iter()
-                .map(|child| self.plugin_page_node(child, cx))
+                .map(|child| self.plugin_page_node(child, window, cx))
                 .collect()
         };
         v_flex()
@@ -14157,6 +14308,93 @@ impl MomsoryApp {
                         .children(body_nodes),
                 )
             })
+            .into_any_element()
+    }
+
+    /// Horizontal tab strip (`tabs` node): one clickable tab per entry and
+    /// only the active tab's children. The active tab is host-local state keyed
+    /// by `<plugin-id>::id:<id>` / `::tabs` (persisted in `gpui-state.json`;
+    /// missing or unknown ids fall back to the first tab) and switching never
+    /// sends an event to the plugin.
+    #[inline(never)]
+    fn plugin_page_tabs(
+        &self,
+        node: &PageNode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = *self.palette();
+        let PageNode::Tabs { id, tabs } = node else {
+            unreachable!("plugin_page_tabs");
+        };
+        if tabs.is_empty() {
+            return div().into_any_element();
+        }
+        let plugin_id = self
+            .plugin_page
+            .as_ref()
+            .map(|page| page.plugin_id.clone())
+            .unwrap_or_default();
+        let key = match id {
+            Some(id) => format!("{plugin_id}::id:{id}"),
+            None => format!("{plugin_id}::tabs"),
+        };
+        let active_index = self
+            .plugin_page_tabs
+            .get(&key)
+            .and_then(|active| tabs.iter().position(|tab| tab.id == *active))
+            .unwrap_or(0);
+        let mut buttons: Vec<AnyElement> = Vec::with_capacity(tabs.len());
+        for (index, tab) in tabs.iter().enumerate() {
+            let active = index == active_index;
+            let tab_key_for_click = key.clone();
+            let tab_id_for_click = tab.id.clone();
+            buttons.push(
+                div()
+                    .id(SharedString::from(format!("page-tab-{key}-{}", tab.id)))
+                    .px(px(p.space(12.)))
+                    .py(px(p.space(6.)))
+                    .rounded(px(p.corner_radius(8.)))
+                    .when(active, |el| el.bg(c(p.accent)))
+                    .when(!active, |el| {
+                        el.bg(c(p.panel_alt)).hover(|style| style.bg(c(p.control)))
+                    })
+                    .cursor_pointer()
+                    .text_size(px(p.widget_font_size(Widget::Pages, 11.5)))
+                    .font_weight(if active {
+                        FontWeight::BOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(c(if active { p.bg } else { p.muted }))
+                    .child(tab.label.clone())
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        this.plugin_page_tabs
+                            .insert(tab_key_for_click.clone(), tab_id_for_click.clone());
+                        if let Err(error) = this.persist_theme_state() {
+                            eprintln!("[plugin-page] 탭 상태 저장 실패: {error}");
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+        let body_nodes: Vec<AnyElement> = tabs[active_index]
+            .children
+            .iter()
+            .map(|child| self.plugin_page_node(child, window, cx))
+            .collect();
+        v_flex()
+            .w_full()
+            .gap(px(p.space(10.)))
+            .child(
+                h_flex()
+                    .w_full()
+                    .flex_wrap()
+                    .gap(px(p.space(4.)))
+                    .children(buttons),
+            )
+            .child(v_flex().w_full().gap(px(p.space(8.))).children(body_nodes))
             .into_any_element()
     }
     fn folder_groups(&self) -> Vec<(String, String, Vec<Track>)> {
@@ -14317,7 +14555,7 @@ impl Render for MomsoryApp {
             MarketView::Themes => self.render_themes(cx).into_any_element(),
             MarketView::Plugins => self.render_plugins(cx).into_any_element(),
             MarketView::Editor => self.render_editor(window, cx).into_any_element(),
-            MarketView::PluginPage => self.render_plugin_page(cx).into_any_element(),
+            MarketView::PluginPage => self.render_plugin_page(window, cx).into_any_element(),
         };
         // Theme `style.motion`: full fades each newly switched view in (keyed
         // by the incrementing serial), reduced renders it immediately.
@@ -14394,7 +14632,10 @@ impl Render for MomsoryApp {
                                 .text_size(px(p.font_size(12.)))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(c(p.text))
-                                .child("momsory · GPUI native prototype"),
+                                .child(format!(
+                                    "momsory v{} · GPUI native prototype",
+                                    env!("CARGO_PKG_VERSION")
+                                )),
                         )
                         .child(
                             div()
@@ -14808,11 +15049,30 @@ impl MomsoryApp {
                         v_flex()
                             .gap(px(p.space(1.)))
                             .child(
-                                div()
-                                    .text_size(px(p.widget_font_size(Widget::Sidebar, 18.)))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(c(p.text))
-                                    .child("momsory"),
+                                h_flex()
+                                    .gap(px(p.space(6.)))
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .text_size(px(p.widget_font_size(Widget::Sidebar, 18.)))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(c(p.text))
+                                            .child("momsory"),
+                                    )
+                                    .child(
+                                        div()
+                                            .px(px(p.space(5.)))
+                                            .py(px(p.space(1.)))
+                                            .rounded(px(p.corner_radius(999.)))
+                                            .bg(c(p.panel_alt))
+                                            .border_1()
+                                            .border_color(c(p.border_soft))
+                                            .font(palette_mono_font(&p))
+                                            .text_size(px(p.widget_font_size(Widget::Sidebar, 8.5)))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(c(p.muted))
+                                            .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
+                                    ),
                             )
                             .child(
                                 div()
@@ -16258,7 +16518,7 @@ impl MomsoryApp {
                 let mut container = div().flex().w_full().h_full().min_w(px(0.)).min_h(px(0.));
                 container = match direction {
                     LayoutDirection::Row => container.flex_row(),
-                    LayoutDirection::Column => container.flex_col().gap(px(p.space(12.))),
+                    LayoutDirection::Column => container.flex_col().gap(px(p.margin)),
                 };
                 for (slot, (_, child)) in visible.iter().enumerate() {
                     let child_el = self.render_layout_node(child, player_width, queue_width, cx);
@@ -16319,8 +16579,8 @@ impl MomsoryApp {
             .w_full()
             .flex_none()
             .gap(px(p.space(12.)))
-            .px(px(p.space(14.)))
-            .pt(px(p.space(14.)))
+            .px(px(p.margin))
+            .pt(px(p.margin))
             .child(player)
             .when(self.eq_open, |el| el.child(self.eq_panel(cx)))
             .into_any_element()
@@ -16353,8 +16613,8 @@ impl MomsoryApp {
             .w_full()
             .h_full()
             .min_h(px(0.))
-            .px(px(p.space(14.)))
-            .pb(px(p.space(14.)))
+            .px(px(p.margin))
+            .pb(px(p.margin))
             .flex()
             .flex_col()
             .on_drag_move::<ExternalPaths>(cx.listener(
@@ -20002,7 +20262,7 @@ impl MomsoryApp {
             .min_w(px(0.))
             .h_full()
             .bg(c(p.panel_alt))
-            .p(px(p.space(18.)))
+            .p(px(p.margin))
             .gap(px(p.space(12.)))
             .child(
                 h_flex()
@@ -20932,7 +21192,7 @@ impl MomsoryApp {
             .min_w(px(0.))
             .h_full()
             .bg(c(p.panel_alt))
-            .p(px(p.space(18.)))
+            .p(px(p.margin))
             .gap(px(p.space(12.)))
             .child(
                 h_flex()
@@ -25111,7 +25371,7 @@ mod tests {
         element_ancestor_ids, element_color_slot_value, element_color_slots, element_type_name,
         eq_preset_for, explorer_select_arg, export_theme_suggestion, find_element,
         find_element_mut, flatten_editor_elements, format_appearance_size, format_control_tooltip,
-        format_gain, format_param_value, global_shortcut_for, group_reorder_swaps,
+        format_gain, format_param_value, global_shortcut_for, group_reorder_swaps, hsla_to_hex,
         layout_for_preset, layout_library_on_right, layout_player_full_width, layout_preset_label,
         move_element_in_z, next_color_token_name, non_player_sidebar_on_right,
         normalize_element_color, normalize_hex_input, palette_fallbacks, palette_mono_font,
@@ -27002,27 +27262,33 @@ mod tests {
         assert_eq!(old.active_theme, "matcha-grove");
         assert!(!old.library_grid_tracks);
         assert!(old.plugin_page_sections.is_empty());
+        assert!(old.plugin_page_tabs.is_empty());
         assert!(!PrototypeState::default().library_grid_tracks);
-        // Saving writes camelCase `libraryGridTracks` and `pluginPageSections`
-        // next to `activeTheme`.
+        // Saving writes camelCase `libraryGridTracks`, `pluginPageSections` and
+        // `pluginPageTabs` next to `activeTheme`.
         let mut sections = std::collections::BTreeMap::new();
         sections.insert("theme-studio::id:style".to_string(), false);
         sections.insert("theme-studio::id:colors".to_string(), true);
+        let mut tabs = std::collections::BTreeMap::new();
+        tabs.insert("theme-studio::id:studio".to_string(), "colors".to_string());
         let state = PrototypeState {
             active_theme: "midnight-studio".to_string(),
             library_grid_tracks: true,
             window: None,
             plugin_page_sections: sections,
+            plugin_page_tabs: tabs,
         };
         let json = serde_json::to_value(&state).expect("serialize");
         assert_eq!(json["activeTheme"], "midnight-studio");
         assert_eq!(json["libraryGridTracks"], true);
         assert_eq!(json["pluginPageSections"]["theme-studio::id:style"], false);
         assert_eq!(json["pluginPageSections"]["theme-studio::id:colors"], true);
+        assert_eq!(json["pluginPageTabs"]["theme-studio::id:studio"], "colors");
         let back: PrototypeState = serde_json::from_str(&json.to_string()).expect("round trip");
         assert_eq!(back.active_theme, "midnight-studio");
         assert!(back.library_grid_tracks);
         assert_eq!(back.plugin_page_sections, state.plugin_page_sections);
+        assert_eq!(back.plugin_page_tabs, state.plugin_page_tabs);
 
         // A hand-edited gpui-state.json saved with a UTF-8 BOM still loads
         // (previously the BOM made serde_json fail and the whole state fell
@@ -27880,6 +28146,18 @@ mod tests {
             Some(false)
         );
         assert_eq!(armed, None);
+    }
+
+    #[test]
+    fn hsla_to_hex_roundtrips_theme_colors_opaquely() {
+        for hex in [
+            "#000000", "#ffffff", "#101820", "#39d353", "#e0a458", "#232920",
+        ] {
+            let hsla = parse_css_color(hex).expect("parse css color");
+            assert_eq!(hsla_to_hex(hsla), hex, "{hex}");
+            let translucent = gpui_kit::Hsla { a: 0.25, ..hsla };
+            assert_eq!(hsla_to_hex(translucent), hex, "alpha is dropped");
+        }
     }
 
     #[test]

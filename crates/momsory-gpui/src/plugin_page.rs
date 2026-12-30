@@ -75,6 +75,7 @@ pub const MAX_OUTGOING_MESSAGES: usize = 16;
 pub const MAX_PAGE_NODES: usize = 200;
 pub const MAX_PAGE_DEPTH: usize = 8;
 pub const MAX_PAGE_CHILDREN: usize = 24;
+pub const MAX_PAGE_TABS: usize = 8;
 pub const MAX_PAGE_OPTIONS: usize = 32;
 pub const MAX_PAGE_HEADING_CHARS: usize = 120;
 pub const MAX_PAGE_TEXT_CHARS: usize = 400;
@@ -344,7 +345,10 @@ pub enum PageNode {
     },
     /// Editable text field (host keeps one active inline editor at a time;
     /// Enter or `적용` sends a `change` event with the new string). With
-    /// `color: true` the host shows a swatch next to the value.
+    /// `color: true` the host instead renders a framed color picker
+    /// (`ColorSelect`: palette, HSLA sliders, hex field) and sends `change`
+    /// with the chosen `#rrggbb` string (or coalesced `input` events while the
+    /// popover's sliders are dragged).
     Input {
         id: String,
         label: String,
@@ -377,6 +381,23 @@ pub enum PageNode {
         collapsed: bool,
         children: Vec<PageNode>,
     },
+    /// Horizontal tab strip: the host renders one tab button per entry and
+    /// only the active tab's children. The active tab is host-local state
+    /// keyed by `<plugin-id>::<id or "tabs">` (the first tab is the default)
+    /// and switching tabs never sends an event to the plugin. `id` (optional)
+    /// gives the strip a stable key.
+    Tabs {
+        id: Option<String>,
+        tabs: Vec<PageTab>,
+    },
+}
+
+/// One tab of a [`PageNode::Tabs`] node.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PageTab {
+    pub id: String,
+    pub label: String,
+    pub children: Vec<PageNode>,
 }
 
 /// Host-side expand/collapse state for plugin page `section` nodes, keyed by
@@ -466,14 +487,18 @@ pub struct PageTree {
 
 /// True when `tree` contains a control node (`button`, `choice`, `toggle`,
 /// `input` or `slider`) with the given control id, at any nesting depth inside
-/// rows/columns/sections. Used by the host to drop an inline editor whose
-/// control disappeared after a tree update.
+/// rows/columns/sections/tabs (including controls of inactive tabs). Used by
+/// the host to drop an inline editor whose control disappeared after a tree
+/// update.
 pub fn page_tree_has_control(tree: &PageTree, id: &str) -> bool {
     fn walk(node: &PageNode, id: &str) -> bool {
         match node {
             PageNode::Row { children }
             | PageNode::Column { children }
             | PageNode::Section { children, .. } => children.iter().any(|child| walk(child, id)),
+            PageNode::Tabs { tabs, .. } => tabs
+                .iter()
+                .any(|tab| tab.children.iter().any(|child| walk(child, id))),
             PageNode::Button { id: other, .. }
             | PageNode::Choice { id: other, .. }
             | PageNode::Toggle { id: other, .. }
@@ -889,6 +914,56 @@ fn parse_node(value: &Value, depth: usize, count: &mut usize) -> Result<PageNode
                 children: nodes,
             })
         }
+        "tabs" => {
+            let id = match value.get("id") {
+                Some(Value::Null) | None => None,
+                Some(Value::String(text)) => {
+                    if !valid_page_id(text) {
+                        return Err("tabs: `id`는 영문/숫자/-/_ 1~64자여야 합니다".to_string());
+                    }
+                    Some(text.clone())
+                }
+                Some(_) => return Err("tabs: `id`는 문자열이어야 합니다".to_string()),
+            };
+            let raw_tabs = value
+                .get("tabs")
+                .and_then(Value::as_array)
+                .ok_or_else(|| "tabs: `tabs` 배열이 필요합니다".to_string())?;
+            if raw_tabs.is_empty() || raw_tabs.len() > MAX_PAGE_TABS {
+                return Err(format!("tabs: tabs는 1~{MAX_PAGE_TABS}개여야 합니다"));
+            }
+            let mut tabs = Vec::with_capacity(raw_tabs.len());
+            let mut seen_ids = std::collections::BTreeSet::new();
+            for tab in raw_tabs {
+                let tab_id = string_field(tab, "id").unwrap_or_default();
+                if !valid_page_id(&tab_id) {
+                    return Err("tabs: 각 탭 `id`는 영문/숫자/-/_ 1~64자여야 합니다".to_string());
+                }
+                if !seen_ids.insert(tab_id.clone()) {
+                    return Err(format!("tabs: 탭 id가 중복됩니다: {tab_id}"));
+                }
+                let label = bounded_text(tab, "label", MAX_PAGE_LABEL_CHARS, "tabs")?;
+                let children = tab
+                    .get("children")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| "tabs: 각 탭에 `children` 배열이 필요합니다".to_string())?;
+                if children.len() > MAX_PAGE_CHILDREN {
+                    return Err(format!(
+                        "tabs: 자식이 너무 많습니다 (최대 {MAX_PAGE_CHILDREN})"
+                    ));
+                }
+                let mut nodes = Vec::with_capacity(children.len());
+                for child in children {
+                    nodes.push(parse_node(child, depth + 1, count)?);
+                }
+                tabs.push(PageTab {
+                    id: tab_id,
+                    label,
+                    children: nodes,
+                });
+            }
+            Ok(PageNode::Tabs { id, tabs })
+        }
         other => Err(format!("지원하지 않는 페이지 노드 type: `{other}`")),
     }
 }
@@ -947,14 +1022,20 @@ mod tests {
     /// Every node below `root` (depth-first), descending through rows, columns
     /// and sections so Theme Studio controls inside sections stay reachable.
     fn page_children(root: &PageNode) -> Vec<&PageNode> {
+        fn walk_children<'a>(children: &'a [PageNode], out: &mut Vec<&'a PageNode>) {
+            for child in children {
+                walk(child, out);
+            }
+        }
         fn walk<'a>(node: &'a PageNode, out: &mut Vec<&'a PageNode>) {
             out.push(node);
             match node {
                 PageNode::Row { children }
                 | PageNode::Column { children }
-                | PageNode::Section { children, .. } => {
-                    for child in children {
-                        walk(child, out);
+                | PageNode::Section { children, .. } => walk_children(children, out),
+                PageNode::Tabs { tabs, .. } => {
+                    for tab in tabs {
+                        walk_children(&tab.children, out);
                     }
                 }
                 _ => {}
@@ -964,9 +1045,10 @@ mod tests {
         match root {
             PageNode::Row { children }
             | PageNode::Column { children }
-            | PageNode::Section { children, .. } => {
-                for child in children {
-                    walk(child, &mut out);
+            | PageNode::Section { children, .. } => walk_children(children, &mut out),
+            PageNode::Tabs { tabs, .. } => {
+                for tab in tabs {
+                    walk_children(&tab.children, &mut out);
                 }
             }
             _ => {}
@@ -1521,6 +1603,90 @@ mod tests {
     }
 
     #[test]
+    fn page_tabs_parse_and_control_lookup_crosses_tabs() {
+        let tree = parse_page_tree(&json!({
+            "type": "page",
+            "children": [
+                { "type": "tabs", "id": "studio", "tabs": [
+                    { "id": "presets", "label": "프리셋", "children": [
+                        { "type": "button", "id": "preset-apply", "label": "적용" }
+                    ]},
+                    { "id": "colors", "label": "색상", "children": [
+                        { "type": "input", "id": "color-bg", "label": "배경",
+                          "value": "#101010", "color": true }
+                    ]}
+                ]}
+            ]
+        }))
+        .expect("tabs tree");
+        let PageNode::Column { children } = &tree.root else {
+            panic!("root column");
+        };
+        let PageNode::Tabs { id, tabs } = &children[0] else {
+            panic!("tabs node");
+        };
+        assert_eq!(id.as_deref(), Some("studio"));
+        assert_eq!(tabs.len(), 2);
+        assert_eq!(tabs[0].id, "presets");
+        assert_eq!(tabs[0].label, "프리셋");
+        assert_eq!(tabs[1].id, "colors");
+        // Controls inside every tab (including inactive ones) are found by the host.
+        assert!(page_tree_has_control(&tree, "preset-apply"));
+        assert!(page_tree_has_control(&tree, "color-bg"));
+        assert!(!page_tree_has_control(&tree, "studio"));
+        assert!(!page_tree_has_control(&tree, "colors"));
+
+        // Validation: empty/too many tabs, duplicate ids, bad ids/labels,
+        // missing children and an invalid container id are rejected.
+        for (case, bad) in [
+            ("empty", json!({ "type": "tabs", "tabs": [] })),
+            ("missing", json!({ "type": "tabs" })),
+            (
+                "dup",
+                json!({ "type": "tabs", "tabs": [
+                    { "id": "a", "label": "A", "children": [] },
+                    { "id": "a", "label": "B", "children": [] }
+                ]}),
+            ),
+            (
+                "bad id",
+                json!({ "type": "tabs", "tabs": [
+                    { "id": "Bad ID", "label": "A", "children": [] }
+                ]}),
+            ),
+            (
+                "bad tabs id",
+                json!({ "type": "tabs", "id": "bad id", "tabs": [
+                    { "id": "a", "label": "A", "children": [] }
+                ]}),
+            ),
+            (
+                "empty label",
+                json!({ "type": "tabs", "tabs": [
+                    { "id": "a", "label": "", "children": [] }
+                ]}),
+            ),
+            (
+                "no children",
+                json!({ "type": "tabs", "tabs": [
+                    { "id": "a", "label": "A" }
+                ]}),
+            ),
+            (
+                "too many tabs",
+                json!({ "type": "tabs", "tabs":
+                    (0..=MAX_PAGE_TABS)
+                        .map(|i| json!({ "id": format!("t{i}"), "label": "T", "children": [] }))
+                        .collect::<Vec<_>>()
+                }),
+            ),
+        ] {
+            let page = json!({ "type": "page", "children": [bad] });
+            assert!(parse_page_tree(&page).is_err(), "case {case} must fail");
+        }
+    }
+
+    #[test]
     fn plugin_storage_validation_enforces_object_depth_size_and_fallback() {
         let pretty = validate_plugin_storage(&serde_json::json!({
             "accent": "violet",
@@ -1895,6 +2061,148 @@ onmessage = function (event) {
         assert_eq!(storage["data"]["draft"]["textScale"], 1.15);
         assert_eq!(storage["data"]["draft"]["backdrop"], "solid");
         assert_eq!(storage["data"]["draft"]["density"], "default");
+    }
+
+    #[test]
+    fn theme_studio_tabs_and_margin_style_preview_save() {
+        let mut worker = PageWorker::spawn(include_str!("../../../plugins/theme-studio/main.js"))
+            .expect("spawn theme studio worker");
+        let theme = json!({
+            "momsory": "theme", "version": 1, "name": "Midnight Studio",
+            "author": "momsory", "mode": "dark",
+            "colors": { "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" }
+        });
+        let messages = worker
+            .request(&json!({ "type": "init", "theme": theme, "storage": {} }))
+            .expect("init");
+        let ui = messages
+            .iter()
+            .find(|message| message["type"] == "ui")
+            .expect("ui");
+        let tree = parse_page_tree(&ui["tree"]).expect("tree");
+        let PageNode::Column { children } = &tree.root else {
+            panic!("root column");
+        };
+        let tabs = children
+            .iter()
+            .find_map(|node| match node {
+                PageNode::Tabs { id, tabs } if id.as_deref() == Some("studio") => Some(tabs),
+                _ => None,
+            })
+            .expect("theme studio tabs");
+        let labels: Vec<&str> = tabs.iter().map(|tab| tab.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["프리셋", "기본 정보", "스타일", "색상", "미리보기 · 저장"]
+        );
+        assert_eq!(
+            tabs.iter().map(|tab| tab.id.as_str()).collect::<Vec<_>>(),
+            ["presets", "info", "style", "colors", "actions"]
+        );
+        let all = page_children(&tree.root);
+        let margin = all.iter().find_map(|node| match node {
+            PageNode::Slider {
+                id,
+                value,
+                min,
+                max,
+                step,
+                ..
+            } if id == "margin" => Some((*value, *min, *max, *step)),
+            _ => None,
+        });
+        assert_eq!(margin, Some((14.0, 0.0, 32.0, 1.0)));
+        // Every color field is a `color: true` input: the host renders the
+        // gpui-component ColorSelect picker for it.
+        let color_inputs = all
+            .iter()
+            .filter(|node| matches!(node, PageNode::Input { color: true, .. }))
+            .count();
+        assert_eq!(color_inputs, 14);
+
+        // Stepping margin to 0 previews grid mode (style.margin = 0) and stores
+        // the draft.
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "margin", "action": "change", "value": 0 }))
+            .expect("margin change");
+        let preview = messages
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("preview");
+        assert_eq!(preview["theme"]["style"]["margin"], 0);
+        let storage = messages
+            .iter()
+            .find(|message| message["type"] == "storage-set")
+            .expect("storage");
+        assert_eq!(storage["data"]["draft"]["margin"], 0);
+
+        // Save exports style.margin 0; reopening such a theme restores 0.
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "save", "action": "click" }))
+            .expect("save");
+        let save = messages
+            .iter()
+            .find(|message| message["type"] == "theme-save")
+            .expect("theme-save");
+        assert_eq!(save["theme"]["style"]["margin"], 0);
+        let saved_theme = save["theme"].clone();
+        let mut reopened = PageWorker::spawn(include_str!("../../../plugins/theme-studio/main.js"))
+            .expect("spawn reopened worker");
+        let messages = reopened
+            .request(&json!({ "type": "init", "theme": saved_theme, "storage": {} }))
+            .expect("reopen init");
+        let ui = messages
+            .iter()
+            .find(|message| message["type"] == "ui")
+            .expect("reopen ui");
+        let tree = parse_page_tree(&ui["tree"]).expect("reopen tree");
+        let all = page_children(&tree.root);
+        assert!(all.iter().any(|node| matches!(
+            node,
+            PageNode::Slider { id, value, .. } if id == "margin" && value.abs() < 1e-9
+        )));
+
+        // Default 14 is omitted from the clean JSON copy; margin 0 is kept.
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "margin", "action": "change", "value": 14 }))
+            .expect("margin 14");
+        let preview = messages
+            .iter()
+            .find(|message| message["type"] == "theme-preview")
+            .expect("preview 14");
+        assert_eq!(preview["theme"]["style"]["margin"], 14);
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "copy-json", "action": "click" }))
+            .expect("copy default");
+        let copied: Value = serde_json::from_str(
+            messages
+                .iter()
+                .find(|message| message["type"] == "copy")
+                .expect("copy msg")["text"]
+                .as_str()
+                .expect("copy text"),
+        )
+        .expect("copy json");
+        assert!(
+            copied["style"].get("margin").is_none(),
+            "default margin omitted from copy: {copied}"
+        );
+        worker
+            .request(&json!({ "type": "event", "id": "margin", "action": "change", "value": 0 }))
+            .expect("margin 0 again");
+        let messages = worker
+            .request(&json!({ "type": "event", "id": "copy-json", "action": "click" }))
+            .expect("copy grid");
+        let copied: Value = serde_json::from_str(
+            messages
+                .iter()
+                .find(|message| message["type"] == "copy")
+                .expect("copy grid msg")["text"]
+                .as_str()
+                .expect("copy grid text"),
+        )
+        .expect("copy grid json");
+        assert_eq!(copied["style"]["margin"], 0);
     }
 
     #[test]
@@ -4114,6 +4422,10 @@ onmessage = function (event) {
                     | PageNode::Section { children, .. } => {
                         children.iter().find_map(|child| find(child, id))
                     }
+                    PageNode::Tabs { tabs, .. } => tabs
+                        .iter()
+                        .flat_map(|tab| tab.children.iter())
+                        .find_map(|child| find(child, id)),
                     _ => None,
                 }
             }
@@ -4743,6 +5055,13 @@ onmessage = function (event) {
                     | PageNode::Section { children, .. } => {
                         for child in children {
                             collect(child, out);
+                        }
+                    }
+                    PageNode::Tabs { tabs, .. } => {
+                        for tab in tabs {
+                            for child in &tab.children {
+                                collect(child, out);
+                            }
                         }
                     }
                     _ => {}

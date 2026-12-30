@@ -1432,14 +1432,17 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     Declarative nodes: `heading`, `text` (`muted`), `row`, `column`, `button`
     (`primary`), `choice` (`value` + 1–32 string/`{value,label}` options, ◀/▶
     wrapping through `choice_neighbor`), `toggle`, `input` (`value`, optional
-    `placeholder` 1–80 chars, `color` swatch flag, `maxLength` 1–200),
+    `placeholder` 1–80 chars, `color` flag − `true` renders a ColorSelect
+    picker, `maxLength` 1–200),
     `slider` (finite numeric `value` in `min..max`, `step > 0`, optional `unit`
     1–12 chars; ◀/▶ step through `step_page_number` with float-noise rounding,
     buttons disabled at the bounds, display via `format_page_number`),
-    `divider` (1 px horizontal rule in `border_soft`) and `section` (a titled
+    `divider` (1 px horizontal rule in `border_soft`), `section` (a titled
     collapsible group: required `title` 1–80 chars, optional `id`
     `[A-Za-z0-9_-]{1,64}`, optional `collapsed` hint defaulting to `false`,
-    and a `children` array of up to 24 nodes). A section renders as a rounded
+    and a `children` array of up to 24 nodes) and `tabs` (horizontal tab strip:
+    optional `id`, `tabs` array of 1–8 `{id, label, children}` entries with
+    unique kebab/page ids, 1–80 char labels and up to 24 children each). A section renders as a rounded
     bordered card: the header row is clickable (chevron `▾`/`▸`, bold title,
     `접기`/`펼치기` hint, hover background) and the expanded body is indented
     under a top border; collapsed sections do not build their children's
@@ -1490,15 +1493,54 @@ Settings default to `%LOCALAPPDATA%\momsory-gpui\settings.json`.
     `page_tree_control_lookup_finds_nested_controls_only` covers nested
     row/section lookup, every control kind, and that headings/sections/option
     values/dividers are not control ids).
-    Limits are 200 nodes, depth 8, 24 children per row/column/section, 32
-    options, 120/400/80/80/200/80/12 char text bounds and
+    Limits are 200 nodes, depth 8, 24 children per row/column/section/tab, 8
+    tabs, 32 options, 120/400/80/80/200/80/12 char text bounds and
     `[A-Za-z0-9_-]{1,64}` control ids, with unknown types/oversized or
     out-of-range nodes rejected by `parse_page_tree`. Each non-trivial node
     kind renders in its own `#[inline(never)]` helper (`plugin_page_row`,
-    `plugin_page_section`, `plugin_page_choice`, …) because the debug build's
-    single match frame was ~443 KiB and nested sections/rows overflowed the
-    main thread stack at depth 2; `plugin_page_node` is now only a small
-    dispatcher. With `looks`, the host validates `theme-preview`
+    `plugin_page_section`, `plugin_page_tabs`, `plugin_page_choice`, …) because
+    the debug build's single match frame was ~443 KiB and nested sections/rows
+    overflowed the main thread stack at depth 2; `plugin_page_node` is now only
+    a small dispatcher.
+    **Tabs (`tabs` node)** (2026-12-30): the host renders a horizontal tab
+    strip (`plugin_page_tabs`): the active tab uses the accent background and
+    only its children are built; clicking a tab records the choice in
+    `plugin_page_tabs` (persisted as `pluginPageTabs` in `gpui-state.json`,
+    keyed `<plugin-id>::id:<id>` or `<plugin-id>::tabs`; missing/unknown ids
+    fall back to the first tab, removed plugins drop their keys) and never sends
+    an event to the plugin. `page_tree_has_control` and inline-editor cleanup
+    cross children of inactive tabs. **Color picker for `input` with
+    `color: true`** (2026-12-30): `plugin_page_color_input` renders a
+    gpui-component `ColorSelect` bound to a per-control `ColorPickerState`
+    (created lazily per `<plugin-id>::<input id>`, cleared when the page
+    closes) instead of the inline text editor; the popover has Palette/HSLA
+    tabs, featured + palette swatches, HSLA sliders and a hex field. Committed
+    picks (palette click / hex Enter, which close the popover) send `change`
+    with `#rrggbb`; slider drags while the popover is open send coalesced
+    `input` events (live preview without polluting undo history; Theme Studio's
+    undo commits a pending `liveBase` first). The picker re-syncs from the node
+    value (`set_value`/`clear_value`, no event) when presets, undo/redo or JSON
+    paste change it. Theme Studio now uses this protocol with **horizontal tabs**
+    `프리셋 / 기본 정보 / 스타일 / 색상 / 미리보기 · 저장` (`tabs` id `studio`)
+    replacing its five vertical sections (section nodes stay supported for
+    other pages), a **margin slider** `바깥 여백 (margin · 0 = 그리드)` (0–32 px,
+    step 1, unit px, default 14) in the 스타일 tab, and **ColorSelect pickers**
+    for the 14 color fields in the 색상 tab. GUI-verified (2-track fixture,
+    1196×768): tabs rendered with 프리셋 active, the 스타일 tab showed
+    `바깥 여백 (margin · 0 = 그리드)` at `14 px`, stepping ◀ to `0 px` turned
+    the plugin page flush and square (grid mode; draft `margin: 0`), the 색상
+    tab showed 14 framed ColorSelect fields, clicking `배경 (bg)` opened the
+    Palette/HSLA popover with swatch grid and hex field, and selecting a green
+    swatch changed bg to `#16a34a`, updated the draft and previewed live; the
+    sidebar brand showed `momsory` + `v0.1.7` and the title bar
+    `momsory v0.1.7 · GPUI native prototype`. Unit tests
+    `page_tabs_parse_and_control_lookup_crosses_tabs`,
+    `theme_studio_tabs_and_margin_style_preview_save`,
+    `theme_style_margin_parse_grid_export_and_mix`,
+    `hsla_to_hex_roundtrips_theme_colors_opaquely` and the updated
+    `prototype_state_grid_mode_defaults_off_and_round_trips` cover the node,
+    Theme Studio tabs/margin/copy/save/reopen, margin grid semantics and
+    `pluginPageTabs` persistence. With `looks`, the host validates `theme-preview`
     themes with `palette::validate_theme_file` for a kebab id, resolves fonts,
     applies the palette live as `plugin_theme_preview` (taking precedence in
     `palette()` and applied to gpui-kit), and `theme-save` writes canonical
@@ -2886,7 +2928,7 @@ array), and the theme parser accepts the round-tripped JSON.
 **Theme style** is an optional `style` object in the same theme file:
 
 ```json
-"style": { "corners": "square", "stripes": true, "density": "compact", "textScale": 1.1, "typeRoles": { "heading": 1.15, "caption": 0.9 }, "widgetScales": { "sidebar": 1.15, "playlist": 1.1, "player": 1.05, "pages": 0.95 }, "motion": "reduced", "backdrop": "gradient" }
+"style": { "corners": "square", "stripes": true, "density": "compact", "margin": 12, "textScale": 1.1, "typeRoles": { "heading": 1.15, "caption": 0.9 }, "widgetScales": { "sidebar": 1.15, "playlist": 1.1, "player": 1.05, "pages": 0.95 }, "motion": "reduced", "backdrop": "gradient" }
 ```
 
 - `style.corners` (default `"default"`): `default` = 1.0× base corner radii,
@@ -2910,6 +2952,22 @@ array), and the theme parser accepts the round-tripped JSON.
   and `compact` are accepted (`style.density must be default or compact (got
   '…')`); export writes `"density":"compact"` (alongside `corners`) when
   compact, and Mix keeps the Base theme's density.
+- `style.margin` (default `14`, range `0–32` px): outer content margin around
+  the main area (`Palette::margin`, exposed in Theme Studio's 스타일 tab as
+  `바깥 여백 (margin · 0 = 그리드)`). It is used for the player panel
+  (left/right/top), playlist panel (left/right/bottom), the player↔playlist
+  column gap, and the outer padding of Theme Gallery, Plugin Market and plugin
+  pages, so it matches the gutters the rest of the app already uses. **`0` is
+  grid mode**: all of those margins/gaps become 0 and `Palette::corner_radius`
+  returns 0, so panels sit flush against the sidebar and window edges with
+  square corners (buttons, badges and cards square off with them). Values
+  outside 0–32 and non-numbers are rejected (`style.margin must be a number
+  from 0 to 32 (got …)`; JSON `null` behaves like an omitted field); export
+  writes `"margin"` (rounded to two decimals) only when it differs from 14
+  (alongside `corners`), and the Mix & Match `sizes` part blends it numerically
+  with the ratio or pins it to Base/Accent like the other size multipliers.
+  Theme Studio's clean JSON copy omits `margin` at the default 14 and keeps
+  `margin: 0`.
 - `style.textScale` (default `1.0`, range `0.85–1.2`): typography multiplier
   applied by `Palette::font_size(base)` to all 316 `.text_size(px(...))` call
   sites in `ui.rs` (including the dynamic library/playlist/appearance sizes),
@@ -3007,9 +3065,9 @@ array), and the theme parser accepts the round-tripped JSON.
   writes `"backdrop":"gradient"` only when gradient (alongside `corners`), and
   `mix_palettes` keeps the Base theme's backdrop and end color.
 - Invalid corner names, non-boolean `stripes`, unknown `density` names,
-  out-of-range `textScale` / `typeRoles` / `widgetScales` values (or unknown
-  role/widget keys), unknown `motion` / `backdrop` names and unknown fields
-  inside `style` are rejected by the parser; `style` is omitted from the
+  out-of-range `margin` / `textScale` / `typeRoles` / `widgetScales` values (or
+  unknown role/widget keys), unknown `motion` / `backdrop` names and unknown
+  fields inside `style` are rejected by the parser; `style` is omitted from the
   canonical export when all its options are default, and `mix_palettes_custom`
   keeps the Base theme's corners, stripes, density, motion and backdrop
   (typography scale, per-role multipliers and per-widget multipliers follow

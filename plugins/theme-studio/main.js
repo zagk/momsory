@@ -581,6 +581,10 @@ function sanitizeState(source) {
   var density = src.density === "compact" ? "compact" : "default";
   var backdrop = src.backdrop === "gradient" ? "gradient" : "solid";
   var motion = src.motion === "reduced" ? "reduced" : "full";
+  // Outer content margin in px (0 = grid: flush panels, square corners).
+  var margin = typeof src.margin === "number" && isFinite(src.margin)
+    ? Math.round(Math.max(0, Math.min(32, src.margin)))
+    : 14;
   var textScale = typeof src.textScale === "number" && isFinite(src.textScale)
     ? Math.round(Math.max(0.85, Math.min(1.2, src.textScale)) * 100) / 100
     : 1;
@@ -596,6 +600,7 @@ function sanitizeState(source) {
     backdrop: backdrop,
     motion: motion,
     stripes: src.stripes === true,
+    margin: margin,
     textScale: textScale,
     roleHeading: sanitizeRoleScale(src.roleHeading),
     roleBody: sanitizeRoleScale(src.roleBody),
@@ -667,6 +672,7 @@ function stateFromTheme(theme) {
     backdrop: style.backdrop,
     motion: style.motion,
     stripes: style.stripes === true,
+    margin: style.margin,
     textScale: style.textScale,
     roleHeading: roles.heading,
     roleBody: roles.body,
@@ -780,6 +786,7 @@ function themeFrom() {
     backdrop: state.backdrop,
     motion: state.motion,
     stripes: state.stripes,
+    margin: state.margin,
     textScale: state.textScale,
     typeRoles: {
       heading: state.roleHeading,
@@ -807,6 +814,9 @@ function themeForCopy() {
   if (style.density && style.density !== "default") clean.density = style.density;
   if (style.backdrop && style.backdrop !== "solid") clean.backdrop = style.backdrop;
   if (style.motion && style.motion !== "full") clean.motion = style.motion;
+  if (typeof style.margin === "number" && Math.abs(style.margin - 14) > 0.001) {
+    clean.margin = style.margin;
+  }
   if (typeof style.textScale === "number" && Math.abs(style.textScale - 1) > 0.005) {
     clean.textScale = style.textScale;
   }
@@ -888,7 +898,7 @@ for (var themeColorKeyIndex = 0; themeColorKeyIndex < COLOR_FIELDS.length; theme
   THEME_COLOR_KEYS[COLOR_FIELDS[themeColorKeyIndex][0]] = true;
 }
 var THEME_FONT_KEYS = { ui: true, mono: true };
-var THEME_STYLE_KEYS = { corners: true, stripes: true, density: true, textScale: true, typeRoles: true, widgetScales: true, motion: true, backdrop: true };
+var THEME_STYLE_KEYS = { corners: true, stripes: true, density: true, margin: true, textScale: true, typeRoles: true, widgetScales: true, motion: true, backdrop: true };
 var THEME_ROLE_KEYS = { heading: true, body: true, caption: true };
 var THEME_WIDGET_KEYS = { sidebar: true, playlist: true, player: true, pages: true };
 
@@ -967,14 +977,10 @@ function importClipboardTheme(raw) {
   postUi();
 }
 
-function section(id, title, collapsed, children) {
-  return { type: "section", id: id, title: title, collapsed: collapsed, children: children };
-}
-
 function tree() {
   var children = [
     { type: "heading", text: "Theme Studio" },
-    { type: "text", text: "앱 테마의 14가지 색·폰트·모드·모서리·배경·줄무늬·배치 밀도·모션·글자 배율·역할별 배율을 편집하고 라이브로 미리 본 뒤 저장합니다. 섹션 제목을 클릭하면 접거나 펼칩니다. 입력 중에는 자동 미리보기, Enter/적용 시 저장 초안에 반영됩니다.", muted: true }
+    { type: "text", text: "앱 테마의 14가지 색·폰트·모드·모서리·배경·줄무늬·배치 밀도·여백·모션·글자 배율·역할별 배율을 편집하고 라이브로 미리 본 뒤 저장합니다. 위 탭에서 항목을 골라 편집합니다. 입력 중에는 자동 미리보기, Enter/적용 시 저장 초안에 반영됩니다.", muted: true }
   ];
   var error = errorText();
   if (error) {
@@ -995,14 +1001,13 @@ function tree() {
     { type: "button", id: "undo", label: labelWithCount("실행 취소", undoStack.length) },
     { type: "button", id: "redo", label: labelWithCount("다시 실행", redoStack.length) }
   ]});
-  children.push(section("presets", "프리셋", false, presetChildren));
   var saveId = saveIdForState();
   var bundleConflict = !!saveId && hasOwnKey(bundleThemeIds, saveId);
   var overwriteExisting = !!saveId && !bundleConflict &&
     hasOwnKey(existingThemeIds, saveId) && existingThemeIds[saveId] === true;
   var saveIdNote = bundleConflict ? " (번들 테마 폴더 id — 저장 불가)" :
     (overwriteExisting ? " (기존 테마 덮어쓰기)" : "");
-  children.push(section("info", "기본 정보", false, [
+  var infoChildren = [
     { type: "input", id: "name", label: "이름", value: state.name, placeholder: "테마 이름 (최대 40자)", maxLength: 40 },
     { type: "input", id: "saveId", label: "저장 id (선택 · 비우면 이름에서 자동)", value: state.saveId, placeholder: "예: my-theme (소문자·숫자·-)", maxLength: 64 },
     { type: "text", text: "저장 id 미리보기: " + (saveId ? saveId + saveIdNote : "(이름 필요)"), muted: true },
@@ -1016,8 +1021,8 @@ function tree() {
       { value: "light", label: "라이트" },
       { value: "system", label: "시스템" }
     ]}
-  ]));
-  children.push(section("style", "스타일", true, [
+  ];
+  var styleChildren = [
     { type: "choice", id: "corners", label: "모서리", value: state.corners, options: [
       { value: "default", label: "기본" },
       { value: "square", label: "각짐 (square)" },
@@ -1029,6 +1034,8 @@ function tree() {
       { value: "default", label: "보통 (default)" },
       { value: "compact", label: "촘촘히 (compact)" }
     ]},
+    { type: "slider", id: "margin", label: "바깥 여백 (margin · 0 = 그리드)", value: state.margin, min: 0, max: 32, step: 1, unit: "px" },
+    { type: "text", text: "여백은 콘텐츠 영역 둘레(사이드바·창 가장자리와의 간격)입니다. 0으로 두면 여백과 패널 간격이 사라지고 모서리가 각진 그리드로 표시됩니다.", muted: true },
     { type: "choice", id: "backdrop", label: "배경 스타일 (backdrop)", value: state.backdrop, options: [
       { value: "solid", label: "단색 (solid)" },
       { value: "gradient", label: "그라데이션 (gradient)" }
@@ -1053,7 +1060,7 @@ function tree() {
       { type: "input", id: "monoFont", label: "고정폭 글꼴 (쉼표로 대체 글꼴)", value: state.monoFont, placeholder: "예: JetBrains Mono, Consolas", maxLength: 200 }
     ]},
     { type: "text", text: "글꼴은 쉼표로 구분해 최대 4개까지 대체 글꼴 스택으로 지정할 수 있습니다 (각 1~48자, 첫 번째 설치된 글꼴 사용). 비우면 기본 글꼴입니다.", muted: true }
-  ]));
+  ];
   var colorChildren = [];
   var contrastIssuesList = contrastIssues();
   colorChildren.push({ type: "text", text: contrastSummary(), muted: contrastIssuesList.length === 0 });
@@ -1069,12 +1076,12 @@ function tree() {
       maxLength: 7
     });
   }
-  children.push(section("colors", "색상", true, colorChildren));
   var summary = "미리보기 " + previews + "회 · 색상 " + COLOR_FIELDS.length +
     "개 · 모서리 " + state.corners + (state.stripes ? " · 줄무늬" : "") +
     (state.density === "compact" ? " · 밀도 compact" : "") +
     (state.backdrop === "gradient" ? " · 배경 gradient" : "") +
     (state.motion === "reduced" ? " · 모션 reduced" : "");
+  if (state.margin !== 14) summary += " · 여백 " + state.margin + "px" + (state.margin === 0 ? " (그리드)" : "");
   if (Math.abs(state.textScale - 1) > 0.001) summary += " · 글자 " + state.textScale + "×";
   if (Math.abs(state.roleHeading - 1) > 0.001 || Math.abs(state.roleBody - 1) > 0.001 ||
     Math.abs(state.roleCaption - 1) > 0.001) {
@@ -1088,7 +1095,7 @@ function tree() {
   if (widgetSummary.length > 0) summary += " · 위젯 " + widgetSummary.join(" · ");
   if (lastSavedId) summary += " · 마지막 저장 id: " + lastSavedId;
   var dirty = isDirty();
-  children.push(section("actions", "미리보기 · 저장", false, [
+  var actionChildren = [
     { type: "row", children: [
       { type: "button", id: "try-on", label: "Try on", primary: true },
       { type: "button", id: "save", label: overwriteExisting ? "덮어쓰기 저장" : "테마 저장" },
@@ -1099,7 +1106,18 @@ function tree() {
     ]},
     { type: "text", text: summary, muted: true },
     { type: "text", text: dirty ? "● 저장되지 않은 변경 사항 있음" : "변경 사항 없음 (현재 테마와 같음)", muted: !dirty }
-  ]));
+  ];
+  children.push({
+    type: "tabs",
+    id: "studio",
+    tabs: [
+      { id: "presets", label: "프리셋", children: presetChildren },
+      { id: "info", label: "기본 정보", children: infoChildren },
+      { id: "style", label: "스타일", children: styleChildren },
+      { id: "colors", label: "색상", children: colorChildren },
+      { id: "actions", label: "미리보기 · 저장", children: actionChildren }
+    ]
+  });
   return { type: "page", title: "Theme Studio", children: children };
 }
 
@@ -1130,6 +1148,12 @@ function onInput(id, value) {
   } else if (id === "motion") {
     state.motion = value === "reduced" ? "reduced" : "full";
     postPreview("");
+  } else if (id === "margin") {
+    var marginValue = Number(value);
+    if (isFinite(marginValue)) {
+      state.margin = Math.round(Math.max(0, Math.min(32, marginValue)));
+      postPreview("");
+    }
   } else if (id === "textScale") {
     var scale = Number(value);
     if (isFinite(scale)) {
@@ -1219,7 +1243,13 @@ onmessage = function (event) {
     return;
   }
   if (msg.id === "undo" && msg.action === "click") {
-    liveBase = null;
+    // A color picker slider drag leaves a live preview (`liveBase`) without a
+    // committed change yet: record it so undo restores the pre-drag state.
+    if (liveBase !== null) {
+      pushUndoText(liveBase);
+      liveBase = null;
+      persist();
+    }
     if (undoStack.length === 0) {
       postMessage({ type: "notice", text: "실행 취소할 변경이 없습니다" });
       postUi();

@@ -54,6 +54,10 @@ pub struct Palette {
     pub stripes: bool,
     /// Spacing multiplier from `style.density` (0.85 compact, 1.0 default).
     pub density: f32,
+    /// Outer content margin in px from `style.margin` (0–32, default 14).
+    /// `0` is grid mode: content panels sit flush against the sidebar and
+    /// window edges with no inner gap and square corners.
+    pub margin: f32,
     /// Typography multiplier from `style.textScale` (0.85–1.2, default 1.0).
     pub text_scale: f32,
     /// Per-role typography multipliers from `style.typeRoles`
@@ -94,6 +98,13 @@ pub enum Backdrop {
 pub const MIN_TEXT_SCALE: f32 = 0.85;
 pub const MAX_TEXT_SCALE: f32 = 1.2;
 pub const DEFAULT_TEXT_SCALE: f32 = 1.0;
+
+/// Bounds and default for the theme `style.margin` content margin (px).
+/// `0` switches the layout to grid mode: no outer margin or panel gap and
+/// square corners (`Palette::corner_radius` returns 0).
+pub const MIN_THEME_MARGIN: f32 = 0.0;
+pub const MAX_THEME_MARGIN: f32 = 32.0;
+pub const DEFAULT_THEME_MARGIN: f32 = 14.0;
 
 /// Base-size thresholds used to assign a `.text_size(...)` call site to one
 /// of the `style.typeRoles` multipliers: `base >= 13.5` is a heading,
@@ -196,7 +207,12 @@ impl WidgetScales {
 
 impl Palette {
     /// Scales a base corner radius by the theme's `style.corners` factor.
+    /// Grid mode (`style.margin` = 0) squares every corner so flush panels
+    /// tile edge-to-edge.
     pub fn corner_radius(&self, base: f32) -> f32 {
+        if self.margin <= 0.0005 {
+            return 0.0;
+        }
         (base * self.corner_scale).clamp(0.0, 4000.0)
     }
 
@@ -278,7 +294,8 @@ struct ThemeFile {
 /// (`default`/`compact`), `textScale` (typography multiplier 0.85–1.2,
 /// default 1.0), `typeRoles` (`heading`/`body`/`caption` multipliers
 /// 0.8–1.3, default 1.0), `widgetScales` (`sidebar`/`playlist`/`player`/
-/// `pages` multipliers 0.8–1.3, default 1.0), `motion` (`full`/`reduced`) and
+/// `pages` multipliers 0.8–1.3, default 1.0), `margin` (content outer margin
+/// 0–32 px, default 14; 0 = grid mode), `motion` (`full`/`reduced`) and
 /// `backdrop` (`solid`/`gradient`).
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -289,6 +306,8 @@ struct ThemeStyleFile {
     stripes: Option<bool>,
     #[serde(default)]
     density: Option<String>,
+    #[serde(default)]
+    margin: Option<f64>,
     #[serde(default, rename = "textScale")]
     text_scale: Option<f64>,
     #[serde(default, rename = "typeRoles")]
@@ -559,6 +578,20 @@ fn parse_theme(source: &str, id_hint: &str) -> Result<Palette, String> {
             ));
         }
     };
+    let margin = match file.style.margin {
+        None => DEFAULT_THEME_MARGIN,
+        Some(value) => {
+            // f64 tolerance so the inclusive 0 / 32 bounds pass.
+            let min = MIN_THEME_MARGIN as f64 - 1.0e-6;
+            let max = MAX_THEME_MARGIN as f64 + 1.0e-6;
+            if !value.is_finite() || !(min..=max).contains(&value) {
+                return Err(format!(
+                    "`style.margin` must be a number from {MIN_THEME_MARGIN} to {MAX_THEME_MARGIN} (got {value})"
+                ));
+            }
+            value as f32
+        }
+    };
     let backdrop = match file.style.backdrop.as_deref().unwrap_or("solid") {
         "solid" => Backdrop::Solid,
         "gradient" => Backdrop::Gradient,
@@ -716,6 +749,7 @@ fn parse_theme(source: &str, id_hint: &str) -> Result<Palette, String> {
         corner_scale,
         stripes,
         density,
+        margin,
         text_scale,
         type_roles,
         widget_scales,
@@ -1442,6 +1476,8 @@ pub fn mix_palettes_custom(
         corner_scale: base.corner_scale,
         stripes: base.stripes,
         density: base.density,
+        margin: (base.margin + (accent.margin - base.margin) * tf)
+            .clamp(MIN_THEME_MARGIN, MAX_THEME_MARGIN),
         text_scale: (base.text_scale + (accent.text_scale - base.text_scale) * tf)
             .clamp(MIN_TEXT_SCALE, MAX_TEXT_SCALE),
         type_roles: TypeRoles {
@@ -1513,6 +1549,7 @@ pub fn theme_to_json(palette: &Palette) -> String {
     if palette.stripes
         || (palette.corner_scale - 1.0).abs() > 0.01
         || (palette.density - 1.0).abs() > 0.01
+        || (palette.margin - DEFAULT_THEME_MARGIN).abs() > 0.01
         || (palette.text_scale - 1.0).abs() > 0.005
         || !palette.type_roles.is_default()
         || !palette.widget_scales.is_default()
@@ -1541,6 +1578,10 @@ pub fn theme_to_json(palette: &Palette) -> String {
                 "density".to_string(),
                 serde_json::Value::String("compact".to_string()),
             );
+        }
+        if (palette.margin - DEFAULT_THEME_MARGIN).abs() > 0.01 {
+            let margin = ((palette.margin as f64) * 100.0).round() / 100.0;
+            style.insert("margin".to_string(), serde_json::json!(margin));
         }
         if (palette.text_scale - 1.0).abs() > 0.005 {
             let scale = ((palette.text_scale as f64) * 100.0).round() / 100.0;
@@ -2227,6 +2268,88 @@ mod tests {
         let imported = import_theme_json(&exact, &dir).expect("cap-sized import");
         assert_eq!(imported.id, "huge");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn theme_style_margin_parse_grid_export_and_mix() {
+        let base_source = r##"{
+            "momsory": "theme", "version": 1, "name": "Margin Base", "mode": "dark",
+            "colors": { "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" }
+        }"##;
+        let base = parse_theme(base_source, "margin-base").expect("default margin");
+        assert!((base.margin - DEFAULT_THEME_MARGIN).abs() < 1e-6);
+        assert!((base.corner_radius(12.0) - 12.0).abs() < 1e-6);
+        let plain: serde_json::Value =
+            serde_json::from_str(&theme_to_json(&base)).expect("plain json");
+        assert!(
+            plain.get("style").is_none(),
+            "default margin is omitted from style: {plain}"
+        );
+
+        // margin 0 is grid mode: no outer margin/gap and every corner is square
+        // even when style.corners asks for round.
+        let grid_source = r##"{
+            "momsory": "theme", "version": 1, "name": "Grid", "mode": "dark",
+            "colors": { "bg": "#101820", "panel": "#16222e", "text": "#eef4fa", "accent": "#ffaa44" },
+            "style": { "corners": "round", "margin": 0 }
+        }"##;
+        let grid = parse_theme(grid_source, "grid-theme").expect("grid margin");
+        assert_eq!(grid.margin, 0.0);
+        assert_eq!(grid.corner_radius(12.0), 0.0);
+        assert_eq!(grid.corner_radius(999.0), 0.0);
+        let grid_json: serde_json::Value =
+            serde_json::from_str(&theme_to_json(&grid)).expect("grid json");
+        assert_eq!(grid_json["style"]["margin"].as_f64(), Some(0.0));
+        assert_eq!(grid_json["style"]["corners"].as_str(), Some("round"));
+        let reimported = parse_theme(&theme_to_json(&grid), "grid-theme").expect("reimport grid");
+        assert_eq!(reimported.margin, 0.0);
+        assert_eq!(reimported.corner_radius(12.0), 0.0);
+
+        // Fractional and upper-bound margins are accepted and exported rounded.
+        let custom = parse_theme(
+            &grid_source.replace("\"margin\": 0", "\"margin\": 8.5"),
+            "m85",
+        )
+        .expect("fractional margin");
+        assert!((custom.margin - 8.5).abs() < 1e-6);
+        let custom_json: serde_json::Value =
+            serde_json::from_str(&theme_to_json(&custom)).expect("custom json");
+        assert_eq!(custom_json["style"]["margin"].as_f64(), Some(8.5));
+        assert!(
+            parse_theme(
+                &grid_source.replace("\"margin\": 0", "\"margin\": 32"),
+                "m32"
+            )
+            .is_ok()
+        );
+        for (bad, needle) in [
+            (
+                grid_source.replace("\"margin\": 0", "\"margin\": -1"),
+                "style.margin",
+            ),
+            (
+                grid_source.replace("\"margin\": 0", "\"margin\": 33"),
+                "style.margin",
+            ),
+            (
+                grid_source.replace("\"margin\": 0", "\"margin\": \"14\""),
+                "invalid type",
+            ),
+        ] {
+            let error = parse_theme(&bad, "bad-margin").expect_err(&bad);
+            assert!(error.contains(needle), "{needle}: {error}");
+        }
+
+        // The `sizes` Mix part blends margin numerically (Base/Accent picks use
+        // tf 0 / 1 through mix_palettes).
+        let accent_source = grid_source.replace("\"name\": \"Grid\"", "\"name\": \"Accent Grid\"");
+        let accent = parse_theme(&accent_source, "accent-grid").expect("accent grid");
+        let blended = mix_palettes(&base, &accent, 0.5);
+        assert!((blended.margin - 7.0).abs() < 1e-5);
+        let base_only = mix_palettes(&base, &accent, 0.0);
+        assert!((base_only.margin - DEFAULT_THEME_MARGIN).abs() < 1e-5);
+        let accent_only = mix_palettes(&base, &accent, 1.0);
+        assert!(accent_only.margin.abs() < 1e-5);
     }
 
     #[test]
