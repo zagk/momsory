@@ -347,6 +347,10 @@ struct RemoteGalleryState {
     /// `<themes>/<id>.json` already exists locally without a gallery install
     /// record (a user-authored file that `받기` must not overwrite silently).
     overwrite_confirm: Option<String>,
+    /// Entry ids whose install would overwrite an unmanaged local copy
+    /// (`로컬 파일 있음` badge). Recomputed from disk on refresh / local theme
+    /// / install-record changes so card rendering never touches the filesystem.
+    overwrite_conflicts: BTreeSet<String>,
     /// Cancel flag of the in-flight index fetch or theme download (set by the
     /// `취소` buttons; checked between WinHTTP reads).
     cancel: Option<Arc<AtomicBool>>,
@@ -393,6 +397,9 @@ struct PluginGalleryState {
     /// `<plugins>/<id>/plugin.json` already exists locally without a gallery
     /// install record (a manually installed plugin folder).
     overwrite_confirm: Option<String>,
+    /// Entry ids whose install would replace an unmanaged local plugin folder
+    /// (`로컬 파일 있음` badge); cached like the theme gallery's set.
+    overwrite_conflicts: BTreeSet<String>,
     /// Cancel flag of the in-flight index fetch or package download.
     cancel: Option<Arc<AtomicBool>>,
     status: Option<String>,
@@ -901,6 +908,35 @@ fn remote_overwrite_gate(
     Some(confirmed)
 }
 
+/// Remote theme entries that would overwrite an unmanaged local copy; cached
+/// in `RemoteGalleryState::overwrite_conflicts` for the `로컬 파일 있음` badge.
+fn remote_theme_conflicts(
+    themes_dir: &std::path::Path,
+    entries: &[remote_themes::RemoteThemeEntry],
+    installed: &BTreeMap<String, remote_themes::InstalledThemeMeta>,
+) -> BTreeSet<String> {
+    entries
+        .iter()
+        .filter(|entry| remote_themes::has_unmanaged_local_theme(themes_dir, &entry.id, installed))
+        .map(|entry| entry.id.clone())
+        .collect()
+}
+
+/// Remote plugin entries that would replace an unmanaged local plugin folder.
+fn remote_plugin_conflicts(
+    plugins_dir: &std::path::Path,
+    entries: &[remote_plugins::RemotePluginEntry],
+    installed: &BTreeMap<String, remote_plugins::InstalledPluginMeta>,
+) -> BTreeSet<String> {
+    entries
+        .iter()
+        .filter(|entry| {
+            remote_plugins::unmanaged_plugin_conflict(plugins_dir, &entry.id, installed)
+        })
+        .map(|entry| entry.id.clone())
+        .collect()
+}
+
 /// Suggested file name for Theme Gallery "JSON 저장" of the active theme.
 /// Built-in ids and bundle folder ids cannot be plain `<themes>/<id>.json`
 /// files: a built-in id wins on load (the file is skipped with a duplicate-id
@@ -982,6 +1018,7 @@ impl MomsoryApp {
                 loading: false,
                 installing: None,
                 overwrite_confirm: None,
+                overwrite_conflicts: BTreeSet::new(),
                 cancel: None,
                 status: None,
                 error: None,
@@ -1016,6 +1053,7 @@ impl MomsoryApp {
                 loading: false,
                 installing: None,
                 overwrite_confirm: None,
+                overwrite_conflicts: BTreeSet::new(),
                 cancel: None,
                 status: None,
                 error: None,
@@ -1613,6 +1651,7 @@ impl MomsoryApp {
             notice: None,
             _subscriptions: subscriptions,
         };
+        app.refresh_overwrite_conflicts();
         app.reload_skin(cx);
         app.ensure_library_covers();
         app.sync_from_state(window, cx);
@@ -1652,6 +1691,25 @@ impl MomsoryApp {
         .detach();
 
         app
+    }
+
+    /// Recomputes the cached `로컬 파일 있음` conflict ids of both remote
+    /// galleries from disk / install records. Called on startup, remote
+    /// refreshes, local theme reloads and plugin install/removal so render
+    /// never performs filesystem checks per frame.
+    fn refresh_overwrite_conflicts(&mut self) {
+        let installed_themes = remote_themes::load_installed(&self.themes_dir);
+        self.remote_gallery.overwrite_conflicts = remote_theme_conflicts(
+            &self.themes_dir,
+            &self.remote_gallery.entries,
+            &installed_themes,
+        );
+        let plugins_dir = self.plugins_dir();
+        self.remote_plugins.overwrite_conflicts = remote_plugin_conflicts(
+            &plugins_dir,
+            &self.remote_plugins.entries,
+            &self.remote_plugins.installed,
+        );
     }
 
     pub fn palette(&self) -> &Palette {
@@ -3369,6 +3427,7 @@ impl MomsoryApp {
         apply_to_gpui_kit(cx, &active);
         self.theme_warnings = warnings;
         self.theme_confirm_delete = None;
+        self.refresh_overwrite_conflicts();
         self.notice = Some(if self.theme_warnings.is_empty() {
             format!("테마 {}개 불러옴", self.themes.len())
         } else {
@@ -3866,6 +3925,7 @@ impl MomsoryApp {
                         self.remote_gallery.error = Some(format!("설치 기록 정리 실패: {error}"));
                     }
                 }
+                self.refresh_overwrite_conflicts();
                 self.remote_gallery.status = Some(if from_cache {
                     format!(
                         "오프라인 캐시 사용 · {count}개 테마{}",
@@ -4524,6 +4584,7 @@ impl MomsoryApp {
                         self.remote_plugins.error = Some(format!("설치 기록 정리 실패: {error}"));
                     }
                 }
+                self.refresh_overwrite_conflicts();
                 self.remote_plugins.status = Some(if from_cache {
                     format!(
                         "오프라인 캐시 사용 · {count}개 플러그인{}",
@@ -4703,6 +4764,7 @@ impl MomsoryApp {
                     Ok(map) => self.remote_plugins.installed = map,
                     Err(error) => self.remote_plugins.error = Some(error),
                 }
+                self.refresh_overwrite_conflicts();
                 let signed_label = if !signed {
                     String::new()
                 } else if publisher.is_empty() {
@@ -4750,6 +4812,7 @@ impl MomsoryApp {
                     Ok(map) => self.remote_plugins.installed = map,
                     Err(error) => self.remote_plugins.error = Some(error),
                 }
+                self.refresh_overwrite_conflicts();
                 // Drop persisted section collapse overrides for the deleted
                 // plugin so gpui-state.json does not accumulate stale keys.
                 if self.plugin_page_sections.remove_plugin(id) > 0 {
@@ -20495,6 +20558,8 @@ impl MomsoryApp {
         let installing = self.remote_gallery.installing.as_deref() == Some(entry.id.as_str());
         let overwrite_armed =
             self.remote_gallery.overwrite_confirm.as_deref() == Some(entry.id.as_str());
+        let local_conflict =
+            !installed && self.remote_gallery.overwrite_conflicts.contains(&entry.id);
         let preview = entry
             .preview
             .as_ref()
@@ -20564,6 +20629,19 @@ impl MomsoryApp {
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(c(p.bg))
                                 .child(if update { "업데이트 가능" } else { "설치됨" }),
+                        )
+                    })
+                    .when(local_conflict, |el| {
+                        el.child(
+                            div()
+                                .px(px(p.space(6.)))
+                                .py(px(p.space(1.)))
+                                .rounded(px(p.corner_radius(999.)))
+                                .bg(c(p.accent_alt).opacity(0.18))
+                                .text_size(px(p.widget_font_size(Widget::Pages, 8.5)))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(c(p.accent_alt))
+                                .child("로컬 파일 있음"),
                         )
                     }),
             )
@@ -21285,6 +21363,8 @@ impl MomsoryApp {
         let installing = self.remote_plugins.installing.as_deref() == Some(entry.id.as_str());
         let overwrite_armed =
             self.remote_plugins.overwrite_confirm.as_deref() == Some(entry.id.as_str());
+        let local_conflict =
+            !installed && self.remote_plugins.overwrite_conflicts.contains(&entry.id);
         let id_install = entry.id.clone();
         let id_remove = entry.id.clone();
         let (action_label, action_primary) = if overwrite_armed {
@@ -21377,6 +21457,19 @@ impl MomsoryApp {
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(c(p.bg))
                                 .child(if update { "업데이트 가능" } else { "설치됨" }),
+                        )
+                    })
+                    .when(local_conflict, |el| {
+                        el.child(
+                            div()
+                                .px(px(p.space(6.)))
+                                .py(px(p.space(1.)))
+                                .rounded(px(p.corner_radius(999.)))
+                                .bg(c(p.accent_alt).opacity(0.18))
+                                .text_size(px(p.widget_font_size(Widget::Pages, 8.5)))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(c(p.accent_alt))
+                                .child("로컬 파일 있음"),
                         )
                     }),
             )
@@ -25023,12 +25116,13 @@ mod tests {
         move_element_in_z, next_color_token_name, non_player_sidebar_on_right,
         normalize_element_color, normalize_hex_input, palette_fallbacks, palette_mono_font,
         palette_ui_font, parse_css_color, pending_plugin_page_requests, remote_overwrite_gate,
-        remove_element, rename_color_token_refs, rename_element, rename_resource_refs,
-        reorder_folder_order, reorder_path_order, replacement_asset_src, resource_key_slug,
-        resource_usage_count, scale_skin_preview, selected_root_ids, set_element_color_slot,
-        tray_tooltip_text, unique_element_id, unique_resource_key, unique_skin_copy_id,
-        unique_skin_copy_name, valid_element_id, valid_skin_asset_path, valid_skin_color,
-        view_change_disarms_delete, visualizer_host_state, watch_sources,
+        remote_plugin_conflicts, remote_theme_conflicts, remove_element, rename_color_token_refs,
+        rename_element, rename_resource_refs, reorder_folder_order, reorder_path_order,
+        replacement_asset_src, resource_key_slug, resource_usage_count, scale_skin_preview,
+        selected_root_ids, set_element_color_slot, tray_tooltip_text, unique_element_id,
+        unique_resource_key, unique_skin_copy_id, unique_skin_copy_name, valid_element_id,
+        valid_skin_asset_path, valid_skin_color, view_change_disarms_delete, visualizer_host_state,
+        watch_sources,
     };
     use skin_core::{Element, Skin as SkinModel};
 
@@ -27786,6 +27880,80 @@ mod tests {
             Some(false)
         );
         assert_eq!(armed, None);
+    }
+
+    #[test]
+    fn remote_conflict_sets_cover_only_unmanaged_local_copies() {
+        use crate::{remote_plugins, remote_themes};
+        use std::collections::BTreeMap;
+
+        let root = std::env::temp_dir().join(format!(
+            "momsory-overwrite-badge-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let themes = root.join("themes");
+        let plugins = root.join("plugins");
+        std::fs::create_dir_all(&themes).unwrap();
+        std::fs::create_dir_all(plugins.join("hand-made")).unwrap();
+        std::fs::write(themes.join("my-theme.json"), "{}").unwrap();
+        std::fs::write(plugins.join("hand-made").join("main.js"), "//").unwrap();
+        std::fs::write(plugins.join("stray-file"), "x").unwrap();
+
+        let theme_entries = vec![
+            remote_themes::RemoteThemeEntry {
+                id: "my-theme".to_string(),
+                ..Default::default()
+            },
+            remote_themes::RemoteThemeEntry {
+                id: "fresh-theme".to_string(),
+                ..Default::default()
+            },
+        ];
+        let empty_themes: BTreeMap<String, remote_themes::InstalledThemeMeta> = BTreeMap::new();
+        assert_eq!(
+            remote_theme_conflicts(&themes, &theme_entries, &empty_themes),
+            ["my-theme".to_string()].into_iter().collect()
+        );
+        // A gallery install record clears the conflict badge.
+        remote_themes::record_installed(&themes, "my-theme", "1.0.0", "ab").unwrap();
+        let managed = remote_themes::load_installed(&themes);
+        assert!(remote_theme_conflicts(&themes, &theme_entries, &managed).is_empty());
+
+        let plugin_entries = vec![
+            remote_plugins::RemotePluginEntry {
+                id: "hand-made".to_string(),
+                ..Default::default()
+            },
+            remote_plugins::RemotePluginEntry {
+                id: "stray-file".to_string(),
+                ..Default::default()
+            },
+            remote_plugins::RemotePluginEntry {
+                id: "fresh-plugin".to_string(),
+                ..Default::default()
+            },
+        ];
+        let empty_plugins: BTreeMap<String, remote_plugins::InstalledPluginMeta> = BTreeMap::new();
+        assert_eq!(
+            remote_plugin_conflicts(&plugins, &plugin_entries, &empty_plugins),
+            ["hand-made".to_string(), "stray-file".to_string()]
+                .into_iter()
+                .collect()
+        );
+        let mut managed_plugins = empty_plugins.clone();
+        managed_plugins.insert(
+            "hand-made".to_string(),
+            remote_plugins::InstalledPluginMeta {
+                version: "1.0.0".to_string(),
+                sha256: "ab".to_string(),
+            },
+        );
+        assert_eq!(
+            remote_plugin_conflicts(&plugins, &plugin_entries, &managed_plugins),
+            ["stray-file".to_string()].into_iter().collect()
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
